@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url';
 // Regions marked on figures (apple/Shared/FigureMarks.swift, figureJS in FigureViewer.swift; desktop
 // figures.ts). The page tells the app where each figure is in its text (`at`, a highlight's offset,
 // in a book read chapter by chapter the whole book's), so a mark is listed among the highlights at its
@@ -87,7 +88,7 @@ test('a badge on a figure\'s card for the regions marked on it, adding no text t
 });
 
 // the desktop viewer's mapping (desktop/src/figure-marks.ts: plain TypeScript, which node runs as it is)
-const lib = await import(join(repo, 'desktop/src/figure-marks.ts'));
+const lib = await import(pathToFileURL(join(repo, 'desktop/src/figure-marks.ts')).href);   // a file URL: Windows paths (C:\…) aren't import specifiers
 
 test('a drag on the image as 0–1 of the image, at any zoom and scroll', () => {
   // the image drawn at 400×200 with its top left at (50, 30) on screen (zoomed, scrolled: its box)
