@@ -34,6 +34,11 @@ pub trait Finder: Sync {
     fn orcid_profile(&self, orcid: &str) -> Result<OrcidProfile>;
     /// A JSON document (bioRxiv's and medRxiv's API).
     fn get_json(&self, url: &str) -> Result<Value>;
+    /// `get_json`, given up after `limit` (a source that only adds to what is known: Europe PMC's
+    /// abstracts).
+    fn get_json_within(&self, url: &str, _limit: std::time::Duration) -> Result<Value> {
+        self.get_json(url)
+    }
 }
 
 /// The real thing: the core's OpenAlex calls (metadata.rs).
@@ -51,6 +56,9 @@ impl Finder for NetFinder {
     }
     fn get_json(&self, url: &str) -> Result<Value> {
         metadata::get_json(url)
+    }
+    fn get_json_within(&self, url: &str, limit: std::time::Duration) -> Result<Value> {
+        metadata::get_json_within(url, Some(limit))
     }
 }
 

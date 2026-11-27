@@ -889,6 +889,7 @@ fn now_ms() -> i64 {
 mod journal_highlights {
     use super::super::journals::{self, *};
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
     const CR_NATURE: &str = include_str!("testdata/journals/crossref-nature.json");
     const CR_SCIENCE: &str = include_str!("testdata/journals/crossref-science.json");
@@ -900,11 +901,13 @@ mod journal_highlights {
     struct Recorded {
         calls: Mutex<Vec<String>>,
         down: bool,
+        /// Europe PMC doesn't answer (it gives up as the 8 s limit does)
+        epmc_down: AtomicBool,
     }
 
     impl Recorded {
         fn new() -> Recorded {
-            Recorded { calls: Mutex::new(vec![]), down: false }
+            Recorded { calls: Mutex::new(vec![]), down: false, epmc_down: AtomicBool::new(false) }
         }
     }
 
@@ -922,6 +925,9 @@ mod journal_highlights {
             self.calls.lock().unwrap().push(url.to_string());
             if self.down && url.contains("api.crossref.org") {
                 return Err(CoreError::Network("api.crossref.org answered HTTP 503".into()));
+            }
+            if url.contains("europepmc") && self.epmc_down.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(CoreError::Network("timeout: global".into()));
             }
             let text = if url.contains("/journals/0028-0836/works") {
                 CR_NATURE
@@ -1036,7 +1042,7 @@ mod journal_highlights {
         let merfish = v.papers.iter().find(|p| p.key == "10.1038/s41586-026-11235-7").unwrap();
         assert!(merfish.byline.ends_with("· Nature"), "{}", merfish.byline);
         assert_eq!(merfish.link, "https://doi.org/10.1038/s41586-026-11235-7");
-        assert!(v.digest.is_empty() && v.problem.is_none());
+        assert!(v.digest.is_empty() && v.problem.is_none() && v.note.is_none());
         assert_eq!(v.next_run, D0 - 2 * HOUR_MS + 7 * DAY_MS, "next Monday at 07:00 CET");
 
         // done for the week; due next Monday at the morning time (a phone leaves two hours)
@@ -1123,11 +1129,11 @@ mod journal_highlights {
         impl Writer for Model {
             fn answer(&self, instructions: &str, prompt: &str, _: u32) -> Option<String> {
                 assert_eq!(instructions, journals::DIGEST_INSTRUCTIONS);
-                let first = prompt.split("\n[1] ").nth(1)?.split(" (").next()?.to_string();
-                Some(format!("{first} [1]."))
+                let title = |n: u32| Some(prompt.split(&format!("\n[{n}] ")).nth(1)?.split(" (").next()?.to_string());
+                Some(format!("{} [1]. {} [2].", title(1)?, title(2)?))
             }
         }
-        assert_eq!(write_digest(h.files(), &Model), 1);
+        assert_eq!(write_digest(h.files(), &Model), 2);
     }
 
     #[test]
@@ -1170,9 +1176,129 @@ mod journal_highlights {
     }
 
     #[test]
+    fn europe_pmc_down_lists_the_papers_and_fills_the_abstracts_later() {
+        let (h, _files) = handle();
+        let rec = Recorded::new();
+        for j in ["Nature", "Science", "Cell"] {
+            h.set_journal_with(&rec, j, true).unwrap();
+        }
+        rec.epmc_down.store(true, SeqCst);
+        let r = h.run_with(&rec, D0, CET).unwrap();
+        assert!(r.ran && !r.failed, "{r:?}");
+        assert_eq!(r.problem, None, "Europe PMC only adds: not a problem");
+        let s = h.state();
+        assert_eq!(s.last_run, Some(D0), "the week is done");
+        let keys: Vec<String> = s.items.iter().map(|r| r.key.clone()).collect();
+        let myelin = s.items.iter().find(|r| r.key == "10.1016/j.cell.2026.10.046").expect("Cell's papers are listed without abstracts");
+        assert!(myelin.r#abstract.is_empty());
+        assert_eq!(s.abstracts_retry, Some(D0 + HOUR_MS));
+        let v = h.view(D0, CET);
+        assert_eq!(v.problem, None, "no orange error, no Retry");
+        assert_eq!(v.note.as_deref(), Some(journals::ABSTRACTS_NOTE));
+        assert_eq!(v.papers.len(), keys.len());
+        // the digest is about papers with an abstract
+        assert!(s.digest_batch().iter().all(|r| !r.r#abstract.is_empty() && r.journal != "Cell"));
+        let before = h.digest_request().unwrap();
+        let t = |i: usize| s.digest_batch()[i].title.clone();
+        assert_eq!(h.set_digest(before.key.clone(), format!("{} [1]. {} [2].", t(0), t(1))).unwrap(), 2);
+
+        // an hour later (the next check that is due): only Europe PMC, the list as it was
+        assert!(!h.is_due(D0 + HOUR_MS - 60_000, CET, true));
+        assert!(h.is_due(D0 + HOUR_MS, CET, true), "a phone too: nothing to leave to a computer");
+        rec.epmc_down.store(false, SeqCst);
+        let asked = rec.calls.lock().unwrap().len();
+        let again = h.run_with(&rec, D0 + HOUR_MS, CET).unwrap();
+        assert!(again.ran && !again.failed && again.found >= 8, "{again:?}");
+        let calls = rec.calls.lock().unwrap()[asked..].to_vec();
+        assert!(!calls.is_empty() && calls.iter().all(|c| c.contains("europepmc")), "{calls:?}");
+        let s = h.state();
+        assert_eq!(s.items.iter().map(|r| r.key.clone()).collect::<Vec<_>>(), keys);
+        assert!(s.items.iter().find(|r| r.key == "10.1016/j.cell.2026.10.046").unwrap().r#abstract.len() > 300);
+        assert_eq!((s.abstracts_retry, s.last_run), (None, Some(D0)));
+        assert_eq!(h.view(D0 + HOUR_MS, CET).note, None);
+        assert!(!h.is_due(D0 + HOUR_MS, CET, false));
+        // Cell's papers are in the digest's batch now: written again
+        assert!(s.digest_batch().iter().any(|r| r.journal == "Cell"));
+        let after = h.digest_request().expect("the digest is written again");
+        assert_ne!(after.key, before.key);
+        assert_eq!(h.view(D0 + HOUR_MS, CET).digest.len(), 2, "the last digest is shown until then");
+    }
+
+    #[test]
+    fn missing_abstracts_are_looked_for_a_few_times() {
+        let (h, _files) = handle();
+        let rec = Recorded::new();
+        h.set_journal_with(&rec, "Cell", true).unwrap();
+        rec.epmc_down.store(true, SeqCst);
+        h.run_with(&rec, D0, CET).unwrap();
+        let n = h.state().items.len();
+        assert!(n > 0);
+        let mut now = D0;
+        for i in 1..=journals::ABSTRACT_TRIES {
+            now += HOUR_MS;
+            assert!(h.is_due(now, CET, false), "try {i}");
+            let r = h.run_with(&rec, now, CET).unwrap();
+            assert!(!r.failed && r.problem.is_none());
+            assert_eq!(h.state().items.len(), n);
+        }
+        let s = h.state();
+        assert_eq!((s.abstracts_retry, s.abstracts_tries), (None, journals::ABSTRACT_TRIES));
+        assert!(!h.is_due(now + HOUR_MS, CET, false), "given up until next week");
+        assert_eq!(h.view(now, CET).note, None);
+        assert_eq!(h.view(now, CET).problem, None);
+    }
+
+    #[test]
+    fn looking_again_in_the_same_week_keeps_the_list() {
+        let (h, _files) = handle();
+        let rec = Recorded::new();
+        for j in ["Nature", "Cell"] {
+            h.set_journal_with(&rec, j, true).unwrap();
+        }
+        h.run_with(&rec, D0, CET).unwrap();
+        let first = h.state().items.clone();
+        let gone = first[0].key.clone();
+        h.dismiss(gone.clone()).unwrap();
+        // Look Now (the refresh button) later the same day
+        let r = h.run_with(&rec, D0 + 3 * HOUR_MS, CET).unwrap();
+        let s = h.state();
+        assert_eq!(r.found as usize, first.len() - 1);
+        assert_eq!(s.items.len(), first.len() - 1, "the week's papers stay");
+        assert!(!s.items.iter().any(|r| r.key == gone), "one turned down stays out");
+        let mut shown = s.shown.clone();
+        shown.dedup();
+        assert_eq!(shown.len(), s.shown.len(), "offered keys once each");
+    }
+
+    #[test]
+    fn the_digest_keeps_to_different_papers() {
+        let rec = |n: usize, title: &str, abs: &str| HighlightRecord { key: format!("10.1/{n}"), title: title.into(), r#abstract: abs.into(), journal: "Nature".into(), ..Default::default() };
+        let batch = vec![
+            rec(1, "Bogong moths navigate with a geomagnetic compass", "Bogong moths migrate at night over long distances and navigate with a light-dependent geomagnetic inclination compass."),
+            rec(2, "Spatial transcriptomics maps the circuits of the mouse visual cortex", "We map the circuits of the mouse visual cortex with spatial transcriptomics and identify direction-selective cell types in each layer."),
+            rec(3, "Myelin pathology in dystonia-parkinsonism", "Myelin pathology is a key feature of X-linked dystonia-parkinsonism in the human brain."),
+        ];
+        // the screenshot: two sentences, both on paper 2, saying the same
+        let same = "Spatial transcriptomics maps the circuits of the mouse visual cortex [2]. \
+                    The circuits of the mouse visual cortex are mapped with spatial transcriptomics [2].";
+        assert!(journals::check_digest(same, &batch).is_empty(), "a digest on one paper isn't shown");
+        // the repeat goes, a third sentence on a paper goes, the others stay
+        let answer = "Spatial transcriptomics maps the circuits of the mouse visual cortex [2]. \
+                      The circuits of the mouse visual cortex are mapped with spatial transcriptomics [2]. \
+                      Bogong moths navigate with a geomagnetic compass [1]. \
+                      Direction-selective cell types are identified in each layer [2]. \
+                      The circuits of the visual cortex hold direction-selective cell types in each layer [2]. \
+                      Myelin pathology is a key feature of X-linked dystonia-parkinsonism [3].";
+        let d = journals::check_digest(answer, &batch);
+        let cited: Vec<&str> = d.iter().map(|s| s.keys[0].as_str()).collect();
+        assert_eq!(cited, vec!["10.1/2", "10.1/1", "10.1/2", "10.1/3"], "{d:?}");
+        assert!(d[2].text.starts_with("Direction-selective"), "{d:?}");
+    }
+
+    #[test]
     fn crossref_down_is_said_and_the_week_stays_due() {
         let (h, _files) = handle();
-        let rec = Recorded { calls: Mutex::new(vec![]), down: true };
+        let rec = Recorded { down: true, ..Recorded::new() };
         h.set_journal_with(&rec, "Nature", true).unwrap();
         let r = h.run_with(&rec, D0, CET).unwrap();
         assert!(r.failed);

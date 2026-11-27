@@ -5,19 +5,28 @@
 //!
 //! - **Where from:** Crossref, by the journal's ISSN, the works registered since the period began
 //!   (`from-created-date`: Elsevier gives Cell's papers only a month as their date), then Europe
-//!   PMC for the abstracts Crossref doesn't have (Elsevier deposits none; Springer Nature some).
-//!   Neither charges against a daily allowance, unlike OpenAlex.
+//!   PMC for the abstracts Crossref doesn't have (Elsevier deposits none; Springer Nature some):
+//!   25 DOIs a request, the requests at once, at most 8 s. Neither charges against a daily
+//!   allowance, unlike OpenAlex.
+//! - **Europe PMC only adds:** when it doesn't answer (it has minutes when it doesn't), the
+//!   papers are listed without the abstracts it would have given, the period is done, and the
+//!   section says quietly that some abstracts are still missing ([`HighlightsView::note`]); they
+//!   are looked for again an hour later (at most [`ABSTRACT_TRIES`] times, the next check that
+//!   is due: `is_due` says so), and the digest is written again when that brings any.
 //! - **Research papers only:** journal articles, without news and comment (Nature's `d41586`
 //!   DOIs), corrections, retractions, editorials, "In this issue", letters and other one- or
 //!   two-page pieces, and pieces with only a teaser for an abstract or few authors and none
 //!   ([`is_research`]).
 //! - **Order:** closest to your paragraph, library and feedback first (the feed's ranking), at
-//!   most 30 a journal and 90 in all. The digest takes the first twelve, at most four a journal.
+//!   most 30 a journal and 90 in all. The digest takes the first twelve with an abstract, at most
+//!   four a journal (a paper without one gives the model only its title to go on).
 //! - **The digest:** the model gets the titles and abstracts, numbered, and writes 3–6 sentences
-//!   ending in the numbers they are about. Each sentence is checked as Summarize Highlights checks
-//!   its sentences (`outline::summary::validate`): one without a citation, citing a number not
-//!   given, or saying more than the cited titles and abstracts (their words, numbers and
-//!   negations) is left out. Without a model, just the list.
+//!   on different papers, ending in the numbers they are about. Each sentence is checked as
+//!   Summarize Highlights checks its sentences (`outline::summary::validate`): one without a
+//!   citation, citing a number not given, or saying more than the cited titles and abstracts
+//!   (their words, numbers and negations) is left out; so is a third sentence on a paper and one
+//!   saying again what a sentence on the same paper said. A digest about fewer than two papers
+//!   isn't shown (the list below says as much). Without a model, just the list.
 //! - **State:** `<library>/journal-highlights.json` (synced like the other root files; its own
 //!   file, so an older app writing foryou.json doesn't drop it). The morning time is New for
 //!   You's (foryou.json).
@@ -74,6 +83,19 @@ const PER_JOURNAL: usize = 30;
 const MAX_PAPERS: usize = 90;
 const DIGEST_PAPERS: usize = 12;
 const DIGEST_PER_JOURNAL: usize = 4;
+/// Sentences of the digest on one paper.
+const DIGEST_PER_PAPER: usize = 2;
+
+/// How long Europe PMC's abstracts are waited for (as next to Crossref when adding a paper).
+const ABSTRACTS_LIMIT: std::time::Duration = metadata::LOOKUP_LIMIT;
+/// DOIs in one Europe PMC request.
+const ABSTRACTS_CHUNK: usize = 25;
+/// Missing abstracts are looked for again this long after Europe PMC didn't answer …
+const ABSTRACT_RETRY: i64 = time::HOUR_MS;
+/// … at most this many times.
+pub const ABSTRACT_TRIES: u32 = 6;
+/// What the section says while they are.
+pub const ABSTRACTS_NOTE: &str = "Some abstracts are still missing; Lunta will try again later.";
 
 // ---- the file ----
 
@@ -134,8 +156,23 @@ pub struct HighlightsState {
     /// the papers (keys) the digest is about
     #[serde(skip_serializing_if = "Option::is_none")]
     pub digest_for: Option<String>,
+    /// Europe PMC didn't answer: when to look for the missing abstracts again
+    #[serde(with = "iso::opt", skip_serializing_if = "Option::is_none")]
+    pub abstracts_retry: Option<i64>,
+    /// how many times they have been looked for again
+    #[serde(skip_serializing_if = "is_zero")]
+    pub abstracts_tries: u32,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// No abstract, but a DOI to look one up by.
+fn lacks_abstract(r: &HighlightRecord) -> bool {
+    r.r#abstract.is_empty() && !r.doi.is_empty()
 }
 
 impl Default for HighlightsState {
@@ -149,6 +186,8 @@ impl Default for HighlightsState {
             shown: vec![],
             digest: vec![],
             digest_for: None,
+            abstracts_retry: None,
+            abstracts_tries: 0,
             extra: Map::new(),
         }
     }
@@ -159,11 +198,12 @@ impl HighlightsState {
         self.cadence == "daily"
     }
 
-    /// The papers the digest is about: the closest twelve, at most four a journal.
+    /// The papers the digest is about: the closest twelve with an abstract, at most four a journal
+    /// (an abstract found later makes it another batch: the digest is written again).
     pub fn digest_batch(&self) -> Vec<&HighlightRecord> {
         let mut per: HashMap<&str, usize> = HashMap::new();
         let mut out = vec![];
-        for r in &self.items {
+        for r in self.items.iter().filter(|r| !r.r#abstract.is_empty()) {
             let n = per.entry(r.journal.as_str()).or_default();
             if *n >= DIGEST_PER_JOURNAL {
                 continue;
@@ -179,6 +219,11 @@ impl HighlightsState {
 
     pub fn digest_key(&self) -> String {
         format!("v1|{}", self.digest_batch().iter().map(|r| r.key.as_str()).collect::<Vec<_>>().join("|"))
+    }
+
+    /// The period's papers haven't been looked for since they were due.
+    pub fn period_due(&self, morning: i64, now: i64, tz_min: i32) -> bool {
+        self.last_run.is_none_or(|last| last < self.last_due(morning, now, tz_min))
     }
 
     /// The latest time the papers were due: this morning (daily) or Monday morning (weekly).
@@ -362,15 +407,29 @@ fn journal_works(finder: &dyn Finder, j: &HighlightJournal, since: &str) -> std:
     Err(last)
 }
 
-/// Abstracts from Europe PMC (PubMed and more) for papers without one, by DOI.
-fn fill_abstracts(finder: &dyn Finder, papers: &mut [PaperMeta]) -> std::result::Result<(), String> {
+/// Abstracts from Europe PMC (PubMed and more) for papers without one, by DOI: 25 DOIs a request,
+/// the requests at once, each given up after 8 s (Europe PMC has minutes when it doesn't answer).
+/// How many were filled in, and what went wrong if a request failed (its papers are as they were).
+fn fill_abstracts(finder: &dyn Finder, papers: &mut [PaperMeta]) -> (usize, Option<String>) {
     let want: Vec<String> = papers.iter().filter(|p| p.abstract_text.chars().count() < 300 && !p.doi.is_empty()).map(|p| p.doi.to_lowercase()).collect();
+    if want.is_empty() {
+        return (0, None);
+    }
+    let answers: Vec<std::result::Result<Value, String>> = std::thread::scope(|sc| {
+        let asked: Vec<_> = want
+            .chunks(ABSTRACTS_CHUNK)
+            .map(|chunk| {
+                let q = chunk.iter().map(|d| format!("DOI:\"{d}\"")).collect::<Vec<_>>().join(" OR ");
+                let url = format!("https://www.ebi.ac.uk/europepmc/webservices/rest/search?query={}&resultType=core&format=json&pageSize=100", enc(&format!("({q})")).replace('/', "%2F"));
+                sc.spawn(move || finder.get_json_within(&url, ABSTRACTS_LIMIT).map_err(said))
+            })
+            .collect();
+        asked.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("the lookup failed".into()))).collect()
+    });
     let mut found: HashMap<String, String> = HashMap::new();
     let mut error = None;
-    for chunk in want.chunks(25) {
-        let q = chunk.iter().map(|d| format!("DOI:\"{d}\"")).collect::<Vec<_>>().join(" OR ");
-        let url = format!("https://www.ebi.ac.uk/europepmc/webservices/rest/search?query={}&resultType=core&format=json&pageSize=100", enc(&format!("({q})")).replace('/', "%2F"));
-        match finder.get_json(&url) {
+    for a in answers {
+        match a {
             Ok(j) => {
                 for r in j["resultList"]["result"].as_array().into_iter().flatten() {
                     let (doi, abs) = (r["doi"].as_str().unwrap_or("").to_lowercase(), r["abstractText"].as_str().unwrap_or(""));
@@ -379,17 +438,39 @@ fn fill_abstracts(finder: &dyn Finder, papers: &mut [PaperMeta]) -> std::result:
                     }
                 }
             }
-            Err(e) => error = Some(said(e)),
+            Err(e) => error = Some(e),
         }
     }
+    let mut filled = 0;
     for p in papers.iter_mut() {
         if let Some(a) = found.remove(&p.doi.to_lowercase()) {
             if a.chars().count() > p.abstract_text.chars().count() {
                 p.abstract_text = a;
+                filled += 1;
             }
         }
     }
-    error.map_or(Ok(()), Err)
+    (filled, error)
+}
+
+/// The missing abstracts looked for again (Europe PMC didn't answer before), the list otherwise as
+/// it was. A paper's abstract found makes another digest batch: the digest is written again.
+fn fill_missing(files: &Files, finder: &dyn Finder, now: i64) -> Result<HighlightsReport> {
+    let s = read(files);
+    let mut metas: Vec<PaperMeta> = s.items.iter().filter(|r| lacks_abstract(r)).map(|r| PaperMeta { doi: r.doi.clone(), ..Default::default() }).collect();
+    let (filled, error) = fill_abstracts(finder, &mut metas);
+    let found: HashMap<String, String> = metas.into_iter().filter(|m| !m.abstract_text.is_empty()).map(|m| (text::doi_key(&m.doi), m.abstract_text)).collect();
+    change(files, |h| {
+        for r in h.items.iter_mut().filter(|r| r.r#abstract.is_empty()) {
+            if let Some(a) = found.get(&r.key) {
+                r.r#abstract = a.chars().take(3000).collect();
+            }
+        }
+        h.abstracts_tries += 1;
+        let again = error.is_some() && h.abstracts_tries < ABSTRACT_TRIES && h.items.iter().any(lacks_abstract);
+        h.abstracts_retry = again.then_some(now + ABSTRACT_RETRY);
+    })?;
+    Ok(HighlightsReport { ran: true, found: filled as u32, problem: None, failed: false })
 }
 
 /// What a run did.
@@ -412,6 +493,10 @@ pub fn run(lib: &Library, files: &Files, finder: &dyn Finder, now: i64, tz_min: 
     if s.journals.is_empty() {
         return Ok(HighlightsReport::default());
     }
+    // the period's papers are here: only the abstracts Europe PMC didn't give, when it's time
+    if !s.period_due(files.state().morning, now, tz_min) && s.abstracts_retry.is_some_and(|t| t <= now) {
+        return fill_missing(files, finder, now);
+    }
     let days = if s.daily() { 2 } else { 7 };
     let since = time::utc_date(time::start_of_day(now, tz_min) - days * time::DAY_MS + (tz_min as i64).max(0) * 60_000);
     let mut problems = vec![];
@@ -431,10 +516,13 @@ pub fn run(lib: &Library, files: &Files, finder: &dyn Finder, now: i64, tz_min: 
         note_problem(files, &why)?;
         return Ok(HighlightsReport { ran: true, found: 0, problem: Some(why), failed: true });
     }
-    if let Err(e) = fill_abstracts(finder, &mut papers) {
-        problems.push(format!("Europe PMC (abstracts): {e}"));
-    }
-    let shown: HashSet<&str> = s.shown.iter().map(String::as_str).collect();
+    // only adds to Crossref's: not answering isn't a problem to show (the papers are listed
+    // without those abstracts, looked for again later)
+    let (_, epmc_error) = fill_abstracts(finder, &mut papers);
+    // offered before, except the period's own papers when it's looked for again (Look Now: the
+    // list stays, with any new ones; one turned down isn't in the list)
+    let again: HashSet<&str> = if s.since == since { s.items.iter().map(|r| r.key.as_str()).collect() } else { HashSet::new() };
+    let shown: HashSet<&str> = s.shown.iter().map(String::as_str).filter(|k| !again.contains(k)).collect();
     let mut seen = HashSet::new();
     let papers: Vec<PaperMeta> = papers
         .into_iter()
@@ -483,13 +571,17 @@ pub fn run(lib: &Library, files: &Files, finder: &dyn Finder, now: i64, tz_min: 
         })
         .collect();
     let found = records.len() as u32;
+    let missing = epmc_error.is_some() && records.iter().any(lacks_abstract);
     change(files, |h| {
-        h.shown.extend(records.iter().map(|r| r.key.clone()));
+        let known: HashSet<String> = h.shown.iter().cloned().collect();
+        h.shown.extend(records.iter().filter(|r| !known.contains(&r.key)).map(|r| r.key.clone()));
         let excess = h.shown.len().saturating_sub(3000);
         h.shown.drain(..excess);
         h.items = records;
         h.since = since.clone();
         h.last_run = Some(now / 1000 * 1000);
+        h.abstracts_retry = missing.then_some(now + ABSTRACT_RETRY);
+        h.abstracts_tries = 0;
     })?;
     let problem = problems.join(" ");
     note_problem(files, &problem)?;
@@ -507,11 +599,15 @@ fn note_problem(files: &Files, problem: &str) -> Result<()> {
 }
 
 /// Whether the period's papers are due: the first time, and then at the morning time each Monday
-/// (weekly) or each day. A phone leaves the first two hours to a computer.
+/// (weekly) or each day. A phone leaves the first two hours to a computer. Also when abstracts
+/// Europe PMC didn't give are to be looked for again (`run` then does only that).
 pub fn is_due(files: &Files, now: i64, tz_min: i32, phone: bool) -> bool {
     let s = read(files);
     if s.journals.is_empty() {
         return false;
+    }
+    if s.abstracts_retry.is_some_and(|t| t <= now) {
+        return true;
     }
     let Some(last) = s.last_run else { return true };
     let due = s.last_due(files.state().morning, now, tz_min);
@@ -558,10 +654,11 @@ pub fn digest_request(s: &HighlightsState, interests: &str) -> Option<Highlights
     let about = if interests.trim().is_empty() { String::new() } else { format!("The scientist's interests (mention what is closest to them first):\n{}\n\n", interests.trim()) };
     let prompt = format!(
         "{about}New research papers {} in {}:\n{list}\n\n\
-         Write 3 to 6 sentences on the most notable of these papers. Each sentence is about one or two papers, \
-         says what they did or found in the words of their titles and abstracts, and ends with their numbers in \
-         square brackets, e.g. [2] or [3, 7]. No numbers, names or claims that aren't in the titles and abstracts. \
-         No heading, no list, no preamble.",
+         Write 3 to 6 sentences on the most notable of these papers, each sentence on a different paper (or two \
+         related ones): no paper in more than two sentences, and no sentence saying again what another said. Each \
+         sentence says what its papers did or found in the words of their titles and abstracts, and ends with their \
+         numbers in square brackets, e.g. [2] or [3, 7]. No numbers, names or claims that aren't in the titles and \
+         abstracts. No heading, no list, no preamble.",
         if s.daily() { "since yesterday" } else { "this week" },
         and_list(&journals)
     );
@@ -585,7 +682,9 @@ pub fn set_digest(files: &Files, key: &str, answer: &str) -> Result<u32> {
 }
 
 /// The answer's sentences that cite papers of the batch and say only what their titles and
-/// abstracts say; at most six.
+/// abstracts say, at most two on a paper and none saying again what one on the same paper said;
+/// at most six. None when they are about fewer than two papers (a digest that keeps to one paper
+/// says less than the list does).
 pub fn check_digest(answer: &str, batch: &[HighlightRecord]) -> Vec<DigestSentence> {
     let sources: Vec<SummarySource> = batch
         .iter()
@@ -605,11 +704,40 @@ pub fn check_digest(answer: &str, batch: &[HighlightRecord]) -> Vec<DigestSenten
         })
         .collect();
     let ids: Vec<String> = batch.iter().map(|r| r.key.clone()).collect();
-    let (kept, _drops) = summary::validate(answer, &ids, &sources, None, 6);
-    kept.into_iter()
-        .map(|s| DigestSentence { text: s.text, keys: s.citations.iter().filter_map(|n| batch.get(*n as usize - 1).map(|r| r.key.clone())).collect() })
-        .filter(|s| !s.keys.is_empty())
-        .collect()
+    let (kept, _drops) = summary::validate(answer, &ids, &sources, None, 2 * DIGEST_PAPERS);
+    let mut out: Vec<DigestSentence> = vec![];
+    let mut per: HashMap<String, usize> = HashMap::new();
+    for s in kept {
+        let d = DigestSentence { text: s.text, keys: s.citations.iter().filter_map(|n| batch.get(*n as usize - 1).map(|r| r.key.clone())).collect() };
+        if d.keys.is_empty() || d.keys.iter().any(|k| per.get(k).copied().unwrap_or(0) >= DIGEST_PER_PAPER) {
+            continue;
+        }
+        if out.iter().any(|o| o.keys.iter().any(|k| d.keys.contains(k)) && near_duplicate(&o.text, &d.text)) {
+            continue;
+        }
+        for k in &d.keys {
+            *per.entry(k.clone()).or_default() += 1;
+        }
+        out.push(d);
+        if out.len() >= 6 {
+            break;
+        }
+    }
+    if per.len() < 2 {
+        return vec![];
+    }
+    out
+}
+
+/// Two sentences saying much the same: most of the shorter one's words are in the other.
+fn near_duplicate(a: &str, b: &str) -> bool {
+    const SMALL: &[&str] = &["that", "with", "which", "from", "this", "these", "their", "they", "have", "were", "into", "than", "also", "show", "shows", "study", "paper", "authors", "find", "finds", "found", "report", "reports"];
+    let words = |s: &str| -> HashSet<String> {
+        s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 4 && !SMALL.contains(w)).map(str::to_string).collect()
+    };
+    let (a, b) = (words(a), words(b));
+    let small = a.len().min(b.len());
+    small > 0 && a.intersection(&b).count() * 10 >= small * 6
 }
 
 /// The digest by the core's model (desktop and Android). How many sentences were kept.
@@ -694,8 +822,10 @@ pub struct HighlightsView {
     pub last_run: Option<i64>,
     /// when the next papers are due
     pub next_run: i64,
-    /// what went wrong in this device's latest run
+    /// what went wrong in this device's latest run (orange, with Retry)
     pub problem: Option<String>,
+    /// something to say quietly (grey, nothing to do): abstracts Europe PMC didn't give yet
+    pub note: Option<String>,
 }
 
 /// The link a digest citation makes.
@@ -819,6 +949,7 @@ pub fn view(s: &HighlightsState, morning: i64, local_problem: Option<&str>, now:
         last_run: s.last_run,
         next_run: next,
         problem: local_problem.filter(|p| !p.is_empty()).map(str::to_string),
+        note: s.abstracts_retry.is_some().then(|| ABSTRACTS_NOTE.to_string()),
     }
 }
 

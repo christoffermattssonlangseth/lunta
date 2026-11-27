@@ -191,6 +191,8 @@ struct JournalHighlightsSection: View {
                         }
                         .padding(.vertical, 4)
                     }
+                    // abstracts Europe PMC didn't give yet: said quietly, looked for again by itself
+                    if let n = v.note { Text(n).font(.caption).foregroundStyle(.secondary) }
                     if !v.digest.isEmpty || center.writing { digest(v) }
                     if v.papers.isEmpty, v.problem == nil {
                         Text(center.running || v.lastRun == nil ? "Looking for the latest papers…"

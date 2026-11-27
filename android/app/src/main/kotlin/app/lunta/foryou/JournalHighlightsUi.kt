@@ -65,6 +65,8 @@ fun LazyListScope.journalHighlights(model: AppModel, showAll: Boolean, onShowAll
             }
         }
     }
+    // abstracts Europe PMC didn't give yet: said quietly, looked for again by itself
+    v.note?.let { n -> item { Text(n, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
     if (v.digest.isNotEmpty() || fy.highlightsWriting) item { HighlightsDigest(model, v) }
     if (v.papers.isEmpty() && v.problem == null) {
         item {

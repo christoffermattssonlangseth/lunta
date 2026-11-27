@@ -30,7 +30,7 @@ interface HPaper {
 interface Highlights {
   on: boolean; journals: string[]; cadence: 'weekly' | 'daily'; subtitle: string; papers: HPaper[];
   digest: { text: string; cites: { number: number; key: string }[] }[]; digest_markdown: string; digest_share: string;
-  last_run: number | null; next_run: number; problem: string | null;
+  last_run: number | null; next_run: number; problem: string | null; note: string | null;
 }
 interface JournalChoice { name: string; on: boolean; followed: boolean; }
 interface APaper extends HPaper { field: string; field_label: string; }
@@ -279,6 +279,8 @@ function highlightsSection(): HTMLElement[] {
     out.push(h('div.fy-problem', {}, h('div.fy-problem-head', { text: '⚠ Couldn’t get the journals’ papers' }), h('p', { text: j.problem }),
       h('div.row', {}, h('button', { text: '↻ Retry', onclick: () => fy.runHighlights().catch((e) => status(String(e), 'error')) }))));
   }
+  // abstracts Europe PMC didn't give yet: said quietly, looked for again by itself
+  if (j.note) out.push(h('p.hint', { text: j.note }));
   if (j.digest.length) {
     const text = h('p.fy-digest-text');
     for (const d of j.digest) {

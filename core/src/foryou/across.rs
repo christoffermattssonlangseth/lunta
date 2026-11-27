@@ -464,7 +464,9 @@ pub fn run(lib: &Library, files: &Files, finder: &dyn Finder, now: i64, tz_min: 
         a.since = since.clone();
         a.last_run = Some(now / 1000 * 1000);
     })?;
-    note_problem(files, report.problem.as_deref().unwrap_or(""))?;
+    // a later page that didn't come (report.problem) isn't a problem to show: the day's papers
+    // are listed from the pages that did
+    note_problem(files, "")?;
     Ok(report)
 }
 
