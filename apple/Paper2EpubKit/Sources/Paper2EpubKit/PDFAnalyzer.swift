@@ -1290,7 +1290,7 @@ final class PDFAnalyzer {
         decideKind()
         var all: [Para] = []
         var sidenotes: [Para] = []
-        let pageLines = pagesLines.map { Self.attachMarkers($0, body: bodySize).filter { !isNoise($0) } }
+        let pageLines = pagesLines.map { Self.attachMarkers(PDFReferences.joinLabels($0), body: bodySize).filter { !isNoise($0) } }
         var pageRegions = pageLines.indices.map { findRegions($0, pageLines[$0]) }
         // logos and banners that sit in the same place on many pages are not figures
         func key(_ r: R) -> String { "\(Int(r.x0 / 6)),\(Int(r.y0 / 6)),\(Int(r.x1 / 6)),\(Int(r.y1 / 6))" }

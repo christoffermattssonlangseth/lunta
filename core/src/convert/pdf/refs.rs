@@ -18,6 +18,10 @@
 //! author–year list each paragraph is an entry unless it plainly continues the one before, and a
 //! paragraph holding several entries is cut where a line starts at the hanging indent or after a
 //! short line that ends an entry.
+//!
+//! A number the PDF gives as a line of its own beside its entry's first line ("10" left of
+//! "Mina Y, …") goes back in front of it (`join_labels`, before the page numbers are dropped), and
+//! figures between a list's entries go after its last one, so that the list stays one list.
 
 use super::layout::{count, re, Kind, PLine, Para, Span};
 
@@ -46,10 +50,73 @@ pub fn heading_text(t: &str) -> String {
     s.to_string()
 }
 
-/// The number an entry starts with: "12.", "12.Smith", "[12]", "(12)", "12)", "12 Smith" or "12 J. Smith".
+/// The number an entry starts with: "12.", "12.Smith", "[12]", "(12)", "12)", "12 Smith", "12 J. Smith",
+/// "12 de Boer A", "12 van der Vliet D", "12 d'Amico E" or "12 R: A Language…".
 pub fn label(t: &str) -> Option<u32> {
-    let c = re!(r"^\s*(?:\[(\d{1,4})\]|\((\d{1,4})\)\s|(\d{1,4})[.)](?:\s|$|\p{Lu}\p{Ll})|(\d{1,3})\s+\p{Lu}[\p{L}.])").captures(t)?;
+    let c = re!(concat!(
+        r"^\s*(?:\[(\d{1,4})\]|\((\d{1,4})\)\s|(\d{1,4})[.)](?:\s|$|\p{Lu}\p{Ll})|",
+        r"(\d{1,3})\s+(?:(?:van|von|de|der|den|di|da|du|del|della|la|le|dos|das|ten|ter|el|al)\s+|d['’])*\p{Lu}[\p{L}.:])"
+    ))
+    .captures(t)?;
     (1..=4).find_map(|i| c.get(i)).and_then(|m| m.as_str().parse().ok())
+}
+
+/// An entry's number that the PDF gives as a line of its own on its entry's first row ("10" left
+/// of "Mina Y, Azodi S, …" at the hanging indent, where "9 Keegan BM, …" is one line): put back in
+/// front of that line, rather than dropped with the page numbers (and the entry run into the one
+/// before it). Not a column of line numbers (another bare number a row above or below) and not a
+/// number far from the text.
+pub fn join_labels(lines: &mut Vec<PLine>) {
+    let bare = |l: &PLine| re!(r"^\s*(\[\d{1,4}\]|\d{1,4}[.)]?)\s*$").is_match(&l.text);
+    let mut gone = vec![false; lines.len()];
+    for i in 0..lines.len() {
+        if !bare(&lines[i]) {
+            continue;
+        }
+        let (lb, size) = (lines[i].bbox, lines[i].size.max(1.0));
+        let row = |m: &PLine| m.page == lines[i].page && m.bbox.y1.min(lb.y1) - m.bbox.y0.max(lb.y0) > 0.6 * lb.h().min(m.bbox.h());
+        let Some(j) = (0..lines.len())
+            .filter(|&j| {
+                let m = &lines[j];
+                j != i
+                    && !gone[j]
+                    && !bare(m)
+                    && row(m)
+                    && m.bbox.x0 >= lb.x1 - 0.5
+                    && m.bbox.x0 - lb.x1 < 1.6 * size
+                    && (m.size - lines[i].size).abs() < 1.0
+                    && re!(r#"^\s*[\p{L}“"‘'(]"#).is_match(&m.text)
+            })
+            .min_by(|&a, &b| lines[a].bbox.x0.total_cmp(&lines[b].bbox.x0))
+        else {
+            continue;
+        };
+        // the text's line pitch: from its line to the next one below it in its column
+        let text = lines[j].bbox;
+        let pitch = lines
+            .iter()
+            .filter(|m| m.page == lines[i].page && m.bbox.y0 > text.y0 + 0.5 * text.h() && (m.bbox.x0 - text.x0).abs() < 3.0)
+            .map(|m| m.bbox.y0 - text.y0)
+            .fold(f64::MAX, f64::min);
+        let pitch = if pitch == f64::MAX { 1.2 * lb.h() } else { pitch };
+        let column = lines.iter().enumerate().any(|(k, m)| {
+            k != i && m.page == lines[i].page && bare(m) && (m.bbox.x1 - lb.x1).abs() < 3.0 && m.bbox.y0 != lb.y0 && (m.bbox.y0 - lb.y0).abs() < 1.5 * pitch
+        });
+        if column {
+            continue;
+        }
+        let number = lines[i].text.trim().to_string();
+        let m = &mut lines[j];
+        m.text = format!("{number} {}", m.text);
+        m.spans.insert(0, Span { text: format!("{number} "), ..Default::default() });
+        m.bbox = m.bbox.union(&lb);
+        gone[i] = true;
+    }
+    let mut k = 0;
+    lines.retain(|_| {
+        k += 1;
+        !gone[k - 1]
+    });
 }
 
 /// Starts with an author: "Smith JA,", "Smith, J. A.,", "Smith J.A.", "van der Berg, A.",
@@ -211,7 +278,7 @@ pub fn mark(paras: Vec<Para>, body: f64) -> (Vec<Para>, Vec<bool>) {
             }
             section.push(q);
         }
-        for (q, f) in entries(section) {
+        for (q, f) in figures_after(entries(section)) {
             out.push(q);
             flags.push(f);
         }
@@ -396,6 +463,25 @@ fn entries(section: Vec<Para>) -> Vec<(Para, bool)> {
     out
 }
 
+/// Figures, tables, their captions and equations between a list's entries (a page of figures
+/// between two pages of references) moved after its last entry: one list, not one per page, so
+/// that every number the text cites is in it.
+fn figures_after(items: Vec<(Para, bool)>) -> Vec<(Para, bool)> {
+    let Some(last) = items.iter().rposition(|x| x.1) else { return items };
+    let (mut out, mut moved) = (Vec::with_capacity(items.len()), Vec::new());
+    for (k, x) in items.into_iter().enumerate() {
+        if k < last && !x.1 && neutral(&x.0) {
+            moved.push(x);
+        } else {
+            out.push(x);
+            if k == last {
+                out.append(&mut moved);
+            }
+        }
+    }
+    out
+}
+
 /// Whether the entry being built ends like a finished reference (a full stop or a bracket).
 fn prev_ends(out: &[(Para, bool)], open: Option<usize>) -> bool {
     open.map(|o| re!(r"[.)\]>]\s*$").is_match(&out[o].0.text())).unwrap_or(true)
@@ -449,3 +535,7 @@ fn split(lines: Vec<PLine>, numbered: bool, cur: &mut Option<u32>) -> Vec<Vec<PL
     }
     units
 }
+
+#[cfg(test)]
+#[path = "refs_tests.rs"]
+mod tests;

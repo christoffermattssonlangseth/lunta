@@ -21,6 +21,10 @@ import CoreGraphics
 /// author–year list each paragraph is an entry unless it plainly continues the one before, and a
 /// paragraph holding several entries is cut where a line starts at the hanging indent or after a
 /// short line that ends an entry.
+///
+/// A number the PDF gives as a line of its own beside its entry's first line ("10" left of
+/// "Mina Y, …") goes back in front of it (`joinLabels`, before the page numbers are dropped), and
+/// figures between a list's entries go after its last one, so that the list stays one list.
 enum PDFReferences {
     private static func rx(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p) }
     private static func has(_ r: NSRegularExpression, _ s: String) -> Bool { r.test(s) }
@@ -36,7 +40,8 @@ enum PDFReferences {
     private static let ornamentRE = rx(#"^[^\p{L}\p{N}]+"#)
     private static let numberRE = rx(#"^(\d+(\.\d+)*\.?|[IVX]+\.)\s+"#)
     private static let spacedRE = rx(#"^(\p{L} )+\p{L}$"#)
-    static let labelRE = rx(#"^\s*(?:\[(\d{1,4})\]|\((\d{1,4})\)\s|(\d{1,4})[.)](?:\s|$|\p{Lu}\p{Ll})|(\d{1,3})\s+\p{Lu}[\p{L}.])"#)
+    static let labelRE = rx(#"^\s*(?:\[(\d{1,4})\]|\((\d{1,4})\)\s|(\d{1,4})[.)](?:\s|$|\p{Lu}\p{Ll})|"#
+        + #"(\d{1,3})\s+(?:(?:van|von|de|der|den|di|da|du|del|della|la|le|dos|das|ten|ter|el|al)\s+|d['’])*\p{Lu}[\p{L}.:])"#)
     static let authorRE = rx(
         #"^\s*(?:(?:van|von|de|der|den|di|da|du|del|la|le|dos|das|ten|ter|el|al)\s+)*\p{Lu}[\p{L}'’\-]+(?:[\s\-]\p{Lu}[\p{L}'’\-]+)?"#
         + #"(?:,\s*(?:\p{Lu}\.\s?-?){1,3}|,?\s+\p{Lu}{1,3}(?:[,.:]|\s+(?:and|&)\s)|,?\s+(?:\p{Lu}\.\s?-?){1,3}[,\s])"#
@@ -68,12 +73,50 @@ enum PDFReferences {
         return has(spacedRE, s) ? s.replacingOccurrences(of: " ", with: "") : s
     }
 
-    /// The number an entry starts with: "12.", "12.Smith", "[12]", "(12)", "12)", "12 Smith" or "12 J. Smith".
+    /// The number an entry starts with: "12.", "12.Smith", "[12]", "(12)", "12)", "12 Smith", "12 J. Smith",
+    /// "12 de Boer A", "12 van der Vliet D", "12 d'Amico E" or "12 R: A Language…".
     static func label(_ t: String) -> Int? {
         let ns = t as NSString
         guard let m = labelRE.firstMatch(in: t, range: NSRange(location: 0, length: ns.length)) else { return nil }
         for i in 1...4 where m.range(at: i).location != NSNotFound { return Int(ns.substring(with: m.range(at: i))) }
         return nil
+    }
+
+    private static let bareLabelLineRE = rx(#"^\s*(\[\d{1,4}\]|\d{1,4}[.)]?)\s*$"#)
+    private static let textStartRE = rx(#"^\s*[\p{L}“"‘'(]"#)
+
+    /// An entry's number that the PDF gives as a line of its own on its entry's first row ("10" left
+    /// of "Mina Y, Azodi S, …" at the hanging indent, where "9 Keegan BM, …" is one line): put back in
+    /// front of that line, rather than dropped with the page numbers (and the entry run into the one
+    /// before it). Not a column of line numbers (another bare number a row above or below) and not a
+    /// number far from the text.
+    static func joinLabels(_ lines: [PLine]) -> [PLine] {
+        func bare(_ l: PLine) -> Bool { has(bareLabelLineRE, l.text) }
+        var gone = Set<ObjectIdentifier>()
+        for l in lines where bare(l) {
+            let lb = l.bbox, size = max(l.size, 1)
+            func row(_ m: PLine) -> Bool { m.page == l.page && min(m.bbox.y1, lb.y1) - max(m.bbox.y0, lb.y0) > 0.6 * min(lb.h, m.bbox.h) }
+            guard let m = lines.filter({ m in
+                m !== l && !gone.contains(ObjectIdentifier(m)) && !bare(m) && row(m)
+                    && m.bbox.x0 >= lb.x1 - 0.5 && m.bbox.x0 - lb.x1 < 1.6 * size
+                    && abs(m.size - l.size) < 1 && has(textStartRE, m.text)
+            }).min(by: { $0.bbox.x0 < $1.bbox.x0 }) else { continue }
+            // the text's line pitch: from its line to the next one below it in its column
+            let text = m.bbox
+            let below = lines.filter { $0.page == l.page && $0.bbox.y0 > text.y0 + 0.5 * text.h && abs($0.bbox.x0 - text.x0) < 3 }
+                .map { $0.bbox.y0 - text.y0 }.min()
+            let pitch = below ?? 1.2 * lb.h
+            let column = lines.contains { k in
+                k !== l && k.page == l.page && bare(k) && abs(k.bbox.x1 - lb.x1) < 3 && k.bbox.y0 != lb.y0 && abs(k.bbox.y0 - lb.y0) < 1.5 * pitch
+            }
+            if column { continue }
+            let number = l.text.trimmingCharacters(in: .whitespaces)
+            m.text = number + " " + m.text
+            m.spans.insert(Span(text: number + " "), at: 0)
+            m.bbox = m.bbox.union(lb)
+            gone.insert(ObjectIdentifier(l))
+        }
+        return gone.isEmpty ? lines : lines.filter { !gone.contains(ObjectIdentifier($0)) }
     }
 
     /// Starts with an author: "Smith JA,", "Smith, J. A.,", "Smith J.A.", "van der Berg, A.", "J. A. Smith,".
@@ -169,7 +212,7 @@ enum PDFReferences {
                 section.append(q)
                 i += 1
             }
-            for (q, f) in entries(section) { result.append(q); flags.append(f) }
+            for (q, f) in figuresAfter(entries(section)) { result.append(q); flags.append(f) }
         }
         return (result, flags)
     }
@@ -306,6 +349,20 @@ enum PDFReferences {
                 out.append((Para(u, page: u[0].page, kind: .text), true))
             }
             open = out.count - 1
+        }
+        return out
+    }
+
+    /// Figures, tables, their captions and equations between a list's entries (a page of figures
+    /// between two pages of references) moved after its last entry: one list, not one per page, so
+    /// that every number the text cites is in it.
+    private static func figuresAfter(_ items: [(Para, Bool)]) -> [(Para, Bool)] {
+        guard let last = items.lastIndex(where: { $0.1 }) else { return items }
+        var out: [(Para, Bool)] = [], moved: [(Para, Bool)] = []
+        for (k, x) in items.enumerated() {
+            if k < last && !x.1 && neutral(x.0) { moved.append(x); continue }
+            out.append(x)
+            if k == last { out += moved }
         }
         return out
     }

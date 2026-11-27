@@ -948,6 +948,7 @@ impl<'a> Analyzer<'a> {
             .iter()
             .map(|p| {
                 let mut ls = p.lines.clone();
+                super::refs::join_labels(&mut ls);
                 super::notes::attach_markers(&mut ls, self.body_size);
                 ls.into_iter().filter(|l| !self.is_noise(l)).collect()
             })
