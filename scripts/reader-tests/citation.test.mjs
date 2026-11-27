@@ -211,3 +211,62 @@ test('the card remembers: a reference added stays "Added" when the card opens ag
     });
   });
 });
+
+// citations shown alike (luntaMarkCitations): a linked "¹" (a publisher page's) and the plain "2,3"
+// beside it (the page's group citations had no link) — a paper on chronic active lesions in MS
+const fiveRefs = `<section><h2>References</h2><ol class="refs">
+    <li id="bib1">Dal-Bianco A. Chronic active lesions. 2024.</li><li id="bib2">Absinta M. Persistent rim. 2016.</li>
+    <li id="bib3">Bagnato F. Imaging chronic active lesions. 2024.</li><li id="bib4">Absinta M. Disability in vivo. 2019.</li>
+    <li id="bib5">Maggi P. Paramagnetic rim lesions. 2020.</li></ol></section>`;
+const marks = (el) => el.querySelectorAll('span').filter((s) => s.className === 'm-cite-num').map((s) => s.textContent);
+const cardRefs = (p) => p.doc.documentElement.children.find((e) => e.className === 'm-cite').querySelectorAll('div')
+  .filter((d) => d.className === 'm-cite-ref').map((d) => d.textContent.trim().split(' ')[0]);
+
+test('superscript citations look and work alike: "¹" linked, "2,3", "2,4,5", "3–5", "1,3–5" not; each number underlined, not the commas', () => {
+  const body = `<p id="p">in multiple sclerosis (MS).<span id="body-ref-sref1"></span><a id="l1" href="#bib1"><sup>1</sup></a> Rims on MRI,<span id="body-ref-sref3-1"></span><sup id="s23">2,3</sup> at the lesion edge.<sup id="s245">2,4,5</sup> Ranges.<sup id="r">3–5</sup> Mixed.<sup id="m">1,3–5</sup> Also 10<sup id="u">3</sup> cells per cm<sup id="cm">2</sup>, x<sup id="x">2</sup>, and too many.<sup id="big">2,9</sup></p>
+    <p>Richard M. Ransohoff <sup id="by">1,2</sup></p>`;
+  const p = page(body + fiveRefs);
+  const para = p.doc.getElementById('p'), text = para.textContent;
+  const sup = (id) => p.doc.getElementById(id);
+  for (const [id, nums] of [['s23', ['2', '3']], ['s245', ['2', '4', '5']], ['r', ['3', '5']], ['m', ['1', '3', '5']]]) {
+    assert.ok(sup(id).classList.contains('m-cite-mark'), id);
+    assert.deepEqual(marks(sup(id)), nums, id);
+  }
+  // the linked one: the same marks, the link's own underline off
+  assert.ok(para.querySelector('sup').classList.contains('m-cite-mark'));
+  assert.deepEqual(marks(para.querySelector('sup')), ['1']);
+  assert.ok(sup('l1').classList.contains('m-cite-a'));
+  // the separators stay plain text
+  assert.equal(sup('s245').childNodes.filter((n) => n.nodeType === 3).map((n) => n.data).join(''), ',,');
+  // not citations: a power of ten, a unit, a variable, a number past the list's end, a byline's marks
+  for (const id of ['u', 'cm', 'x', 'big', 'by']) assert.ok(!sup(id).classList.contains('m-cite-mark'), id);
+  // the text is the same (highlights are stored by its offsets)
+  assert.equal(para.textContent, text);
+  assert.equal(text.includes('MRI,2,3 at'), true);
+  withGlobals(p, () => {
+    assert.equal(click(p, marks(sup('s23')).length && sup('s23').querySelector('span')), true);
+    assert.deepEqual(cardRefs(p), ['Absinta', 'Bagnato']);
+    click(p, p.doc.body ?? p.doc.documentElement);
+    assert.equal(click(p, sup('m').querySelectorAll('span')[1]), true);
+    assert.deepEqual(cardRefs(p), ['Dal-Bianco', 'Bagnato', 'Absinta', 'Maggi']);
+  });
+});
+
+test('superscript digits and bracketed numbers in the text: "x.¹", "MRI,²˒³", "edge.²˒⁴˒⁵", "[2,3]", "[2–5]"; not "10³ cells" or "[0,1]"', () => {
+  const p = page(`<p id="q">Seen in x.¹ Rims on MRI,²˒³ at the edge.²˒⁴˒⁵ Then [2,3] and [2–5] and [3-5]; 10³ cells in [0,1] and 5 mm³.</p>` + fiveRefs);
+  const q = p.doc.getElementById('q'), text = q.textContent;
+  const groups = q.querySelectorAll('span').filter((s) => s.className === 'm-cite-mark').map((s) => s.textContent);
+  assert.deepEqual(groups, ['¹', '²˒³', '²˒⁴˒⁵', '[2,3]', '[2–5]', '[3-5]']);
+  assert.equal(q.textContent, text);
+  withGlobals(p, () => {
+    const g = q.querySelectorAll('span').filter((s) => s.className === 'm-cite-mark');
+    assert.equal(click(p, g[2].querySelector('span')), true);
+    assert.deepEqual(cardRefs(p), ['Absinta', 'Absinta', 'Maggi']);
+    click(p, q);
+    assert.equal(click(p, g[4]), true);
+    assert.deepEqual(cardRefs(p), ['Absinta', 'Bagnato', 'Absinta', 'Maggi']);
+  });
+  // no numbered reference list: nothing is marked
+  const r = page(`<p id="q">Rims on MRI,<sup>2,3</sup> and [2,3].</p>`);
+  assert.equal(r.doc.getElementById('q').querySelectorAll('span').length, 0);
+});

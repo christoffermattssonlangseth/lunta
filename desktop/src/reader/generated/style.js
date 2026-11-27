@@ -425,7 +425,13 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
     '.footnotes::before { content: "Notes"; display: block; font: 600 .8em -apple-system, "Helvetica Neue", sans-serif; letter-spacing: .05em; text-transform: uppercase; opacity: .6; margin-bottom: .4em; }' +
     'aside.footnote p { margin: 0 0 .45em; } aside.footnote > p > a:first-child, aside.footnote .fn-label { text-decoration: none; font-weight: 600; }' +
     'aside.sidenote { font-size: .8em; opacity: .72; margin: .1em 0 .8em 1.2em; padding-left: .6em; border-left: 2px solid rgba(127,127,127,.35); } aside.sidenote p { margin: 0; }' +
-    '@media (prefers-color-scheme: dark) { a.fnref { color: #9ec9d8; } }';
+    '@media (prefers-color-scheme: dark) { a.fnref { color: #9ec9d8; } }' +
+    // citations (luntaMarkCitations): the numbers underlined, the commas and dashes between them not
+    '.m-cite-mark, a.m-cite-a { color: #2a6478; text-decoration: none; cursor: pointer; -webkit-tap-highlight-color: rgba(42,100,120,.18); }' +
+    '.m-cite-num { text-decoration: underline; text-decoration-color: rgba(42,100,120,.45); text-decoration-thickness: 1px; text-underline-offset: 1px; }' +
+    '@media (prefers-color-scheme: dark) { .m-cite-mark, a.m-cite-a { color: #9ec9d8; } .m-cite-num { text-decoration-color: rgba(158,201,216,.45); } }' +
+    'html[data-theme="paper"] .m-cite-mark, html[data-theme="paper"] a.m-cite-a { color: #8a4a1c; } html[data-theme="paper"] .m-cite-num { text-decoration-color: rgba(138,74,28,.45); }' +
+    'html[data-theme="quiet"] .m-cite-mark, html[data-theme="quiet"] a.m-cite-a { color: #a9c7cf; }';
   document.documentElement.appendChild(st);
 
   var pop = null, pending = null;   // the card; the Add button pressed last
@@ -445,6 +451,7 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
       if (!d || !d.body || d.querySelector('parsererror')) d = null;
     } catch (x) { d = null; }
     window.luntaShelf = d ? { doc: d, href: href || '' } : null;
+    window.luntaMarkCitations();
   };
   function shelf(){ return window.luntaShelf ? window.luntaShelf.doc : null; }
   function byId(id){ var s = shelf(); return document.getElementById(id) || (s ? s.getElementById(id) : null); }
@@ -521,6 +528,7 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
 
   // numbers in a citation: "1,2", "11–13", "3, 5-7" (ranges spelled out); null if it isn't one
   function citeNumbers(t){
+    t = plainDigits(t);
     if (!/^\s*\d{1,3}(\s*[,;–—\-]\s*\d{1,3})*\s*$/.test(t)) return null;
     var out = [];
     t.replace(/(\d{1,3})(?:\s*[–—\-]\s*(\d{1,3}))?/g, function(_, x, y){
@@ -549,10 +557,128 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
     }
     return !labelled && items[n - 1] ? items[n - 1] : null;
   }
+  // superscript digits kept as characters ("x.¹", "MRI,²˒³") and the raised or full-width
+  // commas and minus signs some typesetters put between them, as plain "2,3" / "3-5"
+  var SUPD = '⁰¹²³⁴⁵⁶⁷⁸⁹';
+  function plainDigits(t){
+    return (t || '').replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹]/g, function(c){ return String(SUPD.indexOf(c)); })
+      .replace(/[˒‚，⸴]/g, ',').replace(/[⁻‐‑‒−]/g, '-');
+  }
+  // how many references the numbered list has (its highest printed label, else its entries); 0: none
+  function refCount(){
+    var LISTS = 'ol.refs, ol.references, ul.references';
+    var list = document.querySelector(LISTS) || (shelf() ? shelf().querySelector(LISTS) : null);
+    if (!list) return 0;
+    var items = Array.prototype.filter.call(list.children || [], function(x){ return x.tagName && x.tagName.toLowerCase() === 'li'; });
+    var max = 0;
+    items.forEach(function(li){ var m = (li.textContent || '').match(/^\s*\[?(\d{1,3})[\].)]?\s/); if (m && +m[1] > max) max = +m[1]; });
+    return max || items.length;
+  }
+
+  // ---- citations that look like citations: every number of a superscript "1", "2,3", "2,4,5",
+  // "3–5", "1,3–5" (linked or not), of a "[2,3]" / "[2–5]" in the text and of superscript digits
+  // ("edge.²˒⁴˒⁵") in the paper's colour, underlined, the commas and dashes not; and tappable on
+  // iPhone and iPad (cursor: pointer: iOS sends taps only to what looks clickable). Only in a
+  // paper with a numbered reference list, and only numbers it has; not "10³", "cm²", "x²", a
+  // byline's "Smith 1,2" or anything in the reference list, figures, tables, headings or math.
+  // Spans around the numbers only: the page's text (highlights' offsets) stays as it was.
+  var CITE_SKIP = 'ol.refs, ol.references, ul.references, .references, .ref-list, .bibliography, figure, table, .table-wrap, h1, h2, h3, h4, h5, h6, nav, math, code, pre, header, .authors, .affiliations, .m-cite, .m-cite-mark, title, script, style';
+  var BLOCK = /^(p|li|div|td|th|dd|dt|section|article|blockquote|figcaption|aside|body|html)$/i;
+  function charBefore(el){
+    for (var n = el; n && n.parentNode; ) {
+      for (var p = n.previousSibling; p; p = p.previousSibling) { var t = p.textContent || ''; if (t.length) return t; }
+      n = n.parentNode;
+      if (!n.nodeName || BLOCK.test(n.nodeName)) return '';
+    }
+    return '';
+  }
+  // what comes before a citation: a word of three or more letters (not "x²", "cm²") or a
+  // punctuation mark; not a digit ("10³"), a space ("Smith 1,2"), or nothing
+  function citeAfter(before){
+    var c = before.charAt(before.length - 1);
+    if (!c) return false;
+    if (/[.,;:!?)\]”’"'%]/.test(c)) return true;
+    var run = before.match(/[A-Za-zÀ-ɏͰ-Ͽ]+$/);
+    return !!run && run[0].length >= 3;
+  }
+  function citeOk(t, max){
+    var ns = citeNumbers(t.replace(/[()\[\]]/g, ''));
+    return !!ns && ns.every(function(n){ return n >= 1 && n <= max; });
+  }
+  // the numbers of a citation's text nodes in spans
+  function markNumbers(el){
+    var texts = [];
+    (function walk(n){ n.childNodes.forEach(function(k){ if (k.nodeType === 3) texts.push(k); else if (k.nodeType === 1) walk(k); }); })(el);
+    texts.forEach(function(tn){
+      var d = tn.data || '', re = /[0-9⁰¹²³⁴⁵⁶⁷⁸⁹]+/g, m, last = 0;
+      if (!re.test(d)) return;
+      re.lastIndex = 0;
+      var f = document.createDocumentFragment();
+      while ((m = re.exec(d))) {
+        if (m.index > last) f.appendChild(document.createTextNode(d.slice(last, m.index)));
+        var s = document.createElement('span'); s.className = 'm-cite-num'; s.appendChild(document.createTextNode(m[0]));
+        f.appendChild(s); last = m.index + m[0].length;
+      }
+      if (last < d.length) f.appendChild(document.createTextNode(d.slice(last)));
+      tn.parentNode.replaceChild(f, tn);
+    });
+  }
+  function skipped(el){ return !!(el.closest && el.closest(CITE_SKIP)); }
+  var UNI = /[⁰¹²³⁴⁵⁶⁷⁸⁹]+(?:\s?[˒,‚⁻–—\-]\s?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)*/g;
+  var BRACKET = /\[(\d{1,3}(?:\s*[,;–—\-]\s*\d{1,3})*)\]/g;
+  window.luntaMarkCitations = function(){
+    var max = refCount();
+    if (!max) return;
+    var root = document.body || document.documentElement;
+    root.querySelectorAll('sup').forEach(function(sup){
+      if (sup.classList.contains('m-cite-mark') || skipped(sup)) return;
+      var t = sup.textContent || '';
+      if (!citeOk(t, max)) return;
+      var outer = sup.closest('a'), inner = sup.querySelectorAll('a');
+      var links = (outer ? [outer] : []).concat(Array.prototype.slice.call(inner));
+      // linked: only links into the reference list (a footnote's marker is a note, not a citation)
+      if (links.length && !links.every(function(a){ return a.getAttribute('href') && refTarget(a); })) return;
+      if (!links.length && !citeAfter(charBefore(sup))) return;
+      sup.classList.add('m-cite-mark');
+      links.forEach(function(a){ a.classList.add('m-cite-a'); });
+      markNumbers(sup);
+    });
+    // "[2,3]" and superscript digits in the text
+    var texts = [];
+    (function walk(n){
+      n.childNodes.forEach(function(k){
+        if (k.nodeType === 3) { if (/[\[⁰¹²³⁴⁵⁶⁷⁸⁹]/.test(k.data || '')) texts.push(k); }
+        else if (k.nodeType === 1 && !/^(a|sup|sub)$/i.test(k.nodeName) && !(k.matches && k.matches(CITE_SKIP))) walk(k);
+      });
+    })(root);
+    texts.forEach(function(tn){
+      var d = tn.data || '', hits = [], m;
+      BRACKET.lastIndex = 0;
+      while ((m = BRACKET.exec(d))) if (citeOk(m[1], max)) hits.push([m.index, m[0].length]);
+      UNI.lastIndex = 0;
+      while ((m = UNI.exec(d))) {
+        var before = d.slice(0, m.index) || charBefore(tn);
+        if (citeOk(m[0], max) && citeAfter(before)) hits.push([m.index, m[0].length]);
+      }
+      if (!hits.length) return;
+      hits.sort(function(a, b){ return a[0] - b[0]; });
+      var f = document.createDocumentFragment(), last = 0;
+      hits.forEach(function(h){
+        if (h[0] < last) return;
+        if (h[0] > last) f.appendChild(document.createTextNode(d.slice(last, h[0])));
+        var s = document.createElement('span'); s.className = 'm-cite-mark';
+        s.appendChild(document.createTextNode(d.slice(h[0], h[0] + h[1])));
+        markNumbers(s);
+        f.appendChild(s); last = h[0] + h[1];
+      });
+      if (last < d.length) f.appendChild(document.createTextNode(d.slice(last)));
+      tn.parentNode.replaceChild(f, tn);
+    });
+  };
   // A linked citation's whole group: "[1-3]" with links on 1 and 3, a superscript "11–13": the
   // references of all its numbers, found from the clicked one's place in the list
   function group(a, ref){
-    var n0 = +((a.textContent || '').trim());
+    var n0 = +plainDigits((a.textContent || '').trim());
     if (!(n0 > 0)) return [ref];
     var ctx = null, sup = a.closest('sup');
     if (sup) ctx = sup.textContent || '';
@@ -647,7 +773,7 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
   }
   function plainCitation(ev){
     var t = ev.target;
-    var sup = t && t.closest && t.closest('sup');
+    var sup = t && t.closest && t.closest('sup, .m-cite-mark');
     var c = caretAt(ev);
     if (sup && !sup.closest('ol.refs, ol.references, .references, figure, table')) {
       var txt = sup.textContent || '';
@@ -810,6 +936,8 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
   window.addEventListener('scroll', close, { passive: true });
   window.addEventListener('resize', close);
   document.addEventListener('keydown', function(ev){ if (ev.key === 'Escape') close(); });
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', window.luntaMarkCitations);
+  else window.luntaMarkCitations();
 })();(function(){
   if (window.luntaMarkJump) return;
   var from = null, armed = 0, shown = false, settle = null, ui = null;
