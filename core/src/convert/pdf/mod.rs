@@ -303,7 +303,9 @@ fn caption_gap(c: &layout::R, f: &layout::R) -> f64 {
 /// Matched by page, not through caption detection: a figure is the page with a line that starts
 /// its caption ("Fig. 3 | …", "Extended Data Fig. 2 | See next page for caption"), and the image
 /// is all figure areas on that page together (figures are often found in pieces). With several
-/// captions on a page, each area goes to the nearest one.
+/// captions on a page, each area goes to the nearest one, and no image reaches into a caption. A
+/// page of figure without a caption (a full-page figure) has its caption at the top of the next
+/// page or the foot of the previous one, when that page has another caption for its own figure.
 pub fn figures_by_label(data: &[u8], log: &dyn Fn(&str)) -> std::collections::HashMap<String, super::BookImage> {
     use std::collections::HashMap;
     let mut out = HashMap::new();
@@ -327,39 +329,118 @@ pub fn figures_by_label(data: &[u8], log: &dyn Fn(&str)) -> std::collections::Ha
         layout::label_number!(),
         r"\s*(?:[|:—]|[.–](?:$|\D)|\s-\s)"
     ));
-    let mut heads: Vec<(usize, Vec<(String, f64)>)> = Vec::new();
+    // (each with its caption's box: the paragraph the line starts, else the line; on the pages with figures,
+    // then on the pages next to them: a caption on its own beside a full page of figure)
+    let mut heads: HashMap<usize, Vec<(String, layout::R)>> = HashMap::new();
     let mut seen = std::collections::HashSet::new();
-    for (pno, page) in an.pages.iter().enumerate() {
-        if !areas.contains_key(&pno) {
-            continue;
-        }
-        let mut hs = Vec::new();
-        for l in &page.lines {
+    let mut order: Vec<usize> = areas.keys().copied().collect();
+    order.sort_unstable();
+    let mut near: Vec<usize> = order
+        .iter()
+        .flat_map(|&p| [p.wrapping_sub(1), p + 1])
+        .filter(|q| *q < an.pages.len() && !areas.contains_key(q))
+        .collect();
+    near.sort_unstable();
+    near.dedup();
+    order.extend(near);
+    for pno in order {
+        for l in &an.pages[pno].lines {
             let t = layout::line_ends_cleaned(super::trim_ws(&l.text));
-            if !head.is_match(&t) {
+            let Some(key) = super::jats::figure_key(&t) else { continue };
+            if seen.contains(&key) {
                 continue;
             }
-            let Some(key) = super::jats::figure_key(&t) else { continue };
-            if seen.insert(key.clone()) {
-                hs.push((key, (l.bbox.y0 + l.bbox.y1) / 2.0));
+            let para = paras
+                .iter()
+                .find(|p| p.page == pno && p.kind != Kind::Figure && p.kind != Kind::Table && p.bbox().contains(&l.bbox, 1.0));
+            // (or with no separator, "Fig. 1 Cross-platform workflow…", where the line starts a caption)
+            let starts = para.is_some_and(|p| p.kind == Kind::Caption && p.lines.first().is_some_and(|f| f.bbox == l.bbox));
+            if !head.is_match(&t) && !starts {
+                continue;
             }
-        }
-        if !hs.is_empty() {
-            heads.push((pno, hs));
+            seen.insert(key.clone());
+            heads.entry(pno).or_default().push((key, para.map(|p| p.bbox()).unwrap_or(l.bbox)));
         }
     }
-    for (pno, hs) in heads {
+    let captions: HashMap<usize, Vec<layout::R>> = heads.iter().map(|(k, v)| (*k, v.iter().map(|h| h.1).collect())).collect();
+    // a page of figure without a caption: the first caption of the next page, above its figures there, or
+    // the last of the previous page, below its figures (one that page's own figure doesn't need)
+    let mut bare: Vec<usize> = areas.keys().copied().filter(|p| !heads.contains_key(p)).collect();
+    bare.sort_unstable();
+    for pno in bare {
+        let figs = &areas[&pno];
+        let spare = |heads: &HashMap<usize, Vec<(String, layout::R)>>, q: usize| {
+            heads.get(&q).map_or(0, |h| h.len()) >= 2 || !areas.contains_key(&q)
+        };
+        let at = |key: String| (key, layout::R::new(figs[0].x0, 1e9, figs[0].x1, 1e9));
+        let next = heads.get(&(pno + 1)).and_then(|hs| hs.iter().min_by(|a, b| a.1.y0.total_cmp(&b.1.y0))).cloned();
+        if let Some(h) = next.filter(|h| {
+            spare(&heads, pno + 1) && areas.get(&(pno + 1)).is_none_or(|fs| fs.iter().all(|f| f.y0 >= h.1.y1 - 2.0))
+        }) {
+            heads.get_mut(&(pno + 1)).unwrap().retain(|x| x.0 != h.0);
+            heads.insert(pno, vec![at(h.0)]);
+            continue;
+        }
+        let prev = (pno > 0)
+            .then(|| heads.get(&(pno - 1)).and_then(|hs| hs.iter().max_by(|a, b| a.1.y1.total_cmp(&b.1.y1))).cloned())
+            .flatten();
+        if let Some(h) = prev.filter(|h| {
+            spare(&heads, pno - 1) && areas.get(&(pno - 1)).is_none_or(|fs| fs.iter().all(|f| f.y1 <= h.1.y0 + 2.0))
+        }) {
+            heads.get_mut(&(pno - 1)).unwrap().retain(|x| x.0 != h.0);
+            heads.insert(pno, vec![at(h.0)]);
+        }
+    }
+    let mut pages: Vec<usize> = heads.keys().copied().collect();
+    pages.sort_unstable();
+    for pno in pages {
+        let hs = &heads[&pno];
+        if hs.is_empty() {
+            continue;
+        }
         let mut rects: Vec<(String, layout::R)> = Vec::new();
-        for a in &areas[&pno] {
-            let cy = (a.y0 + a.y1) / 2.0;
-            let Some(near) = hs.iter().min_by(|x, y| (x.1 - cy).abs().total_cmp(&(y.1 - cy).abs())) else { continue };
+        for a in areas.get(&pno).map(|v| v.as_slice()).unwrap_or(&[]) {
+            // the caption nearest by the gap between them, not by their middles (a tall figure's caption
+            // below it is nearer than the caption above it, which ends a figure on the page before)
+            let Some(near) = hs.iter().min_by(|x, y| {
+                (caption_gap(&x.1, a), (x.1.y0 - a.y0).abs()).partial_cmp(&(caption_gap(&y.1, a), (y.1.y0 - a.y0).abs())).unwrap_or(std::cmp::Ordering::Equal)
+            }) else {
+                continue;
+            };
             match rects.iter_mut().find(|r| r.0 == near.0) {
                 Some(r) => r.1 = r.1.union(a),
                 None => rects.push((near.0.clone(), *a)),
             }
         }
-        for (key, r) in rects {
-            let photo = an.pages[pno].graphics.images.iter().any(|g| r.contains(g, 5.0) && g.area() > 0.3 * r.area());
+        for (key, mut r) in rects {
+            // never into a caption, another figure's or its own drawn over the picture's white (a figure
+            // placed with its caption's room): cut at it
+            for o in captions.get(&pno).map(|v| v.as_slice()).unwrap_or(&[]) {
+                if o.intersects(&r, 0.0) && o.x1.min(r.x1) - o.x0.max(r.x0) > 0.5 * o.w() {
+                    if (o.y0 + o.y1) / 2.0 < (r.y0 + r.y1) / 2.0 {
+                        r.y0 = r.y0.max(o.y1);
+                    } else {
+                        r.y1 = r.y1.min(o.y0);
+                    }
+                }
+            }
+            // (and the margin the picture is drawn with stops at the text around it)
+            for l in &an.pages[pno].lines {
+                if l.bbox.x1.min(r.x1) - l.bbox.x0.max(r.x0) <= 0.0 || r.contains(&l.bbox, 0.0) {
+                    continue;
+                }
+                if l.bbox.y1 <= r.y0 + 1.0 && l.bbox.y1 > r.y0 - 4.0 {
+                    r.y0 = l.bbox.y1 + 4.0;
+                }
+                if l.bbox.y0 >= r.y1 - 1.0 && l.bbox.y0 < r.y1 + 4.0 {
+                    r.y1 = l.bbox.y0 - 4.0;
+                }
+            }
+            if r.h() <= 20.0 {
+                continue;
+            }
+            // (a picture that fills it, if cut from a larger one)
+            let photo = an.pages[pno].graphics.images.iter().any(|g| r.intersection(g).area() > 0.3 * r.area());
             let name = format!("p{}-{}", pno + 1, super::slug(&key, 60));
             if let Some(img) = an.render(pno, r, photo, &name) {
                 out.insert(key, img);
@@ -569,6 +650,37 @@ pub fn assemble_book(
         }
         if let Some(b) = best {
             cap_of.push((i, b));
+        }
+    }
+    // a full page of figure without a caption, and on the next page a caption above a figure that has another
+    // one below it: the caption at the top is the full page's (Fig. 1 on its own page, its caption at the top
+    // of the next one over Fig. 2, Fig. 2's caption under it)
+    for (i, p) in merged.iter().enumerate() {
+        if p.kind != Kind::Figure || cap_of.iter().any(|x| x.0 == i) || !p.region.map(|r| r.area() > 40000.0).unwrap_or(false) {
+            continue;
+        }
+        let Some(k) = cap_of.iter().position(|&(g, c)| {
+            merged[g].kind == Kind::Figure
+                && merged[g].page == p.page + 1
+                && merged[c].bbox().y1 <= merged[g].bbox().y0 + 2.0
+                && !merged.iter().any(|q| q.page == p.page + 1 && q.kind == Kind::Figure && q.bbox().y0 < merged[c].bbox().y0)
+        }) else {
+            continue;
+        };
+        let (g, c) = cap_of[k];
+        let qb = merged[g].bbox();
+        let other = merged.iter().enumerate().position(|(j, o)| {
+            o.kind == Kind::Caption
+                && o.page == merged[g].page
+                && j != c
+                && !used(&cap_of, j)
+                && o.bbox().y0 >= qb.y1 - 2.0
+                && caption_gap(&o.bbox(), &qb) < 120.0
+                && !is_table_caption(o)
+        });
+        if let Some(other) = other {
+            cap_of[k] = (g, other);
+            cap_of.push((i, c));
         }
     }
     for (i, p) in merged.iter().enumerate() {

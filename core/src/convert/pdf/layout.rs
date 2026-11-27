@@ -535,6 +535,20 @@ impl<'a> Analyzer<'a> {
         if re!(r"(?i)^(bioRxiv|medRxiv) preprint doi").is_match(t) || t.contains("copyright holder for this preprint") {
             return true;
         }
+        // (in pieces, as on a page that is all figure: "The copyright holder for this", "this version posted March
+        // 12, 2026.", "; https://doi.org/…", "doi:", "bioRxiv preprint")
+        if in_margin && l.size < self.body_size {
+            let row: Vec<&str> = self.pages[l.page]
+                .lines
+                .iter()
+                .filter(|o| o.bbox.y1.min(l.bbox.y1) - o.bbox.y0.max(l.bbox.y0) > 0.5 * l.bbox.h())
+                .map(|o| o.text.as_str())
+                .collect();
+            let row = row.join(" ");
+            if re!(r"(?i)\b(bioRxiv|medRxiv) preprint").is_match(&row) && row.contains("copyright holder for this") {
+                return true;
+            }
+        }
         if in_margin && re!(r"(?i)^(downloaded from|arxiv:\d{4}\.\d+)").is_match(t) {
             return true;
         }
@@ -697,6 +711,41 @@ impl<'a> Analyzer<'a> {
                 continue;
             }
             regions.push(Region { rect: r, kind: Kind::Figure, image: None, alt: None });
+        }
+
+        // a caption drawn over the white of the figure's picture (a picture placed with room for its caption, or
+        // a caption at the top of the page over the room of a figure on the page before) is not part of it: the
+        // region stops at the caption's lines where they reach its edge
+        for reg in regions.iter_mut() {
+            let mut r = reg.rect;
+            let mut inside: Vec<&PLine> = lines.iter().filter(|l| r.contains(&l.bbox, 2.0)).collect();
+            inside.sort_by(|a, b| a.bbox.y0.total_cmp(&b.bbox.y0));
+            for cap in inside.iter().filter(|l| caption_re().is_match(trim(&l.text))) {
+                if !r.contains(&cap.bbox, 2.0) {
+                    continue;
+                }
+                // (its lines: it and the lines that follow it closely, full or set where it starts)
+                let mut end = cap.bbox;
+                for l in &inside {
+                    if l.bbox.y0 <= end.y1 - 1.0 || l.bbox.x1.min(end.x1) - l.bbox.x0.max(end.x0) <= 0.0 {
+                        continue;
+                    }
+                    if l.bbox.y0 - end.y1 >= 0.8 * l.bbox.h() || (count(&l.text) <= 30 && (l.bbox.x0 - cap.bbox.x0).abs() > 3.0) {
+                        break;
+                    }
+                    end = end.union(&l.bbox);
+                }
+                // (nothing else of the figure past it, and only a margin)
+                let edge = (3.0 * cap.bbox.h()).max(0.2 * r.h());
+                if r.y1 - end.y1 < edge && end.y0 - r.y0 > r.y1 - end.y1 && !inside.iter().any(|l| l.bbox.y0 > end.y1) {
+                    r.y1 = cap.bbox.y0 - 2.0;
+                } else if end.y0 - r.y0 < edge && !inside.iter().any(|l| l.bbox.y1 < end.y0) {
+                    r.y0 = end.y1 + 2.0;
+                }
+            }
+            if r.h() > 20.0 {
+                reg.rect = r;
+            }
         }
 
         // tables: caption + horizontal rules, or a borderless grid of short cells
@@ -984,8 +1033,8 @@ impl<'a> Analyzer<'a> {
             let mut regions = std::mem::take(&mut page_regions[pno]);
             for (i, g) in regions.iter_mut().enumerate() {
                 let rr = g.rect;
-                let photo =
-                    self.pages[pno].graphics.images.iter().any(|g| rr.contains(g, 5.0) && g.area() > 0.3 * rr.area());
+                // (a picture that fills much of it, or a cut of a larger one: a figure placed with its caption's room)
+                let photo = self.pages[pno].graphics.images.iter().any(|g| rr.intersection(g).area() > 0.3 * rr.area());
                 let name =
                     format!("p{}-{}{}", pno + 1, if g.kind == Kind::Table { "table" } else { "figure" }, i + 1);
                 g.image = self.render(pno, rr, photo, &name);

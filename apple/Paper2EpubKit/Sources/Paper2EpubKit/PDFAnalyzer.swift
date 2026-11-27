@@ -953,6 +953,13 @@ final class PDFAnalyzer {
         if inMargin && l.page == 0, case let nt = norm(t), running.contains(where: { $0.count >= 15 && nt.hasPrefix($0) }) { return true }
         if t.matches(#"^\d{1,4}$"#) && l.bbox.w < 25 { return true }
         if t.matches(#"^(bioRxiv|medRxiv) preprint doi"#, .caseInsensitive) || t.contains("copyright holder for this preprint") { return true }
+        // (in pieces, as on a page that is all figure: "The copyright holder for this", "this version posted March
+        // 12, 2026.", "; https://doi.org/…", "doi:", "bioRxiv preprint")
+        if inMargin && l.size < bodySize && l.page < pagesLines.count {
+            let row = pagesLines[l.page].filter { min($0.bbox.y1, l.bbox.y1) - max($0.bbox.y0, l.bbox.y0) > 0.5 * l.bbox.h }
+                .map(\.text).joined(separator: " ")
+            if row.matches(#"\b(bioRxiv|medRxiv) preprint"#, .caseInsensitive) && row.contains("copyright holder for this") { return true }
+        }
         if inMargin && t.matches(#"^(downloaded from|arxiv:\d{4}\.\d+)"#, .caseInsensitive) { return true }
         if t.allSatisfy({ $0 == "\u{FFFC}" || $0.isWhitespace }) { return true }   // logo placeholder
         if t.matches(#"^check for updates$"#, .caseInsensitive) { return true }   // Crossmark badge
@@ -1057,6 +1064,29 @@ final class PDFAnalyzer {
             regions.append(Region(rect: r, kind: .figure))
         }
 
+        // a caption drawn over the white of the figure's picture (a picture placed with room for its caption, or a
+        // caption at the top of the page over the room of a figure on the page before) is not part of it: the
+        // region stops at the caption's lines where they reach its edge
+        for gi in regions.indices {
+            var r = regions[gi].rect
+            let inside = lines.filter { r.contains($0.bbox, tol: 2) }.sorted { $0.bbox.y0 < $1.bbox.y0 }
+            for cap in inside where Self.captionRE.test(cap.text.trimmingCharacters(in: .whitespaces)) && r.contains(cap.bbox, tol: 2) {
+                // (its lines: it and the lines that follow it closely, full or set where it starts)
+                var end = cap.bbox
+                for l in inside where l.bbox.y0 > end.y1 - 1 && min(l.bbox.x1, end.x1) - max(l.bbox.x0, end.x0) > 0 {
+                    guard l.bbox.y0 - end.y1 < 0.8 * l.bbox.h, l.text.count > 30 || abs(l.bbox.x0 - cap.bbox.x0) <= 3 else { break }
+                    end = end.union(l.bbox)
+                }
+                // (nothing else of the figure past it, and only a margin)
+                let edge = max(3 * cap.bbox.h, 0.2 * r.h)
+                if r.y1 - end.y1 < edge && end.y0 - r.y0 > r.y1 - end.y1 && !inside.contains(where: { $0.bbox.y0 > end.y1 }) {
+                    r.y1 = cap.bbox.y0 - 2
+                } else if end.y0 - r.y0 < edge && !inside.contains(where: { $0.bbox.y1 < end.y0 }) {
+                    r.y0 = end.y1 + 2
+                }
+            }
+            if r.h > 20 { regions[gi].rect = r }
+        }
         // tables: caption + horizontal rules, or a borderless grid of short cells
         // (and in a book an algorithm's box, between its rules: kept as a picture of it, its text as its alternative)
         let caps = lines.filter { l in
@@ -1303,7 +1333,8 @@ final class PDFAnalyzer {
             var regions = pageRegions[pno]
             for i in regions.indices {
                 let rr = regions[i].rect
-                let photo = graphics[pno].images.contains { rr.contains($0, tol: 5) && $0.area > 0.3 * rr.area }
+                // (a picture that fills much of it, or a cut of a larger one: a figure placed with its caption's room)
+                let photo = graphics[pno].images.contains { rr.intersection($0).area > 0.3 * rr.area }
                 regions[i].image = autoreleasepool {
                     render(pno, rr, photo: photo, name: "p\(pno + 1)-\(regions[i].kind == .table ? "table" : "figure")\(i + 1)")
                 }
@@ -2088,6 +2119,23 @@ enum PDFBook {
             }
             if let best { capOf[i] = best }
         }
+        // a full page of figure without a caption, and on the next page a caption above a figure that has another
+        // one below it: the caption at the top is the full page's (Fig. 1 on its own page, its caption at the top
+        // of the next one over Fig. 2, Fig. 2's caption under it)
+        for (i, p) in merged.enumerated() where p.kind == .figure && capOf[i] == nil && (p.region.map { $0.area > 40000 } ?? false) {
+            guard let (g, c) = capOf.first(where: { g, c in
+                merged[g].kind == .figure && merged[g].page == p.page + 1 && merged[c].bbox.y1 <= merged[g].bbox.y0 + 2
+                    && !merged.contains { $0.page == p.page + 1 && $0.kind == .figure && $0.bbox.y0 < merged[c].bbox.y0 }
+            }) else { continue }
+            let q = merged[g]
+            guard let other = merged.indices.first(where: { j in
+                let o = merged[j]
+                return o.kind == .caption && o.page == q.page && j != c && !capOf.values.contains(j) && o.bbox.y0 >= q.bbox.y1 - 2
+                    && captionGap(o.bbox, q.bbox) < 120 && !o.text.matches(#"^(supplementary\s+)?table"#, .caseInsensitive)
+            }) else { continue }
+            capOf[i] = c
+            capOf[g] = other
+        }
         for (i, p) in merged.enumerated() where (p.kind == .figure || p.kind == .table) && capOf[i] == nil
             && (p.region.map { $0.area > 40000 } ?? false) {
             var best: Int?
@@ -2355,7 +2403,10 @@ enum PDFBook {
     /// Matched by page, not through caption detection: a figure is the page with a line that starts
     /// its caption ("Fig. 3 | …", "Extended Data Fig. 2 | See next page for caption"), and the
     /// image is all figure areas on that page together (figures are often found in pieces). With
-    /// several captions on a page, each area goes to the nearest one.
+    /// several captions on a page, each area goes to the nearest one, and no image reaches into
+    /// another figure's caption. A page of figure without a caption (a full-page figure) has its caption
+    /// at the top of the next page or the foot of the previous one, when that page has another caption
+    /// for its own figure.
     static func figuresByLabel(_ data: Data, log: @escaping (String) -> Void) -> [String: BookImage] {
         guard let doc = PDFDocument(data: data), !doc.isLocked || doc.unlock(withPassword: ""), doc.pageCount > 0 else { return [:] }
         let an = PDFAnalyzer(doc: doc, log: log)
@@ -2365,27 +2416,64 @@ enum PDFBook {
         // caption starts: the label, then a separator (not "Fig. 5a)" in the text)
         let head = try! NSRegularExpression(pattern: #"^(?:Extended\s+Data\s+|Supplementary\s+|Supporting\s+)?(?:Figure|Fig\.?)\s*"# + PDFAnalyzer.labelNumber + #"\s*(?:[|.:—–]|\s-\s)"#,
                                             options: [.caseInsensitive])
-        var heads: [Int: [(key: String, y: CGFloat)]] = [:]
-        var pageOf: [String: Int] = [:]
-        for (pno, lines) in an.pagesLines.enumerated() where areas[pno] != nil {
-            for l in lines {
+        // (each with its caption's box: the paragraph the line starts, else the line)
+        var heads: [Int: [(key: String, box: R)]] = [:]
+        // (on the pages with figures, then on the pages next to them: a caption on its own beside a full page
+        // of figure)
+        var seen = Set<String>()
+        let near = Set(areas.keys.flatMap { [$0 - 1, $0 + 1] }).subtracting(areas.keys).filter { $0 >= 0 && $0 < an.pagesLines.count }
+        for pno in areas.keys.sorted() + near.sorted() {
+            for l in an.pagesLines[pno] {
                 let t = l.text.trimmingCharacters(in: .whitespaces)
-                guard head.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) != nil, let key = figureKey(t),
-                      pageOf[key] == nil else { continue }
-                pageOf[key] = pno
-                heads[pno, default: []].append((key, (l.bbox.y0 + l.bbox.y1) / 2))
+                guard let key = figureKey(t), !seen.contains(key) else { continue }
+                let para = paras.first { $0.page == pno && $0.kind != .figure && $0.kind != .table && $0.bbox.contains(l.bbox, tol: 1) }
+                // (or with no separator, "Fig. 1 Cross-platform workflow…", where the line starts a caption)
+                guard head.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) != nil
+                        || (para?.kind == .caption && para?.lines.first === l) else { continue }
+                seen.insert(key)
+                heads[pno, default: []].append((key, para?.bbox ?? l.bbox))
+            }
+        }
+        let captions = heads.mapValues { $0.map(\.box) }
+        // a page of figure without a caption: the first caption of the next page, above its figures there, or
+        // the last of the previous page, below its figures (one that page's own figure doesn't need)
+        for pno in areas.keys.sorted() where heads[pno] == nil {
+            let figs = areas[pno]!
+            func spare(_ q: Int) -> Bool { (heads[q]?.count ?? 0) >= 2 || areas[q] == nil }
+            if let hs = heads[pno + 1], let h = hs.min(by: { $0.box.y0 < $1.box.y0 }), spare(pno + 1),
+               (areas[pno + 1] ?? []).allSatisfy({ $0.y0 >= h.box.y1 - 2 }) {
+                heads[pno + 1]!.removeAll { $0.key == h.key }
+                heads[pno] = [(h.key, R(x0: figs[0].x0, y0: 1e9, x1: figs[0].x1, y1: 1e9))]
+            } else if pno > 0, let hs = heads[pno - 1], let h = hs.max(by: { $0.box.y1 < $1.box.y1 }), spare(pno - 1),
+                      (areas[pno - 1] ?? []).allSatisfy({ $0.y1 <= h.box.y0 + 2 }) {
+                heads[pno - 1]!.removeAll { $0.key == h.key }
+                heads[pno] = [(h.key, R(x0: figs[0].x0, y0: 1e9, x1: figs[0].x1, y1: 1e9))]
             }
         }
         var out: [String: BookImage] = [:]
-        for (pno, hs) in heads {
+        for (pno, hs) in heads where !hs.isEmpty {
             var rects: [String: R] = [:]
             for a in areas[pno] ?? [] {
-                let cy = (a.y0 + a.y1) / 2
-                guard let near = hs.min(by: { abs($0.y - cy) < abs($1.y - cy) }) else { continue }
+                // the caption nearest by the gap between them, not by their middles (a tall figure's caption
+                // below it is nearer than the caption above it, which ends a figure on the page before)
+                guard let near = hs.min(by: { (captionGap($0.box, a), abs($0.box.y0 - a.y0)) < (captionGap($1.box, a), abs($1.box.y0 - a.y0)) })
+                else { continue }
                 rects[near.key] = rects[near.key].map { $0.union(a) } ?? a
             }
-            for (key, r) in rects {
-                let photo = an.graphics[pno].images.contains { r.contains($0, tol: 5) && $0.area > 0.3 * r.area }
+            for (key, var r) in rects {
+                // never into a caption, another figure's or its own drawn over the picture's white (a figure
+                // placed with its caption's room): cut at it
+                for o in (captions[pno] ?? []) where o.intersects(r) && min(o.x1, r.x1) - max(o.x0, r.x0) > 0.5 * o.w {
+                    if (o.y0 + o.y1) / 2 < (r.y0 + r.y1) / 2 { r.y0 = max(r.y0, o.y1) } else { r.y1 = min(r.y1, o.y0) }
+                }
+                // (and the margin the picture is drawn with stops at the text around it)
+                for l in an.pagesLines[pno] where min(l.bbox.x1, r.x1) - max(l.bbox.x0, r.x0) > 0 && !r.contains(l.bbox, tol: 0) {
+                    if l.bbox.y1 <= r.y0 + 1 && l.bbox.y1 > r.y0 - 4 { r.y0 = l.bbox.y1 + 4 }
+                    if l.bbox.y0 >= r.y1 - 1 && l.bbox.y0 < r.y1 + 4 { r.y1 = l.bbox.y0 - 4 }
+                }
+                guard r.h > 20 else { continue }
+                // (a picture that fills it, if cut from a larger one)
+                let photo = an.graphics[pno].images.contains { r.intersection($0).area > 0.3 * r.area }
                 out[key] = an.render(pno, r, photo: photo, name: "p\(pno + 1)-\(slug(key))")
             }
         }

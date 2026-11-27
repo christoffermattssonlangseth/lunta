@@ -164,11 +164,19 @@ enum Resolver {
         // preprint with full text: only for a paper that is itself a preprint, never for a published one
         if hit["source"] as? String == "PPR", allowPreprint, let id = hit["id"] as? String {
             let xml = try await europePMCFullText(id, log: log)
-            return .jats(xml, assets: .none, meta: meta, label: "Europe PMC preprint XML")
+            return .jats(xml, assets: .patterns(europePMCPreprintFigures(id)), meta: meta, label: "Europe PMC preprint XML")
         }
         let journal = meta.journal.isEmpty ? "the publisher" : meta.journal
         throw fail("“\(meta.title.isEmpty ? what : meta.title)” isn't in PubMed Central, so there is no XML version to convert. "
                    + "It may still be free on \(journal)'s site as a PDF. PDF conversion isn't in the app yet.")
+    }
+
+    /// Where Europe PMC keeps a preprint's figures (the XML names them without an extension, "EMS215372-f001"):
+    /// its full-text store, as its own pages show them.
+    static func europePMCPreprintFigures(_ id: String) -> [String] {
+        [("jpg", "image/jpeg"), ("png", "image/png"), ("gif", "image/gif")].map { ext, mime in
+            "https://europepmc.org/api/fulltextRepo?pprId=\(id)&type=FILE&fileName={stem}.\(ext)&mimeType=\(mime)"
+        }
     }
 
     static func epmcMeta(_ r: [String: Any]) -> PaperMeta {

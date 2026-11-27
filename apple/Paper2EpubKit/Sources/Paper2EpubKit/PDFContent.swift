@@ -82,6 +82,9 @@ final class PDFContentScanner {
         /// figure included as a whole page of a manuscript ("cells-2381855-g001.pdf", with the
         /// manuscript's text around the figure) would otherwise add a second, shifted copy of the text.
         var clip: R?
+        /// The fill colour is white: a band only filled with it is the white shading behind a line of text
+        /// (Word puts one behind every line of a shaded paragraph, which would make the page a figure)
+        var whiteFill = false
     }
     private struct TextState {
         var tm = CGAffineTransform.identity, tlm = CGAffineTransform.identity
@@ -193,12 +196,19 @@ final class PDFContentScanner {
         path = path.map { $0.union(r) } ?? r
     }
 
-    private func paint() {
+    private func paint(fillOnly: Bool = false) {
         if var p = path {
             if let c = gstack.last?.clip { p = p.intersection(c) }
-            if p.w >= 0, p.h >= 0 { out.drawings.append(p) }
+            // (a white band a line high, not a white rule; a chart's white plot area or box is part of its figure)
+            let band = fillOnly && gstack.last?.whiteFill == true && (6...30).contains(p.h) && p.w >= 5 * p.h
+            if p.w >= 0, p.h >= 0, !band { out.drawings.append(p) }
         }
         path = nil
+    }
+
+    private func setFill(_ v: [CGFloat], cmyk: Bool) {
+        let white = cmyk ? v.count == 4 && v.allSatisfy { $0 <= 0.01 } : (v.count == 1 || v.count == 3) && v.allSatisfy { $0 >= 0.99 }
+        gstack[gstack.count - 1].whiteFill = white
     }
 
     // MARK: fonts
@@ -599,7 +609,7 @@ final class PDFContentScanner {
                         clip = clip.map { $0.intersection(r) } ?? r
                     }
                 }
-                gstack.append(GState(ctm: m.concatenating(ctm), clip: clip))
+                gstack.append(GState(ctm: m.concatenating(ctm), clip: clip, whiteFill: gstack.last?.whiteFill ?? false))
                 if hasRes { resources.append(formRes!); fontCache = [:] }
                 let savedTS = ts
                 depth += 1
@@ -664,7 +674,23 @@ final class PDFContentScanner {
         add("re") { s, i in
             if let v = pop(s, 4) { let m = me(i); m.addPathPoint(v[0], v[1]); m.addPathPoint(v[0] + v[2], v[1] + v[3]) }
         }
-        for op in ["f", "F", "f*", "S", "s", "B", "B*", "b", "b*"] { add(op) { _, i in me(i).paint() } }
+        for op in ["S", "s", "B", "B*", "b", "b*"] { add(op) { _, i in me(i).paint() } }
+        for op in ["f", "F", "f*"] { add(op) { _, i in me(i).paint(fillOnly: true) } }
+        // the fill colour, as far as telling white from the rest: gray 1, RGB 1 1 1, CMYK 0 0 0 0 (for
+        // sc/scn by the number of components: 3 RGB, 4 CMYK; one may be a spot colour's tint, where 1 is
+        // full ink, and a pattern is never white)
+        add("g") { s, i in if let v = pop(s, 1) { me(i).setFill(v, cmyk: false) } }
+        add("rg") { s, i in if let v = pop(s, 3) { me(i).setFill(v, cmyk: false) } }
+        add("k") { s, i in if let v = pop(s, 4) { me(i).setFill(v, cmyk: true) } }
+        add("cs") { _, i in me(i).setFill([], cmyk: false) }
+        for op in ["sc", "scn"] {
+            add(op) { s, i in
+                var v: [CGFloat] = []
+                var r: CGPDFReal = 0
+                while v.count < 5, CGPDFScannerPopNumber(s, &r) { v.insert(r, at: 0) }
+                me(i).setFill(v.count == 1 ? [] : v, cmyk: v.count == 4)
+            }
+        }
         add("n") { _, i in me(i).path = nil }
         // text
         add("BT") { _, i in let m = me(i); m.ts.tm = .identity; m.ts.tlm = .identity }

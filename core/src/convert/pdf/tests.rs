@@ -1023,6 +1023,11 @@ fn pdf_of(contents: &[String], title: &str) -> Vec<u8> {
 /// names (not embedded; one that isn't a base-14 font gets widths of half an em and a font
 /// descriptor, so that PDFKit lays it out with a substitute) and `title` in the document info.
 fn pdf_with_fonts(contents: &[String], title: &str, fonts: &[&str]) -> Vec<u8> {
+    pdf_with(contents, title, fonts, None)
+}
+
+/// As `pdf_with_fonts`, with an image XObject /Im1 (the object, stream and all) on every page.
+fn pdf_with(contents: &[String], title: &str, fonts: &[&str], image: Option<&str>) -> Vec<u8> {
     let base14 = |f: &str| f.starts_with("Helvetica") || f.starts_with("Times-") || f.starts_with("Courier");
     let n = contents.len();
     let custom: Vec<usize> = (0..fonts.len()).filter(|&i| !base14(fonts[i])).collect();
@@ -1052,13 +1057,18 @@ fn pdf_with_fonts(contents: &[String], title: &str, fonts: &[&str]) -> Vec<u8> {
         ));
     }
     let res: Vec<String> = (0..k).map(|i| format!("/F{} {} 0 R", i + 1, 3 + i)).collect();
+    // (the image after the pages, before the document info)
+    let xobj = image.map(|_| format!("/XObject << /Im1 {} 0 R >> ", 3 + k + 2 * n)).unwrap_or_default();
     for (i, c) in contents.iter().enumerate() {
         objs.push(format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << {} >> >> /Contents {} 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << {xobj}/Font << {} >> >> /Contents {} 0 R >>",
             res.join(" "),
             4 + k + 2 * i
         ));
         objs.push(format!("<< /Length {} >>\nstream\n{c}endstream", c.len()));
+    }
+    if let Some(img) = image {
+        objs.push(img.to_string());
     }
     objs.push(format!("<< /Title ({title}) /Author (Ada Lovelace) >>"));
     let mut out = b"%PDF-1.4\n".to_vec();
@@ -2118,4 +2128,139 @@ fn a_footnotes_line_is_never_part_of_an_equation() {
     body.math = 0.4;
     assert!(!equations::foot_type(&body, 10.0, 792.0));
     assert!(!equations::foot_type(&line("i = 1", 0, 72.0, 660.0, 7.0), 10.0, 792.0));
+}
+
+// MARK: - A figure on a page of its own, its caption over the next figure
+
+const FIG1_LEGEND: [&str; 3] = [
+    "Fig. 1 Boxes in grey across the whole page. a, Two boxes side by side, each drawn as a",
+    "vector rectangle in its own shade. b, One wide box below them, in a lighter shade of",
+    "grey, drawn last.",
+];
+const FIG2_LEGEND: [&str; 3] = [
+    "Fig. 2 | A picture placed with room for its caption. a, The picture is a raster image that",
+    "reaches below this legend, which is drawn over its white margin. b, The legend must not",
+    "be part of the picture.",
+];
+
+/// A preprint laid out as bioRxiv's KaroSpace (10.64898/2026.03.10.710790): Fig. 1 fills page 2
+/// with no caption, its caption heads page 3 above Fig. 2, whose picture has room for its own
+/// caption, drawn over the picture's white.
+/// `extra_lines` go on the page of Fig. 1.
+fn figure_pages(extra_lines: Vec<PLine>) -> Vec<Page> {
+    let mut p1 = vec![bold(line("A Tiny Test Paper About Placed Figures", 0, 72.0, 60.0, 18.0))];
+    p1.extend(para(LOREM, 0, 72.0, 100.0, 12, 80));
+    let mut g2 = PageGraphics::default();
+    for r in [R::new(60.0, 72.0, 300.0, 372.0), R::new(310.0, 72.0, 550.0, 372.0), R::new(60.0, 382.0, 550.0, 712.0)] {
+        g2.drawings.push(r);
+    }
+    let mut p3: Vec<PLine> = FIG1_LEGEND.iter().enumerate().map(|(i, t)| line(t, 2, 72.0, 72.0 + 12.0 * i as f64, 9.0)).collect();
+    p3.extend(FIG2_LEGEND.iter().enumerate().map(|(i, t)| line(t, 2, 72.0, 608.0 + 12.0 * i as f64, 9.0)));
+    let mut g3 = PageGraphics::default();
+    g3.images.push(R::new(59.0, 132.0, 539.0, 724.0));
+    vec![
+        Page { width: 612.0, height: 792.0, lines: p1, graphics: PageGraphics::default() },
+        Page { width: 612.0, height: 792.0, lines: extra_lines, graphics: g2 },
+        Page { width: 612.0, height: 792.0, lines: p3, graphics: g3 },
+    ]
+}
+
+#[test]
+fn a_full_page_figure_takes_the_caption_at_the_top_of_the_next_page() {
+    let (paras, _) = analyse(figure_pages(vec![]));
+    let figs: Vec<(usize, R)> = paras.iter().filter(|p| p.kind == Kind::Figure).map(|p| (p.page, p.bbox())).collect();
+    assert_eq!(figs.len(), 2, "{figs:?}");
+    // the picture on page 3 stops above the legend drawn over it
+    assert!(figs[1].1.y0 >= 131.0 && figs[1].1.y1 < 608.0, "{figs:?}");
+    let book = book_of(figure_pages(vec![]));
+    let h: String = book.chapters.iter().map(|c| c.html.as_str()).collect();
+    let cap = |h: &str, img: &str| {
+        let f = h.split("<figure>").find(|f| f.contains(img)).unwrap_or_default().to_string();
+        f.split("<figcaption>").nth(1).and_then(|c| c.split("</figcaption>").next()).unwrap_or_default().to_string()
+    };
+    let c1 = cap(&h, "p2-figure1");
+    let c2 = cap(&h, "p3-figure1");
+    assert!(c1.starts_with("Fig. 1 Boxes in grey") && c1.ends_with("drawn last."), "{h}");
+    assert!(c2.contains("Fig. 2 | A picture placed") && c2.ends_with("part of the picture."), "{h}");
+}
+
+#[test]
+fn a_biorxiv_header_in_pieces_is_noise() {
+    // on a page that is all figure the header's pieces come in another order, as one line or several
+    let jumbled = "The copyright holder for thisthis version posted March 12, 2026. ; https://doi.org/10.64898/2026.03.10.710790doi: bioRxiv preprint";
+    let mut header = vec![line(jumbled, 1, 60.0, 7.0, 8.0)];
+    let mut x = 60.0;
+    for t in ["(which was not certified by peer review) is the author/funder,", "bioRxiv preprint", "The copyright holder for this"] {
+        let l = line(t, 1, x, 16.0, 8.0);
+        x = l.bbox.x1 + 3.0;
+        header.push(l);
+    }
+    let book = book_of(figure_pages(header));
+    let h: String = book.chapters.iter().map(|c| c.html.as_str()).collect();
+    assert!(!h.contains("copyright holder") && !h.contains("bioRxiv preprint"), "{h}");
+}
+
+/// The same pages as a PDF, after a title page: the body text sits on white bands (a Word paragraph
+/// with white shading), Fig. 1 is vector shapes on a page of its own, Fig. 2 a raster image with room
+/// for its legend.
+fn figure_pages_pdf() -> Vec<u8> {
+    fn t(font: &str, size: f64, x: f64, top: f64, s: &str) -> String {
+        format!("BT /{font} {size} Tf {x} {} Td ({s}) Tj ET\n", 792.0 - top - size)
+    }
+    let p0 = t("F1", 18.0, 72.0, 60.0, "A Tiny Test Paper About Placed Figures");
+    // (the first page's frames that hold running text are no figures anyway: the bands on the next page)
+    let mut p1 = String::new();
+    for (i, l) in wrap(COLUMNS_BODY, 80).iter().enumerate() {
+        let top = 72.0 + 15.0 * i as f64;
+        p1 += &format!("1 1 1 rg 70 {} 460 15 re f 0 g\n", 792.0 - top - 15.0);
+        p1 += &t("F2", 11.0, 72.0, top + 2.0, l);
+    }
+    let mut p2 = "0.5 g 60 420 240 300 re f 0.3 g 310 420 240 300 re f 0.7 g 60 80 490 330 re f 0 g\n".to_string();
+    p2 += &t("F1", 10.0, 62.0, 60.0, "a");
+    let mut p3: String = FIG1_LEGEND.iter().enumerate().map(|(i, l)| t("F2", 9.0, 72.0, 72.0 + 12.0 * i as f64, l)).collect();
+    p3 += "q 480 0 0 592 59 68 cm /Im1 Do Q\n";
+    p3 += &FIG2_LEGEND.iter().enumerate().map(|(i, l)| t("F2", 9.0, 72.0, 608.0 + 12.0 * i as f64, l)).collect::<String>();
+    let image = "<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 \
+                 /Filter /ASCIIHexDecode /Length 9 >>\nstream\n4080C0FF>\nendstream";
+    pdf_with(&[p0, p1, p2, p3], "A Tiny Test Paper About Placed Figures", &["Helvetica-Bold", "Times-Roman"], Some(image))
+}
+
+/// The bioRxiv layout end to end: the white bands don't make the text pages figures, each figure has
+/// its own legend, and the figures cut for an XML version without them are the right ones, without
+/// any legend in them. `P2E_TEST_PDF_DIR` keeps the PDF there (to try it with the Swift converter).
+#[test]
+#[ignore]
+fn pdfium_full_page_figure_and_white_shading() {
+    let dir = tmp("placed");
+    let pdf = dir.join("placed.pdf");
+    let data = figure_pages_pdf();
+    std::fs::write(&pdf, &data).unwrap();
+    if let Some(keep) = std::env::var_os("P2E_TEST_PDF_DIR") {
+        std::fs::copy(&pdf, PathBuf::from(keep).join("placed.pdf")).unwrap();
+    }
+    let opts = Options { offline: true, ..Default::default() };
+    let r = super::super::convert_file_with(&pdf, &dir, &opts).unwrap();
+    let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(norm(&r.fulltext).contains(&norm(COLUMNS_BODY)), "{}", r.fulltext);
+    assert_eq!(r.images, 2);
+    let mut z = zip::ZipArchive::new(std::fs::File::open(&r.file).unwrap()).unwrap();
+    let mut h = String::new();
+    for i in 1..10 {
+        let n = format!("EPUB/text/ch{i:02}.xhtml");
+        if z.by_name(&n).is_ok() {
+            h += &read(&mut z, &n);
+        }
+    }
+    assert!(h.contains(&format!("p3-figure1.png\" alt=\"Figure\"/><figcaption>{}", norm(&FIG1_LEGEND.join(" ")))), "{h}");
+    assert!(h.contains(&norm(&FIG2_LEGEND.join(" "))), "{h}");
+
+    let figs = figures_by_label(&data, &|_| {});
+    let mut keys: Vec<(&String, &str)> = figs.iter().map(|(k, v)| (k, v.file_name.as_str())).collect();
+    keys.sort();
+    assert!(keys.len() == 2 && keys[0].1.starts_with("p3-") && keys[1].1.starts_with("p4-"), "{keys:?}");
+    // Fig. 2 is the picture above its legend: 480 × 476 pt (and 4 pt around), not the 592 pt of the image
+    let img = image::load_from_memory(&figs["fig 2"].data).unwrap();
+    let ratio = img.height() as f64 / img.width() as f64;
+    assert!(ratio < 1.02, "{} × {}", img.width(), img.height());
+    std::fs::remove_dir_all(dir).ok();
 }

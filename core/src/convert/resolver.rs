@@ -242,7 +242,7 @@ pub fn europe_pmc_by_query(query: &str, what: &str, allow_preprint: bool, o: &Op
             let xml = europe_pmc_full_text(id, o)?;
             return Ok(Source::Jats {
                 data: xml,
-                assets: AssetLocator::None,
+                assets: AssetLocator::Patterns(europe_pmc_preprint_figures(id)),
                 meta,
                 label: "Europe PMC preprint XML".into(),
             });
@@ -257,6 +257,15 @@ pub fn europe_pmc_by_query(query: &str, what: &str, allow_preprint: bool, o: &Op
 
 fn s(v: &Value, k: &str) -> String {
     v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string()
+}
+
+/// Where Europe PMC keeps a preprint's figures (the XML names them without an extension, "EMS215372-f001"):
+/// its full-text store, as its own pages show them.
+pub(crate) fn europe_pmc_preprint_figures(id: &str) -> Vec<String> {
+    [("jpg", "image/jpeg"), ("png", "image/png"), ("gif", "image/gif")]
+        .iter()
+        .map(|(ext, mime)| format!("https://europepmc.org/api/fulltextRepo?pprId={id}&type=FILE&fileName={{stem}}.{ext}&mimeType={mime}"))
+        .collect()
 }
 
 pub fn epmc_meta(r: &Value) -> PaperMeta {
