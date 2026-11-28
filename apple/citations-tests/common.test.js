@@ -90,7 +90,7 @@ test('year suffixes: in the entry once, n.d. as n.d.-a', () => {
   const nd1 = paper('n1', ['Doe'], '', 'Doe, J. (n.d.). One.'), nd2 = paper('n2', ['Doe'], '', 'Doe, J. (n.d.). Two.');
   nd1.year = ''; nd2.year = '';
   const f = C.format('apa', [['n1', 'n2']], [nd1, nd2], {});
-  assert.deepEqual(f.texts, ['(Doe, n.d.a, n.d.b)']);
+  assert.deepEqual(f.texts, ['(Doe, n.d.-a, n.d.-b)']);
   assert.deepEqual(f.bibliography.map((e) => e.text), ['Doe, J. (n.d.-a). One.', 'Doe, J. (n.d.-b). Two.']);
 });
 

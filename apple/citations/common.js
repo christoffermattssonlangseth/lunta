@@ -577,7 +577,8 @@ var LuntaCite = (function () {
       var o = opts[i];
       var parts = l.map(function (id) {
         var p = papers[id], who = names(p, st);
-        var what = st.noYear ? (suffix[id] === 'title' ? '“' + shortTitle(p.title || '') + '”' : '') : yearOf(p) + (suffix[id] || '');
+        // (no year: "n.d.-a", as in the reference list)
+        var what = st.noYear ? (suffix[id] === 'title' ? '“' + shortTitle(p.title || '') + '”' : '') : yearOf(p) + (suffix[id] ? (p.year ? '' : '-') + suffix[id] : '');
         return { who: who, what: what, o: o[id] || null };
       }).sort(function (a, b) {
         return a.who.localeCompare(b.who, undefined, { sensitivity: 'base' }) || a.what.localeCompare(b.what);
