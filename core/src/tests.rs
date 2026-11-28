@@ -322,6 +322,25 @@ fn parses_ris_exports() {
 }
 
 #[test]
+fn the_same_paper_by_another_id_is_not_added_twice() {
+    let lib = open(&tmp().join("lib"), "mac");
+    let add = |m: PaperMeta| lib.add_paper(m, None, None, None).unwrap().id;
+    // a preprint's DOI as a link names a version: the same paper
+    let pre = add(PaperMeta { title: "Spatial cell type mapping".into(), doi: "10.1101/2021.06.04.447052".into(), work_type: "posted-content".into(), ..Default::default() });
+    assert_eq!(add(PaperMeta { title: "Spatial cell type mapping".into(), doi: "https://www.biorxiv.org/content/10.1101/2021.06.04.447052v2".into(), ..Default::default() }), pre);
+    // an arXiv paper added with the journal's DOI (as arXiv's details gave it), then by its arXiv id
+    let graphene = add(PaperMeta { title: "Electric Field Effect in Atomically Thin Carbon Films".into(), doi: "10.1126/science.1102896".into(), arxiv: "cond-mat/0410550".into(), journal: "arXiv".into(), ..Default::default() });
+    assert_eq!(add(PaperMeta { title: "Electric Field Effect in Atomically Thin Carbon Films".into(), doi: "10.48550/arXiv.cond-mat/0410550".into(), arxiv: "cond-mat/0410550".into(), ..Default::default() }), graphene);
+    // a paper added by its PubMed ID without a DOI, then by its DOI
+    let pm = add(PaperMeta { title: "A hexagonal planar transition-metal complex".into(), pmid: "31597960".into(), ..Default::default() });
+    assert_eq!(add(PaperMeta { title: "A hexagonal planar transition-metal complex".into(), doi: "10.1038/s41586-019-1616-2".into(), pmid: "31597960".into(), ..Default::default() }), pm);
+    assert_eq!(lib.paper(pm).unwrap().meta.doi, "10.1038/s41586-019-1616-2");
+    // two papers with DOIs of their own stay two, whatever else they share
+    let a = add(PaperMeta { title: "A".into(), doi: "10.1000/a1".into(), pmid: "1".into(), ..Default::default() });
+    assert_ne!(add(PaperMeta { title: "B".into(), doi: "10.1000/b1".into(), pmid: "1".into(), ..Default::default() }), a);
+}
+
+#[test]
 fn import_merges_duplicates_and_copies_pdfs() {
     std::fs::create_dir_all("/tmp/lunta-import-test").unwrap();
     std::fs::write("/tmp/lunta-import-test/kukanja.pdf", b"%PDF-1.7 test").unwrap();

@@ -1,0 +1,58 @@
+{
+ "result": {
+  "uids": [
+   "31597960"
+  ],
+  "31597960": {
+   "uid": "31597960",
+   "pubdate": "2019 Oct",
+   "epubdate": "2019 Oct 9",
+   "source": "Nature",
+   "authors": [
+    {
+     "name": "Garçon M",
+     "authtype": "Author",
+     "clusterid": ""
+    },
+    {
+     "name": "Bakewell C",
+     "authtype": "Author",
+     "clusterid": ""
+    },
+    {
+     "name": "Sackman GA",
+     "authtype": "Author",
+     "clusterid": ""
+    },
+    {
+     "name": "White AJP",
+     "authtype": "Author",
+     "clusterid": ""
+    }
+   ],
+   "title": "A hexagonal planar transition-metal complex.",
+   "volume": "574",
+   "issue": "7778",
+   "pages": "390-393",
+   "fulljournalname": "Nature",
+   "sortpubdate": "2019/10/01 00:00",
+   "articleids": [
+    {
+     "idtype": "pubmed",
+     "idtypen": 1,
+     "value": "31597960"
+    },
+    {
+     "idtype": "doi",
+     "idtypen": 3,
+     "value": "10.1038/s41586-019-1616-2"
+    },
+    {
+     "idtype": "pii",
+     "idtypen": 4,
+     "value": "10.1038/s41586-019-1616-2"
+    }
+   ]
+  }
+ }
+}

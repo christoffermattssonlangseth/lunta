@@ -1,0 +1,85 @@
+{
+ "message": {
+  "DOI": "10.1101/2020.04.14.20062463",
+  "type": "posted-content",
+  "title": [
+   "COVID-19 Antibody Seroprevalence in Santa Clara County, California"
+  ],
+  "author": [
+   {
+    "given": "Eran",
+    "family": "Bendavid",
+    "sequence": "first",
+    "affiliation": [],
+    "role": [
+     {
+      "vocabulary": "crossref",
+      "role": "author"
+     }
+    ]
+   },
+   {
+    "given": "Bianca",
+    "family": "Mulaney",
+    "sequence": "additional",
+    "affiliation": [],
+    "role": [
+     {
+      "vocabulary": "crossref",
+      "role": "author"
+     }
+    ]
+   },
+   {
+    "given": "Neeraj",
+    "family": "Sood",
+    "sequence": "additional",
+    "affiliation": [],
+    "role": [
+     {
+      "vocabulary": "crossref",
+      "role": "author"
+     }
+    ]
+   },
+   {
+    "given": "Soleil",
+    "family": "Shah",
+    "sequence": "additional",
+    "affiliation": [],
+    "role": [
+     {
+      "vocabulary": "crossref",
+      "role": "author"
+     }
+    ]
+   }
+  ],
+  "issued": {
+   "date-parts": [
+    [
+     2020,
+     4,
+     17
+    ]
+   ]
+  },
+  "institution": [
+   {
+    "name": "medRxiv"
+   }
+  ],
+  "publisher": "openRxiv",
+  "container-title": [],
+  "relation": {
+   "is-preprint-of": [
+    {
+     "id-type": "doi",
+     "id": "10.1093/ije/dyab010",
+     "asserted-by": "subject"
+    }
+   ]
+  },
+  "URL": "https://doi.org/10.1101/2020.04.14.20062463"
+ }
+}

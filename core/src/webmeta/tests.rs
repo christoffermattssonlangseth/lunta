@@ -231,3 +231,41 @@ fn adding_a_web_page_without_identifier() {
     assert!(!o.paper.has_epub);
     assert!(o.note.unwrap().contains("too little text"));
 }
+
+#[test]
+fn a_robot_check_is_not_the_page() {
+    // recorded 2026-11-28: eLife's "Client Challenge", PubMed's page titled with its host
+    let elife = include_str!("../testdata/web/robot-check-elife.html");
+    let pubmed = include_str!("../testdata/web/robot-check-pubmed.html");
+    let why = robot_check(elife, "https://elifesciences.org/articles/49896").unwrap();
+    assert!(why.starts_with("elifesciences.org showed a robot check"), "{why}");
+    assert!(robot_check(pubmed, "https://pubmed.ncbi.nlm.nih.gov:443/31597960/").is_some());
+    assert!(robot_check("<html><head><title>Just a moment...</title></head><body></body></html>", "https://x.org/a").is_some());
+    // real pages, small ones too
+    for (page, url) in [(JEKYLL, KARPATHY_URL), (SUBSTACK, "https://someone.substack.com/p/post"), (NEWS, "https://www.example-times.com/a"), (DOCS, "https://docs.example.org/x"), (SCHOLARLY, "https://journal.example.org/a")] {
+        assert!(robot_check(page, url).is_none(), "{url}");
+    }
+    assert!(robot_check("<html><head><title>Attention Required! | Cloudflare</title></head></html>", "https://x.org/a").is_some());
+    assert!(robot_check("<html><head><title>Please Wait for It: a novel</title></head><body>a review</body></html>", "https://x.org/a").is_none());
+}
+
+#[test]
+fn article_links_are_papers() {
+    // links to articles whose identifier is in the address are looked up, not read as pages
+    assert!(!is_web_link("https://elifesciences.org/articles/05224"));
+    assert!(!is_web_link("https://www.sciencedirect.com/science/article/pii/S0092867420305687"));
+    assert!(!is_web_link("https://www.cell.com/cell/fulltext/S0092-8674(16)31007-8"));
+    assert!(!is_web_link("https://www.ncbi.nlm.nih.gov/pubmed/31597960"));
+    assert!(!is_web_link("https://europepmc.org/article/MED/31597960"));
+    assert!(!is_web_link("https://arxiv.org/abs/hep-th/9711200"));
+    assert!(is_web_link("https://www.quantamagazine.org/how-the-brain-distinguishes-memories-from-perceptions-20221214/"));
+}
+
+#[test]
+fn today_is_the_local_date() {
+    // (the shell's `date` says the local day)
+    let local = std::process::Command::new("date").arg("+%Y-%m-%d").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    if local.len() == 10 {
+        assert_eq!(today(), local);
+    }
+}

@@ -286,7 +286,7 @@ impl Library {
     /// Adds a paper (or, if one with the same DOI exists, attaches the new files to it; a web
     /// page: one at the same address).
     pub fn add_paper(&self, meta: PaperMeta, pdf: Option<Vec<u8>>, epub: Option<Vec<u8>>, fulltext: Option<String>) -> Result<Paper> {
-        let existing = self.find_by_doi(meta.doi.clone()).map(|p| p.id).or_else(|| {
+        let existing = self.find_by_doi(meta.doi.clone()).map(|p| p.id).or_else(|| self.find_by_other_id(&meta)).or_else(|| {
             if meta.doi.is_empty() && worktype::is_web(&meta.work_type) { self.find_by_url(meta.url.clone()).map(|p| p.id) } else { None }
         });
         let id = existing.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -319,6 +319,22 @@ impl Library {
         }
         self.reindex()?;
         Ok(self.paper(id.clone()).ok_or(CoreError::NotFound(id))?)
+    }
+
+    /// The paper with the same arXiv id, or (when one of the two has no DOI) the same PubMed ID
+    /// or PMCID: the same paper added before by another of its ids (an arXiv paper added with the
+    /// journal's DOI arXiv gave, before Lunta kept arXiv's own; a paper added by its PMID without
+    /// a DOI, then by its DOI).
+    fn find_by_other_id(&self, meta: &PaperMeta) -> Option<String> {
+        let g = self.inner.lock().unwrap();
+        let low = |s: &str| s.trim().to_lowercase();
+        let arxiv = low(&meta.arxiv);
+        let (pmid, pmcid) = (low(&meta.pmid), low(&meta.pmcid));
+        let same = |p: &PaperMeta| {
+            (!arxiv.is_empty() && low(&p.arxiv) == arxiv)
+                || ((meta.doi.is_empty() || p.doi.is_empty()) && ((!pmid.is_empty() && low(&p.pmid) == pmid) || (!pmcid.is_empty() && low(&p.pmcid) == pmcid)))
+        };
+        g.state.papers.iter().find(|(_, p)| same(&p.meta)).map(|(id, _)| id.clone())
     }
 
     pub fn attach_file(&self, id: String, kind: FileKind, data: Vec<u8>) -> Result<()> {

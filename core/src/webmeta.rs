@@ -52,11 +52,30 @@ pub fn is_web_link(input: &str) -> bool {
     !crate::metadata::has_identifier(s)
 }
 
-/// Today's date (UTC) as "YYYY-MM-DD": when a page was read.
+/// Today's date where the person is (UTC on Windows) as "YYYY-MM-DD": when a page was read. (In
+/// UTC, a page saved in Stockholm after midnight was read "yesterday", one saved in New York in
+/// the evening "tomorrow".)
 pub fn today() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let (y, m, d) = civil((secs / 86_400) as i64);
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
+    let (y, m, d) = civil((secs + utc_offset(secs)).div_euclid(86_400));
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// The local time's offset from UTC at `secs`, in seconds.
+#[cfg(unix)]
+fn utc_offset(secs: i64) -> i64 {
+    let t = secs as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: localtime_r only writes into `tm`, which lives for the call
+    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+        return 0;
+    }
+    tm.tm_gmtoff as i64
+}
+
+#[cfg(not(unix))]
+fn utc_offset(_secs: i64) -> i64 {
+    0
 }
 
 /// Days since 1970-01-01 as (year, month, day) (Howard Hinnant's civil-from-days).
@@ -672,7 +691,46 @@ pub fn fetch(url: &str) -> Result<(String, String)> {
     if !(content_type.contains("html") || content_type.contains("xml") || content_type.is_empty() || head.contains("<html") || head.contains("<!doctype html")) {
         return Err(CoreError::Invalid(format!("That link isn't a web page ({content_type}).")));
     }
-    Ok((final_url, decode_body(&body, &content_type)))
+    let html = decode_body(&body, &content_type);
+    if let Some(why) = robot_check(&html, &final_url) {
+        return Err(CoreError::Invalid(why));
+    }
+    // "https://pubmed.ncbi.nlm.nih.gov:443/31597960/" (a redirect that names the port)
+    let final_url = re!(r"^(https://[^/:]+):443(/|$)").replace(&final_url, "$1$2").into_owned();
+    let final_url = re!(r"^(http://[^/:]+):80(/|$)").replace(&final_url, "$1$2").into_owned();
+    Ok((final_url, html))
+}
+
+/// Why a page fetched isn't the page: a site's robot check or "enable cookies" wall (Cloudflare's
+/// "Just a moment…", eLife's "Client Challenge", PubMed's page titled with its host), which
+/// would otherwise be added as a web page by that title.
+pub(crate) fn robot_check(html: &str, url: &str) -> Option<String> {
+    let host = url.split('/').nth(2).unwrap_or("").split(':').next().unwrap_or("").trim_start_matches("www.").to_string();
+    let head: String = html.chars().take(200_000).collect();
+    let title = re!(r"(?is)<title[^>]*>(.*?)</title>").captures(&head).map(|c| html::decode(c[1].trim()).split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+    let t = title.to_lowercase();
+    let challenge_title = [
+        "client challenge", "just a moment", "attention required", "access denied", "are you a robot", "verifying you are human",
+        "human verification", "security check", "bot verification", "pardon our interruption", "please wait", "ddos-guard",
+        "one more step", "checking your browser", "captcha",
+    ]
+    .iter()
+    .any(|c| {
+        // the title, or its part before " | Cloudflare", without "…" or "!"
+        let first = t.split(" | ").next().unwrap_or("").split(" - ").next().unwrap_or("");
+        let bare = |x: &str| x.trim().trim_end_matches(['.', '…', '!', '?']).trim().to_string();
+        bare(first) == *c || bare(&t) == *c || t.ends_with(&format!("| {c}"))
+    });
+    let small = html.len() < 60_000;
+    let low = head.to_lowercase();
+    let markers = ["cf-chl-", "cf_chl_opt", "cookies-required", "enable javascript and cookies", "verify you are human"];
+    let host_title = !host.is_empty() && (t == host || t.trim_start_matches("www.") == host);
+    let marked = markers.iter().any(|m| low.contains(m)) && !low.contains("citation_title");
+    if small && (challenge_title || host_title || marked) {
+        let site = if host.is_empty() { "The site".to_string() } else { host };
+        return Some(format!("{site} showed a robot check instead of the page. Add it by its DOI, or with Save to Lunta in the browser."));
+    }
+    None
 }
 
 /// The page's text: UTF-8, or Latin-1 / Windows-1252 when the page says so.

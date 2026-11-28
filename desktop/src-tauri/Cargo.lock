@@ -2840,6 +2840,7 @@ dependencies = [
  "hayagriva",
  "icu_normalizer",
  "image",
+ "libc",
  "libloading 0.9.1",
  "llama-cpp-2",
  "md-5",

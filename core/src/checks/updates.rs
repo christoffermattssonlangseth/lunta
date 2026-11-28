@@ -183,19 +183,32 @@ pub(crate) fn find_updates(net: &dyn Net, subjects: &[Subject], progress: &dyn F
         if !(d.starts_with("10.1101/") || d.starts_with("10.64898/")) {
             continue;
         }
-        let server = if sub.meta.journal.to_lowercase().contains("medrxiv") { "medrxiv" } else { "biorxiv" };
+        let server = rxiv_server(&sub.meta);
         progress(format!("Asking {} about “{}”…", if server == "medrxiv" { "medRxiv" } else { "bioRxiv" }, sub.meta.title.chars().take(60).collect::<String>()));
-        match net.get(&format!("https://api.biorxiv.org/pubs/{server}/{d}")).and_then(|b| b.map(|b| json(&b)).transpose()) {
-            Ok(Some(j)) => {
-                let c = &j["collection"][0];
-                let pd = s(&c["published_doi"]);
-                if !pd.is_empty() && pd != "NA" {
-                    let v = PublishedVersion { doi: pd, journal: s(&c["published_journal"]), date: s(&c["published_date"]), found_by: if server == "medrxiv" { "medRxiv".into() } else { "bioRxiv".into() }, ..Default::default() };
-                    take(&mut found, sub, v);
+        // the server the paper names (or its DOI suggests) first; the other when that one
+        // doesn't know it (a medRxiv preprint whose details don't say medRxiv)
+        let other = if server == "medrxiv" { "biorxiv" } else { "medrxiv" };
+        let named = sub.meta.journal.to_lowercase().contains("rxiv");
+        for srv in if named { vec![server] } else { vec![server, other] } {
+            match net.get(&format!("https://api.biorxiv.org/pubs/{srv}/{d}")).and_then(|b| b.map(|b| json(&b)).transpose()) {
+                Ok(Some(j)) => {
+                    let c = &j["collection"][0];
+                    if c.is_null() {
+                        continue;
+                    }
+                    let pd = s(&c["published_doi"]);
+                    if !pd.is_empty() && pd != "NA" {
+                        let v = PublishedVersion { doi: pd, journal: s(&c["published_journal"]), date: s(&c["published_date"]), found_by: if srv == "medrxiv" { "medRxiv".into() } else { "bioRxiv".into() }, ..Default::default() };
+                        take(&mut found, sub, v);
+                    }
+                    break;
+                }
+                Ok(None) => continue,
+                Err(e) => {
+                    err(e);
+                    break;
                 }
             }
-            Ok(None) => {}
-            Err(e) => err(e),
         }
     }
     // 4. arXiv: the DOI or journal reference the authors gave
@@ -326,6 +339,20 @@ pub(crate) fn find_updates(net: &dyn Net, subjects: &[Subject], progress: &dyn F
         }
     }
     (out, errors)
+}
+
+/// Which of bioRxiv's and medRxiv's API to ask about a 10.1101 / 10.64898 preprint: the one its
+/// details name, else by its DOI (medRxiv's numbers have 8 digits, "2020.04.14.20062463";
+/// bioRxiv's 6, "2021.06.04.447052").
+pub(crate) fn rxiv_server(m: &PaperMeta) -> &'static str {
+    let j = m.journal.to_lowercase();
+    if j.contains("medrxiv") {
+        return "medrxiv";
+    }
+    if j.contains("biorxiv") {
+        return "biorxiv";
+    }
+    if metadata::preprint_server(&m.doi) == "medRxiv" { "medrxiv" } else { "biorxiv" }
 }
 
 fn arxiv_id(m: &PaperMeta) -> String {

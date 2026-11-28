@@ -149,33 +149,10 @@ pub fn arxiv_id(s: &str) -> Option<String> {
     ax.captures(&t).map(|c| c[1].to_string())
 }
 
+/// The DOI in a text or link (the core's `metadata::doi_in`: publisher suffixes, text run on
+/// after it and bioRxiv / medRxiv versions left out).
 pub fn doi_in(s: &str) -> Option<String> {
-    let decoded = net::percent_decode(s).unwrap_or_else(|| s.to_string());
-    static DOI: OnceLock<Regex> = OnceLock::new();
-    let r = DOI.get_or_init(|| re(r#"(10\.\d{4,9}/[^\s"<>?#]+)"#, true));
-    let mut d = r.captures(&decoded)?[1].to_string();
-    // text run on after it: "10.1101/2021.06.04.447052doi:" (a bioRxiv PDF's header line read
-    // without the space before the next copy of the header), "…447052https://…"
-    let low = d.to_ascii_lowercase();
-    if let Some(i) = ["doi:", "https:", "http:"].iter().filter_map(|t| low.find(t)).min() {
-        d.truncate(i);
-    } else if low.ends_with("doi") && low[..low.len() - 3].ends_with(|c: char| c.is_ascii_digit()) {
-        d.truncate(d.len() - 3);
-    }
-    // strip publisher URL suffixes that follow the DOI
-    for suffix in
-        ["/full", "/abstract", "/pdf", "/epdf", "/pdfdirect", "/fulltext", ".full.pdf", ".full", ".pdf", ".abstract", "/"]
-    {
-        if d.to_lowercase().ends_with(suffix) {
-            d.truncate(d.len() - suffix.len());
-        }
-    }
-    d = d.trim_matches(|c| ".,;)".contains(c)).to_string();
-    // bioRxiv / medRxiv URLs carry a version: 10.1101/2024.01.02.573123v2 -> 10.1101/2024.01.02.573123
-    if d.starts_with("10.1101/") || d.starts_with("10.64898/") {
-        d = re(r"v\d+$", false).replace(&d, "").into_owned();
-    }
-    Some(d)
+    crate::metadata::doi_in(s)
 }
 
 /// A DOI as it is shown and linked: without "doi:", "https://doi.org/" or whitespace, and nothing

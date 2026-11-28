@@ -462,3 +462,52 @@ fn record_check_fixtures() {
     let _ = l.check_updates_with(&rec, &[ids[1].clone()], &|_| {});
     assert!(Fixtures::open(dir).get("https://api.crossref.org/works/10.1038/nature14539").unwrap().is_some());
 }
+
+/// Answers bioRxiv's API as it answers about a medRxiv preprint (recorded 2026-11-28): only
+/// medRxiv's knows it; nothing else is asked about.
+struct MedrxivOnly {
+    asked: std::sync::Mutex<Vec<String>>,
+}
+
+impl Net for MedrxivOnly {
+    fn get(&self, url: &str) -> crate::model::Result<Option<String>> {
+        self.asked.lock().unwrap().push(url.to_string());
+        Ok(Some(if url.starts_with("https://api.biorxiv.org/pubs/medrxiv/") {
+            r#"{"messages":[{"status":"ok"}], "collection":[{"preprint_doi":"10.1101\/2020.04.14.20062463","published_doi":"10.1093\/ije\/dyab010","published_journal":"International Journal of Epidemiology","preprint_platform":"medRxiv","published_date":"2021-02-22"}]}"#.to_string()
+        } else if url.starts_with("https://api.biorxiv.org/pubs/biorxiv/") {
+            r#"{"messages":[{"status":"no articles found for published version of 10.1101\/2020.04.14.20062463"}], "collection":[]}"#.to_string()
+        } else if url.contains("api.crossref.org/works/10.1093") {
+            r#"{"message":{"DOI":"10.1093/ije/dyab010","type":"journal-article","title":["SARS-CoV-2 antibody seroprevalence in Santa Clara County, California"],"container-title":["International Journal of Epidemiology"],"issued":{"date-parts":[[2021,2,22]]}}}"#.to_string()
+        } else {
+            r#"{"message":{"items":[]},"results":[]}"#.to_string()
+        }))
+    }
+}
+
+#[test]
+fn a_medrxiv_preprint_is_asked_at_medrxiv() {
+    use super::updates::{find_updates, rxiv_server, Subject};
+    let meta = |doi: &str, journal: &str| PaperMeta { doi: doi.into(), journal: journal.into(), work_type: "posted-content".into(), title: "COVID-19 Antibody Seroprevalence in Santa Clara County, California".into(), ..Default::default() };
+    // by the server the details name, else by the DOI's number (medRxiv's have 8 digits)
+    assert_eq!(rxiv_server(&meta("10.1101/2020.04.14.20062463", "")), "medrxiv");
+    assert_eq!(rxiv_server(&meta("10.1101/2021.06.04.447052", "")), "biorxiv");
+    assert_eq!(rxiv_server(&meta("10.1101/2021.06.04.447052", "medRxiv")), "medrxiv");
+    assert_eq!(rxiv_server(&meta("10.64898/2026.03.10.710790", "bioRxiv")), "biorxiv");
+    // a medRxiv preprint whose details don't say so: asked at medRxiv; one whose number looks
+    // like bioRxiv's: at bioRxiv, then at medRxiv
+    for doi in ["10.1101/2020.04.14.20062463", "10.1101/2020.04.14.200624"] {
+        let net = MedrxivOnly { asked: Default::default() };
+        let s = Subject { id: "p".into(), meta: meta(doi, ""), current: Default::default() };
+        let (out, errors) = find_updates(&net, &[s], &|_| {});
+        assert!(errors.is_empty(), "{errors:?}");
+        let v = out[0].1.published.clone().expect("the published version");
+        assert_eq!(v.doi, "10.1093/ije/dyab010");
+        assert_eq!(v.found_by, "medRxiv");
+        let asked: Vec<String> = net.asked.lock().unwrap().iter().filter(|u| u.contains("/pubs/")).cloned().collect();
+        if doi.ends_with("200624") {
+            assert!(asked[0].contains("/pubs/biorxiv/") && asked[1].contains("/pubs/medrxiv/"), "{asked:?}");
+            continue;
+        }
+        assert_eq!(asked.len(), 1, "medRxiv's number: asked at medRxiv only: {asked:?}");
+    }
+}

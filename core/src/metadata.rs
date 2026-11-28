@@ -62,7 +62,10 @@ pub(crate) fn get_text_within(url: &str, limit: Option<Duration>) -> Result<Stri
             }
             cfg = cfg.timeout_global(Some(left));
         }
-        let mut r = cfg.build().call().map_err(|e| CoreError::Network(e.to_string()))?;
+        let mut r = cfg.build().call().map_err(|e| match e {
+            ureq::Error::Timeout(_) => CoreError::Network(format!("{host} didn't answer in time; try again in a minute")),
+            e => CoreError::Network(e.to_string()),
+        })?;
         let code = r.status().as_u16();
         if (200..300).contains(&code) {
             return r.body_mut().read_to_string().map_err(|e| CoreError::Network(e.to_string()));
@@ -192,70 +195,443 @@ pub(crate) fn enc(s: &str) -> String {
     o
 }
 
+/// "%2F" → "/" (a DOI in a link's query, "?doi=10.1002%2Fanie.2019"); the text as it is when it
+/// isn't valid UTF-8 after decoding.
+fn percent_decoded(s: &str) -> String {
+    if !s.contains('%') {
+        return s.to_string();
+    }
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
+/// The DOI in a text or link: "doi:", "https://doi.org/" and a publisher's address around it
+/// left out ("/full", "/epdf", ".pdf", "&type=printable", "/suppl_file/…"), a full stop or
+/// unbalanced bracket after it too, and text run on after it ("…447052doi:", a bioRxiv PDF's
+/// header read without its space). bioRxiv and medRxiv DOIs without their version ("v2",
+/// ".full-text"): the DOI is the same for every version. Old Wiley DOIs keep their "<…::…>"
+/// ("10.1002/(SICI)1097-0061(20000630)17:2<146::AID-YEA24>3.0.CO;2-A").
 pub fn doi_in(s: &str) -> Option<String> {
     static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r#"(?i)(10\.\d{4,9}/[^\s"<>?#]+)"#).unwrap());
-    let m = re.captures(s)?.get(1)?.as_str();
-    let mut d = m.trim_end_matches(['.', ',', ';', ')']).to_string();
-    for suf in ["/full", "/abstract", "/pdf", ".pdf", ".full"] {
-        if d.to_lowercase().ends_with(suf) {
-            d.truncate(d.len() - suf.len());
+    static RXIV: OnceLock<Regex> = OnceLock::new();
+    static PARAM: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r#"(?i)(10\.\d{4,9}/(?:<\d+::[^\s"<>]+>|[^\s"<>?#])+)"#).unwrap());
+    let decoded = percent_decoded(s);
+    let mut d = re.captures(&decoded)?.get(1)?.as_str().to_string();
+    let low = d.to_ascii_lowercase();
+    if let Some(i) = ["doi:", "https:", "http:", "/suppl_file/", "/suppl/"].iter().filter_map(|t| low.find(t)).min() {
+        d.truncate(i);
+    } else if low.ends_with("doi") && low[..low.len() - 3].ends_with(|c: char| c.is_ascii_digit()) {
+        d.truncate(d.len() - 3);
+    }
+    // a link's further parameters ("?id=10.1371/journal.pone.0185809&type=printable")
+    if let Some(m) = PARAM.get_or_init(|| Regex::new(r"&[A-Za-z_]+=").unwrap()).find(&d) {
+        d.truncate(m.start());
+    }
+    loop {
+        let before = d.len();
+        for suf in ["/full", "/abstract", "/pdf", "/epdf", "/pdfdirect", "/fulltext", "/html", "/meta", ".full.pdf", ".full", ".pdf", ".abstract", ".short", "/"] {
+            if d.len() > suf.len() && d.to_ascii_lowercase().ends_with(suf) {
+                d.truncate(d.len() - suf.len());
+            }
+        }
+        d = d.trim_end_matches(['.', ',', ';', ':', '\'']).to_string();
+        // a bracket closing one the DOI didn't open ("(doi:10.1038/x)")
+        while d.ends_with(')') && d.matches('(').count() < d.matches(')').count() {
+            d.pop();
+        }
+        if d.len() == before {
+            break;
         }
     }
-    Some(d)
+    let rxiv = RXIV.get_or_init(|| Regex::new(r"(?i)^(10\.(?:1101|64898)/(?:\d{4}\.\d{2}\.\d{2}\.)?\d{6,8})(?:v\d+|\.[a-z][a-z-]*)*$").unwrap());
+    if let Some(c) = rxiv.captures(&d) {
+        d = c[1].to_string();
+    }
+    (d.len() > 8).then_some(d)
 }
 
 pub fn normalize_doi(s: &str) -> String {
     doi_in(s).unwrap_or_default().to_lowercase()
 }
 
+/// An arXiv id: "2101.00001" (bare, "arXiv:", an arxiv.org link or the arXiv DOI; the version
+/// left out) or an old one, "hep-th/9711200", "math.GT/0309136" (bare, or after "arXiv:" or in
+/// a link).
 pub(crate) fn arxiv_in(s: &str) -> Option<String> {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(r"(?i)(?:arxiv\.org/(?:abs|pdf|html)/|arxiv:|10\.48550/arxiv\.)?(\d{4}\.\d{4,5})(?:v\d+)?").unwrap()
+    static NEW: OnceLock<Regex> = OnceLock::new();
+    static OLD: OnceLock<Regex> = OnceLock::new();
+    static BARE: OnceLock<Regex> = OnceLock::new();
+    let new = NEW.get_or_init(|| {
+        Regex::new(r"(?i)(?:arxiv\.org/(?:abs|pdf|html)/|arxiv:\s*|10\.48550/arxiv\.)?(\d{4}\.\d{4,5})(?:v\d+)?").unwrap()
     });
-    let looks = s.to_lowercase().contains("arxiv") || Regex::new(r"^\d{4}\.\d{4,5}(v\d+)?$").unwrap().is_match(s.trim());
-    if !looks {
+    let old = OLD.get_or_init(|| {
+        Regex::new(r"(?i)(?:arxiv\.org/(?:abs|pdf|html)/|arxiv:\s*|10\.48550/arxiv\.|^\s*)([a-z]+(?:-[a-z]+)?(?:\.[a-z]{2})?/\d{7})(?:v\d+)?(?:\.pdf)?/?\s*(?:$|[?#])").unwrap()
+    });
+    let bare = BARE.get_or_init(|| Regex::new(r"^\d{4}\.\d{4,5}(v\d+)?$").unwrap());
+    let t = s.trim();
+    if let Some(c) = old.captures(t) {
+        let id = c[1].to_string();
+        // the archive in lower case, its subject class in capitals ("math.GT")
+        return Some(match id.split_once('.') {
+            Some((a, rest)) if rest.len() > 3 => format!("{}.{}{}", a.to_lowercase(), rest[..2].to_uppercase(), &rest[2..]),
+            _ => id.to_lowercase(),
+        });
+    }
+    if !(t.to_lowercase().contains("arxiv") || bare.is_match(t)) {
         return None;
     }
-    Some(re.captures(s)?.get(1)?.as_str().to_string())
+    Some(new.captures(t)?.get(1)?.as_str().to_string())
 }
 
-/// Whether `resolve` finds something to look up in the input: an arXiv id, a PMCID, a DOI or a
-/// PubMed ID (bare or in a link). A link without one is a web page (`webmeta::is_web_link`).
-pub fn has_identifier(input: &str) -> bool {
+/// What an input is to be looked up by.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Ident {
+    Arxiv(String),
+    Pmcid(String),
+    /// A Europe PMC preprint id ("PPR1220275").
+    Ppr(String),
+    Doi(String),
+    /// An Elsevier PII ("S0092867420305687"), from a ScienceDirect or Cell Press link.
+    Pii(String),
+    Pmid(String),
+}
+
+/// The identifier in an input: an arXiv id, a PMCID, a Europe PMC preprint, a DOI (also eLife's
+/// and Nature's, from their article links), an Elsevier PII (ScienceDirect, Cell Press, linkinghub) or a
+/// PubMed ID (bare, "PMID: …", or a PubMed or Europe PMC link).
+pub(crate) fn identify(input: &str) -> Option<Ident> {
+    static PMC: OnceLock<Regex> = OnceLock::new();
+    static PPR: OnceLock<Regex> = OnceLock::new();
+    static PII: OnceLock<Regex> = OnceLock::new();
+    static ELIFE: OnceLock<Regex> = OnceLock::new();
+    static NATURE: OnceLock<Regex> = OnceLock::new();
+    static PMID: OnceLock<Regex> = OnceLock::new();
     let s = input.trim();
-    arxiv_in(s).is_some()
-        || Regex::new(r"(?i)\b(PMC\d{4,})\b").unwrap().is_match(s)
-        || doi_in(s).is_some()
-        || Regex::new(r"(?:pubmed\.ncbi\.nlm\.nih\.gov/|^)(\d{5,9})/?$").unwrap().is_match(s)
+    if let Some(a) = arxiv_in(s) {
+        return Some(Ident::Arxiv(a));
+    }
+    if let Some(c) = PMC.get_or_init(|| Regex::new(r"(?i)\b(PMC\d{4,})\b").unwrap()).captures(s) {
+        return Some(Ident::Pmcid(c[1].to_uppercase()));
+    }
+    if let Some(c) = PPR.get_or_init(|| Regex::new(r"(?i)(?:europepmc\.org/(?:abstract|article)/PPR/|^)(PPR\d{3,})\b").unwrap()).captures(s) {
+        return Some(Ident::Ppr(c[1].to_uppercase()));
+    }
+    if let Some(d) = doi_in(s) {
+        return Some(Ident::Doi(d));
+    }
+    let pii = PII.get_or_init(|| {
+        Regex::new(r"(?i)(?:sciencedirect\.com/science/article/(?:abs/|am/)?pii/|linkinghub\.elsevier\.com/retrieve/pii/|cell\.com/[^\s?#]*?(?:fulltext|abstract|pdf|pii|retrieve/pii)/)([SB][0-9X()\-]{15,22})").unwrap()
+    });
+    if let Some(c) = pii.captures(s) {
+        let p: String = c[1].chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_uppercase();
+        if p.len() == 17 {
+            return Some(Ident::Pii(p));
+        }
+    }
+    if let Some(c) = ELIFE.get_or_init(|| Regex::new(r"(?i)elifesciences\.org/articles/(\d{4,6})\b").unwrap()).captures(s) {
+        return Some(Ident::Doi(format!("10.7554/eLife.{}", &c[1])));
+    }
+    // Nature's journals: the article's name is its DOI's suffix ("…/articles/s41586-020-2649-2.pdf")
+    if let Some(c) = NATURE.get_or_init(|| Regex::new(r"(?i)^https?://(?:www\.)?nature\.com/articles/([a-z][a-z0-9.\-]{4,}?)(?:\.pdf)?/?(?:[?#].*)?$").unwrap()).captures(s) {
+        return Some(Ident::Doi(format!("10.1038/{}", &c[1])));
+    }
+    let pmid = PMID.get_or_init(|| {
+        Regex::new(r"(?i)(?:pubmed\.ncbi\.nlm\.nih\.gov/|ncbi\.nlm\.nih\.gov/pubmed/|europepmc\.org/(?:abstract|article)/MED/)(\d{1,9})\b|^pmid\s*:?\s*(\d{1,9})$|^(\d{5,9})/?$").unwrap()
+    });
+    if let Some(c) = pmid.captures(s) {
+        return c.iter().skip(1).flatten().next().map(|m| Ident::Pmid(m.as_str().to_string()));
+    }
+    None
+}
+
+/// Whether `resolve` finds something to look up in the input (see `identify`). A link without
+/// one is a web page (`webmeta::is_web_link`).
+pub fn has_identifier(input: &str) -> bool {
+    identify(input).is_some()
 }
 
 /// Looks up metadata for a DOI, PMID, PMCID, arXiv ID, or a link containing one of these.
 pub fn resolve(input: &str) -> Result<PaperMeta> {
     let s = input.trim();
-    if let Some(a) = arxiv_in(s) {
-        return arxiv(&a);
+    match identify(s) {
+        Some(Ident::Arxiv(a)) => arxiv(&a),
+        Some(Ident::Pmcid(p)) => by_pubmed_id(&format!("PMCID:{p}"), &p),
+        Some(Ident::Ppr(p)) => europe_pmc(&format!("EXT_ID:{p} AND SRC:PPR")),
+        Some(Ident::Doi(d)) => by_doi(&d),
+        Some(Ident::Pii(p)) => by_doi(&crossref_pii(&p)?),
+        Some(Ident::Pmid(p)) => by_pubmed_id(&format!("EXT_ID:{p} AND SRC:MED"), &p),
+        None => Err(CoreError::Invalid(format!("no DOI, PubMed ID, PMCID or arXiv ID found in “{s}”"))),
     }
-    if let Some(pmc) = Regex::new(r"(?i)\b(PMC\d{4,})\b").unwrap().captures(s) {
-        return europe_pmc(&format!("PMCID:{}", pmc[1].to_uppercase()));
-    }
-    if let Some(d) = doi_in(s) {
-        // Crossref rarely has PubMed IDs or abstracts for biomedical papers; Europe PMC often does.
-        // Asked at the same time as Crossref, and not waited for long: it only adds to Crossref's.
-        let q = format!("DOI:\"{d}\"");
-        let epmc = answer_later(move || europe_pmc_within(&q, Some(LOOKUP_LIMIT)));
-        let mut m = crossref(&d)?;
-        if let Ok(Ok(e)) = epmc.recv_timeout(GRACE) {
-            fill(&mut m, e);
+}
+
+/// A DOI's details: Crossref's (Europe PMC, asked at the same time, adds the PubMed ids and an
+/// abstract: Crossref rarely has them for biomedical papers; it isn't waited for long), else
+/// DataCite's (Zenodo, figshare, Dryad, many repositories), else Europe PMC's.
+fn by_doi(d: &str) -> Result<PaperMeta> {
+    let q = format!("DOI:\"{d}\"");
+    let epmc = answer_later(move || europe_pmc_within(&q, Some(LOOKUP_LIMIT)));
+    let crossref = crossref(d);
+    let mut m = match crossref {
+        Ok(m) => m,
+        Err(CoreError::NotFound(_)) => match datacite(d) {
+            Ok(m) => return Ok(m),
+            Err(e) => {
+                return match epmc.recv_timeout(LOOKUP_LIMIT) {
+                    Ok(Ok(m)) => Ok(m),
+                    _ => Err(match e {
+                        CoreError::NotFound(_) => CoreError::NotFound(format!("No record of the DOI {d} at Crossref or DataCite: check that it is typed right.")),
+                        e => e,
+                    }),
+                };
+            }
+        },
+        Err(e) => {
+            // Crossref unreachable: Europe PMC may know the paper
+            return match epmc.recv_timeout(LOOKUP_LIMIT) {
+                Ok(Ok(m)) => Ok(m),
+                _ => Err(e),
+            };
         }
-        return Ok(m);
+    };
+    if let Ok(Ok(e)) = epmc.recv_timeout(GRACE) {
+        fill(&mut m, e);
     }
-    let pm = Regex::new(r"(?:pubmed\.ncbi\.nlm\.nih\.gov/|^)(\d{5,9})/?$").unwrap();
-    if let Some(c) = pm.captures(s) {
-        return europe_pmc(&format!("EXT_ID:{} AND SRC:MED", &c[1]));
+    Ok(m)
+}
+
+/// A PubMed ID's or PMCID's details: Europe PMC's, else (it has minutes when it answers in 15 s
+/// or not at all) NCBI's: the DOI from PubMed or PMC, and Crossref's details for it.
+fn by_pubmed_id(query: &str, id: &str) -> Result<PaperMeta> {
+    let epmc = europe_pmc_within(query, Some(LOOKUP_LIMIT));
+    let e = match epmc {
+        Ok(m) => return Ok(m),
+        Err(e) => e,
+    };
+    match ncbi(id) {
+        Ok(Some(m)) => Ok(m),
+        Ok(None) => Err(match e {
+            CoreError::NotFound(_) => CoreError::NotFound(format!("PubMed has no record of {id}.")),
+            e => e,
+        }),
+        Err(_) => Err(match e {
+            CoreError::Network(_) => CoreError::Network(format!("Europe PMC and PubMed didn't answer about {id}; try again in a minute.")),
+            e => e,
+        }),
     }
-    Err(CoreError::Invalid(format!("no DOI, PubMed ID, PMCID or arXiv ID found in “{s}”")))
+}
+
+/// The DOI of an Elsevier PII, from Crossref (it keeps PIIs as the work's alternative ids).
+fn crossref_pii(pii: &str) -> Result<String> {
+    let j = get_json(&format!("https://api.crossref.org/works?filter=alternative-id:{pii}&rows=1&select=DOI"))?;
+    let d = s(&j["message"]["items"][0]["DOI"]);
+    if d.is_empty() {
+        return Err(CoreError::NotFound(format!("Crossref doesn't know the article {pii}: add it by its DOI.")));
+    }
+    Ok(d)
+}
+
+/// NCBI's record of a PubMed ID or PMCID: Crossref's details by the DOI PubMed or PMC gives (with
+/// the PubMed ids), else PubMed's own summary. None: NCBI doesn't know it.
+fn ncbi(id: &str) -> Result<Option<PaperMeta>> {
+    let pmid = if id.to_uppercase().starts_with("PMC") {
+        let j = get_json_within(&format!("https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/?ids={id}&format=json&tool=lunta"), Some(LOOKUP_LIMIT))?;
+        let r = &j["records"][0];
+        let doi = s(&r["doi"]);
+        if !doi.is_empty() {
+            if let Ok(mut m) = crossref(&doi) {
+                m.pmcid = id.to_uppercase();
+                m.pmid = s(&r["pmid"]);
+                return Ok(Some(m));
+            }
+        }
+        s(&r["pmid"])
+    } else {
+        id.to_string()
+    };
+    if pmid.is_empty() {
+        return Ok(None);
+    }
+    let j = get_json_within(&format!("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&id={pmid}&retmode=json&tool=lunta"), Some(LOOKUP_LIMIT))?;
+    let Some(p) = pubmed_summary(&j["result"][pmid.as_str()], &pmid) else { return Ok(None) };
+    // Crossref's details are fuller (authors' given names, the abstract, the licence)
+    if !p.doi.is_empty() {
+        if let Ok(mut m) = crossref(&p.doi) {
+            m.pmid = p.pmid.clone();
+            fill(&mut m, p);
+            return Ok(Some(m));
+        }
+    }
+    Ok(Some(p))
+}
+
+/// A PubMed esummary record as details.
+pub(crate) fn pubmed_summary(r: &Value, pmid: &str) -> Option<PaperMeta> {
+    if r.is_null() || r["error"].is_string() || s(&r["title"]).is_empty() {
+        return None;
+    }
+    let ids = r["articleids"].as_array().cloned().unwrap_or_default();
+    let id_of = |t: &str| ids.iter().find(|x| s(&x["idtype"]) == t).map(|x| s(&x["value"])).unwrap_or_default();
+    let (doi, pmc) = (id_of("doi"), id_of("pmc"));
+    // first published: online ("epubdate") before in print; "2019 Oct 9", "2019 Oct", "2019 Spring"
+    let date = {
+        let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+        let parse = |d: &str| -> String {
+            let w: Vec<&str> = d.split_whitespace().collect();
+            let Some(y) = w.first().filter(|y| y.len() == 4 && y.chars().all(|c| c.is_ascii_digit())) else { return String::new() };
+            let m = w.get(1).and_then(|m| months.iter().position(|x| m.to_lowercase().starts_with(x)));
+            let day = w.get(2).and_then(|d| d.parse::<u32>().ok()).filter(|d| (1..=31).contains(d));
+            match (m, day) {
+                (Some(m), Some(d)) => format!("{y}-{:02}-{d:02}", m + 1),
+                (Some(m), None) => format!("{y}-{:02}", m + 1),
+                _ => y.to_string(),
+            }
+        };
+        let (e, p) = (parse(&s(&r["epubdate"])), parse(&s(&r["pubdate"])));
+        // (the more exact of two dates in the same month)
+        match () {
+            _ if e.is_empty() || p.starts_with(&e) => p,
+            _ if p.is_empty() || e.starts_with(&p) => e,
+            _ => p.min(e),
+        }
+    };
+    let mut m = PaperMeta {
+        title: crate::convert::html::decode(&s(&r["title"])).trim_end_matches('.').to_string(),
+        authors: r["authors"].as_array().into_iter().flatten().map(|a| s(&a["name"])).filter(|n| !n.is_empty()).collect(),
+        date,
+        journal: s(&r["fulljournalname"]),
+        volume: s(&r["volume"]),
+        issue: s(&r["issue"]),
+        pages: s(&r["pages"]),
+        doi,
+        pmid: pmid.to_string(),
+        pmcid: pmc,
+        work_type: "journal-article".into(),
+        ..Default::default()
+    };
+    // "Garçon M" → "M Garçon"
+    m.authors = crate::worktype::clean_authors(&m.authors);
+    crate::worktype::tidy(&mut m);
+    Some(m)
+}
+
+/// A DOI's DataCite record (Zenodo, figshare, Dryad, OSF, many repositories and some preprint
+/// servers): datasets, software and texts Crossref doesn't have.
+pub fn datacite(doi: &str) -> Result<PaperMeta> {
+    let j = match get_json(&format!("https://api.datacite.org/dois/{}", enc(doi))) {
+        Err(CoreError::Network(e)) if e.ends_with("HTTP 404") => return Err(CoreError::NotFound(format!("DataCite has no record for {doi}"))),
+        r => r?,
+    };
+    datacite_item(&j["data"]["attributes"]).ok_or_else(|| CoreError::NotFound(format!("DataCite has no record for {doi}")))
+}
+
+/// A DataCite record's attributes as details.
+pub(crate) fn datacite_item(a: &Value) -> Option<PaperMeta> {
+    if a.is_null() {
+        return None;
+    }
+    let authors = a["creators"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| {
+            let (g, f) = (s(&c["givenName"]), s(&c["familyName"]));
+            if f.is_empty() {
+                // "Smith, Jane" from some repositories
+                let n = s(&c["name"]);
+                match (s(&c["nameType"]).as_str(), n.split_once(", ")) {
+                    ("Organizational", _) => n,
+                    (_, Some((fam, giv))) if !giv.contains(',') => format!("{giv} {fam}"),
+                    _ => n,
+                }
+            } else {
+                format!("{g} {f}").trim().to_string()
+            }
+        })
+        .filter(|n| !n.is_empty())
+        .collect();
+    let titles = a["titles"].as_array().cloned().unwrap_or_default();
+    let title = titles.iter().find(|t| t["titleType"].is_null()).or(titles.first()).map(|t| strip_tags(&s(&t["title"]))).unwrap_or_default();
+    let subtitle = titles.iter().find(|t| s(&t["titleType"]) == "Subtitle").map(|t| strip_tags(&s(&t["title"]))).unwrap_or_default();
+    let general = s(&a["types"]["resourceTypeGeneral"]);
+    let work_type = match general.as_str() {
+        "Preprint" => "posted-content",
+        "Dataset" => "dataset",
+        "Software" | "ComputationalNotebook" => "software",
+        "JournalArticle" => "journal-article",
+        "Book" => "book",
+        "BookChapter" => "book-chapter",
+        "ConferencePaper" => "proceedings-article",
+        "Report" => "report",
+        "Dissertation" => "dissertation",
+        "Standard" => "standard",
+        "PeerReview" => "peer-review",
+        _ => match s(&a["types"]["citeproc"]).as_str() {
+            "article-journal" => "journal-article",
+            "dataset" => "dataset",
+            "software" => "software",
+            "report" => "report",
+            "thesis" => "dissertation",
+            _ => "",
+        },
+    };
+    let date = a["dates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|d| matches!(s(&d["dateType"]).as_str(), "Issued" | "Available"))
+        .map(|d| s(&d["date"]).chars().take(10).collect::<String>())
+        .filter(|d| d.len() >= 4 && d[..4].chars().all(|c| c.is_ascii_digit()))
+        .unwrap_or_else(|| s(&a["publicationYear"]));
+    let container = s(&a["container"]["title"]);
+    let publisher = match &a["publisher"] {
+        Value::Object(o) => o.get("name").map(s).unwrap_or_default(),
+        v => s(v),
+    };
+    let abstract_text = a["descriptions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|d| s(&d["descriptionType"]) == "Abstract")
+        .map(|d| strip_tags(&s(&d["description"])))
+        .unwrap_or_default();
+    let license = a["rightsList"].as_array().into_iter().flatten().map(|r| s(&r["rightsUri"])).find(|u| u.contains("creativecommons")).unwrap_or_default();
+    let mut m = PaperMeta {
+        title: crate::worktype::join_subtitle(&title, &subtitle),
+        authors,
+        date,
+        // a preprint's or an article's venue; a dataset's repository is its publisher
+        journal: if !container.is_empty() { container } else if matches!(work_type, "posted-content" | "journal-article") { publisher.clone() } else { String::new() },
+        volume: s(&a["container"]["volume"]),
+        issue: s(&a["container"]["issue"]),
+        publisher,
+        doi: s(&a["doi"]),
+        url: s(&a["url"]),
+        abstract_text,
+        keywords: a["subjects"].as_array().into_iter().flatten().map(|x| s(&x["subject"])).filter(|k| !k.is_empty() && !k.contains("FOS:")).take(12).collect(),
+        license,
+        work_type: work_type.into(),
+        ..Default::default()
+    };
+    if m.title.is_empty() {
+        return None;
+    }
+    crate::worktype::tidy(&mut m);
+    Some(m)
 }
 
 fn fill(m: &mut PaperMeta, o: PaperMeta) {
@@ -275,14 +651,33 @@ fn s(v: &Value) -> String {
 /// Removes markup (JATS/HTML tags) from a title or abstract. Only real tags go: a "<" followed by
 /// a tag name. A less-than sign in the text ("P<0.001", "n < 5") is kept; the old pattern took
 /// everything from it to the next ">" with it, cutting abstracts in half.
+///
+/// Character references are decoded ("&#8211;", "&quot;", "&nbsp;"; some records escape them
+/// twice: "&amp;#8211;"), and markup escaped in the record ("&lt;i&gt;Drosophila&lt;/i&gt;")
+/// goes too, but only the tags titles are set with (i, b, sup, sub, scp, JATS and MathML).
 pub(crate) fn strip_tags(x: &str) -> String {
-    let re = Regex::new(r#"</?[A-Za-z][A-Za-z0-9:_.-]*(?:\s+[A-Za-z_:][-A-Za-z0-9_:.]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>]+))?)*\s*/?>"#).unwrap();
-    let t = re.replace_all(x, " ");
-    t.split_whitespace().collect::<Vec<_>>().join(" ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+    static TAG: OnceLock<Regex> = OnceLock::new();
+    static ESCAPED: OnceLock<Regex> = OnceLock::new();
+    let tag = TAG.get_or_init(|| Regex::new(r#"</?[A-Za-z][A-Za-z0-9:_.-]*(?:\s+[A-Za-z_:][-A-Za-z0-9_:.]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>]+))?)*\s*/?>"#).unwrap());
+    let escaped = ESCAPED.get_or_init(|| {
+        Regex::new(r#"(?i)</?(?:i|b|em|strong|sup|sub|scp|sc|u|span|italic|bold|small|br|p|inline-formula|tex-math|named-content|styled-content|(?:jats|mml):[a-z-]+)(?:\s+[a-z_:][-a-z0-9_:.]*\s*=\s*(?:"[^"]*"|'[^']*'))*\s*/?>"#).unwrap()
+    });
+    let t = tag.replace_all(x, " ");
+    let mut t = crate::convert::html::decode(&t);
+    if t.contains('&') {
+        t = crate::convert::html::decode(&t);
+    }
+    let t = escaped.replace_all(&t, " ");
+    // no space before punctuation a tag stood before ("<i>E. coli</i>." → "E. coli .")
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ").replace('\u{a0}', " ");
+    Regex::new(r" ([.,;:?!)\]])").unwrap().replace_all(&t, "$1").replace("( ", "(").replace("[ ", "[")
 }
 
 pub fn crossref(doi: &str) -> Result<PaperMeta> {
-    let j = get_json(&format!("https://api.crossref.org/works/{}", enc(doi)))?;
+    let j = match get_json(&format!("https://api.crossref.org/works/{}", enc(doi))) {
+        Err(CoreError::Network(e)) if e.ends_with("HTTP 404") => return Err(CoreError::NotFound(format!("Crossref has no record for {doi}"))),
+        r => r?,
+    };
     let m = &j["message"];
     if m.is_null() {
         return Err(CoreError::NotFound(format!("Crossref has no record for {doi}")));
@@ -292,8 +687,15 @@ pub fn crossref(doi: &str) -> Result<PaperMeta> {
 
 /// A Crossref work (a /works/{doi} message, or an item of a /works search) as details.
 pub(crate) fn crossref_item(m: &Value) -> PaperMeta {
-    let authors = m["author"]
-        .as_array()
+    let mut list: Vec<Value> = m["author"].as_array().cloned().unwrap_or_default();
+    // a consortium Crossref lists first next to the person who is ("The BELNEU consortium",
+    // "Shaun Martin", …: both "first"; the paper is Martin et al.) goes after the people
+    let org = |x: &Value| s(&x["family"]).is_empty() && s(&x["given"]).is_empty() && !s(&x["name"]).is_empty();
+    let lead = list.iter().take_while(|x| org(x)).count();
+    if lead > 0 && list.iter().skip(lead).any(|x| !org(x) && s(&x["sequence"]) == "first") {
+        list.rotate_left(lead);
+    }
+    let authors = Some(&list)
         .map(|a| {
             a.iter()
                 .map(|x| {
@@ -334,11 +736,20 @@ pub(crate) fn crossref_item(m: &Value) -> PaperMeta {
     // "PDFFigures 2.0" + "Mining Figures from Research Papers"; a title in capitals in title case
     let title = crate::worktype::join_subtitle(&strip_tags(&s(&m["title"])), &strip_tags(&s(&m["subtitle"])));
     let title = crate::worktype::fix_title_case(&title);
+    // (a list of institutions; an object in older records)
+    let institution = match &m["institution"] {
+        Value::Array(a) => a.first().map(|i| s(&i["name"])).unwrap_or_default(),
+        v => s(&v["name"]),
+    };
     let publisher = match work_type.as_str() {
         // reports and theses: the institution, when Crossref names it
-        "report" | "dissertation" if !s(&m["institution"]["name"]).is_empty() => s(&m["institution"]["name"]),
+        "report" | "dissertation" if !institution.is_empty() => institution.clone(),
         _ => s(&m["publisher"]),
     };
+    // a preprint's server: bioRxiv, medRxiv (Crossref has no container for them)
+    if work_type == "posted-content" && journal.is_empty() {
+        journal = if !institution.is_empty() { institution } else { preprint_server(&s(&m["DOI"])).to_string() };
+    }
     PaperMeta {
         title,
         authors,
@@ -420,24 +831,47 @@ fn xml_field(block: &str, tag: &str) -> Vec<String> {
 }
 
 pub fn arxiv(id: &str) -> Result<PaperMeta> {
-    let xml = get_text(&format!("https://export.arxiv.org/api/query?id_list={}", enc(id)))?;
-    let entry = xml.split("<entry>").nth(1).ok_or_else(|| CoreError::NotFound(format!("arXiv has no record for {id}")))?;
-    let authors = Regex::new(r"(?s)<author>\s*<name>(.*?)</name>")
-        .unwrap()
-        .captures_iter(entry)
-        .map(|c| c[1].trim().to_string())
-        .collect();
-    let doi = xml_field(entry, "arxiv:doi").into_iter().next().unwrap_or_default();
-    Ok(PaperMeta {
-        title: xml_field(entry, "title").into_iter().next().unwrap_or_default(),
+    let xml = match get_text_within(&format!("https://export.arxiv.org/api/query?id_list={}", enc(id)), Some(Duration::from_secs(12))) {
+        Ok(x) => x,
+        // arXiv's API has slow minutes: its DOI's DataCite record has the details too
+        Err(e) => {
+            return match datacite(&format!("10.48550/arXiv.{id}")) {
+                Ok(mut m) => {
+                    m.journal = "arXiv".into();
+                    m.work_type = "posted-content".into();
+                    m.arxiv = id.to_string();
+                    m.doi = format!("10.48550/arXiv.{id}");
+                    m.url = format!("https://arxiv.org/abs/{id}");
+                    m.publisher.clear();
+                    Ok(m)
+                }
+                Err(_) => Err(e),
+            };
+        }
+    };
+    arxiv_entry(&xml, id).ok_or_else(|| CoreError::NotFound(format!("arXiv has no paper {id}")))
+}
+
+/// The paper in an arXiv API answer. Its DOI is arXiv's: the journal's DOI the authors gave
+/// (`arxiv:doi`) is the published version's, offered as that by Check for Published Versions.
+pub(crate) fn arxiv_entry(xml: &str, id: &str) -> Option<PaperMeta> {
+    let entry = xml.split("<entry>").nth(1)?;
+    let text = |t: &str| crate::convert::html::decode(t.trim());
+    let authors = Regex::new(r"(?s)<author>\s*<name>(.*?)</name>").unwrap().captures_iter(entry).map(|c| text(&c[1])).collect();
+    let title = xml_field(entry, "title").into_iter().next().map(|t| text(&t)).unwrap_or_default();
+    if title.is_empty() || title == "Error" {
+        return None;
+    }
+    Some(PaperMeta {
+        title,
         authors,
         date: xml_field(entry, "published").into_iter().next().unwrap_or_default().chars().take(10).collect(),
         journal: "arXiv".into(),
         work_type: "posted-content".into(),
-        doi: if doi.is_empty() { format!("10.48550/arXiv.{id}") } else { doi },
+        doi: format!("10.48550/arXiv.{id}"),
         arxiv: id.to_string(),
         url: format!("https://arxiv.org/abs/{id}"),
-        abstract_text: xml_field(entry, "summary").into_iter().next().unwrap_or_default(),
+        abstract_text: xml_field(entry, "summary").into_iter().next().map(|t| text(&t)).unwrap_or_default(),
         ..Default::default()
     })
 }
@@ -463,14 +897,47 @@ pub fn is_preprint_doi(doi: &str) -> bool {
         .any(|p| d.starts_with(p))
 }
 
+/// The preprint server of a preprint DOI ("" when it isn't one Lunta knows).
+pub(crate) fn preprint_server(doi: &str) -> &'static str {
+    let d = doi.to_lowercase();
+    let last = d.rsplit(['.', '/']).next().unwrap_or("");
+    [
+        ("10.1101/", if last.len() == 8 && last.chars().all(|c| c.is_ascii_digit()) { "medRxiv" } else { "bioRxiv" }),
+        ("10.64898/", "bioRxiv"),
+        ("10.48550/", "arXiv"),
+        ("10.21203/", "Research Square"),
+        ("10.2139/ssrn", "SSRN"),
+        ("10.31219/", "OSF Preprints"),
+        ("10.31234/", "PsyArXiv"),
+        ("10.26434/", "ChemRxiv"),
+        ("10.20944/", "Preprints"),
+        ("10.22541/", "Authorea"),
+    ]
+    .iter()
+    .find(|(p, _)| d.starts_with(p))
+    .map(|(_, n)| *n)
+    .unwrap_or("")
+}
+
 /// Legal open-access PDF locations, best first: published versions, then accepted manuscripts,
 /// then preprints. Sources: PMC open-access archive, Europe PMC, OpenAlex, arXiv.
 ///
 /// A published paper (a DOI that isn't a preprint server's) never gets a preprint: the
 /// preprint can differ from what was published, so it is better to have no PDF than that one.
 pub fn pdf_candidates(m: &PaperMeta) -> Vec<PdfCandidate> {
+    preprint_or_published(m, pdf_candidates_all(m))
+}
+
+/// The candidates for this version only. A published paper never gets a preprint. A preprint
+/// never gets the published version (OpenAlex merges a bioRxiv preprint with the article it
+/// became: its PMCID and journal PDFs are the article's): its own server's PDF, an arXiv PDF,
+/// Europe PMC's copy of the preprint.
+pub(crate) fn preprint_or_published(m: &PaperMeta, mut out: Vec<PdfCandidate>) -> Vec<PdfCandidate> {
     let published = !m.doi.is_empty() && !is_preprint_doi(&m.doi);
-    let mut out = pdf_candidates_all(m);
+    if !published && is_preprint_doi(&m.doi) {
+        out.retain(|c| c.version == "preprint" || c.label == "Europe PMC" || (c.label == "PubMed Central" && !m.pmcid.is_empty()));
+        return out;
+    }
     if published {
         // (Europe PMC sometimes lists a bioRxiv link as the article's full text: judge by the URL too)
         let preprint_host = |u: &str| {
@@ -1188,4 +1655,159 @@ pub fn citing_new(doi: &str, exclude_author: &str, since: &str, limit: u32) -> R
         since.trim(),
         limit.clamp(1, 50)
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> Value {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testdata/metadata").join(name);
+        serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn dois_as_pasted_and_in_links() {
+        let doi = |s: &str| doi_in(s).unwrap_or_default();
+        // a bioRxiv or medRxiv link names a version, and a page of it: the DOI is the same for all
+        assert_eq!(doi("https://www.biorxiv.org/content/10.1101/2021.06.04.447052v1.full"), "10.1101/2021.06.04.447052");
+        assert_eq!(doi("https://www.medrxiv.org/content/10.1101/2020.04.14.20062463v2.full-text"), "10.1101/2020.04.14.20062463");
+        assert_eq!(doi("https://www.biorxiv.org/content/10.64898/2026.03.10.710790v1.supplementary-material"), "10.64898/2026.03.10.710790");
+        assert_eq!(doi("10.1101/2021.06.04.447052v2"), "10.1101/2021.06.04.447052");
+        assert_eq!(doi("https://www.biorxiv.org/content/biorxiv/early/2021/06/07/2021.06.04.447052.full.pdf"), "");
+        // (Cold Spring Harbor's journals share the prefix: their DOIs stay)
+        assert_eq!(doi("10.1101/gr.275224.120"), "10.1101/gr.275224.120");
+        // a link's other parameters, a publisher's page of the article
+        assert_eq!(doi("https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0185809&type=printable"), "10.1371/journal.pone.0185809");
+        assert_eq!(doi("https://onlinelibrary.wiley.com/doi/epdf/10.1002/anie.201915678"), "10.1002/anie.201915678");
+        assert_eq!(doi("https://onlinelibrary.wiley.com/doi/10.1002/anie.201915678/full/html"), "10.1002/anie.201915678");
+        assert_eq!(doi("https://pubs.acs.org/doi/suppl/10.1021/acs.jmedchem.0c01234/suppl_file/jm0c01234_si_001.pdf"), "10.1021/acs.jmedchem.0c01234");
+        assert_eq!(doi("https://x.org/doi/10.1000%2Fabc/full"), "10.1000/abc");
+        // around it: "doi:", brackets, a full stop
+        assert_eq!(doi("(doi:10.1038/nature12373)."), "10.1038/nature12373");
+        assert_eq!(doi("10.1016/s0889-8553(21)00092-3"), "10.1016/s0889-8553(21)00092-3");
+        assert_eq!(doi("bioRxiv preprint doi: https://doi.org/10.1101/2021.06.04.447052doi: https://doi.org/"), "10.1101/2021.06.04.447052");
+        // an old Wiley DOI with its "<…::…>"
+        assert_eq!(doi("10.1002/1097-0061(20000630)17:2<146::AID-YEA24>3.0.CO;2-A"), "10.1002/1097-0061(20000630)17:2<146::AID-YEA24>3.0.CO;2-A");
+        assert_eq!(doi("<a href=\"https://doi.org/10.1038/x1\">10.1038/x1</a>"), "10.1038/x1");
+        // the same paper, however it was pasted
+        assert_eq!(normalize_doi("https://www.biorxiv.org/content/10.1101/2021.06.04.447052v3"), normalize_doi("doi:10.1101/2021.06.04.447052"));
+    }
+
+    #[test]
+    fn identifiers_as_pasted() {
+        use Ident::*;
+        let id = |s: &str| identify(s);
+        // arXiv, old ids too
+        assert_eq!(id("arXiv:1706.03762v5"), Some(Arxiv("1706.03762".into())));
+        assert_eq!(id("hep-th/9711200"), Some(Arxiv("hep-th/9711200".into())));
+        assert_eq!(id("arXiv:math/0211159"), Some(Arxiv("math/0211159".into())));
+        assert_eq!(id("https://arxiv.org/abs/cond-mat/0410550v1"), Some(Arxiv("cond-mat/0410550".into())));
+        assert_eq!(id("https://arxiv.org/pdf/math.GT/0309136v2.pdf"), Some(Arxiv("math.GT/0309136".into())));
+        assert_eq!(id("10.48550/arXiv.2101.00001"), Some(Arxiv("2101.00001".into())));
+        // PubMed: "PMID:", PubMed's old and new links, Europe PMC's
+        for s in ["PMID: 31597960", "pmid 31597960", "31597960", "https://pubmed.ncbi.nlm.nih.gov/31597960/", "https://pubmed.ncbi.nlm.nih.gov/31597960/?utm_source=x", "https://www.ncbi.nlm.nih.gov/pubmed/31597960", "https://europepmc.org/article/MED/31597960", "https://europepmc.org/abstract/MED/31597960"] {
+            assert_eq!(id(s), Some(Pmid("31597960".into())), "{s}");
+        }
+        assert_eq!(id("PMID: 1234"), Some(Pmid("1234".into())));
+        assert_eq!(id("https://pmc.ncbi.nlm.nih.gov/articles/PMC7096803/"), Some(Pmcid("PMC7096803".into())));
+        assert_eq!(id("https://europepmc.org/article/PPR/PPR1220275"), Some(Ppr("PPR1220275".into())));
+        // Elsevier's PIIs: ScienceDirect, Cell Press, linkinghub
+        assert_eq!(id("https://www.sciencedirect.com/science/article/pii/S0092867420305687"), Some(Pii("S0092867420305687".into())));
+        assert_eq!(id("https://www.sciencedirect.com/science/article/abs/pii/S0092867420305687?via%3Dihub"), Some(Pii("S0092867420305687".into())));
+        assert_eq!(id("https://www.cell.com/cell/fulltext/S0092-8674(16)31007-8"), Some(Pii("S0092867416310078".into())));
+        assert_eq!(id("https://linkinghub.elsevier.com/retrieve/pii/S0092867416310078"), Some(Pii("S0092867416310078".into())));
+        // eLife's article pages
+        assert_eq!(id("https://elifesciences.org/articles/05224"), Some(Doi("10.7554/eLife.05224".into())));
+        assert_eq!(id("https://www.nature.com/articles/s41586-020-2649-2.pdf"), Some(Doi("10.1038/s41586-020-2649-2".into())));
+        assert_eq!(id("https://www.nature.com/articles/nature14539?error=cookies_not_supported"), Some(Doi("10.1038/nature14539".into())));
+        assert_eq!(id("https://www.nature.com/articles/d41586-024-00001-1"), Some(Doi("10.1038/d41586-024-00001-1".into())));
+        assert_eq!(id("https://karpathy.github.io/2015/05/21/rnn-effectiveness/"), None);
+        assert_eq!(id("A title of a paper"), None);
+    }
+
+    #[test]
+    fn markup_and_entities_in_titles() {
+        assert_eq!(strip_tags("In vivo effects of pyrophosphate in<i>Escherichia coli</i>"), "In vivo effects of pyrophosphate in Escherichia coli");
+        assert_eq!(strip_tags("Growth of &lt;i&gt;Drosophila&lt;/i&gt; larvae"), "Growth of Drosophila larvae");
+        assert_eq!(strip_tags("Cells &amp;amp; tissues &#8211; a review&#x2019;s &quot;view&quot;"), "Cells & tissues – a review’s \"view\"");
+        assert_eq!(strip_tags("Mutations in <i>TP53</i>."), "Mutations in TP53.");
+        // a less-than sign in the text stays
+        assert_eq!(strip_tags("Risk was higher (P&lt;0.001) when n &lt; 5"), "Risk was higher (P<0.001) when n < 5");
+        assert_eq!(strip_tags("H<sub>2</sub>O"), "H 2 O");
+    }
+
+    #[test]
+    fn crossref_records() {
+        // a medRxiv preprint: Crossref names the server only as the "institution"
+        let m = crossref_item(&fixture("crossref-medrxiv.json")["message"]);
+        assert_eq!(m.journal, "medRxiv");
+        assert_eq!(m.work_type, "posted-content");
+        // without the institution: by the DOI
+        let j: Value = serde_json::from_str(r#"{"DOI":"10.2139/ssrn.3557504","type":"posted-content","title":["Economic Effects"]}"#).unwrap();
+        assert_eq!(crossref_item(&j).journal, "SSRN");
+        // a consortium Crossref lists first, next to the first author: after the people
+        let m = crossref_item(&fixture("crossref-consortium-first.json")["message"]);
+        assert_eq!(m.authors.first().map(String::as_str), Some("Shaun Martin"));
+        assert_eq!(m.authors.last().map(String::as_str), Some("The BELNEU consortium"));
+        // a consortium that is the first author stays first
+        let j: Value = serde_json::from_str(r#"{"author":[{"name":"The UniProt Consortium","sequence":"first"},{"given":"Alex","family":"Bateman","sequence":"additional"}],"title":["UniProt"]}"#).unwrap();
+        assert_eq!(crossref_item(&j).authors, vec!["The UniProt Consortium", "Alex Bateman"]);
+    }
+
+    #[test]
+    fn datacite_and_pubmed_records() {
+        let m = datacite_item(&fixture("datacite-zenodo.json")["data"]["attributes"]).unwrap();
+        assert_eq!(m.title, "pandas-dev/pandas: Pandas");
+        assert_eq!(m.authors, vec!["The pandas development team"]);
+        assert_eq!(m.work_type, "software");
+        assert_eq!(m.publisher, "Zenodo");
+        assert_eq!(m.doi.to_lowercase(), "10.5281/zenodo.3509134");
+        assert!(m.date.len() >= 4);
+        let j = fixture("pubmed-esummary.json");
+        let m = pubmed_summary(&j["result"]["31597960"], "31597960").unwrap();
+        assert_eq!(m.title, "A hexagonal planar transition-metal complex");
+        assert_eq!(m.journal, "Nature");
+        assert_eq!(m.doi, "10.1038/s41586-019-1616-2");
+        assert_eq!(m.date, "2019-10-09");
+        assert_eq!(m.authors[0], "Garçon, M");
+        assert!(pubmed_summary(&Value::Null, "1").is_none());
+    }
+
+    #[test]
+    fn arxiv_records() {
+        // an arXiv paper with the journal's DOI: the preprint keeps arXiv's DOI (the journal's is
+        // its published version); entities decoded
+        let xml = r#"<feed><entry><id>http://arxiv.org/abs/cond-mat/0410550v1</id><published>2004-10-21T20:13:08Z</published>
+<title>Electric Field Effect in Atomically Thin Carbon Films &amp; more</title><summary>  We describe
+ monocrystalline graphitic films</summary><author><name>K. S. Novoselov</name></author><author><name>A. K. Geim</name></author>
+<arxiv:doi xmlns:arxiv="http://arxiv.org/schemas/atom">10.1126/science.1102896</arxiv:doi></entry></feed>"#;
+        let m = arxiv_entry(xml, "cond-mat/0410550").unwrap();
+        assert_eq!(m.title, "Electric Field Effect in Atomically Thin Carbon Films & more");
+        assert_eq!(m.doi, "10.48550/arXiv.cond-mat/0410550");
+        assert_eq!(m.journal, "arXiv");
+        assert_eq!(m.authors, vec!["K. S. Novoselov", "A. K. Geim"]);
+        assert_eq!(m.date, "2004-10-21");
+        assert!(arxiv_entry("<feed><entry><title>Error</title></entry></feed>", "x").is_none());
+    }
+
+    #[test]
+    fn a_preprint_gets_its_own_pdf() {
+        let c = |url: &str, label: &str, version: &str| PdfCandidate { url: url.into(), label: label.into(), version: version.into() };
+        // what OpenAlex gave for a bioRxiv preprint since in BMC Biology (its work merges the two)
+        let found = vec![
+            c("https://pmc-oa-opendata.s3.amazonaws.com/PMC9131697.1/PMC9131697.1.pdf", "PubMed Central", "published"),
+            c("https://bmcbiol.biomedcentral.com/counter/pdf/10.1186/s12915-022-01325-z", "BMC Biology", "published"),
+            c("https://www.biorxiv.org/content/biorxiv/early/2021/06/07/2021.06.04.447052.full.pdf", "bioRxiv (Cold Spring Harbor Laboratory) (preprint)", "preprint"),
+        ];
+        let pre = PaperMeta { doi: "10.1101/2021.06.04.447052".into(), work_type: "posted-content".into(), ..Default::default() };
+        let got = preprint_or_published(&pre, found.clone());
+        assert_eq!(got.len(), 1);
+        assert!(got[0].url.contains("biorxiv.org"));
+        // the published article: never the preprint
+        let publ = PaperMeta { doi: "10.1186/s12915-022-01325-z".into(), ..Default::default() };
+        let got = preprint_or_published(&publ, found);
+        assert_eq!(got.len(), 2);
+        assert!(got.iter().all(|c| c.version == "published"));
+    }
 }
