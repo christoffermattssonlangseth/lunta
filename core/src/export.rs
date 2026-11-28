@@ -563,7 +563,43 @@ fn in_book(m: &PaperMeta) -> bool {
 pub fn citation(p: &Paper, style: CitationStyle) -> String {
     // titles and names in capitals in proper case (the library keeps them as they are)
     let fixed = Paper { meta: crate::worktype::for_export(&p.meta), ..p.clone() };
-    styled(&fixed, style)
+    no_stop_after_question(&styled(&fixed, style))
+}
+
+/// A title that ends with a question or exclamation mark takes no full stop after it: "Is it a
+/// stem cell? *Cell*", "“Is it a stem cell?” *Cell*", not "cell?." (also after its italics and in
+/// its quotation marks).
+fn no_stop_after_question(s: &str) -> String {
+    let c: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < c.len() {
+        out.push(c[i]);
+        if c[i] == '?' || c[i] == '!' {
+            let mut j = i + 1;
+            while j < c.len() && (c[j] == '*' || c[j] == '”' || c[j] == '’') {
+                j += 1;
+            }
+            if j < c.len() && c[j] == '.' && c.get(j + 1).map_or(true, |n| n.is_whitespace() || matches!(n, '”' | '’' | '*')) {
+                out.extend(&c[i + 1..j]);
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// A page range with its "pp.", one page with "p." and an article number ("e12345") as it is.
+fn pages_with(pages: &str, many: &str, one: &str) -> String {
+    if pages.contains('–') || pages.contains(',') {
+        format!("{many} {pages}")
+    } else if pages.chars().next().is_some_and(|c| c.is_ascii_digit()) && pages.chars().count() < 5 {
+        format!("{one} {pages}")
+    } else {
+        pages.to_string()
+    }
 }
 
 fn styled(p: &Paper, style: CitationStyle) -> String {
@@ -598,7 +634,10 @@ fn styled(p: &Paper, style: CitationStyle) -> String {
                     format!("{}, … {}", head.join(", "), fmt(&names[n - 1]))
                 }
             };
-            let mut s = format!("{} ({}). {}.", authors, if m.year().is_empty() { "n.d.".into() } else { m.year() }, m.title.trim_end_matches('.'));
+            let year = if m.year().is_empty() { "n.d.".into() } else { m.year() };
+            let title = m.title.trim_end_matches('.');
+            // no authors: the title in their place
+            let mut s = if authors.is_empty() { format!("{title}. ({year}).") } else { format!("{authors} ({year}). {title}.") };
             if book && !m.journal.is_empty() {
                 s += &format!(" In *{}*", m.journal);
                 if !pages.is_empty() {
@@ -629,7 +668,7 @@ fn styled(p: &Paper, style: CitationStyle) -> String {
         CitationStyle::Vancouver => {
             let list: Vec<String> = names.iter().take(6).map(|(f, g)| format!("{f} {}", initials(g, false, false)).trim().to_string()).collect();
             let authors = if names.len() > 6 { format!("{}, et al", list.join(", ")) } else { list.join(", ") };
-            let mut s = format!("{}. {}.", authors, m.title.trim_end_matches('.'));
+            let mut s = if authors.is_empty() { format!("{}.", m.title.trim_end_matches('.')) } else { format!("{}. {}.", authors, m.title.trim_end_matches('.')) };
             if book && !m.journal.is_empty() {
                 s += &format!(" In: {}.", m.journal);
                 if !m.publisher.is_empty() {
@@ -670,7 +709,7 @@ fn styled(p: &Paper, style: CitationStyle) -> String {
                 }
                 _ => format!("{} et al.", fmt(&names[0])),
             };
-            let mut s = format!("{} {}.", authors, m.title.trim_end_matches('.'));
+            let mut s = format!("{} {}.", authors, m.title.trim_end_matches('.')).trim_start().to_string();
             if book && !m.journal.is_empty() {
                 s += &format!(" in *{}*", m.journal);
                 if !pages.is_empty() {
@@ -738,7 +777,7 @@ fn more_citation(p: &Paper, style: CitationStyle, book: bool) -> String {
             } else {
                 and_list(&names.iter().map(|n| fam_init(n, false)).collect::<Vec<_>>(), "and", false)
             };
-            let mut s = format!("{authors} ({year}) ‘{title}’");
+            let mut s = if authors.is_empty() { format!("‘{title}’ ({year})") } else { format!("{authors} ({year}) ‘{title}’") };
             if book && !m.journal.is_empty() {
                 s += &format!(", in *{}*", m.journal);
                 if !m.publisher.is_empty() { s += &format!(". {}", m.publisher); }
@@ -749,7 +788,7 @@ fn more_citation(p: &Paper, style: CitationStyle, book: bool) -> String {
                     s += &format!(", {}", m.volume);
                     if !m.issue.is_empty() { s += &format!("({})", m.issue); }
                 }
-                if !pages.is_empty() { s += &format!(", pp. {pages}"); }
+                if !pages.is_empty() { s += &format!(", {}", pages_with(&pages, "pp.", "p.")); }
             }
             s += ".";
             if !doi_url.is_empty() { s += &format!(" Available at: {doi_url}."); }
@@ -761,7 +800,7 @@ fn more_citation(p: &Paper, style: CitationStyle, book: bool) -> String {
             let list: Vec<String> = shown.iter().enumerate().map(|(i, n)| if i == 0 { full_inverted(n) } else { full(n) }).collect();
             let mut authors = if names.len() > 10 { format!("{}, et al", list.join(", ")) } else { and_list(&list, "and", true) };
             end(&mut authors);
-            let mut s = format!("{authors} {year}. “{title}.”");
+            let mut s = if names.is_empty() { format!("“{title}.” {year}.") } else { format!("{authors} {year}. “{title}.”") };
             if book && !m.journal.is_empty() {
                 s += &format!(" In *{}*", m.journal);
                 if !pages.is_empty() { s += &format!(", {pages}"); }
@@ -799,7 +838,7 @@ fn more_citation(p: &Paper, style: CitationStyle, book: bool) -> String {
                 if !m.volume.is_empty() { s += &format!(", vol. {}", m.volume); }
                 if !m.issue.is_empty() { s += &format!(", no. {}", m.issue); }
                 s += &format!(", {year}");
-                if !pages.is_empty() { s += &format!(", pp. {pages}"); }
+                if !pages.is_empty() { s += &format!(", {}", pages_with(&pages, "pp.", "p.")); }
             } else {
                 s += &format!(" {year}");
             }
@@ -811,7 +850,7 @@ fn more_citation(p: &Paper, style: CitationStyle, book: bool) -> String {
         CitationStyle::Cell => {
             let list: Vec<String> = names.iter().take(10).map(|n| fam_init(n, false)).collect();
             let authors = if names.len() > 10 { format!("{}, et al.", list.join(", ")) } else { and_list(&list, "and", true) };
-            let mut s = format!("{authors} ({year}). {title}.");
+            let mut s = if authors.is_empty() { format!("{title}. ({year}).") } else { format!("{authors} ({year}). {title}.") };
             if book && !m.journal.is_empty() {
                 s += &format!(" In {}", m.journal);
                 if !pages.is_empty() { s += &format!(", pp. {pages}"); }
@@ -833,7 +872,7 @@ fn more_citation(p: &Paper, style: CitationStyle, book: bool) -> String {
             } else {
                 and_list(&names.iter().map(init_fam).collect::<Vec<_>>(), "and", true)
             };
-            let mut s = format!("{authors}, “{title},”");
+            let mut s = if authors.is_empty() { format!("“{title},”") } else { format!("{authors}, “{title},”") };
             if book && !m.journal.is_empty() {
                 s += &format!(" in *{}*", m.journal);
                 if !m.publisher.is_empty() { s += &format!(", {}", m.publisher); }
@@ -848,7 +887,10 @@ fn more_citation(p: &Paper, style: CitationStyle, book: bool) -> String {
                 s += &format!(" *{}*", m.journal);
                 if !m.volume.is_empty() { s += &format!(", vol. {}", m.volume); }
                 if !m.issue.is_empty() { s += &format!(", no. {}", m.issue); }
-                if !pages.is_empty() { s += &format!(", pp. {pages}"); }
+                if !pages.is_empty() { s += &format!(", {}", {
+                    let p = pages_with(&pages, "pp.", "p.");
+                    if p == pages { format!("Art. no. {p}") } else { p }
+                }); }
                 s += ",";
             }
             s += &format!(" {year}");
@@ -891,7 +933,7 @@ fn more_citation(p: &Paper, style: CitationStyle, book: bool) -> String {
             } else {
                 names.iter().map(init_fam).collect::<Vec<_>>().join(", ")
             };
-            let mut s = format!("{authors}, {title}.");
+            let mut s = if authors.is_empty() { format!("{title}.") } else { format!("{authors}, {title}.") };
             if book && !m.journal.is_empty() {
                 s += &format!(" in *{}*", m.journal);
                 let by = [m.publisher.clone(), year.clone()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ");

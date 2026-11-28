@@ -1732,3 +1732,34 @@ fn theses_books_reports_datasets_standards_and_preprints_in_every_built_in_style
     assert_eq!(export::citation(&art, CitationStyle::Vancouver), "Langseth CM. An article. Some Journal. 2019;3:1-5. Available from: https://example.org/a");
     assert_eq!(export::citation(&art, CitationStyle::Nature), "Langseth, C. M. An article. *Some Journal* **3**, 1–5 (2019).");
 }
+
+#[test]
+fn a_question_title_no_authors_and_an_article_number() {
+    let mut meta = sample();
+    meta.title = "Is the oligodendrocyte a stem cell?".into();
+    let p = Paper { id: "x".into(), meta, added: 0, modified: 0, has_pdf: false, has_epub: false, has_audio: false, read: false, starred: false, must_read: false, collections: vec![], tags: vec![], annotation_count: 0, cite_key: String::new() };
+    // no full stop after the question mark, in any style
+    for s in CitationStyle::ALL {
+        let c = export::citation(&p, s);
+        assert!(!c.contains("?.") && !c.contains("?*.") && c.contains("stem cell?"), "{}: {c}", s.name());
+    }
+    assert!(export::citation(&p, CitationStyle::Chicago).contains("2024. “Is the oligodendrocyte a stem cell?” *Cell* 187"));
+    assert!(export::citation(&p, CitationStyle::Apa).contains("(2024). Is the oligodendrocyte a stem cell? *Cell*, *187*(8)"));
+    // no authors: the title in their place, nothing in front of it
+    let mut q = p.clone();
+    q.meta.authors = vec![];
+    for s in CitationStyle::ALL {
+        let c = export::citation(&q, s);
+        assert!(c.starts_with("Is the") || c.starts_with("‘Is the") || c.starts_with("“Is the"), "{}: {c}", s.name());
+    }
+    assert!(export::citation(&q, CitationStyle::Apa).starts_with("Is the oligodendrocyte a stem cell? (2024). *Cell*"));
+    assert!(export::citation(&q, CitationStyle::Harvard).starts_with("‘Is the oligodendrocyte a stem cell?’ (2024), *Cell*"));
+    // an article number is no page range
+    let mut e = p.clone();
+    e.meta.pages = "e12345".into();
+    assert!(export::citation(&e, CitationStyle::Harvard).contains("187(8), e12345."));
+    assert!(export::citation(&e, CitationStyle::Mla).contains("2024, e12345,"));
+    assert!(export::citation(&e, CitationStyle::Ieee).contains("no. 8, Art. no. e12345, 2024"));
+    e.meta.pages = "17".into();
+    assert!(export::citation(&e, CitationStyle::Harvard).contains("187(8), p. 17."));
+}
