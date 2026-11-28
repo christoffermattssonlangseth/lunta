@@ -138,6 +138,13 @@ listen<{ running: boolean; stage: string | null; finished: boolean; found: numbe
   else if (showing) paintStatus();
 });
 
+/** Look Now and Retry: running from the click (the run's own events, which can come before
+ *  the call returns, take over from there); not running when it couldn't start. */
+function startRun(paint: () => void) {
+  running = true; stage = 'Looking for new papers…'; paint();
+  fy.run().catch((e) => { running = false; stage = null; status(String(e), 'error'); paint(); });
+}
+
 // ---- the place ----
 
 /** Shows the feed in the list and detail panes (the sidebar's "New for You"). */
@@ -197,7 +204,7 @@ function statusBar(f: Feed): HTMLElement {
   return h('div.fy-status', {},
     h('div.fy-status-text', {}, h('div', { text: line }), h('div.fy-dim', { text: f.interests })),
     running ? h('span.fy-spin', { title: 'Working…' })
-      : h('button.icon', { text: '↻', title: 'Look for new papers now', onclick: () => fy.run().catch((e) => status(String(e), 'error')).then(() => { running = true; stage = 'Looking for new papers…'; paintStatus(); }) }),
+      : h('button.icon', { text: '↻', title: 'Look for new papers now', onclick: () => startRun(paintStatus) }),
     h('button.icon', { text: '⚙', title: 'Your interests and what you follow', onclick: settingsDialog }));
 }
 
@@ -232,7 +239,7 @@ function paintList() {
 
 /** Fetching failed (or partly): said, with Retry, instead of "Nothing new today". */
 function problemBox(f: Feed): HTMLElement {
-  const retry = () => fy.run().catch((e) => status(String(e), 'error')).then(() => { running = true; stage = 'Looking for new papers…'; paintList(); });
+  const retry = () => startRun(paintList);
   return h('div.fy-problem', {},
     h('div.fy-problem-head', { text: f.fetch_failed ? '⚠ Couldn’t reach OpenAlex' : '⚠ Some sources couldn’t be reached' }),
     h('p', { text: f.problem! }),
