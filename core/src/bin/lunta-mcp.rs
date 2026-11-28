@@ -425,8 +425,42 @@ fn tools() -> Value {
 fn arg_str(a: &Value, k: &str) -> Option<String> {
     a.get(k).and_then(|v| v.as_str()).map(|s| s.to_string()).filter(|s| !s.trim().is_empty())
 }
+/// The paper ids: a list, or (as some assistants send lists) the list written as a JSON string,
+/// or one id or several separated by commas.
 fn arg_ids(a: &Value) -> Vec<String> {
-    a.get("ids").and_then(|v| v.as_array()).map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
+    let list = |v: &[Value]| v.iter().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect();
+    match a.get("ids") {
+        Some(Value::Array(v)) => list(v),
+        Some(Value::String(s)) => match serde_json::from_str::<Value>(s.trim()) {
+            Ok(Value::Array(v)) => list(&v),
+            _ => s.split([',', ' ', '\n']).map(|x| x.trim().trim_matches('"').to_string()).filter(|x| !x.is_empty()).collect(),
+        },
+        _ => vec![],
+    }
+}
+/// The ids of a tool that changes papers: at least one, each a paper in the library.
+fn need_ids(lib: &Library, a: &Value) -> Result<Vec<String>, String> {
+    let ids = arg_ids(a);
+    if ids.is_empty() {
+        return Err("ids is required: a list of paper ids (from search_papers or list_papers)".into());
+    }
+    let missing: Vec<&String> = ids.iter().filter(|i| lib.paper(i.to_string()).is_none()).collect();
+    if !missing.is_empty() {
+        return Err(format!("no paper with id {}", missing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
+    }
+    Ok(ids)
+}
+/// A true/false argument, also written as a string ("true", "false").
+fn arg_bool(a: &Value, k: &str) -> Option<bool> {
+    match a.get(k)? {
+        Value::Bool(b) => Some(*b),
+        Value::String(s) => match s.trim().to_lowercase().as_str() {
+            "true" | "yes" | "1" => Some(true),
+            "false" | "no" | "0" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 fn arg_u(a: &Value, k: &str, d: u64) -> u64 {
     a.get(k).and_then(|v| v.as_u64()).unwrap_or(d)
@@ -445,9 +479,9 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
             let f = PaperFilter {
                 collection,
                 tag: arg_str(a, "tag"),
-                starred_only: a.get("starred").and_then(|v| v.as_bool()).unwrap_or(false),
-                unread_only: a.get("unread").and_then(|v| v.as_bool()).unwrap_or(false),
-                must_read_only: a.get("must_read").and_then(|v| v.as_bool()).unwrap_or(false),
+                starred_only: arg_bool(a, "starred").unwrap_or(false),
+                unread_only: arg_bool(a, "unread").unwrap_or(false),
+                must_read_only: arg_bool(a, "must_read").unwrap_or(false),
             };
             let sort = match arg_str(a, "sort").as_deref() {
                 Some("year") => SortKey::Year,
@@ -485,7 +519,7 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
                 "next_offset": if end < chars.len() { json!(end) } else { Value::Null },
                 "text": chars[off..end].iter().collect::<String>()}))
         }
-        "cite" => Ok(json!(cite(lib, &arg_ids(a), &arg_str(a, "style").unwrap_or("apa".into()))?)),
+        "cite" => Ok(json!(cite(lib, &need_ids(lib, a)?, &arg_str(a, "style").unwrap_or("apa".into()))?)),
         "resolve_citations" => {
             let text = arg_str(a, "text").ok_or("text is required")?;
             let latex = a.get("latex").and_then(Value::as_bool).unwrap_or(false);
@@ -551,7 +585,7 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
             }
             let p = lib.add_paper(meta, None, None, None).map_err(|e| e.to_string())?;
             let mut pdf = Value::Null;
-            if a.get("fetch_pdf").and_then(|v| v.as_bool()).unwrap_or(true) {
+            if arg_bool(a, "fetch_pdf").unwrap_or(true) {
                 pdf = match lib.find_pdf(p.id.clone()) { Ok(Some(src)) => json!(src), _ => json!("no open-access PDF found") };
             }
             Ok(json!({"added": summary(&lib.paper(p.id.clone()).unwrap_or(p)), "pdf": pdf}))
@@ -566,26 +600,28 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
         }
         "tag_papers" => {
             let tag = arg_str(a, "tag").ok_or("tag is required")?;
-            let on = !a.get("remove").and_then(|v| v.as_bool()).unwrap_or(false);
-            let ids = arg_ids(a);
-            for id in &ids { need(id)?; lib.set_tag(id.clone(), tag.clone(), on).map_err(|e| e.to_string())?; }
+            let on = !arg_bool(a, "remove").unwrap_or(false);
+            let ids = need_ids(lib, a)?;
+            for id in &ids { lib.set_tag(id.clone(), tag.clone(), on).map_err(|e| e.to_string())?; }
             Ok(json!({"tag": tag, "papers": ids.len(), "removed": !on}))
         }
         "add_to_collection" => {
             let name = arg_str(a, "collection").ok_or("collection is required")?;
-            let on = !a.get("remove").and_then(|v| v.as_bool()).unwrap_or(false);
+            let on = !arg_bool(a, "remove").unwrap_or(false);
+            let ids = need_ids(lib, a)?;
             let cid = collection_id(lib, &name, on)?;
-            let ids = arg_ids(a);
-            for id in &ids { need(id)?; lib.set_membership(cid.clone(), id.clone(), on).map_err(|e| e.to_string())?; }
+            for id in &ids { lib.set_membership(cid.clone(), id.clone(), on).map_err(|e| e.to_string())?; }
             Ok(json!({"collection": name, "papers": ids.len(), "removed": !on}))
         }
         "set_status" => {
-            let ids = arg_ids(a);
+            let ids = need_ids(lib, a)?;
+            if ["read", "starred", "must_read"].iter().all(|k| arg_bool(a, k).is_none()) {
+                return Err("give read, starred or must_read (true or false)".into());
+            }
             for id in &ids {
-                need(id)?;
-                if let Some(r) = a.get("read").and_then(|v| v.as_bool()) { lib.set_read(id.clone(), r).map_err(|e| e.to_string())?; }
-                if let Some(s) = a.get("starred").and_then(|v| v.as_bool()) { lib.set_starred(id.clone(), s).map_err(|e| e.to_string())?; }
-                if let Some(m) = a.get("must_read").and_then(|v| v.as_bool()) { lib.set_must_read(id.clone(), m).map_err(|e| e.to_string())?; }
+                if let Some(r) = arg_bool(a, "read") { lib.set_read(id.clone(), r).map_err(|e| e.to_string())?; }
+                if let Some(s) = arg_bool(a, "starred") { lib.set_starred(id.clone(), s).map_err(|e| e.to_string())?; }
+                if let Some(m) = arg_bool(a, "must_read") { lib.set_must_read(id.clone(), m).map_err(|e| e.to_string())?; }
             }
             Ok(json!({"updated": ids.len()}))
         }
@@ -630,7 +666,7 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
         "update_highlight" => {
             let hid = arg_str(a, "highlight_id").ok_or("highlight_id is required")?;
             let mut h = lib.annotation(hid.clone()).ok_or(format!("no highlight with id {hid}"))?;
-            if a.get("delete").and_then(|v| v.as_bool()).unwrap_or(false) {
+            if arg_bool(a, "delete").unwrap_or(false) {
                 lib.delete_annotation(h.paper_id.clone(), hid.clone()).map_err(|e| e.to_string())?;
                 return Ok(json!({"deleted": hid}));
             }
@@ -725,7 +761,7 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
                 .collect();
             let mut out = json!({"summary": r.summary, "verified": r.verified, "minor_differences": r.minor, "not_found": r.not_found,
                                  "wrong_doi": r.wrong_doi, "not_papers": r.not_checked, "could_not_check": r.failed, "retracted": r.retracted, "references": items});
-            if a.get("markdown").and_then(|v| v.as_bool()).unwrap_or(false) {
+            if arg_bool(a, "markdown").unwrap_or(false) {
                 out["markdown"] = json!(r.markdown);
             }
             Ok(out)
@@ -910,5 +946,38 @@ fn main() {
     } else if let Err(e) = cli(&args) {
         eprintln!("lunta-mcp: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_and_flags_as_assistants_send_them() {
+        assert_eq!(arg_ids(&json!({"ids": ["a", "b"]})), ["a", "b"]);
+        assert_eq!(arg_ids(&json!({"ids": "[\"a\", \"b\"]"})), ["a", "b"]);
+        assert_eq!(arg_ids(&json!({"ids": "a, b"})), ["a", "b"]);
+        assert_eq!(arg_ids(&json!({"ids": "a"})), ["a"]);
+        assert!(arg_ids(&json!({})).is_empty());
+        assert_eq!(arg_bool(&json!({"read": true}), "read"), Some(true));
+        assert_eq!(arg_bool(&json!({"read": "false"}), "read"), Some(false));
+        assert_eq!(arg_bool(&json!({}), "read"), None);
+    }
+
+    #[test]
+    fn changing_papers_needs_papers_and_something_to_change() {
+        let dir = std::env::temp_dir().join(format!("lunta-mcp-test-{}", uuid_like()));
+        let lib = Library::open(dir.join("lib").display().to_string(), dir.join("cache").display().to_string(), "t".into()).unwrap();
+        let p = lib.add_paper(PaperMeta { title: "A paper to mark".into(), ..Default::default() }, None, None, None).unwrap();
+        assert!(call(&lib, "set_status", &json!({"read": true})).unwrap_err().contains("ids is required"));
+        assert!(call(&lib, "set_status", &json!({"ids": [p.id]})).unwrap_err().contains("give read"));
+        assert!(call(&lib, "tag_papers", &json!({"ids": ["nope"], "tag": "x"})).unwrap_err().contains("no paper with id nope"));
+        // the list as a string, the flag as a string: done, not "updated: 0"
+        call(&lib, "set_status", &json!({"ids": format!("[\"{}\"]", p.id), "starred": "true"})).unwrap();
+        assert!(lib.paper(p.id.clone()).unwrap().starred);
+        assert!(call(&lib, "cite", &json!({"ids": [p.id.clone(), "nope"]})).unwrap_err().contains("nope"));
+        assert!(call(&lib, "cite", &json!({"ids": p.id})).unwrap().as_str().unwrap().contains("A paper to mark"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
