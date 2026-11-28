@@ -559,6 +559,46 @@ fn a_source_that_cant_be_reached_is_said_not_taken_for_a_quiet_day() {
     assert_eq!(local.problem_for(&ForYouState { last_run: Some(D0 - 1), ..Default::default() }), Some(("x", true)));
 }
 
+/// One search of many that times out.
+struct OneTimesOut(Fake);
+
+impl Finder for OneTimesOut {
+    fn watch_new(&self, kind: WatchKind, value: &str, since: &str, limit: u32) -> crate::model::Result<Vec<DiscoverHit>> {
+        if kind == WatchKind::Author {
+            return Err(CoreError::Network("timeout: global".into()));
+        }
+        self.0.watch_new(kind, value, since, limit)
+    }
+    fn citing_new(&self, doi: &str, exclude: &str, since: &str, limit: u32) -> crate::model::Result<Vec<DiscoverHit>> {
+        self.0.citing_new(doi, exclude, since, limit)
+    }
+    fn orcid_profile(&self, orcid: &str) -> crate::model::Result<OrcidProfile> {
+        self.0.orcid_profile(orcid)
+    }
+    fn get_json(&self, url: &str) -> crate::model::Result<Value> {
+        self.0.get_json(url)
+    }
+}
+
+#[test]
+fn one_search_of_many_timing_out_is_no_problem_to_show() {
+    let (_root, lib, files) = setup();
+    files
+        .change(|s| {
+            s.interests = "I work on spatial transcriptomics: imaging-based cell segmentation and cell-type maps of tissue.".into();
+            s.queries = vec!["spatial transcriptomics".into(), "cell segmentation".into(), "cell-type maps".into(), "in situ sequencing".into()];
+            s.keywords = vec!["transcriptom".into()];
+            s.queries_for = s.interests.clone();
+            s.last_run = Some(D0 - DAY_MS);
+        })
+        .unwrap();
+    files.save_watches(&[Watch::new(WatchType::Author, "Jane Doe", "Jane Doe", D0 - DAY_MS)]).unwrap();
+    let report = run_with(&lib, &files, &OneTimesOut(Fake::new()), None, D0);
+    assert!(!report.failed);
+    assert_eq!(report.problem, None, "1 of 5 requests timing out: the feed is made, no orange box");
+    assert_eq!(view::feed_view(&files.state(), &files.watches(), &files.local(), D0, CET).problem, None);
+}
+
 #[test]
 fn openalex_allowance_used_up_is_said_and_not_waited_for() {
     use crate::metadata::{refusal_with, with_key};

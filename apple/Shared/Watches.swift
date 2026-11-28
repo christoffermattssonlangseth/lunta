@@ -675,7 +675,11 @@ final class WatchCenter: ObservableObject {
             lastStats = "OpenAlex failed for all \(jobs.count) requests: \(openAlexErrors[0])"
             return
         }
-        let problems = (openAlexErrors.first.map { ["\(openAlexErrors.count) of \(jobs.count) OpenAlex requests failed: \($0)"] } ?? []) + otherErrors
+        // a few requests of many not answered (a search that timed out) is no problem to show: the
+        // feed is made from the rest, and tomorrow's run looks back over these days too (the daily
+        // allowance used up is, with what to do about it)
+        let manyFailed = openAlexErrors.count * 2 >= jobs.count || openAlexErrors.contains { $0.contains("OpenAlex's free daily allowance") }
+        let problems = ((manyFailed ? openAlexErrors.first : nil).map { ["\(openAlexErrors.count) of \(jobs.count) OpenAlex requests failed: \($0)"] } ?? []) + otherErrors
         problem = problems.isEmpty ? nil : RunProblem(text: problems.joined(separator: " "), failed: false, at: Date())
 
         // 3. new to you: not in the library, never offered before, not your own

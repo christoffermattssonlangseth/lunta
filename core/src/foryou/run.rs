@@ -504,7 +504,10 @@ pub fn run(r: &Run) -> Result<RunReport> {
         return Ok(report);
     }
     let mut problems: Vec<String> = vec![];
-    if let Some(e) = errors.first() {
+    // a few requests of many not answered (a search that timed out) is no problem to show: the
+    // feed is made from the rest, and tomorrow's run looks back over these days too (the daily
+    // allowance used up is, with what to do about it)
+    if let Some(e) = errors.first().filter(|e| errors.len() * 2 >= jobs.len() || e.contains(metadata::OPENALEX_ALLOWANCE)) {
         problems.push(format!("{} of {} OpenAlex requests failed: {e}", errors.len(), jobs.len()));
     }
     let mut pool: Vec<Found> = fetched.into_iter().filter_map(std::result::Result::ok).flatten().collect();
