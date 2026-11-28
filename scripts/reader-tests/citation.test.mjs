@@ -166,28 +166,131 @@ test('author–year citations: "(Jaume et al., 2024)", two in one, and "Jaume et
       <p>Guillaume Jaume, Paul Doucet, Andrew H Song, et al. HEST-1k: A dataset for spatial transcriptomics and histology image analysis. NeurIPS, 2024.</p>
       <p>Sevda Ogut and Kim Lee. A study. Journal, 2023.</p>
     </section>`;
+  const p = page(html);
+  const ay = (id) => p.doc.getElementById(id).querySelectorAll('span').filter((s) => s.classList.contains('m-cite-ay'));
+  assert.deepEqual(ay('t1').map((s) => s.textContent), ['Jaume et al.', '2024']);
+  assert.deepEqual(ay('t3').map((s) => s.textContent), ['Jaume et al.', '2024']);
+  // "2023a" isn't the list's "2023": not marked (a tap still finds it, below)
+  assert.deepEqual(ay('t2').map((s) => s.textContent), ['Chen et al.', '2024']);
+  const refs = () => p.doc.documentElement.children.find((e) => e.className === 'm-cite').querySelectorAll('div').filter((d) => d.className === 'm-cite-ref').map((d) => d.textContent.trim().slice(0, 16));
+  withGlobals(p, () => {
+    assert.equal(click(p, ay('t1')[0]), true);
+    assert.deepEqual(refs(), ['Guillaume Jaume,']);
+    assert.equal(click(p, ay('t2')[1]), true);
+    assert.deepEqual(refs(), ['Richard J Chen, ']);
+  });
+  // a citation not marked: the text under the click, as before
   const open = (id, at) => {
-    const p = page(html);
-    const text = p.doc.getElementById(id).childNodes[0];
-    // what a browser gives: the text under the click and the offset in it
-    p.doc.caretRangeFromPoint = () => ({ startContainer: text, startOffset: text.data.indexOf(at) + 1 });
-    p.doc.createRange = () => ({ setStart() {}, setEnd() {}, getBoundingClientRect: () => ({ left: 10, top: 10, right: 30, bottom: 25, width: 20, height: 15 }) });
-    let refs = null;
-    withGlobals(p, () => {
-      globalThis.document = p.doc;
+    const q = page(html);
+    const el = q.doc.getElementById(id), text = el.childNodes.filter((n) => n.nodeType === 3).find((n) => n.data.includes(at));
+    q.doc.caretRangeFromPoint = () => ({ startContainer: text, startOffset: text.data.indexOf(at) + 1 });
+    q.doc.createRange = () => ({ setStart() {}, setEnd() {}, getBoundingClientRect: () => ({ left: 10, top: 10, right: 30, bottom: 25, width: 20, height: 15 }) });
+    let out = null;
+    withGlobals(q, () => {
+      globalThis.document = q.doc;
       try {
-        if (click(p, text.parentNode)) {
-          refs = p.doc.documentElement.children.find((e) => e.className === 'm-cite').querySelectorAll('div').filter((d) => d.className === 'm-cite-ref').map((d) => d.textContent.trim().slice(0, 16));
-        }
+        if (click(q, el)) out = q.doc.documentElement.children.find((e) => e.className === 'm-cite').querySelectorAll('div').filter((d) => d.className === 'm-cite-ref').map((d) => d.textContent.trim().slice(0, 16));
       } finally { delete globalThis.document; }
     });
-    return refs;
+    return out;
   };
-  assert.deepEqual(open('t1', 'Jaume'), ['Guillaume Jaume,']);
-  assert.deepEqual(open('t2', 'Chen'), ['Richard J Chen, ', 'Sevda Ogut and K']);
-  assert.deepEqual(open('t3', '2024'), ['Guillaume Jaume,']);
+  assert.deepEqual(open('t2', 'Ogut'), ['Richard J Chen, ', 'Sevda Ogut and K']);   // the whole bracket, as before
   // a parenthesis that isn't a citation opens nothing
   assert.equal(open('t1', 'HEST'), null);
+});
+
+// author–year citations marked (luntaMarkCitations): the names and each year, strictly by the list
+const ayList = `<section><h2>References</h2><ol class="refs" style="list-style-type: none">
+    <li id="smith20">Smith J, Brown K, Lee M. 2020. Cells in culture. <em>Cell</em> 1:1–10.</li>
+    <li id="smith19">Smith J. 2019. Alone at last. <em>Nature</em> 2:3.</li>
+    <li id="sj19">Smith, J. A., &amp; Jones, B. (2019). Two of us. <em>Science</em>, 3, 4.</li>
+    <li id="lee21a">Lee H, Park S, Kim D, Choi Y. 2021a. First. <em>eLife</em> 10:e1.</li>
+    <li id="lee21b">Lee H, Park S, Kim D. 2021b. Second. <em>eLife</em> 10:e2.</li>
+    <li id="boer">de Boer A, Visser R, Bakker T. 2018. Dutch cells. <em>PLOS Biol</em> 16:e5.</li>
+    <li id="maaten">van der Maaten L, Hinton G. 2008. Visualizing data using t-SNE. <em>JMLR</em> 9:2579–2605.</li>
+    <li id="gp">Jorge Garcia Pombo, Christoffer Mattsson Langseth. Reading papers. Lunta Notes, 2025.</li>
+    <li id="diez">Díez-Del-Molino D, Sánchez-Barreiro F, Barnes I. 2018. Quantifying genetic erosion. <em>TREE</em> 33:176.</li>
+    <li id="obrien">O'Brien SJ, Johnson WE. 2007. The evolution of cats. <em>Sci Am</em> 297:68.</li>
+    <li id="may">May RM. 2020. Stability and complexity. <em>Princeton</em>.</li>
+    <li id="wang1">Wang X, Li Y, Zhou Z. 2022. One. <em>Cell Rep</em> 1:1.</li>
+    <li id="wang2">Wang X, Chen Q, Zhou Z. 2022. Other. <em>Cell Rep</em> 1:2.</li>
+  </ol></section>`;
+const ayMarks = (el) => el.querySelectorAll('span').filter((s) => s.classList.contains('m-cite-ay'));
+const ayTexts = (el) => ayMarks(el).map((s) => s.textContent);
+// the ids of the references in the card a click on `span` opens
+function ayCard(p, span) {
+  let ids = null;
+  withGlobals(p, () => {
+    if (click(p, span)) {
+      const lis = p.doc.querySelector('ol.refs').querySelectorAll('li');
+      ids = p.doc.documentElement.children.find((e) => e.className === 'm-cite').querySelectorAll('div')
+        .filter((d) => d.className === 'm-cite-ref')
+        .map((d) => lis.find((li) => li.textContent.trim().startsWith(d.textContent.trim().slice(0, 24)))?.id ?? d.textContent);
+    }
+    click(p, p.doc.body ?? p.doc.documentElement);
+  });
+  return ids;
+}
+
+test('author–year citations look and work alike: parenthetical, narrative, several in one, letters, et al., "&"', () => {
+  const body = `<p id="a">Cells grow (Smith et al., 2020) and divide (Smith and Jones, 2019; Lee et al., 2021a, 2021b).</p>
+    <p id="b">As Smith et al. (2020) and Smith &amp; Jones (2019) showed, and Smith (2019) before them (e.g., Smith et al. 2020; see Smith 2019, p. 12).</p>
+    <p id="c">Lee et al. (2021a,b) and Lee et al., 2021b agree (Smith, et al., 2020).</p>`;
+  const p = page(body + ayList);
+  const el = (id) => p.doc.getElementById(id);
+  const texts = Object.fromEntries(['a', 'b', 'c'].map((id) => [id, el(id).textContent]));
+  assert.deepEqual(ayTexts(el('a')), ['Smith et al.', '2020', 'Smith and Jones', '2019', 'Lee et al.', '2021a', '2021b']);
+  assert.deepEqual(ayTexts(el('b')), ['Smith et al.', '2020', 'Smith & Jones', '2019', 'Smith', '2019', 'Smith et al.', '2020', 'Smith', '2019']);
+  assert.deepEqual(ayTexts(el('c')), ['Lee et al.', '2021a', 'b', 'Lee et al.', '2021b', 'Smith, et al.', '2020']);
+  // only names and years: brackets, commas, semicolons and "e.g." stay plain text
+  for (const id of ['a', 'b', 'c']) assert.equal(el(id).textContent, texts[id], id);
+  assert.ok(ayMarks(el('a')).every((s) => s.classList.contains('m-cite-mark') && s.classList.contains('m-cite-num')));
+  // each year its reference; the names every year's
+  const a = ayMarks(el('a')), b = ayMarks(el('b')), c = ayMarks(el('c'));
+  assert.deepEqual(ayCard(p, a[0]), ['smith20']);
+  assert.deepEqual(ayCard(p, a[1]), ['smith20']);
+  assert.deepEqual(ayCard(p, a[3]), ['sj19']);
+  assert.deepEqual(ayCard(p, a[5]), ['lee21a']);
+  assert.deepEqual(ayCard(p, a[6]), ['lee21b']);
+  assert.deepEqual(ayCard(p, a[4]), ['lee21a', 'lee21b']);           // "Lee et al." of "2021a, 2021b": both
+  assert.deepEqual(ayCard(p, b[5]), ['smith19']);                     // "Smith (2019)": the one by Smith alone
+  assert.deepEqual(ayCard(p, b[3]), ['sj19']);
+  assert.deepEqual(ayCard(p, c[2]), ['lee21b']);                      // "2021a,b": the b
+});
+
+test('author–year citations: particles, compound, hyphenated and accented names, and two by the same authors in a year', () => {
+  const p = page(`<p id="a">Shown by de Boer et al. (2018), with t-SNE (van der Maaten and Hinton, 2008; Van der Maaten &amp; Hinton 2008), in Lunta (Garcia Pombo and Mattsson Langseth, 2025), lost diversity (Díez-Del-Molino et al., 2018) and cats (O’Brien and Johnson, 2007). Two (Wang et al., 2022).</p>
+    <figure><img src="x.png"/><figcaption id="cap">Data from Smith et al. (2020).</figcaption></figure>` + ayList);
+  const a = p.doc.getElementById('a'), text = a.textContent;
+  assert.deepEqual(ayTexts(a), ['de Boer et al.', '2018', 'van der Maaten and Hinton', '2008', 'Van der Maaten & Hinton', '2008',
+    'Garcia Pombo and Mattsson Langseth', '2025', 'Díez-Del-Molino et al.', '2018', 'O’Brien and Johnson', '2007', 'Wang et al.', '2022']);
+  assert.equal(a.textContent, text);
+  // "Wang et al., 2022" is two references: the card shows both
+  assert.deepEqual(ayCard(p, ayMarks(a)[13]), ['wang1', 'wang2']);
+  assert.deepEqual(ayCard(p, ayMarks(a)[7]), ['gp']);
+  assert.deepEqual(ayCard(p, ayMarks(a)[2]), ['maaten']);
+  // captions too
+  assert.deepEqual(ayTexts(p.doc.getElementById('cap')), ['Smith et al.', '2020']);
+});
+
+test('not author–year citations: plain years, names without a reference, wrong years or letters, links, the list itself, tables', () => {
+  const p = page(`<p id="a">In 2020 we began. In May 2020 it rained (May, 2020). Figure 2020 is odd. Jones et al. (2020) and Smith et al. (2017) and Lee et al. (2021c) and Smith and Brown (2019) are not in the list.</p>
+    <p id="b">See <a href="https://example.org">Smith et al., 2020</a> and the year 2019 alone; Smith 2019 outside brackets.</p>
+    <table><tr><td id="td">Smith et al., 2020</td></tr></table>
+    <h2 id="h">Smith et al. (2020) revisited</h2>` + ayList);
+  // "(May, 2020)" is May RM's book; "May 2020" (a month) is not
+  assert.deepEqual(ayTexts(p.doc.getElementById('a')), ['May', '2020']);
+  assert.deepEqual(ayTexts(p.doc.getElementById('b')), []);
+  assert.deepEqual(ayTexts(p.doc.getElementById('td')), []);
+  assert.deepEqual(ayTexts(p.doc.getElementById('h')), []);
+  // the reference list's own entries stay as they are
+  assert.equal(p.doc.querySelector('ol.refs').querySelectorAll('span').length, 0);
+  // no reference list: nothing
+  const q = page(`<p id="a">Cells grow (Smith et al., 2020).</p>`);
+  assert.equal(q.doc.getElementById('a').querySelectorAll('span').length, 0);
+  // marking twice (the shelf arrives) marks nothing again
+  p.win.luntaMarkCitations();
+  assert.deepEqual(ayTexts(p.doc.getElementById('a')), ['May', '2020']);
 });
 
 test('the card remembers: a reference added stays "Added" when the card opens again, and one already in the library says "In library"', () => {

@@ -186,15 +186,18 @@ test('a citation linked to the reference list in another chapter shows its refer
 
 test('an author–year citation in plain text finds its reference in the reference list\'s chapter', () => {
   const p = citePage(part('<p id="t">We train with Adam (Kingma &amp; Ba, 2015) throughout.</p>', 155744));
+  const t = p.doc.getElementById('t');
+  assert.equal(t.querySelectorAll('span').length, 0);           // no reference list yet: nothing marked
   p.win.luntaSetShelf(BIB, 'lunta-part-25.xhtml');
-  const text = p.doc.getElementById('t').childNodes[0];
-  p.doc.caretRangeFromPoint = () => ({ startContainer: text, startOffset: text.data.indexOf('Kingma') + 1 });
-  p.doc.createRange = () => ({ setStart() {}, setEnd() {}, getBoundingClientRect: () => ({ left: 10, top: 10, right: 30, bottom: 25, width: 20, height: 15 }) });
+  // marked once the reference list's chapter arrives: the names and the year, the text as it was
+  const marked = t.querySelectorAll('span').filter((s) => s.classList.contains('m-cite-ay'));
+  assert.deepEqual(marked.map((s) => s.textContent), ['Kingma & Ba', '2015']);
+  assert.equal(t.textContent, 'We train with Adam (Kingma & Ba, 2015) throughout.');
   const saved = {};
   for (const k of ['getComputedStyle', 'getSelection', 'innerWidth', 'innerHeight', 'document']) saved[k] = globalThis[k];
   Object.assign(globalThis, { getComputedStyle: p.win.getComputedStyle, getSelection: p.win.getSelection, innerWidth: 800, innerHeight: 600, document: p.doc });
   try {
-    assert.equal(click(p, text.parentNode), true);
+    assert.equal(click(p, marked[1]), true);
     const c = p.doc.documentElement.children.find((e) => e.className === 'm-cite');
     assert.match(c.querySelector('.m-cite-ref').textContent, /^Kingma, D\. P\./);
   } finally { for (const k of Object.keys(saved)) { if (saved[k] === undefined) delete globalThis[k]; else globalThis[k] = saved[k]; } }

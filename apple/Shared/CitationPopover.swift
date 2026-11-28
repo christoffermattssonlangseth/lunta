@@ -233,7 +233,10 @@ extension ReaderAssets {
       var BRACKET = /\[(\d{1,3}(?:\s*[,;–—\-]\s*\d{1,3})*)\]/g;
       window.luntaMarkCitations = function(){
         var max = refCount();
-        if (!max) return;
+        if (max) markNumbered(max);
+        markAuthorYear();
+      };
+      function markNumbered(max){
         var root = document.body || document.documentElement;
         root.querySelectorAll('sup').forEach(function(sup){
           if (sup.classList.contains('m-cite-mark') || skipped(sup)) return;
@@ -279,7 +282,165 @@ extension ReaderAssets {
           if (last < d.length) f.appendChild(document.createTextNode(d.slice(last)));
           tn.parentNode.replaceChild(f, tn);
         });
-      };
+      }
+      // ---- author–year citations marked alike: "(Smith et al., 2020)", "(Smith and Jones, 2019;
+      // Lee et al., 2021a, 2021b)", "(e.g., Smith et al. 2020)", "(see Smith 2020, p. 12)", "Smith et
+      // al. (2020)", "Smith & Jones (2019)", "de Boer et al., 2019", "Garcia Pombo, 2021": the names
+      // and each year in the paper's colour and underlined (not the brackets, commas, semicolons or
+      // "e.g."); a tap on a year opens the card with its reference, on the names with every year's.
+      // Only when the first author's surname and the year, with its letter, are those of an entry of
+      // the reference list ("Smith and Jones": the second author's too); not a plain year ("in 2020"),
+      // a name without a reference, links, the reference list, tables, headings, math or code
+      // (captions yes). Spans around the names and years only: the page's text stays as it was.
+      var ayGroups = [];                 // the references of each marked name or year (data-ay)
+      var AY_SKIP = CITE_SKIP.replace('figure, ', '');
+      var SP = '[ \\u00a0]';
+      var NAMEW = '(?:(?:van|von|de|der|den|di|da|du|del|della|la|le|dos|das|ten|ter|el|al|zu|vom)' + SP + '+|(?:[dD]|[aA]l|[eE]l)[\'’\\-])*' +
+        '\\p{Lu}[\\p{L}\\p{M}\'’\\-]*[\\p{L}\\p{M}]';
+      var SURNAME = NAMEW + '(?:' + SP + '+' + NAMEW + '){0,3}';
+      var ETAL = ',?' + SP + '+et\\.?' + SP + '*al(?:ii|ia)?\\.?(?:[\'’]s)?';
+      var AND = ',?' + SP + '+(?:and|&)' + SP + '+|' + SP + '*&' + SP + '*';
+      var YEAR = '(?:1[6-9]\\d\\d|20\\d\\d)[a-z]?(?![\\p{L}\\p{M}\\d])';
+      var YEARS = YEAR + '(?:' + SP + '*,' + SP + '*(?:' + YEAR + '|[a-z](?![\\p{L}\\p{M}\\d])))*';
+      var SEP = '(?:' + SP + '*,' + SP + '*|' + SP + '+)\\(?' + SP + '*|' + SP + '*\\(' + SP + '*';
+      var AY = new RegExp('(^|[^\\p{L}\\p{M}\\d])(' + SURNAME + ')(' + ETAL + '|(?:' + AND + ')(' + SURNAME + '))?(' + SEP + ')(' + YEARS + ')', 'gu');
+      var NOT_NAME = /^(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|figure|figures|fig|figs|table|tables|supplementary|version|release|in|on|since|from|by|until|before|after|during|summer|winter|spring|autumn|fall|year|years)$/;
+      var INITIALS = /^(?:\p{Lu}\.?[\-‐]?){1,4}\.?$/u;
+      function foldName(t){ return fold(t).replace(/[’]/g, "'").replace(/\s+/g, ' ').trim(); }
+      // a reference's author, as a surname or a full name: "Abascal F", "Garcia Pombo J", "J. Smith",
+      // "Smith, J. A." (the initials apart), "Laurens van der Maaten" → its name without initials
+      function nameOf(piece){
+        var w = piece.trim().split(/\s+/).filter(Boolean);
+        while (w.length > 1 && INITIALS.test(w[w.length - 1])) w.pop();
+        while (w.length > 1 && INITIALS.test(w[0])) w.shift();
+        return foldName(w.join(' '));
+      }
+      // the reference list's entries by year: their authors' names (the first, the second, how many) and the year's letter
+      function ayIndex(entries){
+        var byYear = {}, n = 0;
+        entries.forEach(function(el){
+          var t = (el.textContent || '').replace(/^\s*(\[\d+\]\.?|\d+\.)\s*/, '');
+          var y = t.match(/(^|[^\d])((?:1[6-9]|20)\d\d)([a-z]?)(?![\p{L}\d])/u);
+          if (!y) return;
+          var a = t.slice(0, y.index + y[1].length).slice(0, 400);
+          var etal = a.search(/\bet\.?\s?al\b/);
+          if (etal >= 0) a = a.slice(0, etal);
+          // the names end before the title when the year comes after it: "Crook ZR, Housman D.
+          // Huntington's disease…", "Sevda Ogut and Kim Lee. A study. Journal, 2023." (not at
+          // "Smith, J. A., & Jones" or "Andrew H. Song, …")
+          var dot = a.search(/(?:\p{Ll}{2}|(?:^|\s)\p{Lu}{1,3})\.\s+(?=\p{Lu}[\p{L}'’\-]*[\s:]+(?!and\b|&)[\p{L}\d])|\p{Ll}{2}\.\s/u);
+          if (dot >= 0) a = a.slice(0, a.indexOf('.', dot));
+          a = a.replace(/[\s(.,:;]+$/, '');
+          if (a.length < 2) return;
+          var pieces = (a.indexOf(';') >= 0 ? a.split(';') : a.split(/,|\s(?:and|&)\s|&/))
+            .map(function(p){ return p.replace(/^\s*(?:and|&)\s+/, '').trim(); })
+            .filter(function(p){ return p && !p.split(/\s+/).every(function(w){ return INITIALS.test(w); }); });
+          if (!pieces.length) return;
+          var names = pieces.map(nameOf);
+          var e = { el: el, names: names, many: etal >= 0 || names.length >= 3, suffix: y[3] || '' };
+          (byYear[y[2]] = byYear[y[2]] || []).push(e); n++;
+        });
+        return n ? byYear : null;
+      }
+      function sameName(n, c){ return !!n && (n === c || (n.length > c.length && n.slice(-(c.length + 1)) === ' ' + c)); }
+      function prefer(xs, f){ var ys = xs.filter(f); return ys.length ? ys : xs; }
+      // the references of "Smith et al." / "Smith and Jones" / "Smith" with a year ("2020", "2020a")
+      function ayRefs(index, first, kind, second, year, suffix){
+        var cands = (index[year] || []).filter(function(e){ return sameName(e.names[0], first); });
+        if (kind === 'and') cands = cands.filter(function(e){ return sameName(e.names[1], second); });
+        if (kind === 'etal') cands = prefer(cands, function(e){ return e.many; });
+        else if (kind === 'and') cands = prefer(cands, function(e){ return e.names.length === 2 && !e.many; });
+        else cands = prefer(cands, function(e){ return e.names.length === 1 && !e.many; });
+        if (suffix) cands = cands.filter(function(e){ return e.suffix === suffix; });
+        else cands = prefer(cands, function(e){ return !e.suffix; });
+        return cands.map(function(e){ return e.el; });
+      }
+      // the page's text as runs of text nodes (one per paragraph, broken at links, superscripts and
+      // anything skipped), each with its text and where each node starts in it
+      function ayRuns(root, entrySet){
+        var runs = [], cur = null;
+        (function walk(n){
+          n.childNodes.forEach(function(k){
+            if (k.nodeType === 3) {
+              if (!cur) { cur = { nodes: [], starts: [], text: '' }; runs.push(cur); }
+              cur.nodes.push(k); cur.starts.push(cur.text.length); cur.text += k.data || '';
+            } else if (k.nodeType === 1) {
+              if (/^(a|sup|sub|br|script|style)$/i.test(k.nodeName) || (k.matches && k.matches(AY_SKIP)) || entrySet.has(k)) { cur = null; return; }
+              if (BLOCK.test(k.nodeName)) { cur = null; walk(k); cur = null; } else walk(k);
+            }
+          });
+        })(root);
+        return runs;
+      }
+      function markAuthorYear(){
+        var entries = refEntries(), index = ayIndex(entries);
+        if (!index) return;
+        var entrySet = new Set(entries);
+        var root = document.body || document.documentElement;
+        ayRuns(root, entrySet).forEach(function(run){
+          var d = run.text, segs = [], m;
+          if (!/(?:1[6-9]|20)\d\d/.test(d)) return;
+          AY.lastIndex = 0;
+          while ((m = AY.exec(d))) {
+            var at = m.index + m[1].length;          // where the names start
+            var retry = at + 1;
+            var kind = m[3] ? (m[4] ? 'and' : 'etal') : 'one';
+            var second = m[4] ? foldName(m[4]) : '';
+            // the years: "2020", "2019, 2020", "2021a, 2021b", "2021a,b"
+            var ys = [], yre = /((?:1[6-9]|20)\d\d)([a-z]?)|([a-z])/g, ym, y0 = at + m[2].length + (m[3] || '').length + m[5].length;
+            while ((ym = yre.exec(m[6]))) {
+              if (ym[3]) { var prev = ys[ys.length - 1]; if (!prev || !prev.suffix) break; ys.push({ year: prev.year, suffix: ym[3], at: y0 + ym.index, len: 1 }); }
+              else ys.push({ year: ym[1], suffix: ym[2], at: y0 + ym.index, len: ym[0].length });
+            }
+            // the surname: the longest end of the capitalised words before the year that is a
+            // reference's first author ("In Smith et al." → "Smith")
+            var words = m[2].split(new RegExp(SP + '+')), found = null, start = at, offs = [], o = 0;
+            words.forEach(function(w){ var i = m[2].indexOf(w, o); offs.push(i); o = i + w.length; });
+            for (var w = 0; w < words.length && !found; w++) {
+              var first = foldName(m[2].slice(offs[w]));
+              if (kind === 'one' && NOT_NAME.test(first) && m[5].indexOf(',') < 0) continue;     // "in May 2020", not "(May, 2020)"
+              var hit = ys.map(function(y){ return ayRefs(index, first, kind, second, y.year, y.suffix); });
+              if (hit.some(function(r){ return r.length; })) { found = hit; start = at + offs[w]; }
+            }
+            // one name: "Smith (2020)", else only inside brackets: "(see Smith 2020, p. 12)", "(Smith, 2020)"
+            if (found && kind === 'one' && m[5].indexOf('(') < 0) {
+              var before = d.slice(0, start);
+              if (before.lastIndexOf('(') <= before.lastIndexOf(')')) found = null;
+            }
+            if (!found) { AY.lastIndex = retry; continue; }
+            var all = [];
+            found.forEach(function(r){ r.forEach(function(el){ if (all.indexOf(el) < 0) all.push(el); }); });
+            var namesEnd = at + m[2].length + (m[3] || '').length, lastEnd = namesEnd;
+            ayGroups.push(all);
+            segs.push([start, namesEnd, ayGroups.length - 1]);
+            ys.forEach(function(y, i){
+              if (!found[i].length) return;
+              ayGroups.push(found[i]);
+              segs.push([y.at, y.at + y.len, ayGroups.length - 1]);
+              lastEnd = y.at + y.len;
+            });
+            AY.lastIndex = lastEnd;
+          }
+          if (!segs.length) return;
+          // each text node of the run with its pieces of names and years in spans
+          run.nodes.forEach(function(tn, i){
+            var s0 = run.starts[i], s1 = s0 + (tn.data || '').length;
+            var mine = segs.filter(function(s){ return s[0] < s1 && s[1] > s0; });
+            if (!mine.length) return;
+            var t = tn.data, f = document.createDocumentFragment(), last = 0;
+            mine.forEach(function(s){
+              var a = Math.max(s[0], s0) - s0, b = Math.min(s[1], s1) - s0;
+              if (a > last) f.appendChild(document.createTextNode(t.slice(last, a)));
+              var sp = document.createElement('span'); sp.className = 'm-cite-mark m-cite-ay m-cite-num';
+              sp.setAttribute('data-ay', String(s[2]));
+              sp.appendChild(document.createTextNode(t.slice(a, b)));
+              f.appendChild(sp); last = b;
+            });
+            if (last < t.length) f.appendChild(document.createTextNode(t.slice(last)));
+            tn.parentNode.replaceChild(f, tn);
+          });
+        });
+      }
       // A linked citation's whole group: "[1-3]" with links on 1 and 3, a superscript "11–13": the
       // references of all its numbers, found from the clicked one's place in the list
       function group(a, ref){
@@ -329,7 +490,9 @@ extension ReaderAssets {
             if ((e.textContent || '').length > 20) out.push(e);
           });
         });
-        if (!out.length) Array.prototype.forEach.call(document.querySelectorAll('ol.refs > li, ol.references > li, ul.references > li'), function(e){ out.push(e); });
+        if (!out.length) Array.prototype.forEach.call(document.querySelectorAll('ol.refs, ol.references, ul.references'), function(l){
+          Array.prototype.forEach.call(l.children || [], function(e){ if (e.tagName && e.tagName.toLowerCase() === 'li') out.push(e); });
+        });
         return out;
       }
       function refByAuthor(entries, surname, year){
@@ -345,7 +508,12 @@ extension ReaderAssets {
         return best;
       }
       function authorYear(c){
-        var d = c.node.data || '', o = c.offset;
+        // the paragraph's text around the click (its citations marked split it into several nodes)
+        var blk = c.node.parentNode, base = 0, d = '';
+        while (blk && blk.parentNode && !BLOCK.test(blk.nodeName || '')) blk = blk.parentNode;
+        if (blk) (function walk(n){ n.childNodes.forEach(function(k){ if (k === c.node) base = d.length; if (k.nodeType === 3) d += k.data || ''; else if (k.nodeType === 1) walk(k); }); })(blk);
+        else d = c.node.data || '';
+        var o = base + c.offset;
         var l = d.lastIndexOf('(', o), r = d.indexOf(')', Math.max(o - 1, 0));
         if (l < 0 || r < 0 || r < l || r - l > 200 || o < l || o > r + 1) return null;
         var inner = d.slice(l + 1, r), YEAR = /((?:1[89]|20)\d\d[a-z]?)/;
@@ -368,7 +536,8 @@ extension ReaderAssets {
         var refs = [];
         parts.forEach(function(pt){ var e = refByAuthor(entries, pt[0], pt[1]); if (e && refs.indexOf(e) < 0) refs.push(e); });
         if (!refs.length) return null;
-        var range = document.createRange(); range.setStart(c.node, l); range.setEnd(c.node, r + 1);
+        var len = (c.node.data || '').length;
+        var range = document.createRange(); range.setStart(c.node, Math.max(0, Math.min(len, l - base))); range.setEnd(c.node, Math.max(0, Math.min(len, r + 1 - base)));
         return { anchor: { getBoundingClientRect: function(){ return range.getBoundingClientRect(); } }, ref: refs };
       }
       function caretAt(ev){
@@ -378,6 +547,8 @@ extension ReaderAssets {
       }
       function plainCitation(ev){
         var t = ev.target;
+        var ay = t && t.closest && t.closest('.m-cite-ay');
+        if (ay) { var g = ayGroups[+ay.getAttribute('data-ay')]; return g && g.length ? { anchor: ay, ref: g } : null; }
         var sup = t && t.closest && t.closest('sup, .m-cite-mark');
         var c = caretAt(ev);
         if (sup && !sup.closest('ol.refs, ol.references, .references, figure, table')) {
