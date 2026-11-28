@@ -107,7 +107,10 @@
       const m = v && v.match(DOI_RE);
       if (m) return clean(m[0]);
     }
-    const inUrl = decodeURIComponent(location.href).match(DOI_RE);
+    // (an address with a stray "%" can't be decoded: as it is, rather than no panel at all)
+    let href = location.href;
+    try { href = decodeURIComponent(href); } catch (_) { /* as it is */ }
+    const inUrl = href.match(DOI_RE);
     if (inUrl) return clean(inUrl[0]);
     // a DOI printed in the article header (e.g. "DOI: 10.1519/…"); only the top of the page, not the references
     const head = (document.querySelector("article, main, #content") || document.body).innerText.slice(0, 4000);
@@ -184,10 +187,14 @@
     return a ? a.href : (doi ? "https://doi.org/" + doi : "");
   })();
 
+  // arXiv's pages have no DOI tag: the arXiv id, so Lunta looks the paper up on arXiv
+  const arxiv = meta("citation_arxiv_id") || (/(^|\.)arxiv\.org$/i.test(location.hostname) && (location.pathname.match(/^\/(?:abs|pdf|html)\/(\d{4}\.\d{4,5})/) || [])[1]) || "";
+
   const info = {
     doi,
     pmid,
     pmcid,
+    arxiv,
     title,
     authors: metas("citation_author"),
     journal: meta("citation_journal_title", "prism.publicationName"),
@@ -260,10 +267,12 @@
   const $ = (s) => root.querySelector(s);
   $(".t").textContent = title || doi;
   $(".sub").textContent = [info.journal, doi && "doi:" + doi].filter(Boolean).join(" · ");
-  $(".tab").addEventListener("click", () => $(".card").classList.toggle("open"));
+  // opened after Lunta was started (it wasn't running when the page loaded): asked again
+  $(".tab").addEventListener("click", () => { if ($(".card").classList.toggle("open") && unreachable) refresh(); });
   document.documentElement.appendChild(host);
 
   let state = { inLibrary: false };
+  let unreachable = false;
   let ftBusy = false;
 
   // When the extension is updated or restarted (e.g. Lunta for Mac was updated), the Lunta box already on
@@ -376,6 +385,7 @@
 
   async function refresh() {
     const r = await send({ type: "status", doi, title });
+    unreachable = !!r.error && !r.stale;
     if (r.error) { $(".lib").textContent = r.stale ? "Reload the page" : "App not running"; showError(r.error); return; }
     state = r;
     showError("");
@@ -577,7 +587,7 @@
   }
 
   chrome.runtime.onMessage.addListener((m, _sender, sendResponse) => {
-    if (m.type === "togglePanel") $(".card").classList.toggle("open");
+    if (m.type === "togglePanel" && $(".card").classList.toggle("open") && unreachable) refresh();
     if (m.type === "fullTextProgress") ftMessage(m.text);
     if (m.type === "fetchImage") {
       // a figure the extension couldn't fetch itself: from the page (same-origin cookies)

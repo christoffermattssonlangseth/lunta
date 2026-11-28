@@ -81,8 +81,9 @@ extension LibraryModel {
             if let p = lib.findByDoi(doi: doi) { return p }
         }
         // no DOI: the PubMed or PMC id (PubMed's pages), so the paper gets its details and can find a PDF
-        let pmid = (j["pmid"] as? String) ?? "", pmcid = (j["pmcid"] as? String) ?? ""
-        for input in [pmcid, pmid] where !input.isEmpty {
+        // (arXiv's pages: the arXiv id, so it gets arXiv's details, its PDF and its source)
+        let pmid = (j["pmid"] as? String) ?? "", pmcid = (j["pmcid"] as? String) ?? "", arxiv = (j["arxiv"] as? String) ?? ""
+        for input in [pmcid, pmid, arxiv.isEmpty ? "" : "arXiv:" + arxiv] where !input.isEmpty {
             if let id = await add(input, findPDF: false), let p = paper(id) { return p }
         }
         var m = PaperMeta.empty
@@ -93,6 +94,7 @@ extension LibraryModel {
         m.doi = doi
         m.pmid = pmid
         m.pmcid = pmcid
+        m.arxiv = arxiv
         m.url = (j["url"] as? String) ?? ""
         m.abstractText = (j["abstract"] as? String) ?? ""
         guard !m.title.isEmpty else { return nil }

@@ -364,9 +364,11 @@ fn save(cx: &Ctx, lib: &Library, j: &Map<String, Value>) -> Option<Paper> {
         }
     }
     // no DOI: the PubMed or PMC id (PubMed's pages), so the paper gets its details and can find a PDF
-    let (pmid, pmcid) = (s("pmid"), s("pmcid"));
+    // (arXiv's pages: the arXiv id, so it gets arXiv's details, its PDF and its source)
+    let (pmid, pmcid, arxiv) = (s("pmid"), s("pmcid"), s("arxiv"));
+    let arxiv_input = if arxiv.is_empty() { String::new() } else { format!("arXiv:{arxiv}") };
     if !cx.offline {
-        for input in [&pmcid, &pmid] {
+        for input in [&pmcid, &pmid, &arxiv_input] {
             if !input.is_empty() {
                 if let Ok(a) = add::add(lib, input, &logger(cx)) {
                     return Some(a.paper);
@@ -387,6 +389,7 @@ fn save(cx: &Ctx, lib: &Library, j: &Map<String, Value>) -> Option<Paper> {
         doi,
         pmid,
         pmcid,
+        arxiv,
         url: s("url"),
         abstract_text: s("abstract"),
         ..Default::default()
@@ -652,6 +655,11 @@ mod tests {
         let (st, j) = call("POST", "/save", ext, br#"{"title":"A paper saved from its page","authors":["Ada Lovelace"]}"#);
         assert_eq!((st, j["inLibrary"].clone()), (200, json!(true)));
         assert!(events.lock().unwrap().iter().any(|e| e.starts_with("extension: Added to Lunta")));
+        // an arXiv page (no DOI): its arXiv id is kept
+        let (st, j) = call("POST", "/save", ext, br#"{"title":"Attention is all you need, from arXiv","arxiv":"1706.03762"}"#);
+        assert_eq!(st, 200, "{j}");
+        let id = j["id"].as_str().unwrap().to_string();
+        assert_eq!(lib.paper(id).unwrap().meta.arxiv, "1706.03762");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
