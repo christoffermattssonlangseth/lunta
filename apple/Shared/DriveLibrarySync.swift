@@ -508,8 +508,16 @@ final class DriveLibrarySync: ObservableObject {
     }
 
     nonisolated static func fetchProblem(_ e: Error) -> String {
+        // what only Library Storage fixes is said as such, not as "check that you're online"
+        let why = e.readable
+        if driveNeedsSignIn(message: why) {
+            return "Google Drive needs you to sign in again: open Library Storage and choose Sign In Again, then try again."
+        }
+        if driveFolderNotVisible(message: why) {
+            return "Lunta can’t open its folder in Google Drive: open Library Storage and choose your Lunta folder, then try again."
+        }
         if let c = e as? CoreError, case .NotFound = c { return notInDrive }
-        return "It couldn’t be downloaded from Google Drive (\(e.readable)). Check that you’re online, then try again."
+        return "It couldn’t be downloaded from Google Drive (\(why)). Check that you’re online, then try again."
     }
 
     /// "Remove Download": the paper's PDF, reading view and narration go from this device and stay
