@@ -90,7 +90,8 @@ pub fn is_conference_name(j: &str) -> bool {
     if journals.iter().any(|x| j.contains(x)) {
         return false;
     }
-    ["proceedings", "conference", "symposium", "workshop", "colloquium", "proc. ", "meeting of the", "congress on"]
+    // (NeurIPS's proceedings are "Advances in Neural Information Processing Systems 35")
+    ["proceedings", "conference", "symposium", "workshop", "colloquium", "proc. ", "meeting of the", "congress on", "neural information processing systems"]
         .iter()
         .any(|x| j.contains(x))
 }

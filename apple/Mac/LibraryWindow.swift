@@ -670,9 +670,9 @@ struct PaperDetail: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                if !paper.meta.journal.isEmpty { Pill(text: paper.meta.journal, color: .luntaTeal) }
-                if !paper.meta.year.isEmpty { Pill(text: paper.meta.year, color: .secondary) }
-                Spacer()
+                if !paper.meta.journal.isEmpty { Pill(text: paper.meta.journal, color: .luntaTeal, truncates: true).help(paper.meta.journal) }
+                if !paper.meta.year.isEmpty { Pill(text: paper.meta.year, color: .secondary).layoutPriority(1) }
+                Spacer(minLength: 0)
                 Button { sharing = true } label: { Image(systemName: "square.and.arrow.up") }
                     .buttonStyle(.borderless).help("Share the PDF, reading view, citation or link")
                     .popover(isPresented: $sharing, arrowEdge: .bottom) { SharePanel(ids: [paper.id]) }
@@ -765,9 +765,9 @@ struct FlowTags: View {
     let paper: Paper
     @Binding var newTag: String
     var body: some View {
-        HStack(spacing: 6) {
+        WrapLayout(spacing: 6) {
             ForEach(paper.tags, id: \.self) { t in
-                Pill(text: t, icon: "tag", color: .luntaTeal)
+                Pill(text: t, icon: "tag", color: .luntaTeal, truncates: true)
                     .contextMenu { Button("Remove Tag") { model.setTag(paper, t, false) } }
             }
             TextField("Add tag", text: $newTag).textFieldStyle(.plain).frame(width: 110)

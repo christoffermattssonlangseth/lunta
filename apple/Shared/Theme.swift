@@ -8,17 +8,20 @@ extension Color {
 }
 
 /// Small rounded badge: "Reading view", "PDF", "3 notes", journal names.
+/// Always one line at its full width, unless `truncates`: then it shortens with "…" to the width it
+/// is given (a journal name or tag, which can be wider than an iPhone).
 struct Pill: View {
     let text: String
     var icon: String?
     var color: Color = .luntaTeal
+    var truncates = false
 
     var body: some View {
         HStack(spacing: 3) {
             if let icon { Image(systemName: icon).imageScale(.small) }
-            if !text.isEmpty { Text(text) }
+            if !text.isEmpty { Text(text).lineLimit(1).truncationMode(.tail) }
         }
-        .fixedSize()
+        .fixedSize(horizontal: !truncates, vertical: true)
         .font(.caption2.weight(.semibold))
         .padding(.horizontal, 6).padding(.vertical, 2)
         .foregroundStyle(color)

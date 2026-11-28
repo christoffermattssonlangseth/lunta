@@ -1,0 +1,224 @@
+{
+ "meta": {
+  "count": 3
+ },
+ "results": [
+  {
+   "id": "https://openalex.org/W7133225605",
+   "title": "Training Compute-Optimal Large Language Models",
+   "doi": "https://doi.org/10.52202/068431-2176",
+   "ids": {
+    "openalex": "https://openalex.org/W7133225605",
+    "doi": "https://doi.org/10.52202/068431-2176",
+    "arxiv": "https://arxiv.org/abs/2203.15556"
+   },
+   "publication_year": 2022,
+   "type": "conference-paper",
+   "locations": [
+    {
+     "id": "doi:10.52202/068431-2176",
+     "doi": "https://doi.org/10.52202/068431-2176",
+     "is_oa": true,
+     "landing_page_url": "https://doi.org/10.52202/068431-2176",
+     "pdf_url": null,
+     "source": {
+      "id": "https://openalex.org/S4363606243",
+      "display_name": "neural information processing systems",
+      "issn_l": "1049-5258",
+      "issn": [
+       "1049-5258"
+      ],
+      "is_oa": true,
+      "is_in_doaj": false,
+      "is_core": true,
+      "listed_in": [
+       "cwts-core",
+       "norway-2"
+      ],
+      "host_organization": "https://openalex.org/P4404678063",
+      "host_organization_name": "Neural Information Processing Systems Foundation",
+      "host_organization_lineage": [
+       "https://openalex.org/P4404678063"
+      ],
+      "host_organization_lineage_names": [
+       "Neural Information Processing Systems Foundation"
+      ],
+      "type": "conference"
+     },
+     "license": null,
+     "license_id": null,
+     "version": "publishedVersion",
+     "is_accepted": true,
+     "is_published": true,
+     "raw_source_name": "Advances in Neural Information Processing Systems 35",
+     "raw_type": "proceedings-article"
+    },
+    {
+     "id": "pmh:oai:arXiv.org:2203.15556",
+     "doi": "https://doi.org/10.48550/arxiv.2203.15556",
+     "is_oa": true,
+     "landing_page_url": "http://arxiv.org/abs/2203.15556",
+     "pdf_url": "https://arxiv.org/pdf/2203.15556",
+     "source": {
+      "id": "https://openalex.org/S4306400194",
+      "display_name": "arXiv",
+      "issn_l": "2331-8422",
+      "issn": [
+       "2331-8422"
+      ],
+      "is_oa": true,
+      "is_in_doaj": false,
+      "is_core": false,
+      "listed_in": [],
+      "host_organization": "https://openalex.org/I4402554005",
+      "host_organization_name": "arXiv",
+      "host_organization_lineage": [
+       "https://openalex.org/I4402554005"
+      ],
+      "host_organization_lineage_names": [],
+      "type": "repository"
+     },
+     "license": null,
+     "license_id": null,
+     "version": "submittedVersion",
+     "is_accepted": false,
+     "is_published": false,
+     "raw_source_name": null,
+     "raw_type": "text"
+    }
+   ]
+  },
+  {
+   "id": "https://openalex.org/W4404954309",
+   "title": "vTrain: A Simulation Framework for Evaluating Cost-Effective and Compute-Optimal Large Language Model Training",
+   "doi": "https://doi.org/10.1109/micro61859.2024.00021",
+   "ids": {
+    "openalex": "https://openalex.org/W4404954309",
+    "doi": "https://doi.org/10.1109/micro61859.2024.00021",
+    "arxiv": "https://arxiv.org/abs/2312.12391"
+   },
+   "publication_year": 2024,
+   "type": "conference-paper",
+   "locations": [
+    {
+     "id": "doi:10.1109/micro61859.2024.00021",
+     "doi": "https://doi.org/10.1109/micro61859.2024.00021",
+     "is_oa": false,
+     "landing_page_url": "https://doi.org/10.1109/micro61859.2024.00021",
+     "pdf_url": null,
+     "source": {
+      "id": "https://openalex.org/S4210171338",
+      "display_name": "IEEE/ACM International Symposium on Microarchitecture (MICRO)",
+      "issn_l": "1072-4451",
+      "issn": [
+       "1072-4451",
+       "2379-3155"
+      ],
+      "is_oa": false,
+      "is_in_doaj": false,
+      "is_core": false,
+      "listed_in": [
+       "norway-1"
+      ],
+      "host_organization": "https://openalex.org/P4310319808",
+      "host_organization_name": "Institute of Electrical and Electronics Engineers",
+      "host_organization_lineage": [
+       "https://openalex.org/P4310319808"
+      ],
+      "host_organization_lineage_names": [
+       "Institute of Electrical and Electronics Engineers"
+      ],
+      "type": "conference"
+     },
+     "license": null,
+     "license_id": null,
+     "version": "publishedVersion",
+     "is_accepted": true,
+     "is_published": true,
+     "raw_source_name": "2024 57th IEEE/ACM International Symposium on Microarchitecture (MICRO)",
+     "raw_type": "proceedings-article"
+    },
+    {
+     "id": "pmh:oai:arXiv.org:2312.12391",
+     "doi": "https://doi.org/10.48550/arxiv.2312.12391",
+     "is_oa": true,
+     "landing_page_url": "http://arxiv.org/abs/2312.12391",
+     "pdf_url": "https://arxiv.org/pdf/2312.12391",
+     "source": {
+      "id": "https://openalex.org/S4306400194",
+      "display_name": "arXiv",
+      "issn_l": "2331-8422",
+      "issn": [
+       "2331-8422"
+      ],
+      "is_oa": true,
+      "is_in_doaj": false,
+      "is_core": false,
+      "listed_in": [],
+      "host_organization": "https://openalex.org/I4402554005",
+      "host_organization_name": "arXiv",
+      "host_organization_lineage": [
+       "https://openalex.org/I4402554005"
+      ],
+      "host_organization_lineage_names": [],
+      "type": "repository"
+     },
+     "license": "cc-by-nc-nd",
+     "license_id": "https://openalex.org/licenses/cc-by-nc-nd",
+     "version": "submittedVersion",
+     "is_accepted": false,
+     "is_published": false,
+     "raw_source_name": null,
+     "raw_type": "text"
+    }
+   ]
+  },
+  {
+   "id": "https://openalex.org/W7220703566",
+   "title": "Scaling Down the Scaling Laws: Parameter Efficiency and Compute-Optimal Training in Resource-Constrained Large Language Models",
+   "doi": "https://doi.org/10.48550/arxiv.2610.06387",
+   "ids": {
+    "openalex": "https://openalex.org/W7220703566",
+    "doi": "https://doi.org/10.48550/arxiv.2610.06387",
+    "arxiv": "https://arxiv.org/abs/2610.06387"
+   },
+   "publication_year": 2026,
+   "type": "preprint",
+   "locations": [
+    {
+     "id": "pmh:oai:arXiv.org:2610.06387",
+     "doi": "https://doi.org/10.48550/arxiv.2610.06387",
+     "is_oa": true,
+     "landing_page_url": "https://arxiv.org/abs/2610.06387",
+     "pdf_url": "https://arxiv.org/pdf/2610.06387",
+     "source": {
+      "id": "https://openalex.org/S4306400194",
+      "display_name": "arXiv",
+      "issn_l": "2331-8422",
+      "issn": [
+       "2331-8422"
+      ],
+      "is_oa": true,
+      "is_in_doaj": false,
+      "is_core": false,
+      "listed_in": [],
+      "host_organization": "https://openalex.org/I4402554005",
+      "host_organization_name": "arXiv",
+      "host_organization_lineage": [
+       "https://openalex.org/I4402554005"
+      ],
+      "host_organization_lineage_names": [],
+      "type": "repository"
+     },
+     "license": null,
+     "license_id": null,
+     "version": "submittedVersion",
+     "is_accepted": false,
+     "is_published": false,
+     "raw_source_name": null,
+     "raw_type": "text"
+    }
+   ]
+  }
+ ]
+}

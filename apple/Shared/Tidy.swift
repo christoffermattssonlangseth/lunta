@@ -353,7 +353,7 @@ struct TidySections: View {
                                 HStack(spacing: 6) {
                                     Text(title(s.paperId)).lineLimit(1)
                                     Image(systemName: "arrow.right").font(.caption).foregroundStyle(.secondary)
-                                    Pill(text: s.tag, icon: "tag", color: .luntaTeal)
+                                    Pill(text: s.tag, icon: "tag", color: .luntaTeal, truncates: true)
                                 }
                                 Text(s.because.capitalizedFirst).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                             }

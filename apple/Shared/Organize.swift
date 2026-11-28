@@ -331,7 +331,7 @@ struct WrapLayout: Layout {
         for row in arrange(bounds.width, subviews) {
             var x = bounds.minX
             for i in row.items {
-                let s = subviews[i].sizeThatFits(.unspecified)
+                let s = size(subviews[i], bounds.width)
                 subviews[i].place(at: CGPoint(x: x, y: bounds.minY + row.y), proposal: ProposedViewSize(s))
                 x += s.width + spacing
             }
@@ -340,10 +340,19 @@ struct WrapLayout: Layout {
 
     private struct Row { var items: [Int] = []; var y: CGFloat = 0; var width: CGFloat = 0; var height: CGFloat = 0 }
 
+    /// A child's own size, but never wider than a row: one wider than that (a long tag) gets the
+    /// row's width and wraps or truncates in it instead of pushing the whole view off the screen.
+    private func size(_ v: LayoutSubview, _ maxWidth: CGFloat) -> CGSize {
+        let s = v.sizeThatFits(.unspecified)
+        guard maxWidth.isFinite, s.width > maxWidth else { return s }
+        let fitted = v.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+        return CGSize(width: min(fitted.width, maxWidth), height: fitted.height)
+    }
+
     private func arrange(_ maxWidth: CGFloat, _ subviews: Subviews) -> [Row] {
         var rows: [Row] = [Row()]
         for (i, v) in subviews.enumerated() {
-            let s = v.sizeThatFits(.unspecified)
+            let s = size(v, maxWidth)
             if !rows[rows.count - 1].items.isEmpty, rows[rows.count - 1].width + spacing + s.width > maxWidth {
                 let last = rows[rows.count - 1]
                 rows.append(Row(y: last.y + last.height + spacing))

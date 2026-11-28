@@ -920,12 +920,16 @@ pub(crate) fn preprint_server(doi: &str) -> &'static str {
 }
 
 /// Legal open-access PDF locations, best first: published versions, then accepted manuscripts,
-/// then preprints. Sources: PMC open-access archive, Europe PMC, OpenAlex, arXiv.
+/// then preprints. Sources: PMC open-access archive, Europe PMC, OpenAlex, arXiv, and the
+/// proceedings sites of computer science (NeurIPS, PMLR, OpenReview, ACL Anthology, CVF).
 ///
 /// A published paper (a DOI that isn't a preprint server's) never gets a preprint: the
 /// preprint can differ from what was published, so it is better to have no PDF than that one.
+/// Except a conference paper's arXiv copy, after every published one: in computer science the
+/// arXiv version is the paper as given at the conference (often its camera-ready), and many
+/// proceedings have no open PDF behind their DOI (NeurIPS's DOIs lead to Curran's shop).
 pub fn pdf_candidates(m: &PaperMeta) -> Vec<PdfCandidate> {
-    preprint_or_published(m, pdf_candidates_all(m))
+    pdf_candidates_all(m)
 }
 
 /// The candidates for this version only. A published paper never gets a preprint. A preprint
@@ -939,6 +943,12 @@ pub(crate) fn preprint_or_published(m: &PaperMeta, mut out: Vec<PdfCandidate>) -
         return out;
     }
     if published {
+        let is_arxiv = |c: &PdfCandidate| c.url.to_lowercase().contains("arxiv.org/");
+        // a conference paper's arXiv copy is kept, after the published ones (see `pdf_candidates`)
+        let arxiv = (crate::worktype::kind(m) == crate::worktype::Kind::Conference)
+            .then(|| out.iter().find(|c| is_arxiv(c)).cloned())
+            .flatten()
+            .map(|c| PdfCandidate { label: "arXiv".into(), version: "preprint".into(), ..c });
         // (Europe PMC sometimes lists a bioRxiv link as the article's full text: judge by the URL too)
         let preprint_host = |u: &str| {
             let u = u.to_lowercase();
@@ -947,6 +957,7 @@ pub(crate) fn preprint_or_published(m: &PaperMeta, mut out: Vec<PdfCandidate>) -
                 .any(|h| u.contains(h))
         };
         out.retain(|c| c.version != "preprint" && !c.label.to_lowercase().contains("rxiv") && !preprint_host(&c.url));
+        out.extend(arxiv);
     }
     out
 }
@@ -959,6 +970,10 @@ fn pdf_candidates_all(m: &PaperMeta) -> Vec<PdfCandidate> {
 #[derive(Default)]
 struct Found {
     pmcid: String,
+    /// The arXiv id OpenAlex knows for the work ("2203.15556").
+    arxiv: String,
+    /// The work's type as OpenAlex gives it ("conference-paper", for a paper typed without one).
+    work_type: String,
     published: Vec<(String, String)>,
     accepted: Vec<(String, String)>,
     preprints: Vec<(String, String)>,
@@ -979,7 +994,9 @@ pub(crate) fn pdf_candidates_with(m: &PaperMeta, get: Get) -> Vec<PdfCandidate> 
         answer_later(move || f(&m, &*g))
     };
     let epmc_rx = (!m.doi.is_empty() || !m.pmcid.is_empty()).then(|| ask(europe_pmc_pdfs));
-    let oa_rx = (!m.doi.is_empty()).then(|| ask(openalex_pdfs));
+    // without a DOI (a conference paper often has none): OpenAlex by its title
+    let by_title = m.doi.is_empty() && m.pmcid.is_empty() && m.arxiv.is_empty() && m.title.trim().chars().count() >= 10;
+    let oa_rx = (!m.doi.is_empty() || by_title).then(|| ask(openalex_pdfs));
     let early = (!m.pmcid.is_empty()).then(|| {
         let (id, g) = (m.pmcid.clone(), get.clone());
         answer_later(move || pmc_archive_pdf(&id, &*g))
@@ -1027,14 +1044,18 @@ pub(crate) fn pdf_candidates_with(m: &PaperMeta, get: Get) -> Vec<PdfCandidate> 
     if let Some(u) = pmc_pdf {
         push(u, "PubMed Central", "published");
     }
+    if let Some((u, l)) = proceedings_pdf(&m.url) {
+        push(u, l, "published");
+    }
     for (u, l) in epmc.published {
         push(u, &l, "published");
     }
     for (u, l) in oa.published {
         push(u, &l, "published");
     }
-    if !m.arxiv.is_empty() {
-        push(format!("https://arxiv.org/pdf/{}", m.arxiv), "arXiv", "preprint");
+    let arxiv = if m.arxiv.is_empty() { &oa.arxiv } else { &m.arxiv };
+    if !arxiv.is_empty() {
+        push(format!("https://arxiv.org/pdf/{arxiv}"), "arXiv", "preprint");
     }
     for (u, l) in oa.accepted {
         push(u, &format!("{l} (accepted manuscript)"), "accepted");
@@ -1042,7 +1063,44 @@ pub(crate) fn pdf_candidates_with(m: &PaperMeta, get: Get) -> Vec<PdfCandidate> 
     for (u, l) in oa.preprints {
         push(u, &format!("{l} (preprint)"), "preprint");
     }
-    out
+    let mut typed = m.clone();
+    if crate::worktype::from_type(&typed.work_type).is_none() {
+        typed.work_type = oa.work_type;
+    }
+    preprint_or_published(&typed, out)
+}
+
+/// The PDF of a paper on a proceedings site, from the address of its page there: NeurIPS
+/// (".../hash/…-Abstract-Conference.html" → ".../file/…-Paper-Conference.pdf"), PMLR, OpenReview,
+/// the ACL Anthology, the CVF's open access. With the site's name.
+pub(crate) fn proceedings_pdf(url: &str) -> Option<(String, &'static str)> {
+    static RES: OnceLock<[Regex; 5]> = OnceLock::new();
+    let [neurips, pmlr, openreview, acl, cvf] = RES.get_or_init(|| {
+        [
+            Regex::new(r"^https?://(?:proceedings\.neurips\.cc|papers\.nips\.cc)(/.*)/hash/([0-9a-f]+)-Abstract((?:-[A-Za-z_]+)?)\.html$").unwrap(),
+            Regex::new(r"^https?://proceedings\.mlr\.press/(v\d+)/([\w-]+)\.html$").unwrap(),
+            Regex::new(r"^https?://openreview\.net/(?:forum|pdf)\?id=([\w-]+)").unwrap(),
+            Regex::new(r"^https?://aclanthology\.org/(\d{4}\.[\w-]+\.\d+|[A-Z]\d{2}-\d{4})(?:\.pdf)?/?$").unwrap(),
+            Regex::new(r"^https?://openaccess\.thecvf\.com/(.+)/html/(.+)\.html$").unwrap(),
+        ]
+    });
+    let u = url.trim();
+    if let Some(c) = neurips.captures(u) {
+        return Some((format!("https://proceedings.neurips.cc{}/file/{}-Paper{}.pdf", &c[1], &c[2], &c[3]), "NeurIPS Proceedings"));
+    }
+    if let Some(c) = pmlr.captures(u) {
+        return Some((format!("https://proceedings.mlr.press/{0}/{1}/{1}.pdf", &c[1], &c[2]), "PMLR"));
+    }
+    if let Some(c) = openreview.captures(u) {
+        return Some((format!("https://openreview.net/pdf?id={}", &c[1]), "OpenReview"));
+    }
+    if let Some(c) = acl.captures(u) {
+        return Some((format!("https://aclanthology.org/{}.pdf", &c[1]), "ACL Anthology"));
+    }
+    if let Some(c) = cvf.captures(u) {
+        return Some((format!("https://openaccess.thecvf.com/{}/papers/{}.pdf", &c[1], &c[2]), "CVF Open Access"));
+    }
+    None
 }
 
 /// Europe PMC: the paper's PMCID and its open PDF links.
@@ -1071,7 +1129,29 @@ fn europe_pmc_pdfs(m: &PaperMeta, get: &dyn Fn(&str) -> Result<String>) -> Found
 /// OpenAlex: the work's PDF locations by version, and its PMCID.
 fn openalex_pdfs(m: &PaperMeta, get: &dyn Fn(&str) -> Result<String>) -> Found {
     let mut f = Found::default();
-    let Ok(j) = get(&format!("https://api.openalex.org/works/doi:{}", enc(&m.doi))).and_then(|t| json(&t)) else { return f };
+    let j = if !m.doi.is_empty() {
+        let Ok(j) = get(&format!("https://api.openalex.org/works/doi:{}", enc(&m.doi))).and_then(|t| json(&t)) else { return f };
+        j
+    } else {
+        // by title: the work with the same title (and year, when both have one)
+        let q = m.title.replace([',', ':', '|'], " ");
+        let url = format!("https://api.openalex.org/works?filter=title.search:{}&per_page=5", enc(q.trim()).replace('/', "%2F"));
+        let Ok(list) = get(&url).and_then(|t| json(&t)) else { return f };
+        let year = m.year();
+        let same = |w: &&Value| {
+            let y = w["publication_year"].as_i64().map(|y| y.to_string()).unwrap_or_default();
+            crate::checks::same_title(&s(&w["title"]), &m.title)
+                && (year.is_empty() || y.is_empty() || year.parse::<i64>().ok().zip(y.parse::<i64>().ok()).is_some_and(|(a, b)| (a - b).abs() <= 1))
+        };
+        let Some(w) = list["results"].as_array().and_then(|r| r.iter().find(same)) else { return f };
+        w.clone()
+    };
+    f.work_type = s(&j["type"]);
+    // "https://arxiv.org/abs/2203.15556" → 2203.15556
+    let ax = s(&j["ids"]["arxiv"]);
+    if let Some(id) = ax.split("arxiv.org/abs/").nth(1) {
+        f.arxiv = id.trim_end_matches('/').to_string();
+    }
     // "https://www.ncbi.nlm.nih.gov/pmc/articles/7056644" → PMC7056644
     let pmc = s(&j["ids"]["pmcid"]);
     let digits: String = pmc.trim_end_matches('/').rsplit('/').next().unwrap_or("").trim_start_matches("PMC").to_string();
@@ -1079,9 +1159,13 @@ fn openalex_pdfs(m: &PaperMeta, get: &dyn Fn(&str) -> Result<String>) -> Found {
         f.pmcid = format!("PMC{digits}");
     }
     for l in j["locations"].as_array().cloned().unwrap_or_default() {
-        let u = s(&l["pdf_url"]);
+        let mut u = s(&l["pdf_url"]);
         if u.is_empty() {
-            continue;
+            // a proceedings page without its PDF's address
+            match proceedings_pdf(&s(&l["landing_page_url"])) {
+                Some((pdf, _)) => u = pdf,
+                None => continue,
+            }
         }
         let src = s(&l["source"]["display_name"]);
         let label = if src.is_empty() { "open-access copy".to_string() } else { src };
@@ -1789,6 +1873,70 @@ mod tests {
         assert_eq!(m.authors, vec!["K. S. Novoselov", "A. K. Geim"]);
         assert_eq!(m.date, "2004-10-21");
         assert!(arxiv_entry("<feed><entry><title>Error</title></entry></feed>", "x").is_none());
+    }
+
+    #[test]
+    fn a_conference_paper_gets_its_arxiv_pdf() {
+        // OpenAlex, as it answered for "Training Compute-Optimal Large Language Models" (NeurIPS
+        // 2022): its DOI (Curran's shop) has no PDF, its arXiv copy is the only one
+        let get: Get = std::sync::Arc::new(|url: &str| -> Result<String> {
+            let file = if url.contains("api.openalex.org/works/doi:10.52202") {
+                "openalex-neurips-doi.json"
+            } else if url.contains("api.openalex.org/works?filter=title.search:") {
+                "openalex-title-search.json"
+            } else if url.contains("europepmc") {
+                return Ok(r#"{"resultList":{"result":[]}}"#.into());
+            } else {
+                return Err(CoreError::Network(format!("unexpected {url}")));
+            };
+            Ok(fixture(file).to_string())
+        });
+        let urls = |m: &PaperMeta| pdf_candidates_with(m, get.clone()).into_iter().map(|c| (c.url, c.label)).collect::<Vec<_>>();
+        let arxiv = vec![("https://arxiv.org/pdf/2203.15556".to_string(), "arXiv".to_string())];
+        let paper = PaperMeta {
+            title: "Training Compute-Optimal Large Language Models".into(),
+            doi: "10.52202/068431-2176".into(),
+            journal: "Advances in Neural Information Processing Systems 35".into(),
+            date: "2022".into(),
+            work_type: "proceedings-article".into(),
+            ..Default::default()
+        };
+        assert_eq!(urls(&paper), arxiv);
+        // typed by NeurIPS's name only, or by OpenAlex's type only
+        assert_eq!(urls(&PaperMeta { work_type: "".into(), ..paper.clone() }), arxiv);
+        assert_eq!(urls(&PaperMeta { work_type: "".into(), journal: "".into(), ..paper.clone() }), arxiv);
+        // without a DOI: found by its title (and year)
+        let no_doi = PaperMeta { doi: "".into(), ..paper.clone() };
+        assert_eq!(urls(&no_doi), arxiv);
+        assert!(urls(&PaperMeta { date: "2019".into(), ..no_doi.clone() }).is_empty(), "another year is another paper");
+        assert!(urls(&PaperMeta { title: "Training Large Language Models".into(), ..no_doi.clone() }).is_empty(), "another title");
+        // its page in the proceedings: that PDF first, the arXiv copy after it
+        let page = PaperMeta {
+            url: "https://proceedings.neurips.cc/paper_files/paper/2022/hash/c1e2faff6f588870935f114ebe04a3e5-Abstract-Conference.html".into(),
+            ..no_doi.clone()
+        };
+        let got = pdf_candidates_with(&page, get.clone());
+        assert_eq!(got[0].url, "https://proceedings.neurips.cc/paper_files/paper/2022/file/c1e2faff6f588870935f114ebe04a3e5-Paper-Conference.pdf");
+        assert_eq!((got[0].version.as_str(), got[1].label.as_str()), ("published", "arXiv"));
+        // a journal article never gets its preprint, arXiv's either
+        assert!(urls(&PaperMeta { work_type: "journal-article".into(), journal: "Nature".into(), ..paper }).is_empty());
+    }
+
+    #[test]
+    fn proceedings_pages_give_their_pdfs() {
+        let pdf = |u: &str| proceedings_pdf(u).map(|(u, _)| u).unwrap_or_default();
+        assert_eq!(pdf("https://papers.nips.cc/paper/2017/hash/3f5ee243547dee91fbd053c1c4a845aa-Abstract.html"),
+                   "https://proceedings.neurips.cc/paper/2017/file/3f5ee243547dee91fbd053c1c4a845aa-Paper.pdf");
+        assert_eq!(pdf("https://proceedings.neurips.cc/paper_files/paper/2023/hash/0a2c8e9f1b-Abstract-Datasets_and_Benchmarks.html"),
+                   "https://proceedings.neurips.cc/paper_files/paper/2023/file/0a2c8e9f1b-Paper-Datasets_and_Benchmarks.pdf");
+        assert_eq!(pdf("https://proceedings.mlr.press/v162/hoffmann22a.html"), "https://proceedings.mlr.press/v162/hoffmann22a/hoffmann22a.pdf");
+        assert_eq!(pdf("https://openreview.net/forum?id=iBBcRUlOAPR"), "https://openreview.net/pdf?id=iBBcRUlOAPR");
+        assert_eq!(pdf("https://aclanthology.org/2022.acl-long.1/"), "https://aclanthology.org/2022.acl-long.1.pdf");
+        assert_eq!(pdf("https://openaccess.thecvf.com/content/CVPR2022/html/Rombach_High-Resolution_CVPR_2022_paper.html"),
+                   "https://openaccess.thecvf.com/content/CVPR2022/papers/Rombach_High-Resolution_CVPR_2022_paper.pdf");
+        assert_eq!(pdf("https://doi.org/10.52202/068431-2176"), "");
+        assert_eq!(pdf("https://aclanthology.org/P19-1001/"), "https://aclanthology.org/P19-1001.pdf");
+        assert_eq!(pdf("https://aclanthology.org/events/acl-2022/"), "");
     }
 
     #[test]

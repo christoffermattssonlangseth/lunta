@@ -27,9 +27,11 @@ struct PaperInfoView: View {
         if let p = model.paper(paperID) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    // a long journal name ("Advances in Neural Information Processing Systems 35")
+                    // shortens; at its full width it made the page wider than the screen
                     HStack(spacing: 6) {
-                        if !p.meta.journal.isEmpty { Pill(text: p.meta.journal, color: .luntaTeal) }
-                        if !p.meta.year.isEmpty { Pill(text: p.meta.year, color: .secondary) }
+                        if !p.meta.journal.isEmpty { Pill(text: p.meta.journal, color: .luntaTeal, truncates: true) }
+                        if !p.meta.year.isEmpty { Pill(text: p.meta.year, color: .secondary).layoutPriority(1) }
                     }
                     Text(p.meta.title).font(.title3.weight(.bold)).textSelection(.enabled)
                     if !p.meta.authors.isEmpty {
@@ -61,7 +63,7 @@ struct PaperInfoView: View {
                         }
                     }
                     Card(title: "Cite") {
-                        HStack {
+                        WrapLayout(spacing: 8) {
                             ForEach([("APA", CitationStyle.apa), ("Vancouver", .vancouver), ("Nature", .nature)], id: \.0) { name, style in
                                 Button(name) {
                                     UIPasteboard.general.string = model.citation(p.id, style)
@@ -92,6 +94,7 @@ struct PaperInfoView: View {
                     Button(role: .destructive) { deleting = p } label: { Label("Delete Paper", systemImage: "trash") }
                         .font(.callout).padding(.top, 8)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding()
             }
             .navigationTitle(embedded ? "" : "Paper")
@@ -135,7 +138,7 @@ struct PaperInfoView: View {
 
     @ViewBuilder
     private func actions(_ p: Paper) -> some View {
-        HStack(spacing: 10) {
+        WrapLayout(spacing: 10) {
             if canRead && (p.hasEpub || p.hasPdf) {
                 NavigationLink(value: ReadTarget(id: p.id)) {
                     Label("Read", systemImage: "book").frame(minWidth: 90)
