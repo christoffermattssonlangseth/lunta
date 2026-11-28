@@ -37,7 +37,7 @@ enum Cover {
             draw(a, font: "HelveticaNeue", size: 36, color: rgb(0x3a3a3c), in: ctx, top: y, maxHeight: max(60, H - y - 180))
         }
         if !meta.doi.isEmpty {
-            draw("doi:" + meta.doi, font: "HelveticaNeue", size: 28, color: rgb(0x6e6e73), in: ctx, top: H - 140, maxHeight: 50)
+            draw("doi:" + Resolver.cleanDOI(meta.doi), font: "HelveticaNeue", size: 28, color: rgb(0x6e6e73), in: ctx, top: H - 140, maxHeight: 50)
         }
         guard let img = ctx.makeImage() else { return nil }
         return Images.jpeg(img, quality: 0.88)

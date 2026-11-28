@@ -258,6 +258,19 @@ test('author–year citations look and work alike: parenthetical, narrative, sev
   assert.deepEqual(ayCard(p, c[2]), ['lee21b']);                      // "2021a,b": the b
 });
 
+test('author–year citations: "et al" without its period, "et al.," and "et al,"; an entry with "et al (2020)"', () => {
+  const list = `<section><h2>References</h2><ol class="refs" style="list-style-type: none">
+    <li id="yuste">Yuste R, Hawrylycz M, Aalling N, Aguilar-Valles A, Arendt D, et al (2020) A community-based transcriptomics classification and nomenclature of neocortical cell types. Nat Neurosci: 1–13</li>
+    <li id="smith20">Smith J, Brown K, Lee M. 2020. Cells in culture. <em>Cell</em> 1:1–10.</li>
+  </ol></section>`;
+  const p = page(`<p id="a">Cell types (Yuste et al, 2020), as before (Smith et al., 2020; Smith et al, 2020) and Yuste et al (2020) said (Smith, et al, 2020).</p>` + list);
+  const a = p.doc.getElementById('a'), text = a.textContent;
+  assert.deepEqual(ayTexts(a), ['Yuste et al', '2020', 'Smith et al.', '2020', 'Smith et al', '2020', 'Yuste et al', '2020', 'Smith, et al', '2020']);
+  assert.equal(a.textContent, text);
+  assert.deepEqual(ayCard(p, ayMarks(a)[1]), ['yuste']);
+  assert.deepEqual(ayCard(p, ayMarks(a)[5]), ['smith20']);
+});
+
 test('author–year citations: particles, compound, hyphenated and accented names, and two by the same authors in a year', () => {
   const p = page(`<p id="a">Shown by de Boer et al. (2018), with t-SNE (van der Maaten and Hinton, 2008; Van der Maaten &amp; Hinton 2008), in Lunta (Garcia Pombo and Mattsson Langseth, 2025), lost diversity (Díez-Del-Molino et al., 2018) and cats (O’Brien and Johnson, 2007). Two (Wang et al., 2022).</p>
     <figure><img src="x.png"/><figcaption id="cap">Data from Smith et al. (2020).</figcaption></figure>` + ayList);

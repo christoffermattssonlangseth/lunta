@@ -8,9 +8,52 @@ enum EPUBWriter {
         var files: [(name: String, title: String, html: String)] = []
         files.append(("title.xhtml", "Title page", titlePage(book.meta)))
         for (i, ch) in book.chapters.enumerated() {
-            files.append((String(format: "ch%02d.xhtml", i + 1), ch.title, ch.html))
+            files.append((String(format: "ch%02d.xhtml", i + 1), ch.title, withoutRepeatedHeadings(ch.html)))
         }
         return fixLinks(files)
+    }
+
+    private static let headingThenParagraph = try! NSRegularExpression(pattern: #"<h([1-6])\b[^>]*>([^<]+)</h\1>\s*<p\b[^>]*>"#)
+
+    /// A section's first paragraph without the heading said again at its start: "Introduction" over
+    /// "INTRODUCTION Classically, …" (a PDF whose heading line ran into the paragraph, a source with
+    /// the label in the text). Only a repeat in capitals, in bold or followed by "." or ":", so
+    /// "Methods were …" under "Methods" stays; a paragraph that is only the repeat goes.
+    static func withoutRepeatedHeadings(_ html: String) -> String {
+        let ns = html as NSString
+        var out = html
+        for m in headingThenParagraph.matches(in: html, range: NSRange(location: 0, length: ns.length)).reversed() {
+            let heading = ns.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespaces)
+            guard heading.filter(\.isLetter).count >= 3,
+                  let start = Range(NSRange(location: m.range.upperBound, length: 0), in: out)?.lowerBound else { continue }
+            var rest = out[start...]
+            var bold = false
+            for tag in ["<strong>", "<b>"] where rest.hasPrefix(tag) { rest = rest.dropFirst(tag.count); bold = true; break }
+            let said = rest.prefix(heading.count)
+            guard said.count == heading.count, said.lowercased() == heading.lowercased() else { continue }
+            rest = rest.dropFirst(heading.count)
+            var punct = false
+            if rest.first == "." || rest.first == ":" { rest = rest.dropFirst(); punct = true }
+            if bold {
+                // the bold ends with the repeat, or it stays (its tags in pairs)
+                guard let close = ["</strong>", "</b>"].first(where: { rest.hasPrefix($0) }) else { continue }
+                rest = rest.dropFirst(close.count)
+            }
+            if !punct, rest.first == "." || rest.first == ":" { rest = rest.dropFirst(); punct = true }
+            guard let next = rest.first, next.isWhitespace || next == "<" else { continue }   // "Introductions"
+            let capitals = said.contains(where: \.isLetter) && !said.contains(where: \.isLowercase)
+            guard capitals || punct || bold else { continue }
+            rest = rest.drop(while: \.isWhitespace)
+            if rest.hasPrefix("</p>") {
+                // the paragraph was only the heading: it goes
+                let pStart = Range(NSRange(location: m.range.location, length: m.range.length), in: out)!
+                let open = out[pStart].range(of: "<p", options: .backwards)!.lowerBound
+                out.removeSubrange(open..<rest.index(rest.startIndex, offsetBy: 4))
+            } else {
+                out.removeSubrange(start..<rest.startIndex)
+            }
+        }
+        return out
     }
 
     static func write(_ book: Book, cover: Data?, to url: URL) throws {
@@ -72,7 +115,8 @@ enum EPUBWriter {
         if !m.journal.isEmpty { pub.append("<em>\(esc(m.journal))</em>") }
         if !m.date.isEmpty { pub.append(esc(m.date)) }
         if !pub.isEmpty { s += "<p class=\"journal\">\(pub.joined(separator: " · "))</p>" }
-        if !m.doi.isEmpty { s += "<p class=\"doi\"><a href=\"https://doi.org/\(esc(m.doi))\">doi:\(esc(m.doi))</a></p>" }
+        let doi = Resolver.cleanDOI(m.doi)
+        if !doi.isEmpty { s += "<p class=\"doi\"><a href=\"https://doi.org/\(esc(doi))\">doi:\(esc(doi))</a></p>" }
         if !m.affiliationsHTML.isEmpty { s += "<div class=\"frontmatter\"><p class=\"affiliations\">\(m.affiliationsHTML)</p></div>" }
         if !m.license.isEmpty {
             let lic = m.license.hasPrefix("http") ? "<a href=\"\(esc(m.license))\">\(esc(m.license))</a>" : esc(m.license)
@@ -162,7 +206,7 @@ enum EPUBWriter {
     }
 
     static func identifier(_ m: PaperMeta) -> String {
-        m.doi.isEmpty ? "urn:uuid:\(UUID().uuidString.lowercased())" : "doi:\(m.doi)"
+        Resolver.cleanDOI(m.doi).isEmpty ? "urn:uuid:\(UUID().uuidString.lowercased())" : "doi:\(Resolver.cleanDOI(m.doi))"
     }
 
     static func opf(_ book: Book, files: [(name: String, title: String, html: String)], hasCover: Bool) -> String {

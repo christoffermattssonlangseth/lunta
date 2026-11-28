@@ -310,12 +310,7 @@ struct UpdatesBanner: View {
 
     var body: some View {
         if !hidden, let u = model.paperUpdates[paperID], let content = content(u) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                content
-                Spacer(minLength: 0)
-                Button { hidden = true } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.borderless).help("Hide")
-            }
+            content
             .font(.callout)
             .padding(.horizontal, 14).padding(.vertical, 8)
             .background(tint(u).opacity(0.12))
@@ -350,37 +345,68 @@ struct UpdatesBanner: View {
         }
     }
 
+    private var close: some View {
+        Button { hidden = true } label: { Image(systemName: "xmark") }
+            .buttonStyle(.borderless).help("Hide").accessibilityLabel("Hide")
+    }
+
+    /// One row where it fits (Mac, iPad, a wide window); else the headline with the close button
+    /// and, below it, the few actions that fit a phone's width (the rest in More). Labels never
+    /// wrap word by word.
+    private func layout(_ headline: some View, wide: some View, compact: some View) -> AnyView {
+        AnyView(ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                headline.lineLimit(1)
+                HStack(alignment: .firstTextBaseline, spacing: 12) { wide }.lineLimit(1).fixedSize()
+                Spacer(minLength: 0)
+                close
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    headline.fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    close
+                }
+                HStack(alignment: .center, spacing: 14) { compact }.lineLimit(1)
+            }
+        })
+    }
+
     private func content(_ u: PaperUpdates) -> AnyView? {
         if u.level != .none {
             let n = u.mainNotice
-            return AnyView(HStack(alignment: .firstTextBaseline, spacing: 8) {
+            let headline = HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: u.level == .retracted ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill").foregroundStyle(tint(u))
                 Text(updatesHeadline(updates: u)).fontWeight(.semibold)
+            }
+            let notice = Group {
                 if let n, !n.doi.isEmpty, let url = URL(string: "https://doi.org/\(n.doi)") {
                     Button("See Notice") { openURL(url) }.buttonStyle(.borderless)
                 }
-            })
+            }
+            return layout(headline, wide: notice, compact: notice)
         }
         if let v = u.published {
-            return AnyView(ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) { published(v); actions(v) }
-                VStack(alignment: .leading, spacing: 6) { published(v); HStack(spacing: 12) { actions(v) } }
-            })
+            return layout(published(v), wide: actions(v), compact: compactActions(v))
         }
         if let v = u.linked {
-            return AnyView(HStack(spacing: 8) {
+            let headline = HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: "link").foregroundStyle(Color.luntaTeal)
                 Text("Published version: \(v.journal.isEmpty ? v.doi : v.journal)\(v.date.isEmpty ? "" : " (\(v.date.prefix(4)))")")
+            }
+            let buttons = Group {
                 if let url = URL(string: "https://doi.org/\(v.doi)") { Button("Open") { openURL(url) }.buttonStyle(.borderless) }
                 Button("Switch…") { confirming = true }.buttonStyle(.borderless)
-            })
+            }
+            return layout(headline, wide: buttons, compact: buttons)
         }
         if let pre = u.preprint, u.switchedAt > 0, Double(u.switchedAt) / 1000 > Date().timeIntervalSince1970 - 7 * 86400 {
-            return AnyView(HStack(spacing: 8) {
+            let headline = HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: "checkmark.circle").foregroundStyle(Color.luntaTeal)
                 Text("Switched from the preprint (\(pre.journal.isEmpty ? pre.doi : pre.journal)).")
-                Button("Undo") { model.undoPublishedVersion(paperID) }.buttonStyle(.borderless)
-            })
+            }
+            let undo = Button("Undo") { model.undoPublishedVersion(paperID) }.buttonStyle(.borderless)
+            return layout(headline, wide: undo, compact: undo)
         }
         return nil
     }
@@ -388,7 +414,7 @@ struct UpdatesBanner: View {
     private func published(_ v: PublishedVersion) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: "arrow.up.forward.circle.fill").foregroundStyle(Color.luntaTeal)
-            Text("Published in \(v.journal.isEmpty ? "a journal" : v.journal)\(v.date.isEmpty ? "" : " (\(v.date.prefix(4)))").").fontWeight(.semibold)
+            Text("Published in \(v.journal.isEmpty ? "a journal" : v.journal)\(v.date.isEmpty ? "" : " (\(v.date.prefix(4)))")").fontWeight(.semibold)
                 .help(v.title.isEmpty ? v.doi : "“\(v.title)”, \(v.doi) (found by \(v.foundBy))")
         }
     }
@@ -399,6 +425,25 @@ struct UpdatesBanner: View {
             .help("Keep the preprint and show its published version with it")
         Button("Keep the Preprint") { model.keepPreprint(paperID) }.buttonStyle(.borderless)
         if let url = URL(string: "https://doi.org/\(v.doi)") { Button("Open") { openURL(url) }.buttonStyle(.borderless) }
+    }
+
+    /// A phone's width: the switch, and the other choices in More.
+    @ViewBuilder private func compactActions(_ v: PublishedVersion) -> some View {
+        Button("Switch to Published Version…") { confirming = true }
+            .buttonStyle(.borderedProminent).tint(Color.luntaTeal).controlSize(.small)
+        Menu {
+            Button("Link Both") { model.linkPublishedVersion(paperID) }
+            Button("Keep the Preprint") { model.keepPreprint(paperID) }
+            if let url = URL(string: "https://doi.org/\(v.doi)") {
+                Button("Open the Published Version") { openURL(url) }
+            }
+        } label: {
+            Text("More")
+        }
+        #if os(macOS)
+        .menuStyle(.borderlessButton).menuIndicator(.visible)
+        #endif
+        .fixedSize()
     }
 }
 

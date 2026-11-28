@@ -260,7 +260,7 @@ pub fn make(meta: &PaperMeta) -> Option<Vec<u8>> {
         draw(&mut img, &fonts.regular, 36.0, 0x3a3a3c, &a, y, (h - y - 180.0).max(60.0));
     }
     if !meta.doi.is_empty() {
-        draw(&mut img, &fonts.regular, 28.0, 0x6e6e73, &format!("doi:{}", meta.doi), HEIGHT as f32 - 140.0, 50.0);
+        draw(&mut img, &fonts.regular, 28.0, 0x6e6e73, &format!("doi:{}", super::resolver::clean_doi(&meta.doi)), HEIGHT as f32 - 140.0, 50.0);
     }
     let mut out = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 88).encode_image(&img).ok()?;

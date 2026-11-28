@@ -21,7 +21,7 @@ pub struct XFile {
 pub fn build(book: &Book, cover: Option<&[u8]>) -> Result<Vec<u8>> {
     let mut files = vec![XFile { name: "title.xhtml".into(), title: "Title page".into(), html: title_page(&book.meta) }];
     for (i, ch) in book.chapters.iter().enumerate() {
-        files.push(XFile { name: format!("ch{:02}.xhtml", i + 1), title: ch.title.clone(), html: ch.html.clone() });
+        files.push(XFile { name: format!("ch{:02}.xhtml", i + 1), title: ch.title.clone(), html: without_repeated_headings(&ch.html) });
     }
     let files = fix_links(files);
 
@@ -58,6 +58,86 @@ pub fn build(book: &Book, cover: Option<&[u8]>) -> Result<Vec<u8>> {
     drop(add);
     let cur = zw.finish().map_err(|e| super::fail(format!("zip: {e}")))?;
     Ok(cur.into_inner())
+}
+
+/// A section's first paragraph without the heading said again at its start: "Introduction" over
+/// "INTRODUCTION Classically, …" (a PDF whose heading line ran into the paragraph, a source with the
+/// label in the text). Only a repeat in capitals, in bold or followed by "." or ":", so "Methods were
+/// …" under "Methods" stays; a paragraph that is only the repeat goes (Swift's
+/// `EPUBWriter.withoutRepeatedHeadings`).
+pub fn without_repeated_headings(html: &str) -> String {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"<h([1-6])\b[^>]*>([^<]+)</h([1-6])>\s*<p\b[^>]*>").unwrap());
+    let mut out = String::with_capacity(html.len());
+    let mut last = 0;
+    for c in re.captures_iter(html) {
+        let whole = c.get(0).unwrap();
+        if c[1] != c[3] {
+            continue;
+        }
+        let heading = c[2].trim();
+        let Some((cut_to, whole_p)) = repeat_at(&html[whole.end()..], heading) else { continue };
+        if whole_p {
+            // the paragraph was only the heading: it goes
+            let p_at = whole.start() + html[whole.start()..whole.end()].rfind("<p").unwrap();
+            out += &html[last..p_at];
+        } else {
+            out += &html[last..whole.end()];
+        }
+        last = whole.end() + cut_to;
+    }
+    out += &html[last..];
+    out
+}
+
+/// How much of `rest` (a paragraph's start) is `heading` said again, and whether that is the whole
+/// paragraph (then through its "</p>").
+fn repeat_at(rest: &str, heading: &str) -> Option<(usize, bool)> {
+    if heading.chars().filter(|c| c.is_alphabetic()).count() < 3 {
+        return None;
+    }
+    let mut i = 0;
+    let mut bold = false;
+    for tag in ["<strong>", "<b>"] {
+        if rest.starts_with(tag) {
+            i += tag.len();
+            bold = true;
+            break;
+        }
+    }
+    let n = heading.chars().count();
+    let said: String = rest[i..].chars().take(n).collect();
+    if said.chars().count() != n || said.to_lowercase() != heading.to_lowercase() {
+        return None;
+    }
+    i += said.len();
+    let mut punct = false;
+    if rest[i..].starts_with(['.', ':']) {
+        i += 1;
+        punct = true;
+    }
+    if bold {
+        // the bold ends with the repeat, or it stays (its tags in pairs)
+        let close = ["</strong>", "</b>"].into_iter().find(|t| rest[i..].starts_with(t))?;
+        i += close.len();
+    }
+    if !punct && rest[i..].starts_with(['.', ':']) {
+        i += 1;
+        punct = true;
+    }
+    let next = rest[i..].chars().next()?;
+    if !(next.is_whitespace() || next == '<') {
+        return None; // "Introductions"
+    }
+    let capitals = said.chars().any(|c| c.is_alphabetic()) && !said.chars().any(|c| c.is_lowercase());
+    if !(capitals || punct || bold) {
+        return None;
+    }
+    i += rest[i..].len() - rest[i..].trim_start().len();
+    if rest[i..].starts_with("</p>") {
+        return Some((i + 4, true));
+    }
+    Some((i, false))
 }
 
 /// Writes the EPUB to `path` (atomically: a temporary file is renamed into place).
@@ -102,8 +182,9 @@ pub fn title_page(m: &PaperMeta) -> String {
     if !publ.is_empty() {
         s += &format!("<p class=\"journal\">{}</p>", publ.join(" · "));
     }
-    if !m.doi.is_empty() {
-        s += &format!("<p class=\"doi\"><a href=\"https://doi.org/{0}\">doi:{0}</a></p>", esc(&m.doi));
+    let doi = super::resolver::clean_doi(&m.doi);
+    if !doi.is_empty() {
+        s += &format!("<p class=\"doi\"><a href=\"https://doi.org/{0}\">doi:{0}</a></p>", esc(&doi));
     }
     if !m.affiliations_html.is_empty() {
         s += &format!("<div class=\"frontmatter\"><p class=\"affiliations\">{}</p></div>", m.affiliations_html);
@@ -215,10 +296,11 @@ pub fn ncx(book: &Book, files: &[XFile], id: &str) -> String {
 /// `doi:<doi>`, or a random `urn:uuid:` when there is no DOI. Computed once per book so the OPF
 /// and the NCX agree (the Swift code draws two different UUIDs).
 pub fn identifier(m: &PaperMeta) -> String {
-    if m.doi.is_empty() {
+    let doi = super::resolver::clean_doi(&m.doi);
+    if doi.is_empty() {
         format!("urn:uuid:{}", uuid::Uuid::new_v4())
     } else {
-        format!("doi:{}", m.doi)
+        format!("doi:{doi}")
     }
 }
 

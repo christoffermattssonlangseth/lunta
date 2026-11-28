@@ -341,3 +341,24 @@ fn jats_figures_without_images_come_from_the_pdf() {
     assert_eq!(conv.used_from_pdf[0].file_name, "pdf-fig-1.png");
     assert!(html.contains("<img src=\"../images/pdf-fig-1.png\" alt=\"Figure 1\"/>"), "{html}");
 }
+
+#[test]
+fn a_repeated_heading_leaves_the_first_paragraph() {
+    let strip = epub::without_repeated_headings;
+    assert_eq!(
+        strip(r#"<section><h1 id="s2">Introduction</h1><p>INTRODUCTION Classically, oligodendrocytes</p></section>"#),
+        r#"<section><h1 id="s2">Introduction</h1><p>Classically, oligodendrocytes</p></section>"#
+    );
+    assert_eq!(strip(r#"<h2 id="a">Methods</h2><p><strong>Methods.</strong> Mice were</p>"#), r#"<h2 id="a">Methods</h2><p>Mice were</p>"#);
+    assert_eq!(strip(r#"<h2 id="a">Results</h2><p>Results: we found</p>"#), r#"<h2 id="a">Results</h2><p>we found</p>"#);
+    assert_eq!(strip(r#"<h1 id="a">Discussion</h1><p>DISCUSSION</p><p>Here</p>"#), r#"<h1 id="a">Discussion</h1><p>Here</p>"#);
+    // the word in the sentence stays, and so does bold that goes on
+    for keep in [
+        r#"<h2 id="a">Methods</h2><p>Methods were compared</p>"#,
+        r#"<h2 id="a">Introduction</h2><p>INTRODUCTIONS are</p>"#,
+        r#"<h2 id="a">Results</h2><p><strong>Results. We</strong> found</p>"#,
+        r#"<h2 id="a">Results</h2><p>Our results</p>"#,
+    ] {
+        assert_eq!(strip(keep), keep);
+    }
+}

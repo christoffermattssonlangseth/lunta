@@ -154,6 +154,14 @@ pub fn doi_in(s: &str) -> Option<String> {
     static DOI: OnceLock<Regex> = OnceLock::new();
     let r = DOI.get_or_init(|| re(r#"(10\.\d{4,9}/[^\s"<>?#]+)"#, true));
     let mut d = r.captures(&decoded)?[1].to_string();
+    // text run on after it: "10.1101/2021.06.04.447052doi:" (a bioRxiv PDF's header line read
+    // without the space before the next copy of the header), "…447052https://…"
+    let low = d.to_ascii_lowercase();
+    if let Some(i) = ["doi:", "https:", "http:"].iter().filter_map(|t| low.find(t)).min() {
+        d.truncate(i);
+    } else if low.ends_with("doi") && low[..low.len() - 3].ends_with(|c: char| c.is_ascii_digit()) {
+        d.truncate(d.len() - 3);
+    }
     // strip publisher URL suffixes that follow the DOI
     for suffix in
         ["/full", "/abstract", "/pdf", "/epdf", "/pdfdirect", "/fulltext", ".full.pdf", ".full", ".pdf", ".abstract", "/"]
@@ -168,6 +176,19 @@ pub fn doi_in(s: &str) -> Option<String> {
         d = re(r"v\d+$", false).replace(&d, "").into_owned();
     }
     Some(d)
+}
+
+/// A DOI as it is shown and linked: without "doi:", "https://doi.org/" or whitespace, and nothing
+/// run on after it ("…447052doi:"); "" when there is none (Swift's `Resolver.cleanDOI`).
+pub fn clean_doi(s: &str) -> String {
+    let t = s.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    if let Some(d) = doi_in(t) {
+        return d;
+    }
+    re(r"^(?:\s*(?:https?://(?:dx\.)?doi\.org/|doi:\s*))+", true).replace(t, "").trim().to_string()
 }
 
 /// A DOI recorded in a PDF's metadata (XMP `prism:doi` / `dc:identifier`, or an Info `/doi`).
@@ -468,6 +489,34 @@ mod tests {
             first_match(r"\b(PMC\d{4,})\b", "https://www.ncbi.nlm.nih.gov/pmc/articles/pmc7029158/", true).as_deref(),
             Some("pmc7029158")
         );
+        // a bioRxiv PDF's header read without its spaces: the next copy's "doi:" isn't the DOI's
+        let header = "bioRxiv preprint doi: https://doi.org/10.1101/2021.06.04.447052doi: https://doi.org/10.1101/2021.06.04.447052; this version";
+        assert_eq!(doi_in(header).as_deref(), Some("10.1101/2021.06.04.447052"));
+        assert_eq!(doi_in("10.1101/2021.06.04.447052https://doi.org/x").as_deref(), Some("10.1101/2021.06.04.447052"));
+        assert_eq!(doi_in("10.1101/2021.06.04.447052v2doi").as_deref(), Some("10.1101/2021.06.04.447052"));
+    }
+
+    #[test]
+    fn cleans_dois() {
+        for s in [
+            "10.1101/2021.06.04.447052",
+            " doi:10.1101/2021.06.04.447052 ",
+            "DOI: 10.1101/2021.06.04.447052",
+            "https://doi.org/10.1101/2021.06.04.447052",
+            "http://dx.doi.org/10.1101/2021.06.04.447052",
+            "doi:https://doi.org/10.1101/2021.06.04.447052",
+            "10.1101/2021.06.04.447052doi:",
+            "doi:10.1101/2021.06.04.447052doi:",
+        ] {
+            assert_eq!(clean_doi(s), "10.1101/2021.06.04.447052", "{s}");
+        }
+        assert_eq!(clean_doi("  "), "");
+        // the title page: one "doi:", linked to doi.org
+        let m = PaperMeta { doi: "10.1101/2021.06.04.447052doi:".into(), ..Default::default() };
+        let page = super::super::epub::title_page(&m);
+        assert!(page.contains(r#"<a href="https://doi.org/10.1101/2021.06.04.447052">doi:10.1101/2021.06.04.447052</a>"#), "{page}");
+        assert_eq!(page.matches("doi:").count(), 1);
+        assert_eq!(super::super::epub::identifier(&m), "doi:10.1101/2021.06.04.447052");
         let t = meta_tags(r#"<meta name="citation_doi" content="10.1/x"><meta NAME="Citation_DOI" content="no">"#);
         assert_eq!(t.get("citation_doi").map(String::as_str), Some("10.1/x"));
     }

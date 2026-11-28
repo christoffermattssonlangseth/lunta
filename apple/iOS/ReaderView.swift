@@ -38,6 +38,8 @@ struct ReaderView: View {
     @State private var organizing = false
     @State private var editing = false
     @State private var chromeHidden = false
+    /// The published-version / retraction banner's height (the pages start below it in page mode).
+    @State private var bannerHeight: CGFloat = 0
     @State private var editingAnnotation: Annotation?
     /// Extend… / Highlight to… : waiting for the tap that ends the passage.
     @State private var extending: Extending?
@@ -91,7 +93,8 @@ struct ReaderView: View {
                 PageGoneView(hasPDF: model.paper(paperID)?.hasPdf == true, retry: { controller.retryPage() }, showPDF: { mode = .pdf })
             } else if mode == .reading, let book {
                 EpubWebViewIOS(url: chapters?.url ?? URL(fileURLWithPath: book.combined), readAccess: URL(fileURLWithPath: book.dir),
-                               fontScale: fontScale, theme: theme, paged: paged, findBar: find.shown, scrollRequest: scrollRequest, controller: controller,
+                               fontScale: fontScale, theme: theme, paged: paged, findBar: find.shown, banner: mode == .reading ? bannerHeight : 0,
+                               scrollRequest: scrollRequest, controller: controller,
                                onPinch: { step in fontScale = min(2.2, max(0.7, ((fontScale + step * 0.1) * 10).rounded() / 10)) },
                                onToggleChrome: {
                                    withAnimation(.easeInOut(duration: 0.22)) { chromeHidden.toggle() }
@@ -132,7 +135,17 @@ struct ReaderView: View {
             }
         }
         // retracted, corrected, or a preprint since published (Checks.swift)
-        .safeAreaInset(edge: .top, spacing: 0) { if !chromeHidden { UpdatesBanner(paperID: paperID) } }
+        // Its own space, never over the text: the scrolled page starts below it; in page mode (the page
+        // fills the screen) the pages start below it, and while the bars are hidden it keeps its room
+        // unseen, so the pages don't reflow with each tap (they do once, when it is closed). Kept in
+        // the view while hidden, so its × holds.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            UpdatesBanner(paperID: paperID)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bannerHeight = $0 }
+                .opacity(chromeHidden ? 0 : 1).allowsHitTesting(!chromeHidden)
+                .accessibilityHidden(chromeHidden)
+                .frame(height: chromeHidden && !paged ? 0 : nil, alignment: .top).clipped()
+        }
         // Remake Reading View…: asks first, shows progress, then how it went; the new view when it's made
         .modifier(RemakeProgress(paperID: paperID, request: $remakeRequest, text: remaking ?? remakeNote, busy: remaking != nil,
                                  remake: remake, made: reloadBook))
@@ -811,6 +824,8 @@ struct EpubWebViewIOS: UIViewRepresentable {
     var paged = false
     /// The find bar is over the page: pages start below it.
     var findBar = false
+    /// The banner above the page (UpdatesBanner), in points: page mode's pages start below it.
+    var banner: CGFloat = 0
     let scrollRequest: ScrollRequest
     let controller: ReaderController
     var onPinch: (Double) -> Void = { _ in }
@@ -878,7 +893,8 @@ struct EpubWebViewIOS: UIViewRepresentable {
         let inset = win?.safeAreaInsets ?? UIEdgeInsets(top: 50, left: 0, bottom: 34, right: 0)
         // pages start below the toolbar (the back button and the tools, ~52 pt under the status bar),
         // which otherwise covered each page's first line while shown; the find bar takes its place
-        return PagedState(on: paged, top: inset.top + 14 + (paged ? 52 : 0), bottom: max(inset.bottom, 12) + 22, native: true)
+        // the published-version banner, below the toolbar, likewise
+        return PagedState(on: paged, top: inset.top + 14 + (paged ? 52 + banner.rounded() : 0), bottom: max(inset.bottom, 12) + 22, native: true)
     }
 
     private func configureScroll(_ sv: UIScrollView) {

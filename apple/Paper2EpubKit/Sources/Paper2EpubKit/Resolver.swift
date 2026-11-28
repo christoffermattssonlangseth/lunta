@@ -103,6 +103,9 @@ enum Resolver {
         let ns = decoded as NSString
         guard let m = doiRE.firstMatch(in: decoded, range: NSRange(location: 0, length: ns.length)) else { return nil }
         var d = ns.substring(with: m.range(at: 1))
+        // text run on after it: "10.1101/2021.06.04.447052doi:" (a bioRxiv PDF's header line, read by
+        // PDFKit without the space before the next copy of the header), "…447052https://…"
+        if let r = d.range(of: #"(?i)(doi:|https?:|(?<=\d)doi$)"#, options: .regularExpression) { d = String(d[..<r.lowerBound]) }
         // strip publisher URL suffixes that follow the DOI
         for suffix in ["/full", "/abstract", "/pdf", "/epdf", "/pdfdirect", "/fulltext", ".full.pdf", ".full", ".pdf", ".abstract", "/"] {
             if d.lowercased().hasSuffix(suffix) { d = String(d.dropLast(suffix.count)) }
@@ -111,6 +114,16 @@ enum Resolver {
         // bioRxiv / medRxiv URLs carry a version: 10.1101/2024.01.02.573123v2 -> 10.1101/2024.01.02.573123
         if d.hasPrefix("10.1101/") || d.hasPrefix("10.64898/"), let r = d.range(of: #"v\d+$"#, options: .regularExpression) { d.removeSubrange(r) }
         return d
+    }
+
+    /// A DOI as it is shown and linked: without "doi:", "https://doi.org/" or whitespace, and
+    /// nothing run on after it ("…447052doi:"); "" when there is none.
+    static func cleanDOI(_ s: String) -> String {
+        var t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty { return "" }
+        if let d = doi(in: t) { return d }
+        while let r = t.range(of: #"(?i)^\s*(https?://(dx\.)?doi\.org/|doi:\s*)"#, options: .regularExpression) { t.removeSubrange(r) }
+        return t.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func firstMatch(_ pattern: String, in s: String, options: NSRegularExpression.Options = []) -> String? {
