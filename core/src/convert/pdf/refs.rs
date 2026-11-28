@@ -138,11 +138,12 @@ pub fn join_labels(lines: &mut Vec<PLine>) {
 }
 
 /// Starts with an author: "Smith JA,", "Smith, J. A.,", "Smith J.A.", "van der Berg, A.",
-/// "J. A. Smith,", "Smith, J. A. & Jones".
+/// "J. A. Smith,", "Smith, J. A. & Jones", "Tsai H-H,", "Brink SC van den," (the particle after the
+/// initials), "Sturrock RR (1980)".
 pub fn author_start(t: &str) -> bool {
     re!(concat!(
         r"^\s*(?:(?:van|von|de|der|den|di|da|du|del|la|le|dos|das|ten|ter|el|al)\s+)*\p{Lu}[\p{L}'’\-]+(?:[\s\-]\p{Lu}[\p{L}'’\-]+)?",
-        r"(?:,\s*(?:\p{Lu}\.\s?-?){1,3}|,?\s+\p{Lu}{1,3}(?:[,.:]|\s+(?:and|&)\s)|,?\s+(?:\p{Lu}\.\s?-?){1,3}[,\s])",
+        r"(?:,\s*(?:\p{Lu}\.\s?-?){1,3}|,?\s+\p{Lu}{1,3}(?:-\p{Lu}{1,2})?(?:\s+(?:van|von|de|der|den|da|du|dos|del|la|le|ten|ter)\b)*(?:[,.:]|\s+(?:and|&)\s|\s+\((?:1[89]|20)\d{2})|,?\s+(?:\p{Lu}\.\s?-?){1,3}[,\s])",
         r"|^\s*(?:\p{Lu}\.\s?-?){1,3}\s*\p{Lu}[\p{L}'’\-]+(?:\s\p{Lu}[\p{L}'’\-]+)?,"
     ))
     .is_match(t)
@@ -199,9 +200,10 @@ fn strong(t: &str) -> bool {
     entry_start(t) && score(t) >= 3
 }
 
-/// Continues the entry before it: starts in lower case, with a digit or punctuation.
+/// Continues the entry before it: starts in lower case, with a digit or punctuation (a year in
+/// brackets, "(2019) Aberrant …", is the entry's year, not its number).
 fn continues(t: &str) -> bool {
-    re!(r"^\s*([\p{Ll}\d(,;:.–\-&]|and\s)").is_match(t) && label(t).is_none()
+    re!(r"^\s*([\p{Ll}\d(,;:.–\-&]|and\s)").is_match(t) && (label(t).is_none() || re!(r"^\s*\((1[89]|20)\d{2}[a-z]?\)").is_match(t))
 }
 
 fn text_para(p: &Para) -> bool {
@@ -273,6 +275,8 @@ pub fn mark(paras: Vec<Para>, body: f64) -> (Vec<Para>, Vec<bool>) {
     if !any_heading {
         paras = find_runs(paras, body);
     }
+    // 2b. an author–year list's entries that the reading order put after the sections following it
+    let paras = gather_strays(paras);
     // 3. the entries of each list
     let mut out: Vec<Para> = Vec::with_capacity(paras.len());
     let mut flags: Vec<bool> = Vec::with_capacity(paras.len());
@@ -396,6 +400,82 @@ fn find_runs(paras: Vec<Para>, body: f64) -> Vec<Para> {
     out
 }
 
+/// The first letter of an entry (lower case, without an accent), for its place in an alphabetical list.
+fn initial(t: &str) -> Option<char> {
+    let c = t.trim_start().chars().next()?.to_lowercase().next()?;
+    let plain = "àáâäãåāçčćèéêëēěìíîïīłñńňòóôöõøōřšśùúûüūůýÿžźż";
+    let base = "aaaaaaacccceeeeeeiiiiilnnnooooooorssuuuuuuyyzzz";
+    Some(plain.chars().position(|a| a == c).and_then(|i| base.chars().nth(i)).unwrap_or(c))
+}
+
+/// Entries of an author–year list that the reading order put after the sections that follow it
+/// (Frontiers: the list's next column read after "Data Availability Statement", "Author
+/// Contributions" or "Supplementary Material", each entry a paragraph of one of those sections),
+/// moved back to the end of the list: runs of at least two paragraphs that start with an author
+/// and look like references, with what continues them, in alphabetical order after the list's
+/// last entry. Not into a numbered list, and not past another reference list.
+fn gather_strays(paras: Vec<Para>) -> Vec<Para> {
+    let is_list_heading = |p: &Para| p.kind == Kind::Heading && p.level <= 1 && is_heading(&p.text());
+    let ends_section = |q: &Para| q.kind == Kind::Heading && q.level <= 1 && !(entry_start(&q.text()) && score(&q.text()) >= 2);
+    let Some(h) = paras.iter().position(is_list_heading) else { return paras };
+    if paras[h + 1..].iter().any(is_list_heading) {
+        return paras;
+    }
+    let end = paras[h + 1..].iter().position(ends_section).map(|k| h + 1 + k).unwrap_or(paras.len());
+    let texts: Vec<String> = paras[h + 1..end].iter().filter(|p| text_para(p)).map(|p| p.text()).collect();
+    // (an author–year list: lines that start with an author, a paragraph of several entries counting each)
+    let authors = paras[h + 1..end].iter().filter(|p| text_para(p)).flat_map(|p| &p.lines).filter(|l| author_start(&l.text)).count();
+    if texts.is_empty() || texts.iter().filter(|t| label(t).is_some() && !continues(t)).count() * 2 >= texts.len() || authors < 3 {
+        return paras;
+    }
+    let Some(mut last) = paras[h + 1..end].iter().rev().filter(|p| text_para(p) && author_start(&p.text())).find_map(|p| initial(&p.text())) else {
+        return paras;
+    };
+    let mut moved: Vec<usize> = Vec::new();
+    let mut i = end;
+    while i < paras.len() {
+        // (a paragraph of several entries is long: running text by its words only)
+        let head = |p: &Para| p.text().chars().take(1000).collect::<String>();
+        let strong_author = |p: &Para| text_para(p) && author_start(&p.text()) && score(&head(p)) >= 3;
+        if !strong_author(&paras[i]) || initial(&paras[i].text()).is_some_and(|c| c < last) {
+            i += 1;
+            continue;
+        }
+        // the run, with the pieces that continue its entries
+        let (mut j, mut n, mut run) = (i, 0, Vec::new());
+        while j < paras.len() {
+            let q = &paras[j];
+            if strong_author(q) && initial(&q.text()).is_none_or(|c| c >= last) {
+                n += 1;
+            } else if !(text_para(q) && n > 0 && (continues(&q.text()) || score(&head(q)) >= 2)) {
+                break;
+            }
+            run.push(j);
+            j += 1;
+        }
+        if n >= 2 {
+            if let Some(c) = run.iter().rev().filter(|&&k| author_start(&paras[k].text())).find_map(|&k| initial(&paras[k].text())) {
+                last = c;
+            }
+            moved.extend(run);
+        }
+        i = j.max(i + 1);
+    }
+    if moved.is_empty() {
+        return paras;
+    }
+    let mut slots: Vec<Option<Para>> = paras.into_iter().map(Some).collect();
+    let mut strays: Vec<Para> = moved.iter().map(|&k| slots[k].take().unwrap()).collect();
+    let mut out = Vec::with_capacity(slots.len());
+    for (k, p) in slots.into_iter().enumerate() {
+        if k == end {
+            out.append(&mut strays);
+        }
+        out.extend(p);
+    }
+    out
+}
+
 /// One paragraph per entry, flagged; other paragraphs of the section (notes after the list, a
 /// publisher's box) stay as they are.
 fn entries(section: Vec<Para>) -> Vec<(Para, bool)> {
@@ -451,15 +531,31 @@ fn entries(section: Vec<Para>) -> Vec<(Para, bool)> {
             continue;
         }
         let t = p.text();
-        // at the hanging indent of the entry before it, in the same column
+        // at the hanging indent of the entry before it, in the same column (or left of its first line
+        // where entries start indented, Frontiers', when it doesn't start like an entry)
         let indented = open.is_some_and(|o| {
             let (a, b) = (&out[o].0.lines[0], &p.lines[0]);
-            a.page == b.page && b.bbox.x0 > a.bbox.x0 + 3.0 && b.bbox.x0 < a.bbox.x0 + 40.0
+            a.page == b.page
+                && ((b.bbox.x0 > a.bbox.x0 + 3.0 && b.bbox.x0 < a.bbox.x0 + 40.0) || (!numbered && b.bbox.x0 < a.bbox.x0 - 3.0 && a.bbox.x0 - b.bbox.x0 < 20.0 && !entry_start(&b.text)))
         });
         let starts = if numbered {
             label(&t).is_some()
         } else {
-            (entry_start(&t) || score(&t) >= 2) && !(open.is_some() && (continues(&t) || indented))
+            // the entry before it unfinished: its authors go on, or it stops mid-sentence ("… Oligodendrocyte
+            // Precursor" at the foot of a page) and this one doesn't start with an author or a number ("Cells
+            // Sculpt the …")
+            let unfinished = open.is_some_and(|o| {
+                let q = &out[o].0;
+                let (a, b) = (&q.lines[0], &p.lines[0]);
+                // (at the edge its entry's other lines are set in from: the next entry, whatever it starts with)
+                let at_edge = a.page == b.page && (b.bbox.x0 - a.bbox.x0).abs() < 1.5 && q.lines.iter().any(|l| l.bbox.x0 > a.bbox.x0 + 3.0);
+                authors_go_on(&q.text())
+                    || (!at_edge
+                        && !q.lines.last().is_some_and(|l| line_ends_entry(&l.text))
+                        && !author_start(&b.text)
+                        && !(label(&b.text).is_some() && !continues(&b.text)))
+            });
+            (entry_start(&t) || score(&t) >= 2) && !(open.is_some() && (continues(&t) || indented || unfinished))
         };
         if !starts {
             // (not a copyright line after the list: "© 2018 by the authors. Licensee MDPI…")
@@ -522,18 +618,53 @@ fn prev_ends(out: &[(Para, bool)], open: Option<usize>) -> bool {
     open.map(|o| re!(r"[.)\]>]\s*$").is_match(&out[o].0.text())).unwrap_or(true)
 }
 
-/// A paragraph's lines cut into entries: at the next number (numbered list), at the hanging indent,
-/// or after a short line that ends an entry when the next starts with an author.
+/// Whether a line ends like a reference: a full stop or bracket, a number (pages, a volume, an
+/// article number), or a DOI or web address; not a comma, "&" or "and" in a list of authors.
+fn line_ends_entry(t: &str) -> bool {
+    let t = t.trim();
+    re!(r"([.)\]]|\d|\S/\S*)$").is_match(t) && !re!(r"(,|&|\band)$").is_match(t)
+}
+
+/// A line of authors: with a year, or two names with their initials ("Barres BA, Hart IK,", "Feng,
+/// H.-H., Zhu, Z.-X.,"); not a journal that looks like a name ("Plant J. 50, 649–659.").
+fn authors_line(t: &str) -> bool {
+    re!(r"\b(1[89]|20)\d{2}[a-z]?\b").is_match(t) || re!(r"\p{Lu}[\p{L}'’\-]+,?\s+(?:\p{Lu}\.?\s?-?){1,3}\s*[,&]").find_iter(t).count() >= 2
+}
+
+/// The authors of the entry being built go on: it ends with a comma, "&" or "and", and has no year
+/// yet ("Buchanan J, …, Bleckert AA," at the foot of a page, "Bodor AL, Brittan D, et al (2021) …"
+/// at the head of the next).
+fn authors_go_on(t: &str) -> bool {
+    re!(r"(,|&|\band)\s*$").is_match(t) && !re!(r"\b(1[89]|20)\d{2}[a-z]?\b").is_match(t)
+}
+
+/// A paragraph's lines cut into entries: at the next number (numbered list); in an author–year
+/// list at the hanging indent (a line at the column's left edge when the others are indented), at
+/// an indented first line (Frontiers: the first line indented, the others at the edge), or, with
+/// all lines at one edge (a bioRxiv preprint from Word), where a line starts with an author after
+/// a line that ends an entry with its year, or after a short line that ends an entry.
 fn split(lines: Vec<PLine>, numbered: bool, cur: &mut Option<u32>) -> Vec<Vec<PLine>> {
     // per line, the column it is in (the lines of the paragraph starting within 40 pt of it): its
-    // left and right edge, and whether lines in it are indented (a hanging indent)
-    let cols: Vec<(f64, f64, bool)> = lines
+    // left and right edge, whether lines in it are indented (a hanging indent), and whether the
+    // indented lines are the entries' first lines (they start with authors more often than the
+    // lines at the edge do)
+    let cols: Vec<(f64, f64, bool, bool)> = lines
         .iter()
         .map(|l| {
             let same: Vec<&PLine> = lines.iter().filter(|m| (m.bbox.x0 - l.bbox.x0).abs() < 40.0).collect();
             let left = same.iter().map(|m| m.bbox.x0).fold(f64::MAX, f64::min);
             let right = same.iter().map(|m| m.bbox.x1).fold(f64::MIN, f64::max);
-            (left, right, same.iter().any(|m| m.bbox.x0 > left + 3.0))
+            let (edge, inner): (Vec<&&PLine>, Vec<&&PLine>) = same.iter().partition(|m| m.bbox.x0 <= left + 3.0);
+            let share = |v: &[&&PLine]| v.iter().filter(|m| entry_start(m.text.trim())).count() as f64 / v.len().max(1) as f64;
+            // (and the entries' other lines at the edge: not bullets there)
+            let lines_at_edge = edge.iter().filter(|m| count(m.text.trim()) >= 10).count();
+            // (or, with one entry and the beginning of the next, the column's first line indented)
+            let first_in = same.first().is_some_and(|m| m.bbox.x0 > left + 3.0);
+            let first_indented = !numbered
+                && lines_at_edge >= inner.len()
+                && share(&inner) >= 0.5
+                && ((inner.len() >= 2 && share(&inner) > share(&edge) + 0.3) || (first_in && share(&inner) >= share(&edge)));
+            (left, right, !inner.is_empty(), first_indented)
         })
         .collect();
     let mut units: Vec<Vec<PLine>> = Vec::new();
@@ -542,20 +673,30 @@ fn split(lines: Vec<PLine>, numbered: bool, cur: &mut Option<u32>) -> Vec<Vec<PL
         let new = k > 0
             && if numbered {
                 // the next number, or a number at the hanging indent
-                let (left, _, hanging) = cols[k];
+                let (left, _, hanging, _) = cols[k];
                 match (label(&t), *cur) {
                     (Some(n), Some(c)) => n == c + 1 || (hanging && (l.bbox.x0 - left).abs() < 1.5 && n > c && n <= c + 20),
                     _ => false,
                 }
             } else {
-                let (left, _, hanging) = cols[k];
-                let prev = units.last().and_then(|u| u.last()).unwrap();
-                let (pleft, pright, _) = cols[k - 1];
-                (hanging && (l.bbox.x0 - left).abs() < 1.5 && entry_start(&t))
-                    || (!hanging
-                        && re!(r"[.)]$").is_match(prev.text.trim())
-                        && pright - prev.bbox.x1 > 0.15 * (pright - pleft).max(1.0)
-                        && author_start(&t))
+                let (left, _, hanging, first_indented) = cols[k];
+                let unit = units.last().unwrap();
+                let prev = unit.last().unwrap();
+                let (pleft, pright, _, _) = cols[k - 1];
+                // the entry so far has its year and ends like one ("… Cell 70: 31–46")
+                let done = line_ends_entry(&prev.text)
+                    && re!(r"\b(1[89]|20)\d{2}[a-z]?\b").is_match(&unit.iter().map(|u| u.text.as_str()).collect::<Vec<_>>().join(" "));
+                let capital = re!(r#"^[\p{Lu}“"‘'(\[]"#).is_match(&t);
+                if first_indented {
+                    l.bbox.x0 > left + 3.0 && (entry_start(&t) || (capital && done))
+                } else if hanging {
+                    (l.bbox.x0 - left).abs() < 1.5 && (entry_start(&t) || (capital && done))
+                } else {
+                    (author_start(&t) && done && authors_line(&t))
+                        || (re!(r"[.)]$").is_match(prev.text.trim())
+                            && pright - prev.bbox.x1 > 0.15 * (pright - pleft).max(1.0)
+                            && author_start(&t))
+                }
             };
         if new {
             if numbered {

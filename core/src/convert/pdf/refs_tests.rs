@@ -252,3 +252,158 @@ fn a_numbered_list_across_columns_pages_and_figures_keeps_every_number() {
         assert!(!li.contains(&next) && !li[1..].contains(&entry(k + 2)[..20]), "{li}");
     }
 }
+
+/// An author–year list as Word sets it in a bioRxiv preprint ("Spatial cell type mapping of the
+/// oligodendrocyte lineage…", 10.1101/2021.06.04.447052): every line at the margin, no gap between
+/// entries, an entry's authors running over lines ending with "," or "&", and entries broken across
+/// pages in their authors ("… Bleckert AA," / "Bodor AL, …"), before their year ("… Fancy SPJ" /
+/// "(2019) Aberrant …") and in their title ("… Oligodendrocyte Precursor" / "Cells Sculpt …"). Its
+/// 42 references were read as 5 entries.
+fn author_year_entries() -> Vec<Vec<&'static str>> {
+    vec![
+        vec!["Asp M, Bergenstråhle J & Lundeberg J (2020) Spatially Resolved Transcriptomes-Next", "Generation Tools for Tissue Exploration. Bioessays News Rev Mol Cell Dev Biology: e1900221"],
+        vec!["Barres BA, Hart IK, Coles HSR, Burne JF, Voyvodic JT, Richardson WD & Raff MC (1992) Cell", "death and control of cell survival in the oligodendrocyte lineage. Cell 70: 31–46"],
+        vec!["Brink SC van den, Sage F, Vértesy Á, Spanjaard B, Peterson-Maduro J, Baron CS, Robin C &", "Oudenaarden A van (2017) Single-cell sequencing reveals dissociation-induced gene", "expression in tissue subpopulations. Nat Methods 14: 935–936"],
+        vec!["Buchanan J, Elabaddy L, Collman F, Jorstad NL, Bakken TE, Ott C, Glatzer J, Bleckert AA,", "|", "Bodor AL, Brittan D, et al (2021) Oligodendrocyte precursor cells prune axons in the mouse", "neocortex."],
+        vec!["Coffey JC & Mcdermott KW (1997) The regional distribution of myelin oligodendrocyte", "glycoprotein (MOG) in the developing rat CNS: an in vivo immunohistochemical study. J", "Neurocytol 26: 149–161"],
+        vec!["Kinney HC, Brody BA, Kloman AS & Gilles FH (1988) Sequence of Central Nervous System", "Myelination in Human Infancy. II. Patterns of Myelination in Autopsied Infants.", "Plant J. 47: 217–234"],
+        vec!["Niu J, Tsai H-H, Hoi KK, Huang N, Yu G, Kim K, Baranzini SE, Xiao L, Chan JR & Fancy SPJ", "|", "(2019) Aberrant oligodendroglial–vascular interactions disrupt the blood–brain barrier, triggering", "CNS inflammation. Nat Neurosci 22: 709–718"],
+        vec!["Sturrock RR (1980) MYELINATION OF THE MOUSE CORPUS CALLOSUM. Neuropath Appl", "Neuro 6: 415–420"],
+        vec!["Tsai H-H, Niu J, Munji R, Davalos D, Chang J, Zhang H, Tien A-C, Kuo CJ, Chan JR, Daneman", "R, et al (2016) Oligodendrocyte precursors migrate along vasculature in the developing nervous", "system. Science 351: 379–384"],
+        vec!["Xiao Y, Hoodless LJ, Petrucco L, Portugues R & Czopka T (2021) Oligodendrocyte Precursor", "|", "Cells Sculpt the Visual System by Regulating Axonal Remodeling. Biorxiv: 2021.03.11.434829"],
+        vec!["Yuste R, Hawrylycz M, Aalling N, Aguilar-Valles A, Arendt D, Arnedillo RA, Ascoli GA, Bielza C,", "Bokharaie V, Bergmann TB, et al (2020) A community-based transcriptomics classification and", "nomenclature of neocortical cell types. Nat Neurosci: 1–13"],
+    ]
+}
+
+fn author_year_pages() -> Vec<Page> {
+    let wide = |mut l: PLine| {
+        l.bbox.x1 = l.bbox.x0 + 468.0;
+        l
+    };
+    let body_lines = |page: usize, y: f64, n: usize| {
+        let mut ls = body(page, 72.0, y, n);
+        let last = ls.len() - 1;
+        for (k, l) in ls.iter_mut().enumerate() {
+            l.size = 11.0;
+            l.bbox.y1 = l.bbox.y0 + 13.2;
+            if k < last {
+                l.bbox.x1 = l.bbox.x0 + 468.0;
+            }
+        }
+        ls
+    };
+    let mut pages: Vec<Vec<PLine>> = vec![vec![bold(line("Spatial Mapping of Cells in a Test Paper", 0, 100.0, 60.0, 16.0))], vec![]];
+    pages[0].extend(body_lines(0, 100.0, 40));
+    pages[1].extend(body_lines(1, 72.0, 30));
+    pages[1].push(bold(line("REFERENCES", 1, 72.0, 480.0, 11.0)));
+    let (mut page, mut y) = (1, 505.0);
+    for e in author_year_entries() {
+        let last = e.len() - 1;
+        for (k, t) in e.into_iter().enumerate() {
+            if t == "|" || y > 700.0 {
+                page += 1;
+                y = 72.0;
+                pages.push(vec![]);
+                if t == "|" {
+                    continue;
+                }
+            }
+            let l = line(t, page, 72.0, y, 11.0);
+            let l = if k < last { wide(l) } else { l };
+            pages[page].push(l);
+            y += 14.5;
+        }
+    }
+    pages.into_iter().map(|lines| Page { width: 612.0, height: 792.0, lines, graphics: PageGraphics::default() }).collect()
+}
+
+#[test]
+fn an_author_year_list_without_indents_or_gaps_is_one_entry_per_reference() {
+    let mut r = White;
+    let log = |_: &str| {};
+    let mut an = Analyzer::new(author_year_pages(), &mut r, &log);
+    let paras = an.analyze();
+    let opts = Options { offline: true, ..Default::default() };
+    let book = assemble(paras, PaperMeta::default(), &PaperMeta::default(), an.body_size, &opts).unwrap();
+    let html: String = book.chapters.iter().map(|c| c.html.as_str()).collect();
+    let items: Vec<String> = list_items(&html).iter().map(|li| re!(r"<[^>]+>").replace_all(li, "").replace("&amp;", "&")).collect();
+    let want = ["Asp M,", "Barres BA,", "Brink SC van den,", "Buchanan J,", "Coffey JC", "Kinney HC,", "Niu J,", "Sturrock RR", "Tsai H-H,", "Xiao Y,", "Yuste R,"];
+    assert_eq!(items.len(), want.len(), "{items:#?}");
+    for (li, w) in items.iter().zip(want) {
+        assert!(li.starts_with(w), "{li}");
+    }
+    assert!(items[3].contains("Bleckert AA, Bodor AL, Brittan D, et al (2021)"), "{}", items[3]);
+    assert!(items[5].ends_with("Plant J. 47: 217–234"), "{}", items[5]);
+    assert!(items[6].contains("Fancy SPJ (2019) Aberrant"), "{}", items[6]);
+    assert!(items[9].ends_with("Precursor Cells Sculpt the Visual System by Regulating Axonal Remodeling. Biorxiv: 2021.03.11.434829"), "{}", items[9]);
+}
+
+fn para(lines: Vec<PLine>, kind: Kind) -> Para {
+    let page = lines[0].page;
+    let mut p = Para::new(lines, page, kind);
+    if kind == Kind::Heading {
+        p.level = 1;
+    }
+    p
+}
+
+/// Frontiers' author–year list: each entry's first line indented, its other lines at the column's
+/// edge, and the list's next column read after "Data availability statement" and "Author
+/// contributions" (PMC10999593: 93 references in one entry; PMC8789677: the list ended after 7,
+/// the other 101 loose paragraphs of later sections).
+#[test]
+fn an_author_year_list_with_indented_first_lines_and_its_column_read_late() {
+    let l = |t: &str, x: f64, y: f64| line(t, 13, x, y, 8.0);
+    let entries = para(
+        vec![
+            l("Abdulkader, R. C. R. M., Ho, Y. L., Santos, S., de, S., Caires, R., et al.", 56.1, 381.0),
+            l("(2010). Characteristics of acute kidney injury in patients infected with the 2009", 49.6, 389.0),
+            l("influenza A (H1N1) virus. CJASN 5, 1916–1921. doi: 10.2215/CJN.00840110", 49.6, 397.0),
+            l("Baer, P. C., Nockher, W. A., Haase, W., and Scherberich, J. E. (1997). Isolation of", 56.1, 408.0),
+            l("proximal and distal tubule cells from human kidney by immunomagnetic separation:", 49.6, 416.0),
+            l("Technical Note. Kidney Int. 52, 1321–1331. doi: 10.1038/ki.1997.457", 49.6, 424.0),
+            l("Chen, Q., Shi, P., Wang, Y., Zou, D., Wu, X., Wang, D., et al. (2018). GSDMB", 56.1, 435.0),
+            l("promotes non-canonical pyroptosis by enhancing caspase-4 activity. J. Mol. Cell Biol.", 49.6, 443.0),
+            l("11, 496–508. doi: 10.1093/jmcb/mjy056", 49.6, 451.0),
+            l("Faust, H., and Mangalmurti, N. S. (2020). Collateral damage: necroptosis in the", 56.1, 462.0),
+            l("development of lung injury. Am. J. Physiol. 318, L215–L225. doi: 10.1152/ajplung.00065.2019", 49.6, 470.0),
+        ],
+        Kind::Text,
+    );
+    let prose = |t: &str, y: f64| para(vec![l(t, 304.9, y)], Kind::Text);
+    let stray = |a: &str, b: &str, y: f64| para(vec![l(a, 311.4, y), l(b, 304.9, y + 8.0)], Kind::Text);
+    let paras = vec![
+        para(vec![l("References", 49.6, 351.0)], Kind::Heading),
+        entries,
+        para(vec![l("Data availability statement", 304.9, 100.0)], Kind::Heading),
+        prose("The data that support the findings of this study are available from the corresponding author on request, and we have shared them.", 110.0),
+        para(vec![l("Author contributions", 304.9, 150.0)], Kind::Heading),
+        prose("JS wrote the manuscript and was responsible for the analysis that we described; all authors have read it.", 160.0),
+        stray("Feng, Y., Li, M., Yangzhong, X., Zhang, X., Zu, A., Hou, Y., et al. (2022). Pyroptosis in", "inflammation-related respiratory disease. J. Physiol. Biochem. 78, 721–737. doi: 10.1007/s13105-022-00909-1", 381.0),
+        stray("Gamboa, E. T., Eastwood, A. B., Hays, A. P., Maxwell, J., and Penn, A. S. (1979).", "Isolation of influenza virus from muscle in myoglobinuric polymyositis. Neurology 29, 1323–1335.", 400.0),
+        stray("Ge, S. X., Jung, D., and Yao, R. (2019). ShinyGO: a graphical gene-set enrichment", "tool for animals and plants. Bioinformatics 36, 2628–2629. doi: 10.1093/bioinformatics/btz931", 420.0),
+    ];
+    let (out, flags) = mark(paras, 10.0);
+    let items: Vec<String> = out.iter().zip(&flags).filter(|x| *x.1).map(|x| x.0.text()).collect();
+    let firsts: Vec<&str> = items.iter().map(|t| t.split(',').next().unwrap()).collect();
+    assert_eq!(firsts, ["Abdulkader", "Baer", "Chen", "Faust", "Feng", "Gamboa", "Ge"], "{items:#?}");
+    assert!(items[0].ends_with("doi: 10.2215/CJN.00840110"), "{}", items[0]);
+    // the sections after the list keep their own paragraphs
+    let after: Vec<String> = out.iter().zip(&flags).skip_while(|x| !*x.1).filter(|x| !*x.1).map(|x| x.0.text()).collect();
+    assert_eq!(after.len(), 4, "{after:#?}");
+    assert!(after[0].starts_with("Data availability") && after[3].starts_with("JS wrote"), "{after:#?}");
+}
+
+#[test]
+fn authors_and_entry_ends() {
+    assert!(author_start("Brink SC van den, Sage F, Vértesy Á"));
+    assert!(author_start("Tsai H-H, Niu J, Munji R"));
+    assert!(author_start("Sturrock RR (1980) MYELINATION OF THE MOUSE"));
+    assert!(!author_start("Cells Sculpt the Visual System"));
+    assert!(!authors_line("Plant J. 50, 649–659."));
+    assert!(authors_line("Barres BA, Hart IK, Coles HSR, Burne JF"));
+    assert!(line_ends_entry("Cell 70: 31–46") && line_ends_entry("doi: 10.1093/bioinformatics/") && line_ends_entry("Neuron 77: 873–885."));
+    assert!(!line_ends_entry("Glatzer J, Bleckert AA,") && !line_ends_entry("Robin C &") && !line_ends_entry("Oligodendrocyte Precursor"));
+    assert!(authors_go_on("Buchanan J, Elabaddy L, Bleckert AA,") && !authors_go_on("Smith J (2020) Title,"));
+    assert!(continues("(2019) Aberrant oligodendroglial–vascular interactions"));
+}

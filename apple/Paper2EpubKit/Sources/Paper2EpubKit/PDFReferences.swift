@@ -44,7 +44,7 @@ enum PDFReferences {
         + #"(\d{1,3})\s+(?:(?:van|von|de|der|den|di|da|du|del|della|la|le|dos|das|ten|ter|el|al)\s+|d['’])*\p{Lu}[\p{L}.:])"#)
     static let authorRE = rx(
         #"^\s*(?:(?:van|von|de|der|den|di|da|du|del|la|le|dos|das|ten|ter|el|al)\s+)*\p{Lu}[\p{L}'’\-]+(?:[\s\-]\p{Lu}[\p{L}'’\-]+)?"#
-        + #"(?:,\s*(?:\p{Lu}\.\s?-?){1,3}|,?\s+\p{Lu}{1,3}(?:[,.:]|\s+(?:and|&)\s)|,?\s+(?:\p{Lu}\.\s?-?){1,3}[,\s])"#
+        + #"(?:,\s*(?:\p{Lu}\.\s?-?){1,3}|,?\s+\p{Lu}{1,3}(?:-\p{Lu}{1,2})?(?:\s+(?:van|von|de|der|den|da|du|dos|del|la|le|ten|ter)\b)*(?:[,.:]|\s+(?:and|&)\s|\s+\((?:1[89]|20)\d{2})|,?\s+(?:\p{Lu}\.\s?-?){1,3}[,\s])"#
         + #"|^\s*(?:\p{Lu}\.\s?-?){1,3}\s*\p{Lu}[\p{L}'’\-]+(?:\s\p{Lu}[\p{L}'’\-]+)?,"#)
     private static let yearRE = rx(#"\b(1[89]|20)\d{2}[a-z]?\b"#)
     private static let yearPlaceRE = rx(#"\((1[89]|20)\d{2}[a-z]?\)|\b(1[89]|20)\d{2}[a-z]?\s*[;:]\s*\d|\b(1[89]|20)\d{2}[a-z]?\s*,\s*\d{1,4}\s*[,:(]"#)
@@ -56,6 +56,12 @@ enum PDFReferences {
     private static let wordRE = rx(#"\p{L}+"#)
     private static let commonRE = rx(#"(?i)\b(we|our|was|were|is|are|this|these|that|which|have|has|had|been|showed|shown|found|suggest|suggests|however|thus|therefore|could|would|may|might|should|also|than|there)\b"#)
     private static let continuesRE = rx(#"^\s*([\p{Ll}\d(,;:.–\-&]|and\s)"#)
+    private static let yearLabelRE = rx(#"^\s*\((1[89]|20)\d{2}[a-z]?\)"#)
+    private static let lineEndsEntryRE = rx(#"([.)\]]|\d|\S/\S*)$"#)
+    private static let authorsEndRE = rx(#"(,|&|\band)$"#)
+    private static let authorsGoOnRE = rx(#"(,|&|\band)\s*$"#)
+    private static let nameInitialsRE = rx(#"\p{Lu}[\p{L}'’\-]+,?\s+(?:\p{Lu}\.?\s?-?){1,3}\s*[,&]"#)
+    private static let capitalRE = rx(#"^[\p{Lu}“"‘'(\[]"#)
     private static let endsRE = rx(#"[.)\]>]\s*$"#)
     private static let lineEndsRE = rx(#"[.)]$"#)
     private static let copyrightRE = rx(#"^\s*(©|\([cC]\)\s|Copyright\b)"#)
@@ -131,7 +137,8 @@ enum PDFReferences {
         return gone.isEmpty ? lines : lines.filter { !gone.contains(ObjectIdentifier($0)) }
     }
 
-    /// Starts with an author: "Smith JA,", "Smith, J. A.,", "Smith J.A.", "van der Berg, A.", "J. A. Smith,".
+    /// Starts with an author: "Smith JA,", "Smith, J. A.,", "Smith J.A.", "van der Berg, A.", "J. A. Smith,",
+    /// "Tsai H-H,", "Brink SC van den," (the particle after the initials), "Sturrock RR (1980)".
     static func authorStart(_ t: String) -> Bool { has(authorRE, t) }
 
     /// Starts like a reference: a number or an author.
@@ -160,8 +167,25 @@ enum PDFReferences {
 
     private static func strong(_ t: String) -> Bool { entryStart(t) && score(t) >= 3 }
 
-    /// Continues the entry before it: starts in lower case, with a digit or punctuation.
-    private static func continues(_ t: String) -> Bool { has(continuesRE, t) && label(t) == nil }
+    /// Continues the entry before it: starts in lower case, with a digit or punctuation (a year in
+    /// brackets, "(2019) Aberrant …", is the entry's year, not its number).
+    private static func continues(_ t: String) -> Bool { has(continuesRE, t) && (label(t) == nil || has(yearLabelRE, t)) }
+
+    /// Whether a line ends like a reference: a full stop or bracket, a number (pages, a volume, an
+    /// article number), or a DOI or web address; not a comma, "&" or "and" in a list of authors.
+    static func lineEndsEntry(_ t: String) -> Bool {
+        let t = t.trimmingCharacters(in: .whitespaces)
+        return has(lineEndsEntryRE, t) && !has(authorsEndRE, t)
+    }
+
+    /// A line of authors: with a year, or two names with their initials ("Barres BA, Hart IK,", "Feng,
+    /// H.-H., Zhu, Z.-X.,"); not a journal that looks like a name ("Plant J. 50, 649–659.").
+    static func authorsLine(_ t: String) -> Bool { has(yearRE, t) || n(nameInitialsRE, t) >= 2 }
+
+    /// The authors of the entry being built go on: it ends with a comma, "&" or "and", and has no year
+    /// yet ("Buchanan J, …, Bleckert AA," at the foot of a page, "Bodor AL, Brittan D, et al (2021) …"
+    /// at the head of the next).
+    static func authorsGoOn(_ t: String) -> Bool { has(authorsGoOnRE, t) && !has(yearRE, t) }
 
     private static func textPara(_ p: Para) -> Bool { p.kind == .text && p.boxed == nil && !p.lines.isEmpty }
     private static func neutral(_ p: Para) -> Bool { [.figure, .table, .caption, .equation].contains(p.kind) }
@@ -206,6 +230,8 @@ enum PDFReferences {
         var paras = out
         // 2. a list without a heading
         if !anyHeading { paras = findRuns(paras, body: body) }
+        // 2b. an author–year list's entries that the reading order put after the sections following it
+        paras = gatherStrays(paras)
         // 3. the entries of each list
         var result: [Para] = [], flags: [Bool] = []
         var i = 0
@@ -299,6 +325,65 @@ enum PDFReferences {
         return out
     }
 
+    /// The first letter of an entry (lower case, without an accent), for its place in an alphabetical list.
+    private static func initial(_ t: String) -> Character? {
+        guard let c = t.drop(while: { $0.isWhitespace }).first else { return nil }
+        return String(c).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).lowercased().first
+    }
+
+    /// Entries of an author–year list that the reading order put after the sections that follow it
+    /// (Frontiers: the list's next column read after "Data Availability Statement", "Author
+    /// Contributions" or "Supplementary Material", each entry a paragraph of one of those sections),
+    /// moved back to the end of the list: runs of at least two paragraphs that start with an author
+    /// and look like references, with what continues them, in alphabetical order after the list's
+    /// last entry. Not into a numbered list, and not past another reference list.
+    private static func gatherStrays(_ paras: [Para]) -> [Para] {
+        func listHeading(_ p: Para) -> Bool { p.kind == .heading && p.level <= 1 && isHeading(p.text) }
+        func endsSection(_ q: Para) -> Bool { q.kind == .heading && q.level <= 1 && !(entryStart(q.text) && score(q.text) >= 2) }
+        guard let h = paras.firstIndex(where: listHeading), !paras[(h + 1)...].contains(where: listHeading) else { return paras }
+        let end = paras[(h + 1)...].firstIndex(where: endsSection) ?? paras.count
+        let texts = paras[(h + 1)..<end].filter(textPara).map(\.text)
+        // (an author–year list: lines that start with an author, a paragraph of several entries counting each)
+        let authors = paras[(h + 1)..<end].filter(textPara).flatMap(\.lines).filter { authorStart($0.text) }.count
+        if texts.isEmpty || texts.filter({ label($0) != nil && !continues($0) }).count * 2 >= texts.count || authors < 3 { return paras }
+        guard var last = paras[(h + 1)..<end].reversed().filter({ textPara($0) && authorStart($0.text) }).lazy.compactMap({ initial($0.text) }).first
+        else { return paras }
+        // (a paragraph of several entries is long: running text by its words only)
+        func head(_ p: Para) -> String { String(p.text.prefix(1000)) }
+        func strongAuthor(_ p: Para) -> Bool { textPara(p) && authorStart(p.text) && score(head(p)) >= 3 }
+        var moved: [Int] = []
+        var i = end
+        while i < paras.count {
+            if !strongAuthor(paras[i]) || initial(paras[i].text).map({ $0 < last }) == true { i += 1; continue }
+            // the run, with the pieces that continue its entries
+            var j = i, n = 0
+            var run: [Int] = []
+            while j < paras.count {
+                let q = paras[j]
+                if strongAuthor(q) && initial(q.text).map({ $0 >= last }) != false {
+                    n += 1
+                } else if !(textPara(q) && n > 0 && (continues(q.text) || score(head(q)) >= 2)) {
+                    break
+                }
+                run.append(j)
+                j += 1
+            }
+            if n >= 2 {
+                if let c = run.reversed().filter({ authorStart(paras[$0].text) }).lazy.compactMap({ initial(paras[$0].text) }).first { last = c }
+                moved += run
+            }
+            i = max(j, i + 1)
+        }
+        if moved.isEmpty { return paras }
+        let set = Set(moved)
+        var out: [Para] = []
+        for (k, p) in paras.enumerated() where !set.contains(k) {
+            if k == end { out += moved.map { paras[$0] } }
+            out.append(p)
+        }
+        return out
+    }
+
     /// One paragraph per entry, flagged; other paragraphs of the section (notes after the list, a
     /// publisher's box) stay as they are.
     private static let bareLabelRE = rx(#"^\s*(\[\d{1,4}\]|\d{1,4}[.)]?)\s*$"#)
@@ -346,12 +431,26 @@ enum PDFReferences {
                 continue
             }
             let t = p.text
-            // at the hanging indent of the entry before it, in the same column
+            // at the hanging indent of the entry before it, in the same column (or left of its first line
+            // where entries start indented, Frontiers', when it doesn't start like an entry)
             let indented = open.map { o -> Bool in
                 let a = out[o].0.lines[0], b = p.lines[0]
-                return a.page == b.page && b.bbox.x0 > a.bbox.x0 + 3 && b.bbox.x0 < a.bbox.x0 + 40
+                return a.page == b.page && ((b.bbox.x0 > a.bbox.x0 + 3 && b.bbox.x0 < a.bbox.x0 + 40)
+                    || (!numbered && b.bbox.x0 < a.bbox.x0 - 3 && a.bbox.x0 - b.bbox.x0 < 20 && !entryStart(b.text)))
             } ?? false
-            let starts = numbered ? label(t) != nil : (entryStart(t) || score(t) >= 2) && !(open != nil && (continues(t) || indented))
+            // the entry before it unfinished: its authors go on, or it stops mid-sentence ("… Oligodendrocyte
+            // Precursor" at the foot of a page) and this one doesn't start with an author or a number ("Cells
+            // Sculpt the …")
+            let unfinished = open.map { o -> Bool in
+                let q = out[o].0
+                let a = q.lines[0], b = p.lines[0]
+                // (at the edge its entry's other lines are set in from: the next entry, whatever it starts with)
+                let atEdge = a.page == b.page && abs(b.bbox.x0 - a.bbox.x0) < 1.5 && q.lines.contains { $0.bbox.x0 > a.bbox.x0 + 3 }
+                return authorsGoOn(q.text)
+                    || (!atEdge && !(q.lines.last.map { lineEndsEntry($0.text) } ?? false) && !authorStart(b.text)
+                        && !(label(b.text) != nil && !continues(b.text)))
+            } ?? false
+            let starts = numbered ? label(t) != nil : (entryStart(t) || score(t) >= 2) && !(open != nil && (continues(t) || indented || unfinished))
             if !starts {
                 let prevEnds = open.map { has(endsRE, out[$0].0.text) } ?? true
                 // (not a copyright line after the list: "© 2018 by the authors. Licensee MDPI…")
@@ -393,16 +492,31 @@ enum PDFReferences {
     }
 
     /// A paragraph's lines cut into entries: at the next number (or a number at the hanging
-    /// indent) in a numbered list, else at the hanging indent, or after a short line that ends an
-    /// entry when the next starts with an author.
+    /// indent) in a numbered list; in an author–year list at the hanging indent (a line at the
+    /// column's left edge when the others are indented), at an indented first line (Frontiers: the
+    /// first line indented, the others at the edge), or, with all lines at one edge (a bioRxiv
+    /// preprint from Word), where a line starts with an author after a line that ends an entry with
+    /// its year, or after a short line that ends an entry.
     private static func split(_ lines: [PLine], numbered: Bool, cur: inout Int?) -> [[PLine]] {
         // per line, the column it is in (the lines of the paragraph starting within 40 pt of it): its
-        // left and right edge, and whether lines in it are indented (a hanging indent)
-        let cols: [(left: CGFloat, right: CGFloat, hanging: Bool)] = lines.map { l in
+        // left and right edge, whether lines in it are indented (a hanging indent), and whether the
+        // indented lines are the entries' first lines (they start with authors more often than the
+        // lines at the edge do)
+        let cols: [(left: CGFloat, right: CGFloat, hanging: Bool, firstIndented: Bool)] = lines.map { l in
             let same = lines.filter { abs($0.bbox.x0 - l.bbox.x0) < 40 }
             let left = same.map(\.bbox.x0).min() ?? l.bbox.x0
             let right = same.map(\.bbox.x1).max() ?? l.bbox.x1
-            return (left, right, same.contains { $0.bbox.x0 > left + 3 })
+            let edge = same.filter { $0.bbox.x0 <= left + 3 }, inner = same.filter { $0.bbox.x0 > left + 3 }
+            func share(_ v: [PLine]) -> Double {
+                Double(v.filter { entryStart($0.text.trimmingCharacters(in: .whitespaces)) }.count) / Double(max(v.count, 1))
+            }
+            // (and the entries' other lines at the edge: not bullets there)
+            let linesAtEdge = edge.filter { $0.text.trimmingCharacters(in: .whitespaces).count >= 10 }.count
+            // (or, with one entry and the beginning of the next, the column's first line indented)
+            let firstIn = same.first.map { $0.bbox.x0 > left + 3 } ?? false
+            let firstIndented = !numbered && linesAtEdge >= inner.count && share(inner) >= 0.5
+                && ((inner.count >= 2 && share(inner) > share(edge) + 0.3) || (firstIn && share(inner) >= share(edge)))
+            return (left, right, !inner.isEmpty, firstIndented)
         }
         var units: [[PLine]] = []
         for (k, l) in lines.enumerated() {
@@ -414,11 +528,20 @@ enum PDFReferences {
                     if let n = label(t), let cu = cur {
                         new = n == cu + 1 || (c.hanging && abs(l.bbox.x0 - c.left) < 1.5 && n > cu && n <= cu + 20)
                     }
-                } else if let prev = units.last?.last {
+                } else if let unit = units.last, let prev = unit.last {
                     let p = cols[k - 1]
-                    new = (c.hanging && abs(l.bbox.x0 - c.left) < 1.5 && entryStart(t))
-                        || (!c.hanging && has(lineEndsRE, prev.text.trimmingCharacters(in: .whitespaces))
-                            && p.right - prev.bbox.x1 > 0.15 * max(p.right - p.left, 1) && authorStart(t))
+                    // the entry so far has its year and ends like one ("… Cell 70: 31–46")
+                    let done = lineEndsEntry(prev.text) && has(yearRE, unit.map(\.text).joined(separator: " "))
+                    let capital = has(capitalRE, t)
+                    if c.firstIndented {
+                        new = l.bbox.x0 > c.left + 3 && (entryStart(t) || (capital && done))
+                    } else if c.hanging {
+                        new = abs(l.bbox.x0 - c.left) < 1.5 && (entryStart(t) || (capital && done))
+                    } else {
+                        new = (authorStart(t) && done && authorsLine(t))
+                            || (has(lineEndsRE, prev.text.trimmingCharacters(in: .whitespaces))
+                                && p.right - prev.bbox.x1 > 0.15 * max(p.right - p.left, 1) && authorStart(t))
+                    }
                 }
             }
             if new {
