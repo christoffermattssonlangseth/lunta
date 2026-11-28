@@ -64,8 +64,11 @@ pub fn label(t: &str) -> Option<u32> {
 /// An entry's number that the PDF gives as a line of its own on its entry's first row ("10" left
 /// of "Mina Y, Azodi S, …" at the hanging indent, where "9 Keegan BM, …" is one line): put back in
 /// front of that line, rather than dropped with the page numbers (and the entry run into the one
-/// before it). Not a column of line numbers (another bare number a row above or below) and not a
-/// number far from the text.
+/// before it). Also a number a tab away from its entry whose next lines start under the number
+/// (Word's "1.<tab>Valletta M, …" with the entry's other lines at the margin: a bioRxiv
+/// preprint's list was cut one line late, each entry ending with the next one's number). Not a
+/// column of line numbers (another bare number a row above or below) and not a number far from
+/// the text.
 pub fn join_labels(lines: &mut Vec<PLine>) {
     let bare = |l: &PLine| re!(r"^\s*(\[\d{1,4}\]|\d{1,4}[.)]?)\s*$").is_match(&l.text);
     let mut gone = vec![false; lines.len()];
@@ -75,6 +78,17 @@ pub fn join_labels(lines: &mut Vec<PLine>) {
         }
         let (lb, size) = (lines[i].bbox, lines[i].size.max(1.0));
         let row = |m: &PLine| m.page == lines[i].page && m.bbox.y1.min(lb.y1) - m.bbox.y0.max(lb.y0) > 0.6 * lb.h().min(m.bbox.h());
+        // the entry's next line, under the number
+        let under = |m: &PLine| {
+            lines.iter().enumerate().any(|(k, n)| {
+                k != i
+                    && n.page == lines[i].page
+                    && !bare(n)
+                    && (n.bbox.x0 - lb.x0).abs() < 3.0
+                    && n.bbox.y0 > lb.y0 + 0.5 * lb.h()
+                    && n.bbox.y0 - lb.y0 < 1.6 * lb.h().max(m.bbox.h())
+            })
+        };
         let Some(j) = (0..lines.len())
             .filter(|&j| {
                 let m = &lines[j];
@@ -83,19 +97,23 @@ pub fn join_labels(lines: &mut Vec<PLine>) {
                     && !bare(m)
                     && row(m)
                     && m.bbox.x0 >= lb.x1 - 0.5
-                    && m.bbox.x0 - lb.x1 < 1.6 * size
                     && (m.size - lines[i].size).abs() < 1.0
                     && re!(r#"^\s*[\p{L}“"‘'(]"#).is_match(&m.text)
+                    && (m.bbox.x0 - lb.x1 < 1.6 * size || (m.bbox.x0 - lb.x1 < 6.0 * size && author_start(&m.text) && under(m)))
             })
             .min_by(|&a, &b| lines[a].bbox.x0.total_cmp(&lines[b].bbox.x0))
         else {
             continue;
         };
-        // the text's line pitch: from its line to the next one below it in its column
+        // the text's line pitch: from its line to the next one below it in its column (or under the number)
         let text = lines[j].bbox;
         let pitch = lines
             .iter()
-            .filter(|m| m.page == lines[i].page && m.bbox.y0 > text.y0 + 0.5 * text.h() && (m.bbox.x0 - text.x0).abs() < 3.0)
+            .filter(|m| {
+                m.page == lines[i].page
+                    && m.bbox.y0 > text.y0 + 0.5 * text.h()
+                    && ((m.bbox.x0 - text.x0).abs() < 3.0 || ((m.bbox.x0 - lb.x0).abs() < 3.0 && !bare(m)))
+            })
             .map(|m| m.bbox.y0 - text.y0)
             .fold(f64::MAX, f64::min);
         let pitch = if pitch == f64::MAX { 1.2 * lb.h() } else { pitch };
@@ -381,18 +399,33 @@ fn find_runs(paras: Vec<Para>, body: f64) -> Vec<Para> {
 /// One paragraph per entry, flagged; other paragraphs of the section (notes after the list, a
 /// publisher's box) stay as they are.
 fn entries(section: Vec<Para>) -> Vec<(Para, bool)> {
-    // a number set apart from its entry ("1." on a line of its own) goes with the entry
+    // a number set apart from its entry ("1." on a line of its own) goes with the entry (and one
+    // that ended the entry before it, the next number read after that entry's last line)
+    let bare = |t: &str| re!(r"^\s*(\[\d{1,4}\]|\d{1,4}[.)]?)\s*$").is_match(t);
     let mut section = section;
     let mut k = 0;
     while k + 1 < section.len() {
-        if text_para(&section[k]) && text_para(&section[k + 1]) && re!(r"^\s*(\[\d{1,4}\]|\d{1,4}[.)]?)\s*$").is_match(&section[k].text()) {
+        if text_para(&section[k]) && text_para(&section[k + 1]) && section[k].lines.len() >= 2 && label(&section[k + 1].text()).is_none() {
+            let last = section[k].lines.last().map(|l| l.text.clone()).unwrap_or_default();
+            if bare(&last) && label(&section[k].text()).is_some_and(|a| label(&last) == Some(a + 1)) {
+                let l = section[k].lines.pop().unwrap();
+                section[k + 1].lines.insert(0, l);
+            }
+        }
+        if text_para(&section[k]) && text_para(&section[k + 1]) && bare(&section[k].text()) {
             let next = section.remove(k + 1);
             section[k].lines.extend(next.lines);
         }
         k += 1;
     }
     let texts: Vec<String> = section.iter().filter(|p| text_para(p)).map(|p| p.text()).collect();
-    let numbered = !texts.is_empty() && texts.iter().filter(|t| label(t).is_some()).count() * 2 >= texts.len();
+    // numbered: most paragraphs start with a number, or the lines that start with one count up,
+    // more often than there are paragraphs (a list in a few paragraphs, broken where a page starts
+    // inside an entry)
+    let line_labels: Vec<u32> = section.iter().filter(|p| text_para(p)).flat_map(|p| p.lines.iter()).filter_map(|l| label(&l.text)).collect();
+    let steps = line_labels.windows(2).filter(|w| w[1] == w[0] + 1).count();
+    let numbered = !texts.is_empty()
+        && (texts.iter().filter(|t| label(t).is_some()).count() * 2 >= texts.len() || (steps >= 5 && steps >= texts.len()));
     // where the next entry starts in the section (a paragraph without a number before it continues an entry)
     let starts_later: Vec<bool> = {
         let mut v = vec![false; section.len()];
@@ -429,7 +462,9 @@ fn entries(section: Vec<Para>) -> Vec<(Para, bool)> {
             (entry_start(&t) || score(&t) >= 2) && !(open.is_some() && (continues(&t) || indented))
         };
         if !starts {
+            // (not a copyright line after the list: "© 2018 by the authors. Licensee MDPI…")
             let goes_on = open.is_some()
+                && !re!(r"^\s*(©|\([cC]\)\s|Copyright\b)").is_match(&t)
                 && if numbered {
                     starts_later[k] || continues(&t) || score(&t) >= 1
                 } else {

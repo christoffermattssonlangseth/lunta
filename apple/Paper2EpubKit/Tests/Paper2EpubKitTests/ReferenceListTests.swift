@@ -40,4 +40,24 @@ final class ReferenceListTests: XCTestCase {
         // a number far from the text beside it
         XCTAssertEqual(PDFReferences.joinLabels([line("12", 40, 100, 9), line("Table of values", 120, 100, 9)]).count, 2)
     }
+
+    /// bioRxiv 10.64898/2026.09.06.749692 (Word): "1.<tab>Valletta M, …", the entry's other lines at
+    /// the margin under the number; each entry ended with the next one's number.
+    func testNumberATabAwayWithTheEntryUnderIt() {
+        var ls: [PLine] = []
+        for (k, y) in [(1, 94.7), (2, 134.9)] as [(Int, CGFloat)] {
+            ls.append(line("\(k).", 70.8, y, 11))
+            ls.append(line("Valletta M, Briel N, Yuksekel I, et al. Fluid biomarkers for", 136, y, 11))
+            ls.append(line("diseases: a comprehensive update. Alzheimers Res Ther. 2025;18(1):12.", 70.8, y + 13.4, 11))
+            ls.append(line("doi:10.1186/s13195-025-01919-z", 70.8, y + 26.8, 11))
+        }
+        ls = PDFReferences.joinLabels(ls)
+        XCTAssertEqual(ls.count, 6)
+        XCTAssertTrue(ls[0].text.hasPrefix("1. Valletta M,"))
+        XCTAssertTrue(ls[3].text.hasPrefix("2. Valletta M,"))
+        // not without the entry's next line under the number, nor beside text that isn't an entry
+        XCTAssertEqual(PDFReferences.joinLabels([line("1.", 70.8, 94.7, 11), line("Valletta M, Briel N, Yuksekel I, et al.", 136, 94.7, 11)]).count, 2)
+        XCTAssertEqual(PDFReferences.joinLabels([line("3.", 70.8, 94.7, 11), line("Table of values for the cohort", 136, 94.7, 11),
+                                                 line("the quick brown fox jumps over the lazy dog", 70.8, 108.1, 11)]).count, 3)
+    }
 }

@@ -58,6 +58,7 @@ enum PDFReferences {
     private static let continuesRE = rx(#"^\s*([\p{Ll}\d(,;:.–\-&]|and\s)"#)
     private static let endsRE = rx(#"[.)\]>]\s*$"#)
     private static let lineEndsRE = rx(#"[.)]$"#)
+    private static let copyrightRE = rx(#"^\s*(©|\([cC]\)\s|Copyright\b)"#)
 
     /// A reference-list heading: "References", "REFERENCES", "6 References", "❚ REFERENCES",
     /// "R E F E R E N C E S", "Literature Cited", "References and Notes", "Literatur", "Références".
@@ -88,23 +89,34 @@ enum PDFReferences {
     /// An entry's number that the PDF gives as a line of its own on its entry's first row ("10" left
     /// of "Mina Y, Azodi S, …" at the hanging indent, where "9 Keegan BM, …" is one line): put back in
     /// front of that line, rather than dropped with the page numbers (and the entry run into the one
-    /// before it). Not a column of line numbers (another bare number a row above or below) and not a
-    /// number far from the text.
+    /// before it). Also a number a tab away from its entry whose next lines start under the number
+    /// (Word's "1.<tab>Valletta M, …" with the entry's other lines at the margin: a bioRxiv
+    /// preprint's list was cut one line late, each entry ending with the next one's number). Not a
+    /// column of line numbers (another bare number a row above or below) and not a number far from
+    /// the text.
     static func joinLabels(_ lines: [PLine]) -> [PLine] {
         func bare(_ l: PLine) -> Bool { has(bareLabelLineRE, l.text) }
         var gone = Set<ObjectIdentifier>()
         for l in lines where bare(l) {
             let lb = l.bbox, size = max(l.size, 1)
             func row(_ m: PLine) -> Bool { m.page == l.page && min(m.bbox.y1, lb.y1) - max(m.bbox.y0, lb.y0) > 0.6 * min(lb.h, m.bbox.h) }
+            // the entry's next line, under the number
+            func under(_ m: PLine) -> Bool {
+                lines.contains { k in
+                    k !== l && k.page == l.page && !bare(k) && abs(k.bbox.x0 - lb.x0) < 3
+                        && k.bbox.y0 > lb.y0 + 0.5 * lb.h && k.bbox.y0 - lb.y0 < 1.6 * max(lb.h, m.bbox.h)
+                }
+            }
             guard let m = lines.filter({ m in
                 m !== l && !gone.contains(ObjectIdentifier(m)) && !bare(m) && row(m)
-                    && m.bbox.x0 >= lb.x1 - 0.5 && m.bbox.x0 - lb.x1 < 1.6 * size
-                    && abs(m.size - l.size) < 1 && has(textStartRE, m.text)
+                    && m.bbox.x0 >= lb.x1 - 0.5 && abs(m.size - l.size) < 1 && has(textStartRE, m.text)
+                    && (m.bbox.x0 - lb.x1 < 1.6 * size || (m.bbox.x0 - lb.x1 < 6 * size && authorStart(m.text) && under(m)))
             }).min(by: { $0.bbox.x0 < $1.bbox.x0 }) else { continue }
-            // the text's line pitch: from its line to the next one below it in its column
+            // the text's line pitch: from its line to the next one below it in its column (or under the number)
             let text = m.bbox
-            let below = lines.filter { $0.page == l.page && $0.bbox.y0 > text.y0 + 0.5 * text.h && abs($0.bbox.x0 - text.x0) < 3 }
-                .map { $0.bbox.y0 - text.y0 }.min()
+            let below = lines.filter {
+                $0.page == l.page && $0.bbox.y0 > text.y0 + 0.5 * text.h && (abs($0.bbox.x0 - text.x0) < 3 || (abs($0.bbox.x0 - lb.x0) < 3 && !bare($0)))
+            }.map { $0.bbox.y0 - text.y0 }.min()
             let pitch = below ?? 1.2 * lb.h
             let column = lines.contains { k in
                 k !== l && k.page == l.page && bare(k) && abs(k.bbox.x1 - lb.x1) < 3 && k.bbox.y0 != lb.y0 && abs(k.bbox.y0 - lb.y0) < 1.5 * pitch
@@ -293,9 +305,16 @@ enum PDFReferences {
 
     private static func entries(_ input: [Para]) -> [(Para, Bool)] {
         // a number set apart from its entry ("1." on a line of its own) goes with the entry
+        // (and one that ended the entry before it, the next number read after that entry's last line)
         var section = input
         var k = 0
         while k + 1 < section.count {
+            if textPara(section[k]) && textPara(section[k + 1]) && section[k].lines.count >= 2,
+               let last = section[k].lines.last, has(bareLabelRE, last.text), label(section[k + 1].text) == nil,
+               let a = label(section[k].text), label(last.text) == a + 1 {
+                section[k].lines.removeLast()
+                section[k + 1].lines.insert(last, at: 0)
+            }
             if textPara(section[k]) && textPara(section[k + 1]) && has(bareLabelRE, section[k].text) {
                 let next = section.remove(at: k + 1)
                 section[k].lines += next.lines
@@ -303,7 +322,12 @@ enum PDFReferences {
             k += 1
         }
         let texts = section.filter(textPara).map(\.text)
-        let numbered = !texts.isEmpty && texts.filter { label($0) != nil }.count * 2 >= texts.count
+        // numbered: most paragraphs start with a number, or the lines that start with one count up,
+        // more often than there are paragraphs (a list in a few paragraphs, broken where a page starts
+        // inside an entry)
+        let lineLabels = section.filter(textPara).flatMap(\.lines).compactMap { label($0.text) }
+        let steps = zip(lineLabels, lineLabels.dropFirst()).filter { $1 == $0 + 1 }.count
+        let numbered = !texts.isEmpty && (texts.filter { label($0) != nil }.count * 2 >= texts.count || (steps >= 5 && steps >= texts.count))
         // whether an entry with a number starts later in the section
         var startsLater = Array(repeating: false, count: section.count)
         var seen = false
@@ -330,7 +354,8 @@ enum PDFReferences {
             let starts = numbered ? label(t) != nil : (entryStart(t) || score(t) >= 2) && !(open != nil && (continues(t) || indented))
             if !starts {
                 let prevEnds = open.map { has(endsRE, out[$0].0.text) } ?? true
-                let goesOn = open != nil && (numbered ? (startsLater[k] || continues(t) || score(t) >= 1) : (continues(t) || indented || !prevEnds))
+                // (not a copyright line after the list: "© 2018 by the authors. Licensee MDPI…")
+                let goesOn = open != nil && !has(copyrightRE, t) && (numbered ? (startsLater[k] || continues(t) || score(t) >= 1) : (continues(t) || indented || !prevEnds))
                 if goesOn {
                     var units = split(p.lines, numbered: numbered, cur: &cur)
                     if let o = open, !units.isEmpty { out[o].0.lines += units.removeFirst() }

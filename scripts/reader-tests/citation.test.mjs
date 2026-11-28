@@ -141,6 +141,24 @@ test('a citation that is not a link (a reading view made from a PDF): superscrip
   withGlobals(q, () => assert.equal(click(q, q.doc.getElementById('t')), false));
 });
 
+test('a reference list cut one line late (the first entry only "1.", each other ending with the next number): the card shows the entry', () => {
+  // bioRxiv 10.64898/2026.09.06.749692 read from its Word PDF before the converter joined "1.<tab>Valletta M, …"
+  const p = page(`
+    <p>The use of soluble biomarkers is still limited in clinical practice<sup id="s1">1</sup>, such as NfL<sup id="s2">2</sup> and GFAP<sup id="s3">3</sup>.</p>
+    <section><h1>REFERENCES</h1><ol class="refs" style="list-style-type: none; padding-left: 0"><li>1.</li><li>Valletta M, Briel N, Yuksekel I, et al. Fluid biomarkers for neurodegenerative diseases: a comprehensive update. <em>Alzheimers Res Ther</em>. Dec 20 2025;18(1):12. doi:10.1186/s13195-025-01919-z 2.</li><li>Khalil M, Teunissen CE, Lehmann S, et al. Neurofilaments as biomarkers in neurological disorders. <em>Nat Rev Neurol</em>. May 2024;20(5):269-287. doi:10.1038/s41582-024-00955-x 3.</li><li>Abdelhak A, Foschi M, Abu-Rumeileh S, et al. Blood GFAP as an emerging biomarker in brain and spinal cord disorders. <em>Nat Rev Neurol</em>. Mar 2022;18(3):158-172. doi:10.1038/s41582-021-00616-3</li></ol></section>`);
+  withGlobals(p, () => {
+    const texts = ['s1', 's2', 's3'].map((id) => {
+      const sup = p.doc.getElementById(id);
+      const target = sup.querySelector('.m-cite-num') || sup;
+      assert.equal(click(p, target), true, id);
+      return card(p).text.trim();
+    });
+    assert.match(texts[0], /^Valletta M, Briel N.*01919-z$/);
+    assert.match(texts[1], /^Khalil M, Teunissen CE.*00955-x$/);
+    assert.match(texts[2], /^Abdelhak A, Foschi M.*00616-3$/);
+  });
+});
+
 test('a citation range shows every reference in it: linked [1-3] (links on 1 and 3) and a superscript 1–3', () => {
   const refs = `<section><h2>References</h2><ol class="refs">
       <li id="r1">1. Alpha A. First. 2020.</li><li id="r2">2. Beta B. Second. 2021.</li><li id="r3">3. Gamma C. Third. 2022.</li></ol></section>`;

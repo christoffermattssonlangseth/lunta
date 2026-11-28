@@ -201,6 +201,34 @@ fn a_number_on_a_line_of_its_own_goes_back_in_front_of_its_entry() {
 }
 
 #[test]
+fn a_number_a_tab_away_with_the_entry_under_it_goes_in_front_of_its_entry() {
+    // bioRxiv 10.64898/2026.09.06.749692 (Word): "1.<tab>Valletta M, …", the entry's other lines
+    // at the margin under the number; each entry ended with the next one's number
+    let mut ls = Vec::new();
+    for (k, y) in [(1, 94.7), (2, 134.9)] {
+        ls.push(line(&format!("{k}."), 0, 70.8, y, 11.0));
+        ls.push(line("Valletta M, Briel N, Yuksekel I, et al. Fluid biomarkers for", 0, 136.0, y, 11.0));
+        ls.push(line("diseases: a comprehensive update. Alzheimers Res Ther. 2025;18(1):12.", 0, 70.8, y + 13.4, 11.0));
+        ls.push(line("doi:10.1186/s13195-025-01919-z", 0, 70.8, y + 26.8, 11.0));
+    }
+    join_labels(&mut ls);
+    assert_eq!(ls.len(), 6);
+    assert!(ls[0].text.starts_with("1. Valletta M,"));
+    assert!(ls[3].text.starts_with("2. Valletta M,"));
+    // not without the entry's next line under the number, nor beside text that isn't an entry
+    let mut ls = vec![line("1.", 0, 70.8, 94.7, 11.0), line("Valletta M, Briel N, Yuksekel I, et al.", 0, 136.0, 94.7, 11.0)];
+    join_labels(&mut ls);
+    assert_eq!(ls.len(), 2);
+    let mut ls = vec![
+        line("3.", 0, 70.8, 94.7, 11.0),
+        line("Table of values for the cohort", 0, 136.0, 94.7, 11.0),
+        line("the quick brown fox jumps over the lazy dog", 0, 70.8, 108.1, 11.0),
+    ];
+    join_labels(&mut ls);
+    assert_eq!(ls.len(), 3);
+}
+
+#[test]
 fn a_numbered_list_across_columns_pages_and_figures_keeps_every_number() {
     let mut r = White;
     let log = |_: &str| {};

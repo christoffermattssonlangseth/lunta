@@ -513,6 +513,19 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
       }
       return false;
     })(c);
+    // the next entry's number at its end, in a list cut one line late (see shifted)
+    if (el.luntaNextLabel) (function last(node){
+      for (var i = node.childNodes.length - 1; i >= 0; i--) {
+        var n = node.childNodes[i];
+        if (n.nodeType === 3) {
+          if (!(n.data || '').trim()) continue;
+          n.data = n.data.replace(/\s+\[?\d{1,3}[\].)]?\s*$/, '');
+          return true;
+        }
+        if (n.nodeType === 1 && last(n)) return true;
+      }
+      return false;
+    })(c);
     return c;
   }
 
@@ -550,12 +563,29 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
     var list = document.querySelector(LISTS) || (shelf() ? shelf().querySelector(LISTS) : null);
     if (!list) return null;
     var items = Array.prototype.filter.call(list.children || [], function(x){ return x.tagName && x.tagName.toLowerCase() === 'li'; });
+    if (shifted(items)) {
+      var it = items[n] || null;
+      if (it && n < items.length - 1) it.luntaNextLabel = n + 1;
+      return it;
+    }
     var labelled = false;
     for (var i = 0; i < items.length; i++) {
       var m = (items[i].textContent || '').match(/^\s*\[?(\d{1,3})[\].)]?\s/);
       if (m) { labelled = true; if (+m[1] === n) return items[i]; }
     }
     return !labelled && items[n - 1] ? items[n - 1] : null;
+  }
+  // a list cut one line late by an older converter (a Word PDF's "1.<tab>Valletta M, …"): the
+  // first entry only "1.", each other one ending with the next one's number ("… doi:10.…/x 2.");
+  // entry n is then the (n+1)-th, without that number
+  function shifted(items){
+    if (items.length < 3 || !/^\s*\[?1[\].)]?\s*$/.test(items[0].textContent || '')) return false;
+    var ok = 0;
+    for (var i = 1; i < items.length - 1; i++) {
+      var m = (items[i].textContent || '').match(/\s\[?(\d{1,3})[\].)]?\s*$/);
+      if (m && +m[1] === i + 1) ok++;
+    }
+    return ok * 2 >= items.length - 2;
   }
   // superscript digits kept as characters ("x.¹", "MRI,²˒³") and the raised or full-width
   // commas and minus signs some typesetters put between them, as plain "2,3" / "3-5"
@@ -570,6 +600,7 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
     var list = document.querySelector(LISTS) || (shelf() ? shelf().querySelector(LISTS) : null);
     if (!list) return 0;
     var items = Array.prototype.filter.call(list.children || [], function(x){ return x.tagName && x.tagName.toLowerCase() === 'li'; });
+    if (shifted(items)) return items.length - 1;
     var max = 0;
     items.forEach(function(li){ var m = (li.textContent || '').match(/^\s*\[?(\d{1,3})[\].)]?\s/); if (m && +m[1] > max) max = +m[1]; });
     return max || items.length;
