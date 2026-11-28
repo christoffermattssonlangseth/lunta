@@ -437,6 +437,9 @@ pub struct Analyzer<'a> {
     pub pages: Vec<Page>,
     pub body_size: f64,
     pub running: HashSet<String>,
+    /// Running heads and feet in small type set a little further in from the page's edge (between 9
+    /// and 14% of its height), always at the same height
+    pub running_inner: HashSet<String>,
     /// Paper or book (decided in `analyze`), with a book's outline and index; the outline and the
     /// work type the library knows are set before `analyze`.
     pub book: super::book::BookInfo,
@@ -469,6 +472,7 @@ impl<'a> Analyzer<'a> {
             pages,
             body_size,
             running: HashSet::new(),
+            running_inner: HashSet::new(),
             book: Default::default(),
             work_type: String::new(),
             renderer,
@@ -512,6 +516,29 @@ impl<'a> Analyzer<'a> {
         }
         let min = 2f64.max(0.3 * n as f64);
         self.running = c.into_iter().filter(|(_, v)| *v as f64 >= min).map(|(k, _)| k).collect();
+        // (a foot at 89% of a page with wide margins: "Journal of Applied Clinical Medical Physics, Vol. 5,
+        // No. 4, Fall 2004" on every page; the same words at the same height on many pages)
+        let mut at: HashMap<String, (usize, f64, f64)> = HashMap::new();
+        for p in &self.pages {
+            let h = p.height;
+            let mut seen = HashSet::new();
+            for l in &p.lines {
+                let top = l.bbox.y0 < 0.14 * h && l.bbox.y0 >= 0.09 * h;
+                let inner = top || (l.bbox.y1 > 0.86 * h && l.bbox.y1 <= 0.91 * h);
+                let k = Self::norm(&l.text);
+                if !inner || l.size >= self.body_size - 0.4 || count(&k) < 8 || !seen.insert(k.clone()) {
+                    continue;
+                }
+                // (with nothing between it and the page's edge but what is in the margin)
+                let outside = |o: &&PLine| if top { o.bbox.y1 <= l.bbox.y0 && o.bbox.y0 >= 0.09 * h } else { o.bbox.y0 >= l.bbox.y1 && o.bbox.y1 <= 0.91 * h };
+                if p.lines.iter().any(|o| outside(&o)) {
+                    continue;
+                }
+                let e = at.entry(k).or_insert((0, f64::MAX, f64::MIN));
+                *e = (e.0 + 1, e.1.min(l.bbox.y0), e.2.max(l.bbox.y0));
+            }
+        }
+        self.running_inner = at.into_iter().filter(|(_, (v, lo, hi))| *v as f64 >= min.max(3.0) && hi - lo <= 3.0).map(|(k, _)| k).collect();
     }
 
     pub fn is_noise(&self, l: &PLine) -> bool {
@@ -519,6 +546,9 @@ impl<'a> Analyzer<'a> {
         let h = self.pages[l.page].height;
         let in_margin = l.bbox.y0 < 0.09 * h || l.bbox.y1 > 0.91 * h;
         if in_margin && (self.running.contains(&Self::norm(t)) || re!(r"^[\divxlcIVXLC\s\-–/of|]+$").is_match(t)) {
+            return true;
+        }
+        if (l.bbox.y0 < 0.14 * h || l.bbox.y1 > 0.86 * h) && !self.running_inner.is_empty() && self.running_inner.contains(&Self::norm(t)) {
             return true;
         }
         // the first page's fuller version of a running foot: "Chemistry – A European Journal, 2026;
@@ -602,11 +632,30 @@ impl<'a> Analyzer<'a> {
             }
         }
         rects.sort_by(|a, b| (a.1.y0, a.1.x0).partial_cmp(&(b.1.y0, b.1.x0)).unwrap_or(std::cmp::Ordering::Equal));
+        // (on the first page a badge never across a line of the title: the "RESEARCH | Open Access"
+        // band and the "Check for updates" badge beside the title's first line are not one picture
+        // with it)
+        let title_lines: Vec<R> = if pno == 0 {
+            lines.iter().filter(|l| l.size >= self.body_size + 2.0 && re!(r"\p{L}{4}").is_match(&l.text)).map(|l| l.bbox).collect()
+        } else {
+            Vec::new()
+        };
+        let across_title = |a: &R, b: &R| {
+            if a.area().min(b.area()) >= 2500.0 {
+                return false;
+            }
+            let u = a.union(b);
+            title_lines.iter().any(|t| {
+                let o = u.intersection(t);
+                o.w() > 1.0 && o.h() > 0.3 * t.h() && !t.intersects(a, 0.0) && !t.intersects(b, 0.0)
+            })
+        };
+        let near = |a: &R, b: &R| a.intersects(b, 6.0) && !across_title(a, b);
         let mut clusters: Vec<Cluster> = Vec::new();
         for (img, r) in rects {
             let target = match clusters.last() {
-                Some(c) if c.rect.intersects(&r, 6.0) => Some(clusters.len() - 1),
-                _ => clusters.iter().position(|c| c.rect.intersects(&r, 6.0)),
+                Some(c) if near(&c.rect, &r) => Some(clusters.len() - 1),
+                _ => clusters.iter().position(|c| near(&c.rect, &r)),
             };
             match target {
                 Some(ci) => {
@@ -618,7 +667,7 @@ impl<'a> Analyzer<'a> {
                 None => clusters.push(Cluster { rect: r, has_image: img, n: 1 }),
             }
         }
-        merge_clusters(&mut clusters, |a, b| a.intersects(b, 6.0));
+        merge_clusters(&mut clusters, |a, b| near(a, b));
         // join nearby pieces of one figure unless body text sits between them
         let prose: Vec<R> = lines
             .iter()
@@ -630,7 +679,7 @@ impl<'a> Analyzer<'a> {
                 return false;
             }
             let u = a.union(b);
-            !prose.iter().any(|p| u.contains(p, 0.0) && !p.intersects(a, 0.0) && !p.intersects(b, 0.0))
+            !prose.iter().any(|p| u.contains(p, 0.0) && !p.intersects(a, 0.0) && !p.intersects(b, 0.0)) && !across_title(a, b)
         });
         // (with the rules that touch them, so that a table's or a frame's piece stands for all of it)
         for c in clusters.iter_mut() {
@@ -1583,11 +1632,46 @@ impl<'a> Analyzer<'a> {
             paras.push(p);
         }
         {
-            let cands: Vec<(usize, f64)> =
-                paras.iter().enumerate().filter(|(_, p)| p.page == 0 && p.kind == Kind::Text && p.boxed.is_none()).map(|(i, p)| (i, p.size())).collect();
-            if let Some(&(bi, bs)) = first_max(&cands, |x| x.1) {
-                if bs >= body + 2.0 && count(&paras[bi].text()) < 400 {
-                    paras[bi].kind = Kind::Title;
+            // (not the article type above it, "Research Article", nor a one-word logo in large type:
+            // "crossm", "ecancermedicalscience", unless there is nothing else: "TriQuinoline"; the
+            // article type set as the title's first line goes)
+            let h0 = self.pages[0].height;
+            let top = |p: &Para| p.bbox().y0 < 0.15 * h0;
+            let pick = |strict: bool| {
+                let cands: Vec<(usize, f64)> = paras
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.page == 0 && p.kind == Kind::Text && p.boxed.is_none())
+                    .filter(|(_, p)| if strict { !title_label(&p.text(), top(p)) } else { !article_type(&p.text()) && !manuscript_banner(&p.text()) })
+                    .map(|(i, p)| (i, p.size()))
+                    .collect();
+                first_max(&cands, |x| x.1).copied().filter(|&(bi, bs)| bs >= body + 2.0 && count(&paras[bi].text()) < 400)
+            };
+            if let Some((mut bi, _)) = pick(true).or_else(|| pick(false)) {
+                // the journal's name in the masthead over the article type, the title under it ("BMC
+                // Neurology" / "Proceedings" / "ADDME – Avoiding Drug Development Mistakes Early…")
+                let below = |i: usize, j: usize| paras[j].page == 0 && paras[j].kind == Kind::Text && paras[j].bbox().y0 >= paras[i].bbox().y1;
+                if let Some(li) = (bi + 1..paras.len()).find(|&j| below(bi, j) && article_type(&paras[j].text())) {
+                    if let Some(ti) = (li + 1..paras.len()).find(|&j| {
+                        below(li, j) && paras[j].boxed.is_none() && paras[j].size() >= body + 2.0 && !title_label(&paras[j].text(), top(&paras[j])) && count(&paras[j].text()) < 400
+                    }) {
+                        bi = ti;
+                    }
+                }
+                paras[bi].kind = Kind::Title;
+                if paras[bi].lines.len() > 1 && article_type(&paras[bi].lines[0].text) {
+                    let rest = paras[bi].lines.split_off(1);
+                    let (page, boxed) = (paras[bi].page, paras[bi].boxed);
+                    paras[bi].kind = Kind::Front;
+                    let mut t = Para::new(rest, page, Kind::Title);
+                    t.boxed = boxed;
+                    paras.insert(bi + 1, t);
+                }
+            }
+            // (the labels left in large type are front matter, not headings)
+            for p in paras.iter_mut().filter(|p| p.page == 0 && p.kind == Kind::Text && p.boxed.is_none() && p.size() >= body + 2.0) {
+                if title_label(&p.text(), top(p)) {
+                    p.kind = Kind::Front;
                 }
             }
         }
@@ -1851,8 +1935,16 @@ impl<'a> Analyzer<'a> {
 
     pub fn meta_guess(&self, paras: &[Para], info: &DocInfo, quick_doi: impl FnOnce() -> Option<String>) -> super::super::PaperMeta {
         let mut m = super::super::PaperMeta::default();
-        let t = trim(&info.title);
-        if count(t) > 12 && !re!(r"(?i)microsoft word|untitled|\.docx?$|\.pdf$|^paper$").is_match(t) {
+        // (some PDFs give it with XML's character references: "Redox&#x02010;Responsive …")
+        let title = if info.title.contains("&#") || info.title.contains("&amp;") {
+            super::super::sciencedirect::unescape(&info.title)
+        } else {
+            info.title.clone()
+        };
+        let t = trim(&title);
+        // (not a file name the typesetter left there: "1471-2105-5-154.fm", "Xia et al.indd",
+        // "ppat.1000572 1..15", "ao6c03350 1..8")
+        if count(t) > 12 && !re!(r"(?i)microsoft word|untitled|\.(docx?|pdf|fm|indd|qxd|qxp|tex|dvi|rtf|pmd|p65)\b|^paper$|\s\d+\.\.\d+$|^[\x21-\x7e]+$").is_match(t) {
             m.title = t.to_string();
         }
         if m.title.is_empty() {
@@ -1936,7 +2028,10 @@ pub fn front_footnote(text: &str, size: f64, body: f64, at_foot: bool) -> bool {
     ));
     let anywhere = re!(concat!(
         r"(?i)✉|\ba full list of affiliations\b|\breceived in revised form\b|\bPNAS Direct Submission\b|",
-        r"\bto whom correspondence\b|\bcorresponding authors?\b|\bcontributed equally\b"
+        r"\bto whom correspondence\b|\bcorresponding authors?\b|\bcontributed equally\b|",
+        // (the licence's second half at the foot of the next column: "Attribution License
+        // (http://creativecommons.org/licenses/by/2.0), which permits unrestricted use, …")
+        r"^attribution licen[cs]e\b|creativecommons\.org/licenses/"
     ));
     let email = re!(r"[\w.+-]+@[\w-]+(\.[\w-]+)+");
     if size <= body - 0.4 {
@@ -1995,6 +2090,33 @@ pub fn encode(img: &image::RgbImage, photo: bool, name: &str) -> Option<BookImag
 }
 
 /// Same text, ignoring case and punctuation (or one contains the other, for long strings).
+/// An article type set above a paper's title: "Research Article", "Clinical Study", "Review",
+/// "Original Paper", "Reflections".
+pub fn article_type(text: &str) -> bool {
+    re!(concat!(
+        r"(?i)^\s*((original|research|review|clinical|case|short|brief|technical|systematic|scoping|mini[- ]?|invited|special|methods?|",
+        r"rapid|full|regular|letters?|data|software|resource|perspective|opinion|hypothesis|protocol|commentary|editorial|reflections?|proceedings|",
+        r"essay|correspondence|communication|report|article|paper|study|note|research)\s*(articles?|papers?|reports?|study|studies|",
+        r"reviews?|communications?|notes?|letters?|investigations?|research|contributions?|series|descriptors?|and analysis)?|",
+        r"review and meta-analysis|research and analysis|case reports?|image in medicine)\s*$"
+    ))
+    .is_match(text)
+}
+
+/// An author manuscript's banner, or an open-access badge: "HHS Public Access", "Europe PMC Funders
+/// Group", "OPEN".
+fn manuscript_banner(text: &str) -> bool {
+    re!(r"(?i)^(hhs|nih) public access$|^europe pmc funders? (group|author manuscripts?)$|^author manuscripts?$|^open( access)?$").is_match(trim(text))
+}
+
+/// Large type on the first page that is no title: an article type, an author manuscript's banner,
+/// or a single word in Latin letters at the top of the page (a logo: "crossm", "Medicine®"; not
+/// "TriQuinoline" under the article type, and a title in Chinese or Japanese has no spaces either).
+fn title_label(text: &str, top: bool) -> bool {
+    let t = trim(text);
+    article_type(t) || manuscript_banner(t) || (top && !t.contains(char::is_whitespace) && t.chars().all(|c| !c.is_alphabetic() || c.is_ascii()))
+}
+
 pub fn similar(a: &str, b: &str) -> bool {
     let na = re!(r"\W+").replace_all(&a.to_lowercase(), "").into_owned();
     let nb = re!(r"\W+").replace_all(&b.to_lowercase(), "").into_owned();

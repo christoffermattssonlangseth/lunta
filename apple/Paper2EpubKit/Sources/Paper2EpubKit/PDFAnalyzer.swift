@@ -186,6 +186,9 @@ final class PDFAnalyzer {
     var boxes: [CGRect] = []
     var bodySize: CGFloat = 10
     var running = Set<String>()
+    /// Running heads and feet in small type set a little further in from the page's edge (between 9 and
+    /// 14% of its height), always at the same height
+    var runningInner = Set<String>()
     private var imageCounter = 0
     private var usedNames = Set<String>()
     /// `name`, or with "-2", "-3"… when an image of that name was made already: two equations on a
@@ -597,6 +600,23 @@ final class PDFAnalyzer {
             while kept.last?.ch == " " { kept.removeLast() }
             built[n].chars = kept
         }
+        // larger type an em or more after the line's own on its baseline is the next column's heading
+        // ("… HIV (human" | "Experimental design"): a line of its own
+        var cutLines = Set<Int>()   // (no hyphenation glue across such a cut)
+        built = built.flatMap { b -> [(li: Int, range: NSRange, bbox: R, chars: [C])] in
+            let idx = b.chars.indices.filter { shown(b.chars[$0]) }
+            guard let first = idx.first, let k = zip(idx, idx.dropFirst()).first(where: { p, c in
+                let pc = b.chars[p], cc = b.chars[c]
+                // (after a run of words: not a line's leading superscript, "¹ Division of …")
+                return b.chars[..<c].filter({ $0.ch.first?.isLetter == true || $0.ch.first?.isNumber == true }).count >= 4
+                    && cc.size > 1.15 * b.chars[first].size && cc.size > 1.15 * pc.size && cc.box.x0 - pc.box.x1 > max(cc.size, pc.size, 4)
+            })?.1 else { return [b] }
+            var left = Array(b.chars[..<k])
+            while left.last?.ch == " " { left.removeLast() }
+            let right = Array(b.chars[k...])
+            cutLines.insert(b.li)
+            return [(b.li, b.range, R.union(left.filter(shown).map(\.box)), left), (b.li, b.range, R.union(right.filter(shown).map(\.box)), right)]
+        }
         let copies = Set(built.filter { $0.chars.isEmpty }.map(\.li))
         for li in symbolGlyphs where built.contains(where: { b in b.chars.contains { reads($0, ligatures[li]) } }) { symbolRead.insert(li) }
         for (li, range, bbox, lineChars) in built where !lineChars.isEmpty {
@@ -844,6 +864,7 @@ final class PDFAnalyzer {
                 && isLetter(wordEnd) && chars.last?.ch.first?.isLetter == true && isLetter(afterAt)
                 && ns.substring(with: NSRange(location: afterAt, length: 1)).first?.isLowercase == true
             if li + 1 < lineSels.count, next == end && isLetter(lastLetter) && isLetter(end) || overCopies || onAfterLigature || onAfterAccent, !endsHidden,
+               !cutLines.contains(li),
                text.last.map({ $0.isLetter }) == true {
                 text += Self.glue
                 // (only PDFKit's own: they tell whether it takes out hyphenation hyphens)
@@ -913,7 +934,28 @@ final class PDFAnalyzer {
             for l in lines where l.bbox.y0 < 0.09 * h || l.bbox.y1 > 0.91 * h { seen.insert(norm(l.text)) }
             for s in seen { c[s, default: 0] += 1 }
         }
-        running = Set(c.filter { Double($0.value) >= max(2, 0.3 * Double(n)) }.keys)
+        let minPages = max(2, 0.3 * Double(n))
+        running = Set(c.filter { Double($0.value) >= minPages }.keys)
+        // (a foot at 89% of a page with wide margins: "Journal of Applied Clinical Medical Physics, Vol. 5,
+        // No. 4, Fall 2004" on every page; the same words at the same height on many pages)
+        var at: [String: (n: Int, lo: CGFloat, hi: CGFloat)] = [:]
+        for (pno, lines) in pagesLines.enumerated() {
+            let h = boxes[pno].height
+            var seen = Set<String>()
+            for l in lines {
+                let top = l.bbox.y0 < 0.14 * h && l.bbox.y0 >= 0.09 * h
+                let inner = top || (l.bbox.y1 > 0.86 * h && l.bbox.y1 <= 0.91 * h)
+                let k = norm(l.text)
+                guard inner, l.size < bodySize - 0.4, k.count >= 8, seen.insert(k).inserted else { continue }
+                // (with nothing between it and the page's edge but what is in the margin)
+                if lines.contains(where: { o in
+                    top ? o.bbox.y1 <= l.bbox.y0 && o.bbox.y0 >= 0.09 * h : o.bbox.y0 >= l.bbox.y1 && o.bbox.y1 <= 0.91 * h
+                }) { continue }
+                let e = at[k] ?? (0, .greatestFiniteMagnitude, -.greatestFiniteMagnitude)
+                at[k] = (e.n + 1, min(e.lo, l.bbox.y0), max(e.hi, l.bbox.y0))
+            }
+        }
+        runningInner = Set(at.filter { Double($0.value.n) >= max(minPages, 3) && $0.value.hi - $0.value.lo <= 3 }.keys)
     }
 
     /// A superscript at the end of a line that the PDF gives as a line of its own (a footnote's or a
@@ -949,6 +991,7 @@ final class PDFAnalyzer {
         let h = boxes[l.page].height
         let inMargin = l.bbox.y0 < 0.09 * h || l.bbox.y1 > 0.91 * h
         if inMargin && (running.contains(norm(t)) || t.matches(#"^[\divxlcIVXLC\s\-–/of|]+$"#)) { return true }
+        if (l.bbox.y0 < 0.14 * h || l.bbox.y1 > 0.86 * h) && !runningInner.isEmpty && runningInner.contains(norm(t)) { return true }
         // the first page's fuller version of a running foot: "Chemistry – A European Journal, 2026; 32:e70999 https://doi.org/…"
         if inMargin && l.page == 0, case let nt = norm(t), running.contains(where: { $0.count >= 15 && nt.hasPrefix($0) }) { return true }
         if t.matches(#"^\d{1,4}$"#) && l.bbox.w < 25 { return true }
@@ -994,25 +1037,37 @@ final class PDFAnalyzer {
             if r.w < 2.5 || r.h < 2.5 { thin.append(r) } else if r.area < 0.9 * parea { rects.append((false, r)) }
         }
         rects.sort { ($0.r.y0, $0.r.x0) < ($1.r.y0, $1.r.x0) }
+        // (on the first page a badge never across a line of the title: the "RESEARCH | Open Access" band
+        // and the "Check for updates" badge beside the title's first line are not one picture with it)
+        let titleLines = pno == 0 ? lines.filter { $0.size >= bodySize + 2 && $0.text.matches(#"\p{L}{4}"#) }.map(\.bbox) : []
+        func acrossTitle(_ a: R, _ b: R) -> Bool {
+            guard min(a.area, b.area) < 2500 else { return false }
+            let u = a.union(b)
+            return titleLines.contains { t in
+                let o = u.intersection(t)
+                return o.w > 1 && o.h > 0.3 * t.h && !t.intersects(a) && !t.intersects(b)
+            }
+        }
+        func near(_ a: R, _ b: R) -> Bool { a.intersects(b, pad: 6) && !acrossTitle(a, b) }
         var clusters: [Cluster] = []
         for (img, r) in rects {
-            if let li = clusters.indices.last, clusters[li].rect.intersects(r, pad: 6) {
+            if let li = clusters.indices.last, near(clusters[li].rect, r) {
                 clusters[li].rect = clusters[li].rect.union(r); clusters[li].hasImage = clusters[li].hasImage || img; clusters[li].n += 1
                 continue
             }
-            if let ci = clusters.firstIndex(where: { $0.rect.intersects(r, pad: 6) }) {
+            if let ci = clusters.firstIndex(where: { near($0.rect, r) }) {
                 clusters[ci].rect = clusters[ci].rect.union(r); clusters[ci].hasImage = clusters[ci].hasImage || img; clusters[ci].n += 1
             } else {
                 clusters.append(Cluster(rect: r, hasImage: img, n: 1))
             }
         }
-        mergeClusters(&clusters) { a, b in a.intersects(b, pad: 6) }
+        mergeClusters(&clusters) { a, b in near(a, b) }
         // join nearby pieces of one figure unless body text sits between them
         let prose = lines.filter { $0.text.count > 50 && $0.size >= bodySize - 0.5 }.map(\.bbox)
         mergeClusters(&clusters) { a, b in
             guard a.intersects(b, pad: 22) else { return false }
             let u = a.union(b)
-            return !prose.contains { u.contains($0, tol: 0) && !$0.intersects(a) && !$0.intersects(b) }
+            return !prose.contains { u.contains($0, tol: 0) && !$0.intersects(a) && !$0.intersects(b) } && !acrossTitle(a, b)
         }
         // (with the rules that touch them, so that a table's or a frame's piece stands for all of it)
         for ci in clusters.indices {
@@ -1227,7 +1282,10 @@ final class PDFAnalyzer {
             + #"https?://doi\.org/|doi:\s*10\."#
             + #")"#)
         let anywhere = t.matches(#"(?i)✉|\ba full list of affiliations\b|\breceived in revised form\b|\bPNAS Direct Submission\b|"#
-            + #"\bto whom correspondence\b|\bcorresponding authors?\b|\bcontributed equally\b"#)
+            + #"\bto whom correspondence\b|\bcorresponding authors?\b|\bcontributed equally\b|"#
+            // (the licence's second half at the foot of the next column: "Attribution License
+            // (http://creativecommons.org/licenses/by/2.0), which permits unrestricted use, …")
+            + #"^attribution licen[cs]e\b|creativecommons\.org/licenses/"#)
         if size <= body - 0.4 { return starts || anywhere || t.matches(#"[\w.+-]+@[\w-]+(\.[\w-]+)+"#) }
         return atFoot && (starts || anywhere)
     }
@@ -1424,7 +1482,10 @@ final class PDFAnalyzer {
         let sorted = pieces.sorted { (($0.bbox.y0).rounded(), $0.bbox.x0) < (($1.bbox.y0).rounded(), $1.bbox.x0) }
         var merged: [PLine] = []
         for l in sorted {
-            if let m = merged.last, abs(m.bbox.y0 - l.bbox.y0) < 2, l.bbox.x0 >= m.bbox.x1 - 1, l.bbox.x0 - m.bbox.x1 < 1.2 * l.size {
+            // (not larger type an em or more away: the next column's heading on the line's baseline, "… HIV
+            // (human" | "Experimental design")
+            if let m = merged.last, abs(m.bbox.y0 - l.bbox.y0) < 2, l.bbox.x0 >= m.bbox.x1 - 1, l.bbox.x0 - m.bbox.x1 < 1.2 * l.size,
+               !(l.size > 1.15 * m.size && l.bbox.x0 - m.bbox.x1 > l.size) {
                 join(m, l)
             } else {
                 merged.append(l)
@@ -1726,6 +1787,31 @@ final class PDFAnalyzer {
         orderRec(pno, singles, bandNodes, depth: depth + 1, inherited: g, key: key, &out)
     }
 
+    /// An article type set above a paper's title: "Research Article", "Clinical Study", "Review",
+    /// "Original Paper", "Reflections".
+    static func articleType(_ text: String) -> Bool {
+        text.matches(#"(?i)^\s*((original|research|review|clinical|case|short|brief|technical|systematic|scoping|mini[- ]?|invited|special|methods?|"#
+            + #"rapid|full|regular|letters?|data|software|resource|perspective|opinion|hypothesis|protocol|commentary|editorial|reflections?|proceedings|"#
+            + #"essay|correspondence|communication|report|article|paper|study|note|research)\s*(articles?|papers?|reports?|study|studies|"#
+            + #"reviews?|communications?|notes?|letters?|investigations?|research|contributions?|series|descriptors?|and analysis)?|"#
+            + #"review and meta-analysis|research and analysis|case reports?|image in medicine)\s*$"#)
+    }
+
+    /// An author manuscript's banner, or an open-access badge: "HHS Public Access", "Europe PMC Funders
+    /// Group", "OPEN".
+    static func manuscriptBanner(_ text: String) -> Bool {
+        text.trimmingCharacters(in: .whitespaces)
+            .matches(#"(?i)^(hhs|nih) public access$|^europe pmc funders? (group|author manuscripts?)$|^author manuscripts?$|^open( access)?$"#)
+    }
+
+    /// Large type on the first page that is no title: an article type, an author manuscript's banner, or
+    /// a single word in Latin letters at the top of the page (a logo: "crossm", "Medicine®"; not
+    /// "TriQuinoline" under the article type, and a title in Chinese or Japanese has no spaces either).
+    static func titleLabel(_ text: String, top: Bool) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        return articleType(t) || manuscriptBanner(t) || (top && !t.contains(where: \.isWhitespace) && t.allSatisfy { !$0.isLetter || $0.isASCII })
+    }
+
     func classify(_ input: [Para]) -> [Para] {
         let body = bodySize
         // glue wrapped large-font lines (titles, long headings)
@@ -1739,9 +1825,40 @@ final class PDFAnalyzer {
                 paras.append(p)
             }
         }
-        if let big = paras.filter({ $0.page == 0 && $0.kind == .text && $0.boxed == nil }).max(by: { $0.size < $1.size }),
-           big.size >= body + 2, big.text.count < 400 {
+        // (not the article type above it, "Research Article", nor a one-word logo in large type:
+        // "crossm", "ecancermedicalscience", unless there is nothing else: "TriQuinoline"; the article
+        // type set as the title's first line goes)
+        let h0 = boxes[0].height
+        func top(_ p: Para) -> Bool { p.bbox.y0 < 0.15 * h0 }
+        func pick(strict: Bool) -> Para? {
+            guard let big = paras.filter({ $0.page == 0 && $0.kind == .text && $0.boxed == nil
+                && (strict ? !Self.titleLabel($0.text, top: top($0)) : !Self.articleType($0.text) && !Self.manuscriptBanner($0.text)) })
+                .max(by: { $0.size < $1.size }), big.size >= body + 2, big.text.count < 400 else { return nil }
+            return big
+        }
+        if var big = pick(strict: true) ?? pick(strict: false), var bi = paras.firstIndex(where: { $0 === big }) {
+            // the journal's name in the masthead over the article type, the title under it ("BMC
+            // Neurology" / "Proceedings" / "ADDME – Avoiding Drug Development Mistakes Early…")
+            func below(_ i: Int, _ j: Int) -> Bool { paras[j].page == 0 && paras[j].kind == .text && paras[j].bbox.y0 >= paras[i].bbox.y1 }
+            if let li = (bi + 1..<paras.count).first(where: { below(bi, $0) && Self.articleType(paras[$0].text) }),
+               let ti = (li + 1..<paras.count).first(where: {
+                   below(li, $0) && paras[$0].boxed == nil && paras[$0].size >= body + 2 && !Self.titleLabel(paras[$0].text, top: top(paras[$0])) && paras[$0].text.count < 400
+               }) {
+                bi = ti
+                big = paras[ti]
+            }
             big.kind = .title
+            if big.lines.count > 1, Self.articleType(big.lines[0].text) {
+                let title = Para(Array(big.lines.dropFirst()), page: big.page, kind: .title)
+                title.boxed = big.boxed
+                big.lines = [big.lines[0]]
+                big.kind = .front
+                paras.insert(title, at: bi + 1)
+            }
+        }
+        // (the labels left in large type are front matter, not headings)
+        for p in paras where p.page == 0 && p.kind == .text && p.boxed == nil && p.size >= body + 2 && Self.titleLabel(p.text, top: top(p)) {
+            p.kind = .front
         }
         // the masthead above the title (the journal's logo, an "ARTICLE | Open Access" banner) is no figure
         if let title = paras.first(where: { $0.page == 0 && $0.kind == .title }) {
@@ -1999,8 +2116,12 @@ final class PDFAnalyzer {
     func metaGuess(_ paras: [Para]) -> PaperMeta {
         var m = PaperMeta()
         let attrs = doc.documentAttributes ?? [:]
-        let t = ((attrs[PDFDocumentAttribute.titleAttribute] as? String) ?? "").trimmingCharacters(in: .whitespaces)
-        if t.count > 12 && !t.matches(#"(?i)microsoft word|untitled|\.docx?$|\.pdf$|^paper$"#) { m.title = t }
+        var t = ((attrs[PDFDocumentAttribute.titleAttribute] as? String) ?? "").trimmingCharacters(in: .whitespaces)
+        // (some PDFs give it with XML's character references: "Redox&#x02010;Responsive …")
+        if t.contains("&#") || t.contains("&amp;") { t = ScienceDirect.unescape(t) }
+        // (not a file name the typesetter left there: "1471-2105-5-154.fm", "Xia et al.indd",
+        // "ppat.1000572 1..15", "ao6c03350 1..8")
+        if t.count > 12 && !t.matches(#"(?i)microsoft word|untitled|\.(docx?|pdf|fm|indd|qxd|qxp|tex|dvi|rtf|pmd|p65)\b|^paper$|\s\d+\.\.\d+$|^[\x21-\x7e]+$"#) { m.title = t }
         if m.title.isEmpty, let tp = paras.first(where: { $0.kind == .title }) { m.title = tp.text }
         let a = ((attrs[PDFDocumentAttribute.authorAttribute] as? String) ?? "").trimmingCharacters(in: .whitespaces)
         if !a.isEmpty && !a.matches(#"(?i)administrator|user|owner|^admin"#) {
@@ -2029,6 +2150,22 @@ final class PDFAnalyzer {
 enum PDFBook {
     /// A PDF's reference list: its entries keep the numbers they are printed with.
     static let refsOL = "<ol class=\"refs\" style=\"list-style-type: none; padding-left: 0\">"
+
+    /// The paragraph among the last few that stops in the middle of a word ("… and possi-") on the page of
+    /// `p` or the one before, for `p` starting in lower case ("bility of …") to go on.
+    static func brokenWordBefore(_ merged: [Para], _ p: Para) -> Int? {
+        guard p.text.first?.isLowercase == true else { return nil }
+        var seen = 0
+        for k in merged.indices.reversed() {
+            let q = merged[k]
+            if q.kind == .footnote || q.kind == .sidenote || q.boxed != p.boxed { continue }
+            seen += 1
+            if seen > 8 || q.page + 1 < p.page { return nil }
+            let t = q.text.trimmingCharacters(in: .whitespaces)
+            if q.kind == .text || q.kind == .abstract, t.count >= 100, t.matches(#"\p{Ll}\p{Ll}[-\x{AD}]$"#) { return k }
+        }
+        return nil
+    }
 
     static func build(_ data: Data, meta extra: PaperMeta, log: @escaping (String) -> Void) async throws -> Book {
         guard let doc = PDFDocument(data: data) else { throw fail("Could not open the PDF.") }
@@ -2072,6 +2209,12 @@ enum PDFBook {
                     q.lines += p.lines
                     continue
                 }
+            }
+            // (past a figure's own text too, its title and legend set as text, when the paragraph before
+            // stops in the middle of a word: "… and possi-" / "bility of …")
+            if p.kind == .text, let k = brokenWordBefore(merged, p) {
+                merged[k].lines += p.lines
+                continue
             }
             merged.append(p)
         }

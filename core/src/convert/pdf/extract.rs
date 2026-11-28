@@ -226,6 +226,7 @@ pub fn extract_lines(text: &PdfPageText, mb: &MediaBox, pno: usize, hidden: &Hid
     // letters; the spaces PDFium makes around them are decided again from where the letters stand
     let mut stray: Vec<Vec<C>> = Vec::new();
     let mut after_stray = false;
+    let mut high_surrogate: Option<u32> = None;
     let dbg_chars = std::env::var("P2E_DEBUG_CHARS").ok().and_then(|v| v.parse::<usize>().ok()) == Some(pno + 1);
     for c in text.chars().iter() {
         if dbg_chars {
@@ -240,7 +241,18 @@ pub fn extract_lines(text: &PdfPageText, mb: &MediaBox, pno: usize, hidden: &Hid
                 b.map(|r| (r.left().value as i32, r.top().value as i32, r.right().value as i32, r.bottom().value as i32))
             );
         }
-        let Some(mut ch) = c.unicode_char() else { continue };
+        // a character past U+FFFF (𝜋, 𝑟: the mathematical italic of unicode-math and Cambria Math)
+        // comes as two, its UTF-16 surrogates, each with the glyph's box: put them together
+        let v = c.unicode_value();
+        if (0xD800..0xDC00).contains(&v) {
+            high_surrogate = Some(v);
+            continue;
+        }
+        let ch = match (high_surrogate.take(), v) {
+            (Some(h), 0xDC00..=0xDFFF) => char::from_u32(0x10000 + ((h - 0xD800) << 10) + (v - 0xDC00)),
+            _ => char::from_u32(v),
+        };
+        let Some(mut ch) = ch else { continue };
         // a symbol font's glyph named like a letter ("d" for Cell's bullets): what it shows
         if !is_space(ch) && (ch as u32) >= 0x20 {
             let name = c.font_name();
@@ -338,7 +350,15 @@ pub fn extract_lines(text: &PdfPageText, mb: &MediaBox, pno: usize, hidden: &Hid
                     && gap < 1.5 * s
                     && bx.y1.min(p.bx.y1) + 0.6 * s > bx.y0.max(p.bx.y0);
                 let adjacent = (same_line || script) && gap > -0.5 * s && gap < 1.0 * s;
-                if (!same_line && !script) || gap > 2.0 * s || gap < -2.0 * s {
+                // (nor is larger type than the line's an em or more away: the next column's heading on
+                // the line's baseline, "… HIV (human" | "Experimental design")
+                // (after a run of words: not a line's leading superscript, "¹ Division of …")
+                let heading_beside = size > 1.15 * p.size && gap > 1.0 * s && {
+                    let line = raw_lines.last().unwrap();
+                    let base = line.iter().find(|c| !is_space(c.ch) && c.bx.w() > 0.0).map_or(size, |c| c.size);
+                    size > 1.15 * base && line.iter().filter(|c| c.ch.is_alphanumeric()).count() >= 4
+                };
+                if (!same_line && !script) || gap > 2.0 * s || gap < -2.0 * s || heading_beside {
                     cut = true;
                 } else if pending_break && adjacent {
                     cut = false;
@@ -432,7 +452,8 @@ fn split_numbers(cs: Vec<C>) -> Vec<Vec<C>> {
         let (num, text) = if num_left { (a, b) } else { (b, a) };
         let gap = b.bx.x0 - a.bx.x1;
         let s = text.size.max(4.0);
-        gap > 0.8 * num.size.min(s) && (num.size < 0.85 * s || gap > 1.5 * s)
+        // (8.6 pt numbers beside 10 pt text are smaller)
+        gap > 0.8 * num.size.min(s) && (num.size < 0.9 * s || gap > 1.5 * s)
     };
     let gap_after = |k: usize| {
         let (a, b) = (&cs[vis[k]], &cs[vis[k + 1]]);

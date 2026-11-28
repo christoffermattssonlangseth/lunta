@@ -196,6 +196,114 @@ fn running_heads_are_noise() {
     assert!(!an.is_noise(&pages[2].lines[1]));
 }
 
+/// A running foot set a little inside the usual margin band (at 89% of a page with wide margins)
+/// is noise too, when it stands at the same height on many pages; a body line is not.
+#[test]
+fn running_feet_a_little_inside_the_margin_are_noise() {
+    let mut pages = Vec::new();
+    for p in 0..5 {
+        let mut lines = para(LOREM, p, 108.0, 100.0, 5, 90);
+        lines.push(line("Journal of Applied Clinical Medical Physics, Vol. 5, No. 4, Fall 2004", p, 108.0, 707.0, 8.0));
+        lines.push(line("This last paragraph of the page ends on a line near its foot.", p, 108.0, 690.0 - 3.0 * p as f64, 10.0));
+        pages.push(Page { width: 612.0, height: 792.0, lines, graphics: PageGraphics::default() });
+    }
+    let mut r = White;
+    let log = |_: &str| {};
+    let an = Analyzer::new(pages.clone(), &mut r, &log);
+    assert!(an.is_noise(&pages[2].lines[5]));
+    assert!(!an.is_noise(&pages[2].lines[6]));
+    assert!(!an.is_noise(&pages[2].lines[1]));
+}
+
+/// The title is not the article type set above it in the same type ("Research Article"), nor a
+/// journal's one-word logo in larger type ("crossm") or its name over the article type ("BMC
+/// Neurology" / "Proceedings"), and an article type set as the title's first line is not part of it
+/// ("Clinical Study" / "Risk Factors at Birth…"); a title of one word alone is still the title.
+#[test]
+fn the_title_is_not_the_article_type_or_a_logo() {
+    let title_of = |p1: Vec<PLine>| {
+        let mut lines = p1;
+        lines.extend(para(LOREM, 0, 72.0, 300.0, 8, 90));
+        let p2 = Page { width: 612.0, height: 792.0, lines: para(LOREM, 1, 72.0, 100.0, 8, 90), graphics: PageGraphics::default() };
+        let (paras, _) = analyse(vec![Page { width: 612.0, height: 792.0, lines, graphics: PageGraphics::default() }, p2]);
+        paras.iter().filter(|p| p.kind == Kind::Title).map(|p| p.text()).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        title_of(vec![
+            line("Research Article", 0, 51.0, 136.0, 18.0),
+            bold(line("Sensitivity of Beech Trees to Global Change", 0, 51.0, 170.0, 18.0)),
+            line("Algirdas Augustaitis and Dalia Jasineviciene", 0, 87.0, 230.0, 12.0),
+        ]),
+        vec!["Sensitivity of Beech Trees to Global Change"]
+    );
+    assert_eq!(
+        title_of(vec![
+            line("crossm", 0, 505.0, 69.0, 26.0),
+            bold(line("Hacking the Cell: Network Intrusion by E1A", 0, 42.0, 133.0, 18.0)),
+        ]),
+        vec!["Hacking the Cell: Network Intrusion by E1A"]
+    );
+    assert_eq!(
+        title_of(vec![
+            line("Clinical Study", 0, 51.0, 136.0, 18.0),
+            line("Risk Factors at Birth for Brachial Plexus Injury", 0, 51.0, 158.0, 18.0),
+        ]),
+        vec!["Risk Factors at Birth for Brachial Plexus Injury"]
+    );
+    // the journal's name in the masthead, the article type, then the title
+    assert_eq!(
+        title_of(vec![
+            bold(line("BMC Neurology", 0, 55.0, 35.0, 24.0)),
+            line("Proceedings", 0, 55.0, 87.0, 14.0),
+            bold(line("ADDME: Avoiding Drug Development Mistakes Early", 0, 55.0, 105.0, 16.0)),
+            line("Katya Tsaioun and Michel Bottlaender", 0, 55.0, 140.0, 11.0),
+        ]),
+        vec!["ADDME: Avoiding Drug Development Mistakes Early"]
+    );
+    // a title of one word under the article type (a logo is a word at the top of the page)
+    assert_eq!(
+        title_of(vec![
+            line("ARTICLE", 0, 44.0, 129.0, 14.0),
+            line("TriQuinoline", 0, 44.0, 170.0, 24.0),
+            bold(line("1 Introduction", 0, 72.0, 280.0, 12.0)),
+        ]),
+        vec!["TriQuinoline"]
+    );
+}
+
+/// A paragraph that stops in the middle of a word goes on in the next one that starts in lower
+/// case, past a figure's title and legend set as text between them ("… and possi-" / "bility …").
+#[test]
+fn a_word_broken_across_a_figures_text_is_joined() {
+    let long = "Patients were told about the reason for the procedure, how it is done, its risks and its benefits, and possi-";
+    let paras = vec![
+        Para::new(vec![line(long, 0, 72.0, 600.0, 10.0)], 0, Kind::Text),
+        Para::new(vec![line("Figure 1", 0, 300.0, 100.0, 9.0)], 1, Kind::Caption),
+        Para::new(vec![line("Flow chart of the study design", 1, 300.0, 120.0, 10.0)], 1, Kind::Text),
+        Para::new(vec![line("Flow chart of the study design: In the written group, patients read it first.", 1, 300.0, 400.0, 10.0)], 1, Kind::Text),
+        Para::new(vec![line("bility of receiving a hypnotic drug during the endoscopy.", 1, 72.0, 72.0, 10.0)], 1, Kind::Text),
+    ];
+    let book = assemble(paras, PaperMeta::default(), &PaperMeta::default(), 10.0, &Options { offline: true, ..Default::default() }).unwrap();
+    let html: String = book.chapters.iter().map(|c| c.html.clone()).collect();
+    assert!(html.contains("and possibility of receiving a hypnotic drug"), "{html}");
+}
+
+/// A title in the PDF's document info that is the typesetter's file name is no title.
+#[test]
+fn file_names_are_no_titles() {
+    let pages = sample_pages();
+    let mut r = White;
+    let log = |_: &str| {};
+    let mut an = Analyzer::new(pages, &mut r, &log);
+    let paras = an.analyze();
+    for junk in ["1471-2105-5-154.fm", "ppat.1000572 1..15", "Xia et al.indd", "jth_2525 910..917", "Microsoft Word - 100710.docx"] {
+        let info = DocInfo { title: junk.into(), ..Default::default() };
+        assert_eq!(an.meta_guess(&paras, &info, || None).title, "A Tiny Test Paper About Boxes", "{junk}");
+    }
+    let info = DocInfo { title: "Redox&#x02010;Responsive Dendrimer Nanogels".into(), ..Default::default() };
+    assert_eq!(an.meta_guess(&paras, &info, || None).title, "Redox\u{2010}Responsive Dendrimer Nanogels");
+}
+
 #[test]
 fn line_end_markers_urls_and_captions() {
     // a hyphenation hyphen taken out (GLUE) joins with nothing; a real one (HARD_HYPHEN) is kept
@@ -647,6 +755,7 @@ fn first_page_footnotes_of_several_publishers() {
         "Open Access This article is licensed under a Creative Commons Attribution 4.0 International License",
         "Correspondence to: J. Doe, Department of Biology, University of X, jdoe@x.edu",
         "Jane Doe, Department of Biology, jdoe@x.edu",
+        "Attribution License (http://creativecommons.org/licenses/by/2.0), which permits unrestricted use, distribution, and reproduction in any medium, provided the original work is properly cited.",
     ] {
         assert!(small(t), "{t}");
     }
@@ -1456,6 +1565,75 @@ fn pdfium_accent_drawn_after_the_line() {
     let (lines, _) = super::text_lines(&data).unwrap();
     let text: Vec<String> = lines.iter().map(|l| l.text.clone()).collect();
     assert!(text.iter().any(|t| t == "Sarah Jäkel and Ruth Smith wrote it."), "{text:?}");
+}
+
+/// A character past U+FFFF (the mathematical italic 𝜋 of unicode-math or Cambria Math): PDFium
+/// gives its two UTF-16 surrogates as two characters, which are one character of the text, not
+/// none ("where is a reference policy" for "where 𝜋 is a reference policy").
+#[test]
+#[ignore]
+fn pdfium_characters_past_the_basic_plane() {
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CIDSystemInfo << /Registry (Adobe) \
+                /Ordering (UCS) /Supplement 0 >> def /CMapName /Adobe-Identity-UCS def /CMapType 2 def \
+                1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <70> <D835DF0B> endbfchar \
+                endcmap CMapName currentdict /CMap defineresource pop end end\n";
+    let content = "BT /F1 10 Tf 72 700 Td (where ) Tj /F2 10 Tf (p) Tj /F1 10 Tf ( is a reference policy.) Tj ET\n";
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 7 0 R >>"
+            .into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Italic /ToUnicode 6 0 R >>".into(),
+        format!("<< /Length {} >>\nstream\n{cmap}endstream", cmap.len()),
+        format!("<< /Length {} >>\nstream\n{content}endstream", content.len()),
+    ];
+    let mut data = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(data.len());
+        data.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+    }
+    let xref = data.len();
+    data.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).bytes());
+    for o in offsets {
+        data.extend(format!("{o:010} 00000 n \n").bytes());
+    }
+    data.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).bytes());
+    let (lines, _) = super::text_lines(&data).unwrap();
+    let text: Vec<String> = lines.iter().map(|l| l.text.clone()).collect();
+    assert!(text.iter().any(|t| t == "where \u{1D70B} is a reference policy."), "{text:?}");
+}
+
+/// The next column's heading on the baseline of a line of text, a gutter of 1.3 em away in larger
+/// type, is a line of its own, not the end of that line ("… HIV (human Experimental design").
+#[test]
+#[ignore]
+fn pdfium_a_heading_beside_a_line_is_a_line_of_its_own() {
+    // Times-Roman 10 pt: "or even HIV (human" is 83.03 pt wide, from 72 to 155.03
+    let content = "BT /F2 10 Tf 72 700 Td (or even HIV \\(human) Tj ET\nBT /F1 13 Tf 172 700 Td (Experimental design) Tj ET\n\
+                   BT /F2 10 Tf 72 688 Td (immunodeficiency virus infection.) Tj ET\n"
+        .to_string();
+    let data = pdf_of(&[content], "Columns");
+    let (lines, _) = super::text_lines(&data).unwrap();
+    let text: Vec<String> = lines.iter().map(|l| l.text.trim().to_string()).collect();
+    assert!(text.iter().any(|t| t == "or even HIV (human"), "{text:?}");
+    assert!(text.iter().any(|t| t == "Experimental design"), "{text:?}");
+}
+
+/// A preprint's line numbers in 8.6 pt beside 10 pt text (LaTeX's lineno at \\small) are cut off
+/// their lines, not read as part of the text ("… gene–gene dependence 103 and improving …").
+#[test]
+#[ignore]
+fn pdfium_line_numbers_a_little_smaller_than_the_text() {
+    let content = "BT /F2 8.6 Tf 61 700 Td (102) Tj /F2 10 Tf 24 0 Td (of expression differences between pairs of genes) Tj ET\n\
+                   BT /F2 8.6 Tf 61 686 Td (103) Tj /F2 10 Tf 24 0 Td (and improving convergence in practice.) Tj ET\n"
+        .to_string();
+    let data = pdf_of(&[content], "Line numbers");
+    let (lines, _) = super::text_lines(&data).unwrap();
+    let text: Vec<String> = lines.iter().map(|l| l.text.trim().to_string()).collect();
+    assert!(text.iter().any(|t| t == "of expression differences between pairs of genes"), "{text:?}");
+    assert!(text.iter().any(|t| t == "and improving convergence in practice."), "{text:?}");
 }
 
 /// Symbol fonts named like letters (see `symbols`): Advent's Math Pi 6 bullet "d", AdvPSSym's "ª"

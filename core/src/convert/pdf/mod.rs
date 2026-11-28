@@ -505,6 +505,29 @@ pub fn place_footnotes(notes: &[(String, String, String, usize)], chapters: &mut
     }
 }
 
+/// The paragraph among the last few that stops in the middle of a word ("… and possi-") on the page
+/// of `p` or the one before, for `p` starting in lower case ("bility of …") to go on.
+fn broken_word_before(merged: &[Para], p: &Para) -> Option<usize> {
+    if !p.text().starts_with(|c: char| c.is_lowercase()) {
+        return None;
+    }
+    let mut seen = 0;
+    for (k, q) in merged.iter().enumerate().rev() {
+        if matches!(q.kind, Kind::Footnote | Kind::Sidenote) || q.boxed != p.boxed {
+            continue;
+        }
+        seen += 1;
+        if seen > 8 || q.page + 1 < p.page {
+            return None;
+        }
+        let t = q.text();
+        if matches!(q.kind, Kind::Text | Kind::Abstract) && t.chars().count() >= 100 && re!(r"\p{Ll}\p{Ll}[-\u{AD}]$").is_match(t.trim_end()) {
+            return Some(k);
+        }
+    }
+    None
+}
+
 /// A PDF's reference list: its entries keep the numbers they are printed with.
 const REFS_OL: &str = "<ol class=\"refs\" style=\"list-style-type: none; padding-left: 0\">";
 
@@ -571,6 +594,12 @@ pub fn assemble_book(
                     .count();
                 if merged[j].kind == Kind::Text && between <= 8 && !ends_sentence(&merged[j].text()) {
                     merged[j].lines.extend(p.lines);
+                    continue;
+                }
+                // (past a figure's own text too, its title and legend set as text, when the paragraph
+                // before stops in the middle of a word: "… and possi-" / "bility of …")
+                if let Some(k) = broken_word_before(&merged, &p) {
+                    merged[k].lines.extend(p.lines);
                     continue;
                 }
             }
