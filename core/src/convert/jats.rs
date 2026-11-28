@@ -585,8 +585,50 @@ impl<'a> JatsConverter<'a> {
             }
             "object-id" | "permissions" | "media" | "institution-id" => String::new(),
             "alternatives" => self.alternatives(ch, false),
+            // a reference outside the reference list (eLife's datasets under "Data availability")
+            "element-citation" | "mixed-citation" | "nlm-citation" => self.citation(ch),
+            "name" | "string-name" | "person-group" => self.names(ch),
+            "etal" => {
+                let t = self.inline(ch);
+                if !t.trim().is_empty() {
+                    t
+                } else if next_text(ch).starts_with('.') {
+                    "et al".into()
+                } else {
+                    "et al.".into()
+                }
+            }
             _ => self.inline(ch),
         }
+    }
+
+    /// A name or a group of names in a formatted reference, spaced as it is read: "Abadi M.,
+    /// Agarwal A., et al." where Frontiers' XML has `<name><surname>Abadi</surname><given-names>M.
+    /// </given-names></name><name>…` with nothing between the parts or the names.
+    fn names(&mut self, el: Node<'a>) -> String {
+        let group = el.name() == "person-group";
+        let mut out = String::new();
+        let mut prev_el = false;
+        for ch in el.children() {
+            if ch.is_text() {
+                // (a line break between two names stands for the separator put there)
+                if !(prev_el && ch.text().trim().is_empty()) {
+                    out += &esc(ch.text());
+                    prev_el = false;
+                }
+                continue;
+            }
+            let part = self.node(ch);
+            if part.trim().is_empty() {
+                continue;
+            }
+            if prev_el {
+                out += if group { ", " } else { " " };
+            }
+            out += &part;
+            prev_el = true;
+        }
+        out
     }
 
     // MARK: - Math
@@ -698,7 +740,7 @@ impl<'a> JatsConverter<'a> {
         let mut seen_alt = HashSet::new();
         let mut seen_src = HashSet::new();
         for g in el.descendants("graphic") {
-            if g.attr("content-type") == Some("thumb") {
+            if g.attr("content-type") == Some("thumb") || !own_float(g, el) {
                 continue;
             }
             let alt_parent = g.parent().filter(|p| p.name() == "alternatives");
@@ -751,7 +793,14 @@ impl<'a> JatsConverter<'a> {
             self.missing_figures += 1;
             imgs = vec!["<span class=\"missing\">[Figure image not available]</span>".into()];
         }
-        format!("<figure{}>{}<figcaption>{}</figcaption></figure>", id_attr(el), imgs.join(""), self.caption(el))
+        let mut html =
+            format!("<figure{}>{}<figcaption>{}</figcaption></figure>", id_attr(el), imgs.join(""), self.caption(el));
+        // figures inside this one (PMC's eLife figure supplements: <fig><p content-type=
+        // "supplemental-figure"><fig id="fig1s1">…): each its own figure, after this one
+        for sub in el.descendants("fig").into_iter().filter(|f| own_float(*f, el)) {
+            html += &self.fig(sub);
+        }
+        html
     }
 
     fn table_wrap(&mut self, el: Node<'a>) -> String {
@@ -852,10 +901,17 @@ impl<'a> JatsConverter<'a> {
             // formatted versions of the same reference): look inside it too
             let mut holders = vec![r];
             holders.extend(r.children_named("citation-alternatives"));
-            let Some(cit) = ["element-citation", "mixed-citation", "citation", "nlm-citation"]
-                .iter()
-                .find_map(|n| holders.iter().find_map(|h| h.child(n)))
-            else {
+            // (of the two, the formatted one: the reference as the paper prints it; Springer
+            // Nature's structured one has the first author only, "<etal/>")
+            let formatted = r
+                .children_named("citation-alternatives")
+                .flat_map(|a| a.children_named("mixed-citation").collect::<Vec<_>>())
+                .find(|m| own_text_len(*m) > 10);
+            let Some(cit) = formatted.or_else(|| {
+                ["element-citation", "mixed-citation", "citation", "nlm-citation"]
+                    .iter()
+                    .find_map(|n| holders.iter().find_map(|h| h.child(n)))
+            }) else {
                 continue;
             };
             items += &format!("<li{}>{}</li>", id_attr(r), self.citation(cit));
@@ -864,18 +920,43 @@ impl<'a> JatsConverter<'a> {
     }
 
     fn citation(&mut self, c: Node<'a>) -> String {
-        let pub_doi = c
-            .descendants("pub-id")
-            .into_iter()
-            .find(|p| p.attr("pub-id-type") == Some("doi"))
-            .map(|p| p.all_text().trim().to_string());
+        // (the formatted version of a reference may leave its DOI to the structured one beside it)
+        let doi_of = |n: Node<'a>| {
+            n.descendants("pub-id")
+                .into_iter()
+                .find(|p| p.attr("pub-id-type") == Some("doi"))
+                .map(|p| p.all_text().trim().to_string())
+        };
+        let pub_doi = doi_of(c).or_else(|| c.parent().filter(|p| p.name() == "citation-alternatives").and_then(doi_of));
         let doi_link = |d: &str| format!("<a href=\"https://doi.org/{}\">doi:{}</a>", esc(d), esc(d));
 
-        let own: String = c.children().filter(|x| x.is_text()).map(|x| x.text()).collect();
-        if c.name() == "mixed-citation" && own.trim().chars().count() > 10 {
-            let mut s = self.inline_skip(c, &["pub-id"]);
+        if c.name() == "mixed-citation" && own_text_len(c) > 10 {
+            // its parts as the paper prints them; a space where two run together (Springer
+            // Nature's "<italic>Annu. Rev.</italic><bold>32</bold>")
+            let mut s = String::new();
+            let mut prev_el = false;
+            for ch in c.children() {
+                if ch.is_text() {
+                    s += &esc(ch.text());
+                    prev_el = false;
+                    continue;
+                }
+                if ch.name() == "pub-id" {
+                    continue;
+                }
+                let part = self.node(ch);
+                let starts_word = text_of_html(&part).starts_with(|x: char| x.is_alphanumeric());
+                if prev_el && starts_word && text_of_html(&s).ends_with(|x: char| x.is_alphanumeric() || x == '.') {
+                    s.push(' ');
+                }
+                prev_el = !part.is_empty() || prev_el;
+                s += &part;
+            }
             if let Some(d) = pub_doi.as_deref().filter(|d| !d.is_empty()) {
-                s += &format!(" {}", doi_link(d));
+                // (PLOS: "<comment>doi: </comment><pub-id>…": the link stands for both)
+                let t = s.trim_end();
+                let t = if t.to_lowercase().ends_with("doi:") { &t[..t.len() - 4] } else { t };
+                s = format!("{} {}", t.trim_end(), doi_link(d));
             }
             return s;
         }
@@ -893,21 +974,38 @@ impl<'a> JatsConverter<'a> {
                 names.push(col.plain());
             }
         }
+        let etal = c.child("etal").is_some() || c.children_named("person-group").any(|pg| pg.child("etal").is_some());
         if names.len() > 10 {
             names.truncate(10);
             names.push("et al.".into());
+        } else if etal && !names.is_empty() {
+            names.push("et al.".into());
         }
         let year = c.child_text("year").unwrap_or_default();
-        let title_el = c.child("article-title").or_else(|| c.child("chapter-title"));
+        let title_el = ["article-title", "chapter-title", "part-title", "data-title"].iter().find_map(|n| c.child(n));
         let title = title_el.map(|t| self.inline(t)).unwrap_or_default();
         let src = c.child("source").map(|t| self.inline(t)).unwrap_or_default();
+        let publisher = [c.child_text("publisher-loc"), c.child_text("publisher-name")]
+            .into_iter()
+            .flatten()
+            .map(|t| trim_ws(&t).to_string())
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join(": ");
+        // a dataset's accession number ("S-BIAD1513")
+        let accession = c
+            .children_named("pub-id")
+            .find(|p| ["accession", "archive"].contains(&p.attr("pub-id-type").unwrap_or("")))
+            .map(|p| trim_ws(&p.all_text()).to_string())
+            .unwrap_or_default();
         let vol = c.child_text("volume").unwrap_or_default();
         let fp = c.child_text("fpage").unwrap_or_default();
         let lp = c.child_text("lpage").unwrap_or_default();
         let eloc = c.child_text("elocation-id").unwrap_or_default();
         let mut parts: Vec<String> = Vec::new();
         if !names.is_empty() {
-            parts.push(format!("{}.", esc(&names.join(", "))));
+            let n = names.join(", ");
+            parts.push(if n.ends_with('.') { esc(&n) } else { format!("{}.", esc(&n)) });
         }
         if !year.is_empty() {
             parts.push(format!("{}.", esc(&year)));
@@ -930,11 +1028,21 @@ impl<'a> JatsConverter<'a> {
             }
             parts.push(format!("{s}."));
         }
+        if !publisher.is_empty() {
+            parts.push(format!("{}.", esc(&publisher)));
+        }
+        if !accession.is_empty() {
+            parts.push(format!("{}.", esc(&accession)));
+        }
+        let link = c.children().find(|x| ["ext-link", "uri"].contains(&x.name()));
         if let Some(d) = pub_doi.as_deref().filter(|d| !d.is_empty()) {
             parts.push(doi_link(d));
         } else if let Some(p) = c.descendants("pub-id").into_iter().find(|p| p.attr("pub-id-type") == Some("pmid")) {
             let p = p.all_text().trim().to_string();
             parts.push(format!("<a href=\"https://pubmed.ncbi.nlm.nih.gov/{}\">PMID {}</a>", esc(&p), esc(&p)));
+        } else if let Some(l) = link {
+            // a web page's or software's address
+            parts.push(self.node(l));
         }
         if parts.is_empty() {
             self.inline(c)
@@ -944,12 +1052,65 @@ impl<'a> JatsConverter<'a> {
     }
 }
 
+/// Rendered inline XHTML without its tags (for looking at its first and last characters).
+fn text_of_html(h: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in h.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The length of an element's own text, without its children's: a formatted reference has its
+/// punctuation and words there, a structured one at most a few separators.
+fn own_text_len(c: Node) -> usize {
+    c.children().filter(|x| x.is_text()).map(|x| x.text()).collect::<String>().trim().chars().count()
+}
+
+/// The text right after `n` (after its parent's end when it is the last child), "" when an
+/// element follows.
+fn next_text(n: Node) -> String {
+    let Some(p) = n.parent() else { return String::new() };
+    let mut after = false;
+    for c in p.children() {
+        if after {
+            return if c.is_text() { c.text().to_string() } else { String::new() };
+        }
+        after = c == n;
+    }
+    if p.name() == "person-group" {
+        return next_text(p);
+    }
+    String::new()
+}
+
 fn pad2(s: &str) -> String {
     if s.chars().count() == 1 {
         format!("0{s}")
     } else {
         s.to_string()
     }
+}
+
+/// Whether `n` belongs to the figure or table `el` itself, not to a figure nested inside it.
+fn own_float(n: Node, el: Node) -> bool {
+    let mut p = n.parent();
+    while let Some(x) = p {
+        if x == el {
+            return true;
+        }
+        if x.name() == "fig" {
+            return false;
+        }
+        p = x.parent();
+    }
+    true
 }
 
 fn has_section_ancestor(n: Node, stop: Node) -> bool {

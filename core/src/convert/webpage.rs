@@ -790,6 +790,7 @@ fn drop_reason(c: Node) -> bool {
     if !PROTECTED.contains(&c.name()) && c.attr("role") != Some("main") {
         let tok = c.name_tokens();
         if JUNK_TOKENS.iter().any(|j| tok.contains(*j))
+            && !is_toc_section(c, &tok)
             && c.first_descendant("math").is_none()
             && !tok.contains("abstract")
             && !tok.contains("body")
@@ -804,6 +805,21 @@ fn drop_reason(c: Node) -> bool {
         }
     }
     false
+}
+
+/// A section of the article marked as one the page's contents list (PLOS: `<div class="section
+/// toc-section">` around "Supporting information", "Acknowledgments", "References"): "toc" the
+/// only furniture word in its class, a heading of its own and text besides headings and links
+/// (not the contents list itself).
+fn is_toc_section(c: Node, tok: &HashSet<String>) -> bool {
+    fn plain_words(n: Node) -> usize {
+        n.children()
+            .map(|x| if x.is_text() { words(x.text()) } else if x.name() == "a" || is_heading(x) { 0 } else { plain_words(x) })
+            .sum()
+    }
+    JUNK_TOKENS.iter().filter(|j| tok.contains(**j)).all(|j| *j == "toc")
+        && c.elements().filter(|e| !(e.name() == "a" && e.plain().trim().is_empty())).take(2).any(is_heading)
+        && plain_words(c) > 0
 }
 
 fn is_main_candidate(n: Node) -> bool {
@@ -1172,6 +1188,7 @@ impl<'b> Renderer<'b> {
                 let t = self.ref_inline(li).trim().to_string();
                 if !t.is_empty() {
                     let id = self.kept_id(li).map(|i| format!(" id=\"{}\"", esc(&i))).unwrap_or_default();
+                    let t = self.without_own_number(&t);
                     self.emit(&format!("<li{id}>{t}</li>"));
                 }
             }
@@ -1190,11 +1207,26 @@ impl<'b> Renderer<'b> {
             let t = self.ref_inline(n).trim().to_string();
             if !t.is_empty() {
                 let id = self.kept_id(n).map(|i| format!(" id=\"{}\"", esc(&i))).unwrap_or_default();
+                let t = self.without_own_number(&t);
                 self.emit(&format!("<li{id}>{t}</li>"));
             }
             return true;
         }
         false
+    }
+
+    /// A reference without the number the page writes in front of it ("1.", "[1]", PLOS's
+    /// `<span class="order">1.</span>`, Frontiers' label "1"): the list numbers its entries. Only
+    /// the entry's own place in the list, so a list that skips or starts elsewhere keeps them.
+    fn without_own_number(&self, t: &str) -> String {
+        let n = self.chapters.last().and_then(|c| c.refs.as_ref()).map(|r| r.len() + 1).unwrap_or(0);
+        let Some(c) = re!(r#"^((?:<span id="[^"]*"></span>\s*)*)\[?(\d{1,4})[.)\]]?(\s*(?:<span id="[^"]*"></span>\s*)+|\s+)"#).captures(t) else {
+            return t.to_string();
+        };
+        if c[2].parse::<usize>().ok() != Some(n) || c[0].len() == t.len() {
+            return t.to_string();
+        }
+        format!("{}{}{}", &c[1], c[3].trim(), &t[c[0].len()..])
     }
 
     /// A reference's text without its rows of service links ("Article · PubMed · Google Scholar").
@@ -1284,6 +1316,29 @@ impl<'b> Renderer<'b> {
         self.inline_content(n)
     }
 
+    /// A reference's names in spans set apart only by the page's style sheet (Frontiers:
+    /// `<span class="References__name"><span class="References__surname">Abadi</span><span
+    /// class="References__givenNames">M.</span></span><span class="References__name">…`, then
+    /// `<span class="ReferencesList_etal">et al</span>`): "Abadi M., Agarwal A., et al".
+    fn names(&mut self, n: Node) -> String {
+        let mut s = String::new();
+        let mut prev: Option<u8> = None;
+        for c in n.children() {
+            let part = if c.is_text() { None } else { name_part(c) };
+            let t = self.inline(c);
+            if let (Some(a), Some(b)) = (prev, part) {
+                if !t.trim().is_empty() && !s.ends_with(char::is_whitespace) && !t.starts_with([',', '.', ';']) {
+                    s += if a == 1 && b == 1 { " " } else { ", " };
+                }
+            }
+            if !t.is_empty() {
+                prev = part;
+            }
+            s += &t;
+        }
+        s
+    }
+
     fn inline_kids(&mut self, n: Node) -> String {
         let mut s = String::new();
         for c in n.children() {
@@ -1345,7 +1400,7 @@ impl<'b> Renderer<'b> {
                 if is_heading(n) {
                     return format!("<strong>{}</strong> ", self.inline_kids(n));
                 }
-                let inner = self.inline_kids(n);
+                let inner = if n.elements().any(|c| name_part(c).is_some()) { self.names(n) } else { self.inline_kids(n) };
                 if BLOCK_NAMES.contains(&n.name()) && !inner.is_empty() {
                     inner + " "
                 } else {
@@ -1650,6 +1705,21 @@ pub(crate) fn text_node(doc: &mut Doc, t: &str) -> NodeId {
 
 /// A reference's service link or back-link, by its text ("OpenUrl", "CrossRef", "PubMed",
 /// "Abstract/FREE Full Text", "Google Scholar", "↵").
+/// A part of an author's name by its class (1: "surname", "given-names"), or a whole name (2:
+/// "References__name", "string-name", "etal", "collab"); see [`Renderer::names`].
+fn name_part(n: Node) -> Option<u8> {
+    let class = n.attr("class")?.to_ascii_lowercase();
+    let mut kind = None;
+    for t in class.split_whitespace() {
+        if ["surname", "given", "forename"].iter().any(|k| t.contains(k)) {
+            kind = Some(1);
+        } else if t == "name" || t.ends_with("__name") || t.ends_with("string-name") || t.contains("etal") || t.contains("collab") {
+            kind = kind.or(Some(2));
+        }
+    }
+    kind
+}
+
 fn is_service_link(text: &str) -> bool {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     RE.get_or_init(|| {

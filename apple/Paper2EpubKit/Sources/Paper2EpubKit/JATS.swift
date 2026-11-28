@@ -419,9 +419,66 @@ final class JATSConverter {
             return ""
         case "alternatives":
             return alternatives(ch, display: false)
+        // a reference outside the reference list (eLife's datasets under "Data availability")
+        case "element-citation", "mixed-citation", "nlm-citation":
+            return citation(ch)
+        case "name", "string-name", "person-group":
+            return names(ch)
+        case "etal":
+            let t = inline(ch)
+            if !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return t }
+            return Self.nextText(ch).hasPrefix(".") ? "et al" : "et al."
         default:
             return inline(ch)
         }
+    }
+
+    /// A name or a group of names in a formatted reference, spaced as it is read: "Abadi M.,
+    /// Agarwal A., et al." where Frontiers' XML has `<name><surname>Abadi</surname><given-names>M.
+    /// </given-names></name><name>…` with nothing between the parts or the names.
+    func names(_ el: XNode) -> String {
+        let group = el.name == "person-group"
+        var out = ""
+        var prevEl = false
+        for ch in el.children {
+            if ch.isText {
+                // (a line break between two names stands for the separator put there)
+                if !(prevEl && ch.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                    out += esc(ch.text)
+                    prevEl = false
+                }
+                continue
+            }
+            let part = node(ch)
+            if part.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+            if prevEl { out += group ? ", " : " " }
+            out += part
+            prevEl = true
+        }
+        return out
+    }
+
+    /// The text right after `n` (after its parent's end when it is the last child), "" when an
+    /// element follows.
+    static func nextText(_ n: XNode) -> String {
+        guard let p = n.parent, let i = p.children.firstIndex(where: { $0 === n }) else { return "" }
+        if i + 1 < p.children.count { return p.children[i + 1].isText ? p.children[i + 1].text : "" }
+        return p.name == "person-group" ? nextText(p) : ""
+    }
+
+    /// Rendered inline XHTML without its tags (for looking at its first and last characters).
+    static func textOfHTML(_ h: String) -> String {
+        var out = "", inTag = false
+        for c in h {
+            if c == "<" { inTag = true } else if c == ">" { inTag = false } else if !inTag { out.append(c) }
+        }
+        return out
+    }
+
+    /// The length of an element's own text, without its children's: a formatted reference has its
+    /// punctuation and words there, a structured one at most a few separators.
+    static func ownTextLength(_ c: XNode) -> Int {
+        c.children.filter(\.isText).map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines).count
     }
 
     // MARK: - Math
@@ -515,7 +572,7 @@ final class JATSConverter {
         var out: [String] = []
         var seenAlt = Set<ObjectIdentifier>()
         var seenSrc = Set<String>()
-        for g in el.descendants("graphic") where g.attr("content-type") != "thumb" {
+        for g in el.descendants("graphic") where g.attr("content-type") != "thumb" && Self.ownFloat(g, el) {
             if let p = g.parent, p.name == "alternatives", seenAlt.contains(ObjectIdentifier(p)) { continue }
             guard let src = image(g.attr("href")), !seenSrc.contains(src) else { continue }
             if let p = g.parent, p.name == "alternatives" { seenAlt.insert(ObjectIdentifier(p)) }
@@ -542,7 +599,22 @@ final class JATSConverter {
             imgs = ["<span class=\"missing\">[Figure image not available]</span>"]
         }
         let idAttr = el.attr("id").map { " id=\"\(esc($0))\"" } ?? ""
-        return "<figure\(idAttr)>\(imgs.joined())<figcaption>\(caption(el))</figcaption></figure>"
+        var html = "<figure\(idAttr)>\(imgs.joined())<figcaption>\(caption(el))</figcaption></figure>"
+        // figures inside this one (PMC's eLife figure supplements: <fig><p content-type=
+        // "supplemental-figure"><fig id="fig1s1">…): each its own figure, after this one
+        for sub in el.descendants("fig") where Self.ownFloat(sub, el) { html += fig(sub) }
+        return html
+    }
+
+    /// Whether `n` belongs to the figure or table `el` itself, not to a figure nested inside it.
+    static func ownFloat(_ n: XNode, _ el: XNode) -> Bool {
+        var p = n.parent
+        while let x = p {
+            if x === el { return true }
+            if x.name == "fig" { return false }
+            p = x.parent
+        }
+        return true
     }
 
     func tableWrap(_ el: XNode) -> String {
@@ -602,7 +674,11 @@ final class JATSConverter {
             // newer PMC XML wraps each reference in <citation-alternatives> (structured and
             // formatted versions of the same reference): look inside it too
             let holders = [ref] + ref.children("citation-alternatives")
-            guard let cit = ["element-citation", "mixed-citation", "citation", "nlm-citation"]
+            // (of the two, the formatted one: the reference as the paper prints it; Springer
+            // Nature's structured one has the first author only, "<etal/>")
+            let formatted = ref.children("citation-alternatives").flatMap { $0.children("mixed-citation") }
+                .first { Self.ownTextLength($0) > 10 }
+            guard let cit = formatted ?? ["element-citation", "mixed-citation", "citation", "nlm-citation"]
                 .lazy.compactMap({ n in holders.lazy.compactMap { $0.child(n) }.first }).first else { continue }
             let idAttr = ref.attr("id").map { " id=\"\(esc($0))\"" } ?? ""
             items += "<li\(idAttr)>\(citation(cit))</li>"
@@ -611,14 +687,35 @@ final class JATSConverter {
     }
 
     func citation(_ c: XNode) -> String {
-        let pubDOI = c.descendants("pub-id").first { $0.attr("pub-id-type") == "doi" }?.allText
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // (the formatted version of a reference may leave its DOI to the structured one beside it)
+        func doiOf(_ n: XNode) -> String? {
+            n.descendants("pub-id").first { $0.attr("pub-id-type") == "doi" }?.allText.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let pubDOI = doiOf(c) ?? c.parent.flatMap { $0.name == "citation-alternatives" ? doiOf($0) : nil }
         func doiLink(_ d: String) -> String { "<a href=\"https://doi.org/\(esc(d))\">doi:\(esc(d))</a>" }
 
-        let ownText = c.children.filter(\.isText).map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
-        if c.name == "mixed-citation", ownText.count > 10 {
-            var s = inline(c, skip: ["pub-id"])
-            if let d = pubDOI, !d.isEmpty { s += " " + doiLink(d) }
+        if c.name == "mixed-citation", Self.ownTextLength(c) > 10 {
+            // its parts as the paper prints them; a space where two run together (Springer
+            // Nature's "<italic>Annu. Rev.</italic><bold>32</bold>")
+            var s = ""
+            var prevEl = false
+            for ch in c.children {
+                if ch.isText { s += esc(ch.text); prevEl = false; continue }
+                if ch.name == "pub-id" { continue }
+                let part = node(ch)
+                let startsWord = Self.textOfHTML(part).first.map { $0.isLetter || $0.isNumber } ?? false
+                if prevEl, startsWord, let last = Self.textOfHTML(s).last, last.isLetter || last.isNumber || last == "." { s += " " }
+                prevEl = !part.isEmpty || prevEl
+                s += part
+            }
+            if let d = pubDOI, !d.isEmpty {
+                // (PLOS: "<comment>doi: </comment><pub-id>…": the link stands for both)
+                var t = s
+                while t.last?.isWhitespace == true { t.removeLast() }
+                if t.lowercased().hasSuffix("doi:") { t.removeLast(4) }
+                while t.last?.isWhitespace == true { t.removeLast() }
+                s = t + " " + doiLink(d)
+            }
             return s
         }
         var names: [String] = []
@@ -632,15 +729,25 @@ final class JATSConverter {
             }
             for col in pg.children("collab") { names.append(col.plain) }
         }
-        if names.count > 10 { names = Array(names.prefix(10)) + ["et al."] }
+        let etal = c.child("etal") != nil || groups.contains { $0.child("etal") != nil }
+        if names.count > 10 { names = Array(names.prefix(10)) + ["et al."] } else if etal, !names.isEmpty { names.append("et al.") }
         let year = c.childText("year") ?? ""
-        let titleEl = c.child("article-title") ?? c.child("chapter-title")
+        let titleEl = ["article-title", "chapter-title", "part-title", "data-title"].lazy.compactMap { c.child($0) }.first
         let title = titleEl.map { inline($0) } ?? ""
         let src = c.child("source").map { inline($0) } ?? ""
+        let publisher = [c.childText("publisher-loc"), c.childText("publisher-name")].compactMap { $0 }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            .joined(separator: ": ")
+        // a dataset's accession number ("S-BIAD1513")
+        let accession = c.children("pub-id").first { ["accession", "archive"].contains($0.attr("pub-id-type") ?? "") }
+            .map { $0.allText.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
         let vol = c.childText("volume") ?? "", fp = c.childText("fpage") ?? "", lp = c.childText("lpage") ?? ""
         let eloc = c.childText("elocation-id") ?? ""
         var parts: [String] = []
-        if !names.isEmpty { parts.append(esc(names.joined(separator: ", ")) + ".") }
+        if !names.isEmpty {
+            let n = names.joined(separator: ", ")
+            parts.append(n.hasSuffix(".") ? esc(n) : esc(n) + ".")
+        }
         if !year.isEmpty { parts.append(esc(year) + ".") }
         if !title.isEmpty { parts.append(title.hasSuffix(".") ? title : title + ".") }
         if !src.isEmpty {
@@ -649,10 +756,15 @@ final class JATSConverter {
             if !fp.isEmpty { s += ":" + esc(fp) + (lp.isEmpty ? "" : "–" + esc(lp)) } else if !eloc.isEmpty { s += ":" + esc(eloc) }
             parts.append(s + ".")
         }
+        if !publisher.isEmpty { parts.append(esc(publisher) + ".") }
+        if !accession.isEmpty { parts.append(esc(accession) + ".") }
         if let d = pubDOI, !d.isEmpty { parts.append(doiLink(d)) }
         else if let pmid = c.descendants("pub-id").first(where: { $0.attr("pub-id-type") == "pmid" })?.allText {
             let p = pmid.trimmingCharacters(in: .whitespacesAndNewlines)
             parts.append("<a href=\"https://pubmed.ncbi.nlm.nih.gov/\(esc(p))\">PMID \(esc(p))</a>")
+        } else if let l = c.children.first(where: { $0.name == "ext-link" || $0.name == "uri" }) {
+            // a web page's or software's address
+            parts.append(node(l))
         }
         return parts.isEmpty ? inline(c) : parts.joined(separator: " ")
     }

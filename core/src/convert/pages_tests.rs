@@ -173,6 +173,56 @@ fn highwire_references_lose_their_service_links() {
 }
 
 #[test]
+fn names_set_apart_by_the_style_sheet_are_spaced() {
+    // Frontiers' page (10.3389/fnins.2024.1523331): each part of a name in its own span, nothing
+    // between the spans but the style sheet's spacing and commas
+    let name = |s: &str, g: &str| {
+        format!("<span class=\"References__name\"><!--[--><span class=\"References__surname\">{s}</span><!--]--><span class=\"References__givenNames\">{g}</span></span>")
+    };
+    let entry = format!(
+        "<li class=\"References__item\" id=\"ref1\"><div class=\"References__content\"><p class=\"notranslate\"><span person-group-type=\"author\" class=\"References__personGroup\">{}{}{}<span class=\"ReferencesList_etal\">et al</span></span>. (2015). <i class=\"References__source\">TensorFlow.</i> Whitepaper.</p></div></li>",
+        name("Abadi", "M."),
+        name("Agarwal", "A."),
+        name("Citro", "C.")
+    );
+    let html = fill(GENERIC).replace("<li id=\"ref1\">Hopper G. The education of a computer. 1952.</li>", &entry);
+    let b = page_book(&html, "https://journal.example/articles/1", vec![], &offline()).unwrap();
+    let refs = &b.chapters.last().unwrap().html;
+    assert!(refs.contains(">Abadi M., Agarwal A., Citro C., et al. (2015). <i>TensorFlow.</i> Whitepaper."), "{refs}");
+}
+
+#[test]
+fn a_reference_loses_the_number_the_list_gives_it() {
+    // PLOS's page: <li><span class="order">1.</span><a id="…ref001"></a>…; Frontiers' "1" label
+    let html = fill(GENERIC).replace(
+        "<li id=\"ref1\">Hopper G. The education of a computer. 1952.</li>",
+        "<li id=\"r1\"><span class=\"order\">1.\n  </span><a name=\"ref1\" id=\"ref1\" class=\"link-target\"></a>Hopper G. The education of a computer. 1952.</li>\
+         <li><div class=\"References__label\"><p>2</p></div><div class=\"References__content\"><p>Turing A. Computing machinery and intelligence. 1950.</p></div></li>\
+         <li>4 Tesla scanners. Lovelace A. Notes. 1843.</li>",
+    );
+    let b = page_book(&html, "https://journal.example/articles/1", vec![], &offline()).unwrap();
+    let refs = &b.chapters.last().unwrap().html;
+    assert!(refs.contains("<li><span id=\"ref1\"></span>Hopper G. The education"), "{refs}");
+    assert!(refs.contains("<li>Turing A. Computing"), "{refs}");
+    // (not its own place in the list: kept)
+    assert!(refs.contains("<li>4 Tesla scanners."), "{refs}");
+}
+
+#[test]
+fn short_sections_in_the_contents_list_stay() {
+    // PLOS's page: each section a <div class="section toc-section">, the short ones too
+    let html = fill(GENERIC).replace(
+        "<section id=\"refs\">",
+        "<div class=\"section toc-section\"><a id=\"sec026\" name=\"sec026\" class=\"link-target\" title=\"Supporting information\"></a><h2>Supporting information</h2><div class=\"supplementary-material\"><h3 class=\"siTitle title-small\"><a href=\"https://journal.example/s001\">S1 Data.</a></h3><p>(XLSX)</p></div></div>\
+         <div class=\"section toc-section\"><a id=\"ack\" name=\"ack\" class=\"link-target\"></a><h2>Acknowledgments</h2><p>Fig 10 was created with BioRender.com.</p></div>\
+         <div class=\"toc\"><h2>Contents</h2><ul><li><a href=\"#s1\">Introduction</a></li></ul></div><section id=\"refs\">",
+    );
+    let b = page_book(&html, "https://journal.example/articles/1", vec![], &offline()).unwrap();
+    assert_eq!(titles(&b), vec!["Abstract", "Introduction", "Methods", "Supporting information", "Acknowledgments", "References"]);
+    assert!(all_html(&b).contains("Fig 10 was created with BioRender.com."));
+}
+
+#[test]
 fn generic_page_with_only_the_abstract_is_refused() {
     let start = GENERIC.find("<section id=\"s1\">").unwrap();
     let end = GENERIC.find("</article>").unwrap();

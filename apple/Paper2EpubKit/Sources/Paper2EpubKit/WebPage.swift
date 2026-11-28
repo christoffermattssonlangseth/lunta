@@ -336,6 +336,22 @@ enum GenericPage {
     static let dropNames: Set<String> = ["script", "style", "noscript", "template", "iframe", "nav", "aside", "footer", "form", "button",
                                          "input", "select", "textarea", "svg", "canvas", "video", "audio", "object", "embed", "link",
                                          "meta", "title", "head", "dialog", "label", "mjx-assistive-mml"]
+    /// A section of the article marked as one the page's contents list (PLOS: `<div class="section
+    /// toc-section">` around "Supporting information", "Acknowledgments", "References"): "toc" the
+    /// only furniture word in its class, a heading of its own and text besides headings and links
+    /// (not the contents list itself).
+    static func isTOCSection(_ c: XNode) -> Bool {
+        func plainWords(_ n: XNode) -> Int {
+            n.children.reduce(0) { $0 + ($1.isText ? words($1.text) : $1.name == "a" || isHeading($1) ? 0 : plainWords($1)) }
+        }
+        return c.nameTokens.intersection(junkTokens) == ["toc"]
+            && c.elements.filter { !($0.name == "a" && $0.plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
+                .prefix(2).contains(where: isHeading)
+            && plainWords(c) > 0
+    }
+
+    nonisolated(unsafe) static let ownNumber = try! Regex(#"^((?:<span id="[^"]*"></span>\s*)*)\[?(\d{1,4})[.)\]]?(\s*(?:<span id="[^"]*"></span>\s*)+|\s+)"#)
+
     static let junkTokens: Set<String> = ["ad", "ads", "advert", "advertisement", "adslot", "banner", "promo", "share", "sharing", "social",
                                           "toolbar", "toolbox", "cookie", "cookies", "consent", "related", "recommended", "recommendations",
                                           "newsletter", "sidebar", "breadcrumb", "breadcrumbs", "skip", "metrics", "altmetric", "signup",
@@ -377,7 +393,7 @@ enum GenericPage {
             if c.attr("role") == "navigation" || c.attr("role") == "complementary" || c.attr("role") == "banner" { return true }
             if c.classes.contains(where: { $0.hasPrefix("MathJax") || $0.hasPrefix("MJX") }) { return true }
             if !protected.contains(c.name), c.attr("role") != "main", !c.nameTokens.isDisjoint(with: junkTokens),
-               c.firstDescendant("math") == nil, !c.nameTokens.contains("abstract"), !c.nameTokens.contains("body"),
+               !isTOCSection(c), c.firstDescendant("math") == nil, !c.nameTokens.contains("abstract"), !c.nameTokens.contains("body"),
                // class names are only a hint: anything holding real paragraphs or much unlinked text stays
                c.all(where: { $0.name == "p" }).reduce(0, { $0 + words($1.plain) }) < 120, {
                    let all = words(c.plain), linked = c.all(where: { $0.name == "a" }).reduce(0) { $0 + words($1.plain) }
@@ -609,7 +625,7 @@ enum GenericPage {
             if n.name == "ul" || n.name == "ol" {
                 for li in n.children where li.name == "li" {
                     let t = refInline(li).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !t.isEmpty { emit("<li\(keptID(li).map { " id=\"\(esc($0))\"" } ?? "")>\(t)</li>") }
+                    if !t.isEmpty { emit("<li\(keptID(li).map { " id=\"\(esc($0))\"" } ?? "")>\(withoutOwnNumber(t))</li>") }
                 }
                 return true
             }
@@ -620,10 +636,21 @@ enum GenericPage {
             let refLike = !n.nameTokens.isDisjoint(with: ["ref", "reference", "citation", "bibitem", "bib", "csl"])
             if ["p", "div", "li", "span"].contains(n.name), !hasList, w >= 3, leaf || (refLike && w <= 150) {
                 let t = refInline(n).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !t.isEmpty { emit("<li\(keptID(n).map { " id=\"\(esc($0))\"" } ?? "")>\(t)</li>") }
+                if !t.isEmpty { emit("<li\(keptID(n).map { " id=\"\(esc($0))\"" } ?? "")>\(withoutOwnNumber(t))</li>") }
                 return true
             }
             return false
+        }
+
+        /// A reference without the number the page writes in front of it ("1.", "[1]", PLOS's
+        /// `<span class="order">1.</span>`, Frontiers' label "1"): the list numbers its entries. Only
+        /// the entry's own place in the list, so a list that skips or starts elsewhere keeps them.
+        func withoutOwnNumber(_ t: String) -> String {
+            let n = (chapters.last?.refs?.count ?? -1) + 1
+            guard let m = t.firstMatch(of: GenericPage.ownNumber), Int(String(m.output[2].substring ?? "")) == n,
+                  m.range.upperBound < t.endIndex else { return t }
+            let anchors = String(m.output[3].substring ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return String(m.output[1].substring ?? "") + anchors + String(t[m.range.upperBound...])
         }
 
         var titleAhead = false   // the article's title heading is still to come (masthead headings before it are skipped)
@@ -681,6 +708,38 @@ enum GenericPage {
             return inlineContent(n)
         }
 
+        /// A reference's names in spans set apart only by the page's style sheet (Frontiers:
+        /// `<span class="References__name"><span class="References__surname">Abadi</span><span
+        /// class="References__givenNames">M.</span></span><span class="References__name">…`, then
+        /// `<span class="ReferencesList_etal">et al</span>`): "Abadi M., Agarwal A., et al".
+        func names(_ n: XNode) -> String {
+            var s = ""
+            var prev: Int?
+            for c in n.children {
+                let part = c.isText ? nil : Self.namePart(c)
+                let t = inline(c)
+                if let a = prev, let b = part, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   !(s.last?.isWhitespace ?? true), !(t.first.map { ",.;".contains($0) } ?? false) {
+                    s += a == 1 && b == 1 ? " " : ", "
+                }
+                if !t.isEmpty { prev = part }
+                s += t
+            }
+            return s
+        }
+
+        /// A part of an author's name by its class (1: "surname", "given-names"), or a whole name (2:
+        /// "References__name", "string-name", "etal", "collab"); see `names`.
+        static func namePart(_ n: XNode) -> Int? {
+            guard let cls = n.attr("class")?.lowercased() else { return nil }
+            var kind: Int?
+            for t in cls.split(whereSeparator: \.isWhitespace) {
+                if ["surname", "given", "forename"].contains(where: { t.contains($0) }) { kind = 1 }
+                else if t == "name" || t.hasSuffix("__name") || t.hasSuffix("string-name") || t.contains("etal") || t.contains("collab") { kind = kind ?? 2 }
+            }
+            return kind
+        }
+
         func inlineContent(_ n: XNode) -> String {
             if n.isText { return esc(n.text) }
             if n.isMath && n.name == "math" { mathCount += 1; return MathML.serialize(n, display: n.attr("display") == "block") }
@@ -710,7 +769,7 @@ enum GenericPage {
             default:
                 // headings and blocks inside inline content: their text
                 if GenericPage.isHeading(n) { return "<strong>\(n.children.map(inline).joined())</strong> " }
-                let inner = n.children.map(inline).joined()
+                let inner = n.elements.contains(where: { Self.namePart($0) != nil }) ? names(n) : n.children.map(inline).joined()
                 return Self.blockNames.contains(n.name) && !inner.isEmpty ? inner + " " : inner
             }
         }
