@@ -19,11 +19,13 @@ struct ReaderAppearanceSheet: View {
                             Image(systemName: "textformat.size.smaller").frame(maxWidth: .infinity, minHeight: 36)
                         }
                         .disabled(fontScale <= 0.7)
+                        .accessibilityLabel("Smaller Text")
                         Text("\(Int((fontScale * 100).rounded()))%").monospacedDigit().foregroundStyle(.secondary)
                         Button { fontScale = min(2.2, ((fontScale + 0.1) * 10).rounded() / 10) } label: {
                             Image(systemName: "textformat.size.larger").frame(maxWidth: .infinity, minHeight: 36)
                         }
                         .disabled(fontScale >= 2.2)
+                        .accessibilityLabel("Larger Text")
                     }
                     .buttonStyle(.borderless)
                     .font(.title3)
@@ -36,7 +38,9 @@ struct ReaderAppearanceSheet: View {
                                     ThemeSwatch(theme: t)
                                         .overlay(RoundedRectangle(cornerRadius: 5)
                                             .strokeBorder(themeRaw == t.rawValue ? Color.accentColor : .clear, lineWidth: 2.5))
+                                    // (five in a row: on a small iPhone with larger text, "Automatic" would break mid-word)
                                     Text(t.name).font(.caption2).foregroundStyle(themeRaw == t.rawValue ? .primary : .secondary)
+                                        .lineLimit(1).minimumScaleFactor(0.6)
                                 }
                                 .frame(maxWidth: .infinity)
                             }

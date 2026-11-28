@@ -136,9 +136,12 @@ struct ReaderWindow: View {
             // retracted, corrected, or a preprint since published (Checks.swift)
             .safeAreaInset(edge: .top, spacing: 0) { UpdatesBanner(paperID: paperID) }
             // another paper being read aloud (or this one, in the PDF): its Now Playing bar
+            // (not over the PDF's highlight colours while text is selected there)
             .overlay(alignment: .bottom) {
-                NowPlayingBar(style: .capsule, except: listening && mode == .reading ? narrator : nil)
-                    .padding(.horizontal, 20).padding(.bottom, 14)
+                if !(mode == .pdf && pdfHighlights.hasSelection) {
+                    NowPlayingBar(style: .capsule, except: listening && mode == .reading ? narrator : nil)
+                        .padding(.horizontal, 20).padding(.bottom, 14)
+                }
             }
             // Remake Reading View…: asks first, shows progress, then how it went
             .modifier(RemakeProgress(paperID: paperID, request: $remakeRequest, text: remaking ?? remakeNote, busy: remaking != nil,

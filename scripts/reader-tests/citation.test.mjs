@@ -404,3 +404,25 @@ test('superscript digits and bracketed numbers in the text: "x.¹", "MRI,²˒³"
   const r = page(`<p id="q">Rims on MRI,<sup>2,3</sup> and [2,3].</p>`);
   assert.equal(r.doc.getElementById('q').querySelectorAll('span').length, 0);
 });
+
+test('in pages the card keeps out of the bars: below or above the citation, never under the toolbar or the home bar', () => {
+  const p = page(html);
+  const El = p.doc.createElement('x').constructor;
+  const at = (top, h) => {
+    El.prototype.getBoundingClientRect = () => ({ left: 100, top, right: 120, bottom: top + 15, width: 20, height: 15 });
+    Object.defineProperty(El.prototype, 'offsetHeight', { configurable: true, get: () => h });
+    click(p, p.doc.getElementById('c1'));
+    return p.doc.documentElement.children.find((e) => e.className === 'm-cite').style.top;
+  };
+  withGlobals(p, () => {
+    // scrolling: as before
+    assert.equal(at(460, 100), '483px');
+    // pages: the text between 130 and 600 - 56 (toolbar and banner above, the page number and home bar below)
+    p.win.luntaPagedInsets = () => [130, 56];
+    assert.equal(at(460, 100), '352px', 'above a citation low on the page');
+    assert.equal(at(330, 300), '266px', 'a tall card: as low as fits, not up under the toolbar');
+    assert.equal(at(140, 100), '163px');
+    p.win.luntaPagedInsets = () => null;
+    assert.equal(at(330, 300), '22px');
+  });
+});

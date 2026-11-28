@@ -156,6 +156,8 @@ struct ReferencesList: View {
     @State private var query = ""
     @State private var confirming = false
     @Environment(\.openURL) private var openURL
+    /// A digit's width in the number column, growing with the text size (at a fixed 7 pt, "120" was "1…" with larger text).
+    @ScaledMetric(relativeTo: .caption) private var digit: CGFloat = 7
 
     private var shown: [PaperReference] {
         let q = query.trimmingCharacters(in: .whitespaces)
@@ -235,7 +237,7 @@ struct ReferencesList: View {
     /// over 70 pt of empty space.)
     private var labelWidth: CGFloat {
         let longest = refs.refs.map { $0.label.count }.max() ?? 1
-        return longest <= 4 ? CGFloat(max(2, longest)) * 7 + 6 : 64
+        return longest <= 4 ? CGFloat(max(2, longest)) * digit + 6 : 64 * digit / 7
     }
 
     private func row(_ r: PaperReference) -> some View {

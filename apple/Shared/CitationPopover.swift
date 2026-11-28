@@ -711,14 +711,18 @@ extension ReaderAssets {
         place(a);
       }
 
-      // outside <body>: never part of the page text; below the anchor, or above it near the bottom
+      // outside <body>: never part of the page text; below the anchor, or above it near the bottom.
+      // In pages the page fills the screen under the bars (and the banner): the card keeps out of
+      // them (above a citation low on the page, its first lines were under the toolbar)
       function place(a){
         document.documentElement.appendChild(pop);
         var r = a.getBoundingClientRect(), vw = window.innerWidth, vh = window.innerHeight;
+        var ins = window.luntaPagedInsets ? window.luntaPagedInsets() : null;
+        var minTop = ins ? Math.max(8, ins[0] - 14) : 8, maxBottom = vh - (ins ? Math.max(8, ins[1] - 22) : 8);
         var w = pop.offsetWidth, h = pop.offsetHeight;
         var left = Math.max(8, Math.min(vw - w - 8, r.left + r.width / 2 - w / 2));
-        var top = (r.bottom + 8 + h < vh - 8 || r.top < vh / 2) ? r.bottom + 8 : r.top - h - 8;
-        pop.style.left = left + 'px'; pop.style.top = Math.max(8, Math.min(vh - h - 8, top)) + 'px';
+        var top = (r.bottom + 8 + h < maxBottom || r.top < (minTop + maxBottom) / 2) ? r.bottom + 8 : r.top - h - 8;
+        pop.style.left = left + 'px'; pop.style.top = Math.max(minTop, Math.min(maxBottom - h, top)) + 'px';
       }
 
       document.addEventListener('click', function(ev){

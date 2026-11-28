@@ -16,6 +16,8 @@
   var pad = 20;
   // where the first line of the page starts (to read the exact position)
   window.luntaPageOrigin = function(){ return on ? { x: pad + 3, y: top + 6 } : null; };
+  // the room above and below the text in pages (the bars, the banner, the home bar): cards placed over the page keep out of it
+  window.luntaPagedInsets = function(){ return on ? [top, bottom] : null; };
   function cols(){ return vw() >= 860 ? 2 : 1; }
   function page(){ return W ? Math.round(window.scrollX / W) : 0; }
   function pages(){ return W ? Math.max(1, Math.round(document.documentElement.scrollWidth / W)) : 1; }

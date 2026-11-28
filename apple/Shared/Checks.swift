@@ -346,8 +346,14 @@ struct UpdatesBanner: View {
     }
 
     private var close: some View {
-        Button { hidden = true } label: { Image(systemName: "xmark") }
-            .buttonStyle(.borderless).help("Hide").accessibilityLabel("Hide")
+        Button { hidden = true } label: {
+            Image(systemName: "xmark")
+                #if os(iOS)
+                // a finger's width to tap (the × alone was about 15 pt), without making the banner taller
+                .padding(12).contentShape(Rectangle()).padding(-12)
+                #endif
+        }
+        .buttonStyle(.borderless).help("Hide").accessibilityLabel("Hide")
     }
 
     /// One row where it fits (Mac, iPad, a wide window); else the headline with the close button

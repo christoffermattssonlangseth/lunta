@@ -14,6 +14,8 @@ struct ReaderView: View {
     @State private var chapters: ChapterReader?
     @State private var bookFind: BookFind?
     @State private var pdfURL: URL?
+    /// The PDF is being opened (downloaded from iCloud or Google Drive, say) after a switch to it.
+    @State private var fetchingPDF = false
     @State private var loading = true
     @State private var message: String?
     /// The paper's file couldn't be downloaded (offline, say): why, with Try Again.
@@ -119,8 +121,14 @@ struct ReaderView: View {
             } else if mode == .pdf, let pdfURL {
                 PDFReader(url: pdfURL, paperID: paperID, highlighter: pdfHighlights) { a in editingAnnotation = a }
                     .ignoresSafeArea(edges: .bottom)
-                    // a paper being read aloud (this one too: its player is in the reading view)
-                    .overlay(alignment: .bottom) { NowPlayingBar(style: .capsule).padding(.horizontal, 12).padding(.bottom, 12) }
+                    // a paper being read aloud (this one too: its player is in the reading view); not
+                    // while text is selected: the highlight colours take that place (they were under it)
+                    .overlay(alignment: .bottom) {
+                        if !pdfHighlights.hasSelection { NowPlayingBar(style: .capsule).padding(.horizontal, 12).padding(.bottom, 12) }
+                    }
+            } else if mode == .pdf, fetchingPDF {
+                // (not Paper Info, as it showed while the PDF was downloaded after Show PDF)
+                ProgressView(message ?? "Opening the PDF…")
             } else if let downloadProblem {
                 ContentUnavailableView {
                     Label("Not Downloaded", systemImage: "icloud.slash")
@@ -206,7 +214,9 @@ struct ReaderView: View {
                     .accessibilityLabel(highlightMode ? "Highlight mode on" : "Highlight mode off")
                     // iPad: Ask in the bar; iPhone: in the ⋯ menu (iOS fits four buttons; a fifth went into
                     // its own overflow menu, and the ⋯ menu took two taps)
-                    if sizeClass == .regular { Button { asking = true } label: { Image(systemName: "sparkles") } }
+                    if sizeClass == .regular {
+                        Button { asking = true } label: { Image(systemName: "sparkles") }.accessibilityLabel("Ask about this Paper")
+                    }
                 }
                 Menu {
                     // every item works with one tap (appearance settings are in Text & Theme)
@@ -712,6 +722,8 @@ struct ReaderView: View {
 
     private func loadPDF() async {
         message = model.needsDownload(paperID, .pdf) ? "Downloading the PDF from \(model.downloadSource)…" : nil
+        fetchingPDF = true
+        defer { fetchingPDF = false }
         switch await model.fetchFile(paperID, .pdf) {
         case .ready(let u): pdfURL = u; downloadProblem = nil
         case .failed(let why): downloadProblem = why

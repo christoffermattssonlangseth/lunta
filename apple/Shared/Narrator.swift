@@ -458,8 +458,8 @@ struct NarrationBar: View {
                     Spacer()
                     controls
                     Spacer()
-                    Button(action: close) { Image(systemName: "xmark").font(.body.weight(.semibold)) }
-                        .frame(width: 44, height: 44)
+                    Button(action: close) { Image(systemName: "xmark").font(.body.weight(.semibold)).frame(width: 44, height: 44).contentShape(Rectangle()) }
+                        .accessibilityLabel("Stop Listening")
                 }
             }
             #else
@@ -468,7 +468,7 @@ struct NarrationBar: View {
                 Spacer(minLength: 6)
                 controls
                 speedMenu
-                Button(action: close) { Image(systemName: "xmark") }.help("Stop listening")
+                Button(action: close) { Image(systemName: "xmark") }.help("Stop listening").accessibilityLabel("Stop Listening")
             }
             #endif
             if let note = narrator.note {
@@ -499,15 +499,33 @@ struct NarrationBar: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 22) {
-            Button { narrator.previous() } label: { Image(systemName: "backward.fill") }
+        #if os(iOS)
+        // (each a finger's width: the small ones were about 25 pt wide)
+        let spacing: CGFloat = 8
+        #else
+        let spacing: CGFloat = 22
+        #endif
+        return HStack(spacing: spacing) {
+            Button { narrator.previous() } label: { target(Image(systemName: "backward.fill")) }
+                .help("Previous paragraph").accessibilityLabel("Previous Paragraph")
             Button { narrator.toggle() } label: {
                 Image(systemName: narrator.playing ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 40))
             }
-            Button { narrator.next() } label: { Image(systemName: "forward.fill") }
-            Button { narrator.nextSection() } label: { Image(systemName: "forward.end.fill") }.help("Next section")
+            .accessibilityLabel(narrator.playing ? "Pause" : "Play")
+            Button { narrator.next() } label: { target(Image(systemName: "forward.fill")) }
+                .help("Next paragraph").accessibilityLabel("Next Paragraph")
+            Button { narrator.nextSection() } label: { target(Image(systemName: "forward.end.fill")) }
+                .help("Next section").accessibilityLabel("Next Section")
         }
         .font(.title3)
+    }
+
+    private func target(_ icon: Image) -> some View {
+        #if os(iOS)
+        icon.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        #else
+        icon
+        #endif
     }
 
     private var speedMenu: some View {
@@ -525,5 +543,7 @@ struct NarrationBar: View {
                 .frame(minWidth: 44, minHeight: 44, alignment: .leading)
         }
         .fixedSize()
+        .accessibilityLabel("Speed")
+        .accessibilityValue(String(format: "%.2g×", narrator.speed))
     }
 }

@@ -687,6 +687,7 @@ struct AnnotationEditor: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(c.name)
+                            .accessibilityAddTraits(annotation.color == c.rawValue ? .isSelected : [])
                         }
                     }
                     .padding(.vertical, 4)

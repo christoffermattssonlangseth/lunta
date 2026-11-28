@@ -636,10 +636,12 @@ struct FigureViewer: View {
                     Image(systemName: showCaption ? "text.below.photo.fill" : "text.below.photo")
                 }
                 .help(showCaption ? "Hide the caption" : "Show the caption")
+                .accessibilityLabel(showCaption ? "Hide Caption" : "Show Caption")
             }
             Button { close() } label: { Image(systemName: "xmark.circle.fill").symbolRenderingMode(.hierarchical) }
                 .keyboardShortcut(.cancelAction)
                 .help("Back to the text")
+                .accessibilityLabel("Close")
         }
         .font(.title2)
         .buttonStyle(.plain)
