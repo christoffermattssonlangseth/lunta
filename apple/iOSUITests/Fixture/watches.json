@@ -1,0 +1,19 @@
+[
+ {
+  "id": "W-1",
+  "kind": "author",
+  "value": "0000-0001-2345-6789",
+  "label": "Christine M. Hollander-Featherstonehaugh",
+  "created": "@NOW-30D@",
+  "seen": []
+ },
+ {
+  "id": "W-2",
+  "kind": "journal",
+  "value": "Nature Methods",
+  "label": "Nature Methods",
+  "created": "@NOW-30D@",
+  "lastChecked": "@NOW@",
+  "seen": []
+ }
+]

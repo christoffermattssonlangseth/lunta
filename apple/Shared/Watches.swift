@@ -298,6 +298,15 @@ final class WatchCenter: ObservableObject {
         load()
         HighlightsCenter.shared.start(model)
         AcrossCenter.shared.start(model)
+        #if DEBUG
+        // UI tests: the fixture's feeds as they are (no runs, timers or notification prompt)
+        if LibraryModel.uiTesting {
+            if let i = ProcessInfo.processInfo.arguments.firstIndex(of: "-uiTestForYouProblem"), i + 1 < ProcessInfo.processInfo.arguments.count {
+                problem = RunProblem(text: ProcessInfo.processInfo.arguments[i + 1], failed: true, at: Date())
+            }
+            return
+        }
+        #endif
         // the morning notification (asked once; a no-op after the first answer)
         if !state.interests.isEmpty || !watches.isEmpty { requestNotifications() }
         Task { await runIfDue() }

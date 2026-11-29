@@ -170,6 +170,7 @@ struct ReaderView: View {
                 }
             }
             .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+            .accessibilityIdentifier("uitest.ignore")   // (UI checks: not on screen)
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarVisibility(chromeHidden && mode == .reading ? .hidden : .visible, for: .navigationBar)

@@ -1,0 +1,59 @@
+Abstract
+
+Cells in the developing cortex are born in the ventricular zone and migrate outward, so that each layer is built from the inside out over a few days. Where each cell type sits, and which genes it switches on once it arrives, has been hard to see in intact tissue. We profiled 1.2 million cells in 48 sections of mouse cortex from embryonic day 14.5 to postnatal day 56 with an imaging-based spatial transcriptomics method and mapped 132 cell types onto their layers. Excitatory neurons of the upper layers switch on layer-specific transcriptional programmes within a day of arriving, while interneurons keep the programme of their birthplace for a week. Astrocytes follow the neurons they sit beside. The maps, the code and a browser for the data are openly available.
+
+Introduction
+
+Cells in the developing cortex are born in the ventricular zone and migrate outward, so that each layer is built from the inside out over a few days. Where each cell type sits, and which genes it switches on once it arrives, has been hard to see in intact tissue. Imaging-based methods now read hundreds of genes in single cells in place [1], and sequencing-based ones read the whole transcriptome on a grid [2, 3]. Commercial platforms bring both to many laboratories [4]5, and cell-type atlases from single-cell sequencing give the types to look for [6].
+
+Here we ask when the layer-specific programmes start [4–6], and whether they depend on where a cell is or where it was born. We answer with maps made every two days across the period in which the layers form.
+
+Results
+
+A spatial atlas of the developing cortex
+
+Cells in the developing cortex are born in the ventricular zone and migrate outward, so that each layer is built from the inside out over a few days. Where each cell type sits, and which genes it switches on once it arrives, has been hard to see in intact tissue. We sectioned brains at twelve ages and profiled 500 genes in each section (Figure 1). Cells were segmented from nuclear and membrane stains and assigned to types by label transfer from a single-cell reference, which placed 94% of the cells with high confidence.
+
+Figure 1. Spatial atlas of the developing mouse cortex. (a) Sections at twelve ages, coloured by cell type. (b) The layers each type is found in, by age. (c) Agreement with the single-cell reference.
+
+Layer programmes start within a day of arrival
+
+Upper-layer neurons switched on their layer's genes within 24 hours of arriving (Figure 2), well before they formed synapses. The compound (2S,3R,4S,5S,6R)-2-[(2R,3S,4R,5R,6S)-4,5-dihydroxy-2-(hydroxymethyl)-6-[[(1R,5R,6R,7S,9S,11R,18S,19S)-5,7,9-trihydroxy-1,11-dimethyl-18-oxo-tetracyclooctadecanyl]oxy]oxan-3-yl]oxy-6-(hydroxymethyl)oxane-3,4,5-triol had no effect on the timing.
+
+Figure 2. Timing of the layer-specific programmes after arrival, for each excitatory type (a very wide panel).
+
+Table 1 Sections profiled at each age.AgeSectionsCellsGenesTypesLayersPlatformMedian transcripts per cellE14.5461,204500413MERFISH212E16.5488,930500574MERFISH238P04102,118500886Xenium301P564141,8765001326Xenium344
+
+Interneurons keep their birthplace's programme
+
+Cells in the developing cortex are born in the ventricular zone and migrate outward, so that each layer is built from the inside out over a few days. Where each cell type sits, and which genes it switches on once it arrives, has been hard to see in intact tissue. Interneurons, which arrive from the ganglionic eminences, kept the genes of their birthplace for a week after reaching their layer. Astrocytes took on the programme of the neurons beside them.
+
+Discussion
+
+Our maps show that layer identity is switched on by position, quickly, for the neurons born in the cortex and slowly for those that migrate in. Deep-learning tools (Abadi et al., 2015) made the segmentation possible at this scale, and the same approach has been used for other brain regions (Chen and Li, 2019). The data are at https://example.org/datasets/spatial-transcriptomics/developing-mouse-cortex/E14.5-P56/merfish-xenium-visium-hd/cell-by-gene-matrices/v3/README.md.
+
+Cells in the developing cortex are born in the ventricular zone and migrate outward, so that each layer is built from the inside out over a few days. Where each cell type sits, and which genes it switches on once it arrives, has been hard to see in intact tissue. Cells in the developing cortex are born in the ventricular zone and migrate outward, so that each layer is built from the inside out over a few days. Where each cell type sits, and which genes it switches on once it arrives, has been hard to see in intact tissue.
+
+Methods
+
+Tissue was fixed, sectioned at 10 µm and imaged with a 60× objective. Cells in the developing cortex are born in the ventricular zone and migrate outward, so that each layer is built from the inside out over a few days. Where each cell type sits, and which genes it switches on once it arrives, has been hard to see in intact tissue. Code is at https://github.com/example/cortex-atlas.
+
+Cells in the developing cortex are born in the ventricular zone and migrate outward, so that each layer is built from the inside out over a few days. Where each cell type sits, and which genes it switches on once it arrives, has been hard to see in intact tissue.
+
+References
+
+Moffitt JR, Bambah-Mukku D, Eichhorn SW, et al. (2018) Molecular, spatial, and functional single-cell profiling of the hypothalamic preoptic region. Science 362:eaau5324
+
+Ståhl PL, Salmén F, Vickovic S, et al. (2016) Visualization and analysis of gene expression in tissue sections by spatial transcriptomics. Science 353:78–82
+
+Rodriques SG, Stickels RR, Goeva A, et al. (2019) Slide-seq: A scalable technology for measuring genome-wide expression at high spatial resolution. Science 363:1463–1467
+
+Janesick A, Shelansky R, Gottscho AD, et al. (2023) High resolution mapping of the tumor microenvironment using integrated single-cell, spatial and in situ analysis. Nat Commun 14:8353
+
+Chen KH, Boettiger AN, Moffitt JR, Wang S, Zhuang X (2015) Spatially resolved, highly multiplexed RNA profiling in single cells. Science 348:aaa6090
+
+Tasic B, Yao Z, Graybuck LT, et al. (2018) Shared and distinct transcriptomic cell types across neocortical areas. Nature 563:72–78
+
+Abadi M, Agarwal A, Barham P, et al. (2015) TensorFlow: Large-scale machine learning on heterogeneous systems. https://example.org/datasets/spatial-transcriptomics/developing-mouse-cortex/E14.5-P56/merfish-xenium-visium-hd/cell-by-gene-matrices/v3/README.md
+
+Chen L, Li W (2019) A very long reference whose journal name goes on: Proceedings of the National Academy of Sciences of the United States of America 116:12345–12356

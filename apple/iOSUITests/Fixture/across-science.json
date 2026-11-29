@@ -1,0 +1,75 @@
+{
+ "on": true,
+ "offFields": [],
+ "perField": 1,
+ "lastRun": "@NOW@",
+ "since": "@TODAY-1D@",
+ "items": [
+  {
+   "key": "10.1000/phys1",
+   "field": "physics",
+   "title": "Quantum oscillations in a very thin film of a material whose name is long",
+   "authors": [
+    "Field Person",
+    "Other Person"
+   ],
+   "date": "@TODAY-1D@",
+   "journal": "Physical Review Letters",
+   "doi": "10.1000/phys1",
+   "url": "",
+   "abstract": "Across science: a finding in another field. Across science: a finding in another field. Across science: a finding in another field. Across science: a finding in another field. ",
+   "impact": 0.8,
+   "citedBy": 12,
+   "found": "@NOW@"
+  },
+  {
+   "key": "10.1000/eco1",
+   "field": "ecology",
+   "title": "Bees learn to count",
+   "authors": [
+    "Field Person",
+    "Other Person"
+   ],
+   "date": "@TODAY-1D@",
+   "journal": "Proceedings of the Royal Society B: Biological Sciences",
+   "doi": "10.1000/eco1",
+   "url": "",
+   "abstract": "Across science: a finding in another field. Across science: a finding in another field. Across science: a finding in another field. Across science: a finding in another field. ",
+   "impact": 0.8,
+   "citedBy": 12,
+   "found": "@NOW@"
+  },
+  {
+   "key": "10.1000/cs1",
+   "field": "computing",
+   "title": "A faster sort",
+   "authors": [
+    "Field Person",
+    "Other Person"
+   ],
+   "date": "@TODAY-1D@",
+   "journal": "Advances in Neural Information Processing Systems 35",
+   "doi": "10.1000/cs1",
+   "url": "",
+   "abstract": "Across science: a finding in another field. Across science: a finding in another field. Across science: a finding in another field. Across science: a finding in another field. ",
+   "impact": 0.8,
+   "citedBy": 12,
+   "found": "@NOW@"
+  }
+ ],
+ "shown": [
+  "10.1000/phys1",
+  "10.1000/eco1",
+  "10.1000/cs1"
+ ],
+ "dismissed": [],
+ "digest": [
+  {
+   "text": "Thin films show quantum oscillations",
+   "keys": [
+    "10.1000/phys1"
+   ]
+  }
+ ],
+ "digestFor": "v1|10.1000/phys1|10.1000/eco1|10.1000/cs1"
+}

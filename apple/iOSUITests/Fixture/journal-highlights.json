@@ -1,0 +1,98 @@
+{
+ "journals": [
+  {
+   "name": "Nature",
+   "issn": [
+    "0028-0836"
+   ]
+  },
+  {
+   "name": "Cell",
+   "issn": [
+    "0092-8674"
+   ]
+  },
+  {
+   "name": "Science",
+   "issn": [
+    "0036-8075"
+   ]
+  },
+  {
+   "name": "Proceedings of the National Academy of Sciences of the United States of America",
+   "issn": [
+    "0027-8424"
+   ]
+  }
+ ],
+ "cadence": "weekly",
+ "lastRun": "@NOW@",
+ "since": "@TODAY-7D@",
+ "items": [
+  {
+   "key": "10.1038/n1",
+   "title": "Cryo-EM structure of a very large complex with a long name that wraps onto several lines in the list",
+   "authors": [
+    "Hana Hanáková",
+    "Ivan Ivanov"
+   ],
+   "date": "@TODAY-2D@",
+   "journal": "Nature",
+   "doi": "10.1038/n1",
+   "url": "",
+   "abstract": "We show that a thing happens. We show that a thing happens. We show that a thing happens. We show that a thing happens. We show that a thing happens. ",
+   "score": 0.9,
+   "found": "@NOW@"
+  },
+  {
+   "key": "10.1016/c1",
+   "title": "Single-cell atlas of the ageing mouse",
+   "authors": [
+    "Hana Hanáková",
+    "Ivan Ivanov"
+   ],
+   "date": "@TODAY-2D@",
+   "journal": "Cell",
+   "doi": "10.1016/c1",
+   "url": "",
+   "abstract": "We show that a thing happens. We show that a thing happens. We show that a thing happens. We show that a thing happens. We show that a thing happens. ",
+   "score": 0.8,
+   "found": "@NOW@"
+  },
+  {
+   "key": "10.1126/s1",
+   "title": "A new state of matter",
+   "authors": [
+    "Hana Hanáková",
+    "Ivan Ivanov"
+   ],
+   "date": "@TODAY-2D@",
+   "journal": "Science",
+   "doi": "10.1126/s1",
+   "url": "",
+   "abstract": "We show that a thing happens. We show that a thing happens. We show that a thing happens. We show that a thing happens. We show that a thing happens. ",
+   "score": 0.7,
+   "found": "@NOW@"
+  }
+ ],
+ "shown": [
+  "10.1038/n1",
+  "10.1016/c1",
+  "10.1126/s1"
+ ],
+ "digest": [
+  {
+   "text": "A large complex is solved at last",
+   "keys": [
+    "10.1038/n1"
+   ]
+  },
+  {
+   "text": "Ageing changes every cell type a little",
+   "keys": [
+    "10.1016/c1"
+   ]
+  }
+ ],
+ "digestFor": "10.1038/n1|10.1016/c1|10.1126/s1"
+}

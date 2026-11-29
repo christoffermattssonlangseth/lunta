@@ -188,6 +188,28 @@ targets:
         # FoundationModels exists from iOS 26: weak, so the app launches on iOS 18 (the code checks #available)
         OTHER_LDFLAGS: ["-weak_framework", "FoundationModels"]
 
+  # Screenshots and layout checks of the iPhone and iPad screens on a fixture library, offline
+  # (scripts/ui-check.sh; docs/development.md, "UI checks"). The fixture: iOSUITests/Fixture, read by
+  # the app's DEBUG-only iOS/UITestFixture.swift.
+  LuntaiOSUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: iOSUITests
+        excludes: [Fixture, "*.py"]
+      - path: iOSUITests/Fixture
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - target: LuntaiOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.cmlangseth.margins.ios.uitests
+        TEST_TARGET_NAME: LuntaiOS
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+
   LuntaShare:
     type: app-extension
     platform: iOS
@@ -320,3 +342,22 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         SKIP_INSTALL: YES
+
+schemes:
+  # the iPhone/iPad app; its Test action runs the UI checks (scripts/ui-check.sh). The other
+  # targets' schemes are made by Xcode.
+  LuntaiOS:
+    build:
+      targets:
+        LuntaiOS: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets: [LuntaiOSUITests]
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release

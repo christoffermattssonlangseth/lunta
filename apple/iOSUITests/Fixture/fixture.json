@@ -1,0 +1,379 @@
+{
+ "collections": [
+  {
+   "name": "Thesis"
+  },
+  {
+   "name": "Chapter 2: spatial methods, segmentation and everything that comes after it",
+   "parent": "Thesis"
+  },
+  {
+   "name": "Reading group"
+  }
+ ],
+ "papers": [
+  {
+   "key": "reading",
+   "title": "Spatial transcriptomics maps of cell types in the developing mouse cortex reveal layer-specific programmes",
+   "authors": [
+    "Maja Lindqvist",
+    "Jorge Ramírez Ortega",
+    "Aiko Tanaka",
+    "Oluwaseun Adeyemi",
+    "Christine M. Hollander"
+   ],
+   "date": "2026-03-14",
+   "journal": "bioRxiv",
+   "doi": "10.1101/2026.03.14.123456",
+   "workType": "posted-content",
+   "abstract": "We profiled 1.2 million cells in 48 sections of mouse cortex with an imaging-based spatial transcriptomics method and mapped 132 cell types onto their layers.",
+   "epub": "reading.epub",
+   "fulltext": "reading.txt",
+   "pdf": true,
+   "tags": [
+    "spatial transcriptomics",
+    "cortex",
+    "to discuss with the lab"
+   ],
+   "collections": [
+    "Thesis",
+    "Chapter 2: spatial methods, segmentation and everything that comes after it"
+   ],
+   "starred": true,
+   "read": false,
+   "highlights": [
+    {
+     "quote": "switch on layer-specific transcriptional programmes within a day of arriving",
+     "color": "yellow",
+     "note": "The main result: quick, by position."
+    },
+    {
+     "quote": "Interneurons, which arrive from the ganglionic eminences, kept the genes of their birthplace for a week",
+     "color": "green",
+     "note": "Compare with the 2018 atlas; is a week long enough to call it kept? A long note that runs over several lines to see how the list shows it."
+    },
+    {
+     "quote": "Astrocytes took on the programme of the neurons beside them",
+     "color": "blue",
+     "note": ""
+    }
+   ],
+   "summary": "The authors mapped 132 cell types across 48 sections of developing mouse cortex [1]. Upper-layer neurons switch on their layer's genes within a day of arriving, while interneurons keep their birthplace's programme for a week [2]. Astrocytes follow the neurons beside them.",
+   "updates": {
+    "published": {
+     "doi": "10.1038/s41586-026-01234-5",
+     "title": "Spatial transcriptomics maps of cell types in the developing mouse cortex reveal layer-specific programmes",
+     "journal": "Proceedings of the National Academy of Sciences of the United States of America",
+     "date": "2026-10-02",
+     "found_by": "Crossref (has-preprint)"
+    }
+   }
+  },
+  {
+   "key": "neurips",
+   "title": "Training Compute-Optimal Large Language Models",
+   "authors": [
+    "Jordan Hoffmann",
+    "Sebastian Borgeaud",
+    "Arthur Mensch",
+    "Elena Buchatskaya",
+    "Trevor Cai",
+    "Eliza Rutherford",
+    "Diego de Las Casas",
+    "Lisa Anne Hendricks",
+    "Johannes Welbl",
+    "Aidan Clark"
+   ],
+   "date": "2022",
+   "journal": "Advances in Neural Information Processing Systems 35",
+   "doi": "10.52202/068431-2176",
+   "workType": "proceedings-article",
+   "arxiv": "2203.15556",
+   "abstract": "We investigate the optimal model size and number of tokens for training a transformer language model under a given compute budget.",
+   "tags": [
+    "llm",
+    "scaling"
+   ],
+   "read": true
+  },
+  {
+   "key": "pnas",
+   "title": "A randomised, double-blind, placebo-controlled, multicentre trial of early high-dose intravenous immunoglobulin versus standard care for children and adolescents with severe multisystem inflammatory syndrome temporally associated with SARS-CoV-2 infection across fourteen paediatric intensive care un",
+   "authors": [
+    "Grace Okonkwo",
+    "Pierre-Alexandre Dubois-Lefèvre",
+    "Sun-Hee Park"
+   ],
+   "date": "2024-07-01",
+   "journal": "Proceedings of the National Academy of Sciences of the United States of America",
+   "volume": "121",
+   "issue": "27",
+   "pages": "e2400001121",
+   "doi": "10.1073/pnas.2400001121",
+   "abstract": "Background. Children with severe multisystem inflammatory syndrome were randomised. Children with severe multisystem inflammatory syndrome were randomised. Children with severe multisystem inflammatory syndrome were randomised. Children with severe multisystem inflammatory syndrome were randomised. Children with severe multisystem inflammatory syndrome were randomised. Children with severe multisystem inflammatory syndrome were randomised. ",
+   "mustRead": true
+  },
+  {
+   "key": "longwords",
+   "title": "Pneumonoultramicroscopicsilicovolcanoconiosis and (2S,3R,4S,5S,6R)-2-[(2R,3S,4R,5R,6S)-4,5-dihydroxy-2-(hydroxymethyl)-6-[(1R,5R,6R,7S,9S,11R,18S,19S)-5,7,9-trihydroxy-1,11-dimethyl-18-oxo-tetracyclooctadecanyl]oxyoxan-3-yl]oxy-6-(hydroxymethyl)oxane-3,4,5-triol: https://github.com/averyveryverylongorganisationname/averyveryverylongrepositoryname",
+   "authors": [
+    "Hubert Blaine Wolfeschlegelsteinhausenbergerdorff"
+   ],
+   "date": "2019",
+   "journal": "Journal of Chemical Information and Modeling",
+   "doi": "10.1021/acs.jcim.9b00001",
+   "tags": [
+    "chemistry"
+   ]
+  },
+  {
+   "key": "sixty",
+   "title": "A consortium-scale atlas of human brain cell types",
+   "authors": [
+    "Anna Andersson",
+    "Björn Bergström",
+    "Carla Castellanos-Rodríguez",
+    "Dmitri Dmitrievich",
+    "Elif Erdoğan",
+    "Farid Farahani",
+    "Greta Gustafsson",
+    "Hiroshi Hayashi",
+    "Ines Iglesias",
+    "Jonas Johansson",
+    "Kwame Kwarteng",
+    "Lena Lindgren",
+    "Mateo Martínez de la Vega",
+    "Nadia Nasser",
+    "Olav Olsen",
+    "Priya Patel",
+    "Quentin Quinn",
+    "Rosa Rossi",
+    "Sven Svensson",
+    "Tomasz Tomaszewski",
+    "Ulla Ulvaeus",
+    "Viktor Vasquez",
+    "Wen Wang",
+    "Ximena Ximénez",
+    "Yusuf Yılmaz",
+    "Zofia Zieliński",
+    "Aleksandr Aleksandrov",
+    "Beatriz Barros",
+    "Cheng Cheng",
+    "Dagny Dahl",
+    "Emeka Eze",
+    "Fatima Fatimah",
+    "Gustav Gyllenhammar",
+    "Hana Hanáková",
+    "Ivan Ivanov",
+    "Julia Jung",
+    "Kenji Kobayashi",
+    "Leila Leclerc",
+    "Magnus Magnusson",
+    "Noor Noorani",
+    "Oscar Österberg",
+    "Paula Pereira",
+    "Rashid Rashidi",
+    "Sakura Sato",
+    "Tobias Teodorescu",
+    "Uma Umarov",
+    "Valentina Valenti",
+    "William Wilkinson-Featherstonehaugh",
+    "Xiao Xu",
+    "Yara Yamamoto",
+    "Zainab Zahir",
+    "Arvid Åkesson",
+    "Bianca Bianchi",
+    "Cyrus Cyrus",
+    "Daria Dashkova",
+    "Erik Eriksson",
+    "Freya Fredriksson",
+    "Gabriel García",
+    "Hedda Hedlund",
+    "Ilse Ilsenstein"
+   ],
+   "date": "2023-10-13",
+   "journal": "Science",
+   "doi": "10.1126/science.add7046",
+   "abstract": "Sixty authors from twenty institutes.",
+   "tags": [
+    "atlas"
+   ],
+   "read": true
+  },
+  {
+   "key": "anonymous",
+   "title": "Untitled working notes on segmentation"
+  },
+  {
+   "key": "tags",
+   "title": "A paper with many tags",
+   "authors": [
+    "Tagg Many"
+   ],
+   "date": "2021",
+   "journal": "eLife",
+   "doi": "10.7554/eLife.00001",
+   "tags": [
+    "a-very-long-tag-name-that-keeps-going-past-sixty-characters-xx",
+    "segmentation",
+    "imaging",
+    "methods",
+    "review",
+    "to read",
+    "2021",
+    "brain",
+    "mouse",
+    "human",
+    "atlas",
+    "benchmark",
+    "deep learning",
+    "cell types",
+    "xenium",
+    "merfish"
+   ]
+  },
+  {
+   "key": "abstracturl",
+   "title": "Data and code for the cortex atlas",
+   "authors": [
+    "Data Steward"
+   ],
+   "date": "2025",
+   "journal": "Zenodo",
+   "doi": "10.5281/zenodo.1234567",
+   "workType": "dataset",
+   "abstract": "All data are available at https://example.org/datasets/spatial-transcriptomics/developing-mouse-cortex/E14.5-P56/merfish-xenium-visium-hd/cell-by-gene-matrices/v3/README.md and the code at https://github.com/averyveryverylongorganisationname/averyveryverylongrepositoryname/tree/main/notebooks/figure-4-supplementary-panels."
+  },
+  {
+   "key": "cjk",
+   "title": "单细胞空间转录组学揭示小鼠大脑皮层发育过程中的细胞类型图谱与层特异性基因表达程序",
+   "authors": [
+    "王小明",
+    "李华",
+    "佐藤 健太郎"
+   ],
+   "date": "2024",
+   "journal": "中国科学：生命科学",
+   "doi": "10.1360/SSV-2024-0001",
+   "abstract": "我们使用基于成像的空间转录组学方法分析了小鼠大脑皮层的一百二十万个细胞。"
+  },
+  {
+   "key": "rtl",
+   "title": "خرائط الخلايا المكانية في القشرة الدماغية النامية لدى الفئران: دراسة باستخدام النسخ المكاني",
+   "authors": [
+    "أحمد الحسن",
+    "שרה כהן"
+   ],
+   "date": "2025",
+   "journal": "المجلة العربية لعلوم الأعصاب",
+   "doi": "10.1000/arab.2025.1"
+  },
+  {
+   "key": "retracted",
+   "title": "A retracted study of everything",
+   "authors": [
+    "Ret Ractor"
+   ],
+   "date": "2020",
+   "journal": "Journal of Irreproducible Results",
+   "doi": "10.1000/jir.2020.1",
+   "updates": {
+    "notices": [
+     {
+      "kind": "retraction",
+      "label": "Retraction",
+      "doi": "10.1000/jir.2021.9",
+      "date": "2021-02-01",
+      "source": "Retraction Watch"
+     }
+    ]
+   }
+  },
+  {
+   "key": "dup1",
+   "title": "Cell segmentation in spatial transcriptomics",
+   "authors": [
+    "Duplicate Dana"
+   ],
+   "date": "2022",
+   "journal": "Nature Methods",
+   "doi": "10.1038/s41592-022-0001-x"
+  },
+  {
+   "key": "dup2",
+   "title": "Cell Segmentation in Spatial Transcriptomics.",
+   "authors": [
+    "Duplicate Dana"
+   ],
+   "date": "2022",
+   "journal": "Nat Methods",
+   "pdf": true
+  },
+  {
+   "key": "normal0",
+   "title": "Highly accurate protein structure prediction with AlphaFold",
+   "authors": [
+    "John Jumper",
+    "Second Author"
+   ],
+   "journal": "Nature",
+   "date": "2021",
+   "doi": "10.1038/s41586-021-03819-2",
+   "read": true
+  },
+  {
+   "key": "normal1",
+   "title": "Attention is all you need",
+   "authors": [
+    "Ashish Vaswani",
+    "Second Author"
+   ],
+   "journal": "Advances in Neural Information Processing Systems 30",
+   "date": "2017",
+   "doi": "",
+   "read": false
+  },
+  {
+   "key": "normal2",
+   "title": "Comprehensive integration of single-cell data",
+   "authors": [
+    "Tim Stuart",
+    "Second Author"
+   ],
+   "journal": "Cell",
+   "date": "2019",
+   "doi": "10.1016/j.cell.2019.05.031",
+   "read": true
+  },
+  {
+   "key": "normal3",
+   "title": "Squidpy: a scalable framework for spatial omics analysis",
+   "authors": [
+    "Giovanni Palla",
+    "Second Author"
+   ],
+   "journal": "Nature Methods",
+   "date": "2022",
+   "doi": "10.1038/s41592-021-01358-2",
+   "read": false
+  },
+  {
+   "key": "normal4",
+   "title": "Cellpose: a generalist algorithm for cellular segmentation",
+   "authors": [
+    "Carsen Stringer",
+    "Second Author"
+   ],
+   "journal": "Nature Methods",
+   "date": "2021",
+   "doi": "10.1038/s41592-020-01018-x",
+   "read": true
+  }
+ ],
+ "files": [
+  "foryou.json",
+  "watches.json",
+  "journal-highlights.json",
+  "across-science.json"
+ ]
+}

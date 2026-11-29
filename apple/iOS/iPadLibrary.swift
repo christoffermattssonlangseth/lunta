@@ -162,14 +162,14 @@ struct iPadLibrary: View {
         .background {
             Button("Search Library") { if columns == .detailOnly { withAnimation { columns = narrow ? .doubleColumn : .all } }; searching = true }
                 .keyboardShortcut("f", modifiers: selected.flatMap(model.paper) == nil ? .command : [.command, .option])
-                .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+                .opacity(0).allowsHitTesting(false).accessibilityHidden(true).accessibilityIdentifier("uitest.ignore")
             // ⌘N and ⇧⌘I: Add Paper and Import Library, which are in the + menu
             Button("Add Paper") { adding = true }
                 .keyboardShortcut("n", modifiers: .command)
-                .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+                .opacity(0).allowsHitTesting(false).accessibilityHidden(true).accessibilityIdentifier("uitest.ignore")
             Button("Import Library") { LibraryImporter.shared.start(.library) }
                 .keyboardShortcut("i", modifiers: [.command, .shift])
-                .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+                .opacity(0).allowsHitTesting(false).accessibilityHidden(true).accessibilityIdentifier("uitest.ignore")
         }
         // PDFs dragged in from Files or another app
         .onDrop(of: [.pdf, .fileURL], isTargeted: $dropping) { providers in
@@ -298,9 +298,10 @@ struct iPadLibrary: View {
             return
         }
         var id: String?
-        if let i = args.firstIndex(of: "-openPaper"), args.indices.contains(i + 1) {
-            for _ in 0..<40 where model.paper(args[i + 1]) == nil { try? await Task.sleep(for: .milliseconds(250)) }
-            id = args[i + 1]
+        if let i = args.firstIndex(of: "-openPaper"), args.indices.contains(i + 1) {   // (UI tests: fx:<key>)
+            let wanted = UITestFixture.resolve(args[i + 1])
+            for _ in 0..<40 where model.paper(wanted) == nil { try? await Task.sleep(for: .milliseconds(250)) }
+            id = wanted
         } else if let i = args.firstIndex(of: "-searchLibrary"), args.indices.contains(i + 1) {   // a library search, then its first paper
             try? await Task.sleep(for: .milliseconds(800))
             model.query = args[i + 1]

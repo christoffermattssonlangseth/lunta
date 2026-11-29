@@ -1062,7 +1062,51 @@ cd core && cargo run --release --bin paper2epub -- PMC7029158 out/   # Rust conv
 cd core && cargo run --release --bin paper2epub -- --offline paper.pdf out/   # PDF, no lookups
 PDFIUM_PATH=/path/to/libpdfium.dylib cargo test pdf -- --ignored   # PDF tests that need PDFium
 cd apple/LuntaCore && swift test     # Swift ↔ Rust round trip
+scripts/ui-check.sh                    # iPhone/iPad screenshots and layout checks (below)
 ```
+
+### UI checks (iPhone and iPad)
+
+`scripts/ui-check.sh` builds LuntaiOS and its UI tests (`apple/iOSUITests`, target `LuntaiOSUITests`
+in the LuntaiOS scheme's Test action) once into `apple/build/dd-uitest`, then runs them on each
+configuration: a simulator (iPhone SE 3rd generation, the smallest screen iOS 27 runs on; iPhone 17;
+iPad mini), light or dark, and a text size (default, xxxLarge, Accessibility XL), with the reader also
+in landscape. Each configuration gets its own simulator, `Lunta-UITest-<device>`, made for the run and
+deleted after it (`--keep-devices` keeps them).
+
+The app opens a **fixture library**, never yours: `-uiTestFixture <folder>` (Debug builds only,
+`apple/iOS/UITestFixture.swift`) makes a scratch library afresh in the app's temporary folder from
+`apple/iOSUITests/Fixture/fixture.json`: papers with very long journal names and titles, unbroken words
+and URLs, 60 authors, none, no year, many tags (one of 60 characters), a CJK and an RTL title, a
+retraction, a preprint with a published version, duplicates for Clean Up, folders, highlights and notes,
+a saved summary, and a reading view (`reading.epub`, made by `make-fixture-epub.py`: headings, citations
+"1", "2, 3", "4–6", author–year, figures, a wide table, a long URL). New for You's files (`foryou.json`,
+`watches.json`, `journal-highlights.json`, `across-science.json`) are copied in with today's dates
+(`@NOW@`, `@TODAY-7D@`). In this mode iCloud, Google Drive, the feeds' runs and the notification prompt
+are left alone, and the test points the core's HTTP client at a closed port, so nothing goes online.
+More launch arguments: `-uiTestVariant empty` (the empty states), `-uiTestOnboarding` (the storage
+question first), `-uiTestForYouProblem <text>`, `-openPaper fx:<key>` and `-openInfo fx:<key>` (a
+fixture paper by its key).
+
+On every screen (`LayoutChecker.swift`), from the accessibility tree:
+
+- **fails:** a text, button, image or link on screen that runs past the window's left or right edge
+  by more than 1 pt (a page wider than the screen: f5e6398's long journal chip). Elements wholly off to
+  one side (other pages, a hidden column) and vertical overflow (scrolling) don't count; and a text of
+  several lines far narrower than an ordinary word of it even in the smallest text style, so it breaks
+  inside words ("iCloud Drive" a letter a line beside its badge at Accessibility XL; a text cut short
+  with "…", URLs and CJK don't count);
+- **warns:** the same inside the reading view or a row marked `uitest.hscroll`; a text that can't fit
+  its frame even in caption 2 at the current text size (likely truncated); two tappable elements
+  sharing more than a third of the smaller's area; iPhone buttons smaller than 44 × 44 pt.
+
+Output (`--out DIR`, default `apple/build/ui-check`): `<config>.xcresult` (screenshots and findings
+attached), `<config>/<screen>.png` exported from it with `xcresulttool`, `contact-<config>.png` (a
+sheet of labelled thumbnails, failures in red) and `report.md`. `--configs se-light-default,ipad-dark-default`
+and `--only info-,reader` narrow a run, `--no-build` reuses the build, `--report-only` only exports.
+Each configuration takes about 10 minutes (the iPad 12), so all nine about an hour and a half, after a
+build of about 5 minutes (once the core is built); the checks find what is cut off at the sides, so look at the
+contact sheets too, for overlaps and clipping inside a view.
 
 ### PDFium (PDF conversion in the Rust converter)
 

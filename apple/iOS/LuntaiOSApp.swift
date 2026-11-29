@@ -89,6 +89,17 @@ final class ModelHolder: ObservableObject {
 
     init() {
         LibraryMover.shared.reopen = { [weak self] _ in Task { await self?.reopen() } }
+        #if DEBUG
+        if LibraryModel.uiTesting {
+            // UI tests: the first launch's question, if asked for, then the fixture's library
+            if ProcessInfo.processInfo.arguments.contains("-uiTestOnboarding") {
+                asking = StorageAsk(recommended: .iCloud, iCloudAvailable: true)
+            } else {
+                Task { await openFixture() }
+            }
+            return
+        }
+        #endif
         Task {
             let (decision, iCloud) = await LibraryLocation.startupDecision { line in Task { @MainActor in self.progress = line } }
             switch decision {
@@ -107,6 +118,9 @@ final class ModelHolder: ObservableObject {
 
     /// The first-launch answer (for Google Drive, after signing in).
     func choose(_ s: LibraryStorage) {
+        #if DEBUG
+        if LibraryModel.uiTesting { asking = nil; Task { await openFixture() }; return }
+        #endif
         LibraryStorage.stored = s
         asking = nil
         Task { await open() }
@@ -148,6 +162,23 @@ final class ModelHolder: ObservableObject {
         WatchCenter.shared.start(model)
         model.freshenReadingViews()
     }
+
+    #if DEBUG
+    /// UI tests: the fixture's library, made afresh (UITestFixture.swift).
+    private func openFixture() async {
+        guard let root = LibraryModel.testLibrary else { return }
+        progress = "Making the test library…"
+        do {
+            let url = try await Task.detached { try UITestFixture.build(into: root) }.value
+            let lib = try await Task.detached { try LibraryModel.openLibrary(root: url) }.value
+            let m = LibraryModel(lib: lib, root: url, inCloud: false)
+            model = m
+            started(m)
+        } catch {
+            self.error = "UI test fixture: \(error.readable)"
+        }
+    }
+    #endif
 
     private func open() async {
         do {

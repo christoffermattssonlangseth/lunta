@@ -24,6 +24,7 @@ struct GoToPageModifier: ViewModifier {
             .background {
                 Button("Go to Page") { open() }.keyboardShortcut("g", modifiers: [.command, .option])
                     .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+                    .accessibilityIdentifier("uitest.ignore")   // (UI checks: not on screen)
             }
             #endif
             .alert("Go to Page", isPresented: $asking) {

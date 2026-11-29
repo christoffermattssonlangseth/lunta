@@ -29,6 +29,7 @@ final class AcrossCenter: ObservableObject {
     func start(_ model: LibraryModel) {
         self.model = model
         reload()
+        if LibraryModel.uiTesting { return }   // UI tests: the fixture's papers, no runs
         Task { await runIfDue() }
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 10 * 60, repeats: true) { _ in

@@ -1,0 +1,157 @@
+{
+ "interests": "I work on spatial transcriptomics: cell segmentation and cell-type maps of the developing mouse cortex, with imaging-based platforms (MERFISH, Xenium).",
+ "queries": [
+  "spatial transcriptomics cell segmentation",
+  "cortex development cell types"
+ ],
+ "keywords": [
+  "xenium",
+  "merfish",
+  "segmentation"
+ ],
+ "queriesFor": "I work on spatial transcriptomics: cell segmentation and cell-type maps of the developing mouse cortex, with imaging-based platforms (MERFISH, Xenium).",
+ "perDay": 6,
+ "items": [
+  {
+   "key": "10.1002/advs.78423",
+   "title": "SpaCut: Transcript-Aware Morphology Fusion for Cell Segmentation in Imaging-Based Spatial Transcriptomics of Thick Tissue Sections",
+   "authors": [
+    "Anna Andersson",
+    "Björn Bergström",
+    "Carla Castellanos-Rodríguez",
+    "Dmitri Dmitrievich",
+    "Elif Erdoğan",
+    "Farid Farahani",
+    "Greta Gustafsson",
+    "Hiroshi Hayashi",
+    "Ines Iglesias",
+    "Jonas Johansson",
+    "Kwame Kwarteng",
+    "Lena Lindgren"
+   ],
+   "date": "2026-11-20",
+   "journal": "Advances in Neural Information Processing Systems 35",
+   "doi": "10.1002/advs.78423",
+   "url": "",
+   "abstract": "We present a method. We present a method. We present a method. We present a method. We present a method. We present a method. We present a method. We present a method. ",
+   "openAccess": true,
+   "citedBy": 3,
+   "reason": "A segmentation method for Xenium data, like the ones in your Chapter 2 folder.",
+   "source": "search “spatial transcriptomics cell segmentation”",
+   "score": 0.71,
+   "found": "@NOW@",
+   "summary": "Fuses transcripts and morphology to segment cells."
+  },
+  {
+   "key": "10.1073/pnas.2026.1",
+   "title": "Layer-specific programmes in the human fetal cortex",
+   "authors": [
+    "A. Author",
+    "B. Author"
+   ],
+   "date": "2026-11-20",
+   "journal": "Proceedings of the National Academy of Sciences of the United States of America",
+   "doi": "10.1073/pnas.2026.1",
+   "url": "",
+   "abstract": "We present a method. We present a method. We present a method. We present a method. We present a method. We present a method. We present a method. We present a method. ",
+   "openAccess": true,
+   "citedBy": 3,
+   "reason": "Same question as your starred preprint, in human tissue.",
+   "source": "search “spatial transcriptomics cell segmentation”",
+   "score": 0.64,
+   "found": "@NOW@"
+  },
+  {
+   "key": "10.1101/2026.11.18.1",
+   "title": "Pneumonoultramicroscopicsilicovolcanoconiosis-resistant segmentation (preprint)",
+   "authors": [
+    "A. Author",
+    "B. Author"
+   ],
+   "date": "2026-11-20",
+   "journal": "bioRxiv",
+   "doi": "10.1101/2026.11.18.1",
+   "url": "",
+   "abstract": "We present a method. We present a method. We present a method. We present a method. We present a method. We present a method. We present a method. We present a method. ",
+   "openAccess": true,
+   "citedBy": 3,
+   "reason": "Reads like your methods papers.",
+   "source": "search “spatial transcriptomics cell segmentation”",
+   "score": 0.52,
+   "found": "@NOW@"
+  },
+  {
+   "key": "10.1038/s41592-026-1",
+   "title": "Benchmarking spatial transcriptomics platforms",
+   "authors": [
+    "A. Author",
+    "B. Author"
+   ],
+   "date": "2026-11-20",
+   "journal": "Nature Methods",
+   "doi": "10.1038/s41592-026-1",
+   "url": "",
+   "abstract": "We present a method. We present a method. We present a method. We present a method. We present a method. We present a method. We present a method. We present a method. ",
+   "openAccess": true,
+   "citedBy": 3,
+   "reason": "A benchmark of the platforms you use.",
+   "source": "search “spatial transcriptomics cell segmentation”",
+   "score": 0.49,
+   "found": "@NOW@"
+  },
+  {
+   "key": "10.1000/early.1",
+   "title": "An earlier find from three days ago",
+   "authors": [
+    "A. Author",
+    "B. Author"
+   ],
+   "date": "2026-11-20",
+   "journal": "Cell",
+   "doi": "10.1000/early.1",
+   "url": "",
+   "abstract": "We present a method. We present a method. We present a method. We present a method. We present a method. We present a method. We present a method. We present a method. ",
+   "openAccess": true,
+   "citedBy": 3,
+   "reason": "From an earlier day.",
+   "source": "search “spatial transcriptomics cell segmentation”",
+   "score": 0.4,
+   "found": "@NOW-3D@"
+  },
+  {
+   "key": "10.1000/early.2",
+   "title": "Another earlier find",
+   "authors": [
+    "A. Author",
+    "B. Author"
+   ],
+   "date": "2026-11-20",
+   "journal": "Neuron",
+   "doi": "10.1000/early.2",
+   "url": "",
+   "abstract": "We present a method. We present a method. We present a method. We present a method. We present a method. We present a method. We present a method. We present a method. ",
+   "openAccess": true,
+   "citedBy": 3,
+   "reason": "From an earlier day.",
+   "source": "search “spatial transcriptomics cell segmentation”",
+   "score": 0.38,
+   "found": "@NOW-3D@"
+  }
+ ],
+ "shown": [
+  "10.1002/advs.78423",
+  "10.1073/pnas.2026.1",
+  "10.1101/2026.11.18.1",
+  "10.1038/s41592-026-1",
+  "10.1000/early.1",
+  "10.1000/early.2"
+ ],
+ "liked": [],
+ "disliked": [],
+ "boosted": [],
+ "lastRun": "@NOW@",
+ "digest": "Segmentation dominates today: [SpaCut](foryou://paper?key=10%2E1002%2Fadvs%2E78423) fuses morphology with transcripts, and a [human study](foryou://paper?key=10%2E1073%2Fpnas%2E2026%2E1) asks your question in fetal tissue.",
+ "digestFor": "v2|10.1002/advs.78423|10.1073/pnas.2026.1|10.1101/2026.11.18.1|10.1038/s41592-026-1",
+ "morning": 390,
+ "preprints": "few"
+}

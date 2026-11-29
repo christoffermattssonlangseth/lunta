@@ -63,9 +63,16 @@ struct LibraryView: View {
                 var p = NavigationPath(); p.append(SidebarItem.alerts); path = p
                 return
             }
-            if let i = args.firstIndex(of: "-openPaper"), args.indices.contains(i + 1) {   // -openPaper <id>
-                for _ in 0..<40 where model.paper(args[i + 1]) == nil { try? await Task.sleep(for: .milliseconds(250)) }
-                var p = NavigationPath(); p.append(model.source); p.append(ReadTarget(id: args[i + 1])); path = p
+            if let i = args.firstIndex(of: "-openPaper"), args.indices.contains(i + 1) {   // -openPaper <id> (UI tests: fx:<key>)
+                let id = UITestFixture.resolve(args[i + 1])
+                for _ in 0..<40 where model.paper(id) == nil { try? await Task.sleep(for: .milliseconds(250)) }
+                var p = NavigationPath(); p.append(model.source); p.append(ReadTarget(id: id)); path = p
+                return
+            }
+            if let i = args.firstIndex(of: "-openInfo"), args.indices.contains(i + 1) {   // -openInfo <id>: its info page
+                let id = UITestFixture.resolve(args[i + 1])
+                for _ in 0..<40 where model.paper(id) == nil { try? await Task.sleep(for: .milliseconds(250)) }
+                var p = NavigationPath(); p.append(model.source); p.append(id); path = p
                 return
             }
             guard args.contains("-openFirstPaper") || args.contains("-openFirstInfo") else { return }

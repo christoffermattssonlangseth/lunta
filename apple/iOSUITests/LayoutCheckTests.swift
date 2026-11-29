@@ -1,0 +1,333 @@
+import XCTest
+import UIKit
+
+/// Screenshots of every main screen with the layout checks of LayoutChecker, on the fixture library
+/// (iOS/UITestFixture.swift), offline. Run by scripts/ui-check.sh, which picks the simulator, its
+/// appearance and the text size, and passes (as TEST_RUNNER_ variables):
+///   LUNTA_UI_CONFIG  the configuration's name ("se-light-default"): screenshots are named "<config>__<screen>"
+///   LUNTA_UI_TEXT    default | xxxl | axl (the Dynamic Type size)
+///   LUNTA_UI_ONLY    optional: only the screens whose names contain this
+/// Each screen is attached to the result bundle as a screenshot and its findings as JSON.
+final class LayoutCheckTests: XCTestCase {
+    var app: XCUIApplication!
+    let env = ProcessInfo.processInfo.environment
+    var config: String { env["LUNTA_UI_CONFIG"] ?? "local" }
+    var phone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
+
+    var contentSize: UIContentSizeCategory {
+        switch env["LUNTA_UI_TEXT"] ?? "default" {
+        case "xxxl": return .extraExtraExtraLarge
+        case "axl": return .accessibilityExtraLarge
+        default: return .large
+        }
+    }
+
+    override func setUp() {
+        continueAfterFailure = true
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    override func tearDown() {
+        app?.terminate()
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    // MARK: - launching
+
+    var fixture: String {
+        Bundle(for: LayoutCheckTests.self).url(forResource: "Fixture", withExtension: nil)!.path
+    }
+
+    func launch(_ extra: [String] = [], waitFor text: String? = "Training Compute-Optimal Large Language Models") {
+        app = XCUIApplication()
+        app.launchArguments = ["-uiTestFixture", fixture,
+                               "-libraryStorage", "device", "-appAppearance", "system",
+                               "-readerPaged", "NO", "-readerTheme", "automatic", "-readerFontScale", "1",
+                               "-highlightMode", "NO", "-readerSummaries", "YES", "-noNotificationPrompt",
+                               "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+                               "-UIPreferredContentSizeCategoryName", contentSize.rawValue] + extra
+        // the core's HTTP client (ureq) through a closed port: nothing goes online
+        for k in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"] {
+            app.launchEnvironment[k] = "http://127.0.0.1:9"
+        }
+        app.launch()
+        if let text { _ = app.staticTexts[text].firstMatch.waitForExistence(timeout: 20) }
+    }
+
+    func wants(_ screen: String) -> Bool {
+        guard let only = env["LUNTA_UI_ONLY"], !only.isEmpty else { return true }
+        return only.split(separator: ",").contains { screen.contains($0) }
+    }
+
+    /// Screenshot, attached with the checks' findings; overflow fails the test.
+    func shot(_ screen: String, settle: Double = 1.2) {
+        Thread.sleep(forTimeInterval: settle)
+        let name = "\(config)__\(screen)"
+        let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        a.name = name
+        a.lifetime = .keepAlways
+        add(a)
+        let findings = LayoutChecker.check(app, screen: screen, phone: phone, contentSize: contentSize)
+        let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let j = XCTAttachment(data: (try? enc.encode(findings)) ?? Data("[]".utf8), uniformTypeIdentifier: "public.json")
+        j.name = name + ".findings"
+        j.lifetime = .keepAlways
+        add(j)
+        for f in findings where f.severity == "failure" {
+            XCTFail("[\(config) \(screen)] \(f.kind): \(f.element) \(f.detail)")
+        }
+    }
+
+    // MARK: - helpers
+
+    @discardableResult
+    func tap(_ e: XCUIElement, timeout: Double = 6) -> Bool {
+        guard e.waitForExistence(timeout: timeout) else { return false }
+        if !e.isHittable { Thread.sleep(forTimeInterval: 0.5) }
+        e.tap()
+        return true
+    }
+
+    func button(_ label: String) -> XCUIElement { app.buttons[label].firstMatch }
+
+    /// The reader's ⋯ menu, then one of its items.
+    @discardableResult
+    func readerMenu(_ item: String) -> Bool {
+        guard tap(button("More")) else { return false }
+        return tap(button(item), timeout: 4)
+    }
+
+    func dismissSheet() {
+        for l in ["Done", "Close", "Cancel"] where button(l).exists { button(l).tap(); return }
+        app.swipeDown(velocity: .fast)
+    }
+
+    func scroll(_ times: Int = 1) {
+        for _ in 0..<times { app.swipeUp(velocity: .slow) }
+    }
+
+    /// Scrolls the column at `x` (0–1 of the window's width): the iPad's sidebar is on the left.
+    func scroll(atX x: CGFloat) {
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.75))
+        from.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.3)))
+    }
+
+    func waitForReader() {
+        _ = app.webViews.firstMatch.waitForExistence(timeout: 20)
+        // the page is laid out (and in pages) once it has listed its figures
+        _ = button("Figures").waitForExistence(timeout: 20)
+        Thread.sleep(forTimeInterval: 2)   // the summary card, figures' images
+    }
+
+    /// Back to the top of the reading view, where its bars show again.
+    func readerTop() {
+        for _ in 0..<4 { app.webViews.firstMatch.swipeDown(velocity: .fast) }
+        Thread.sleep(forTimeInterval: 0.8)
+    }
+
+    // MARK: - the library
+
+    func test01Library() {
+        launch()
+        if wants("library-list") {
+            shot("library-list")
+            scroll(2); shot("library-list-scrolled")
+        }
+        if phone {
+            // back to the places (All Papers, folders, tags, Library Storage…)
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            if wants("library-home") {
+                shot("library-home")
+                scroll(2); shot("library-home-scrolled")
+            }
+        }
+    }
+
+    func test02LibraryIPadColumns() throws {
+        try XCTSkipIf(phone, "iPad only")
+        launch(["-allColumns"])
+        shot("library-columns")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        shot("library-columns-landscape", settle: 2)
+    }
+
+    func test03Search() {
+        guard wants("search") else { return }
+        launch()
+        let field = app.searchFields.firstMatch
+        if !field.waitForExistence(timeout: 3) { app.swipeDown() }
+        guard tap(field) else { XCTFail("no search field"); return }
+        field.typeText("segmentation")
+        shot("search", settle: 2)
+        // without the keyboard: the results' snippets
+        app.keyboards.buttons["search"].firstMatch.tapIfThere()
+        shot("search-results", settle: 1.5)
+    }
+
+    func test04AddPaper() {
+        guard wants("add") else { return }
+        launch()
+        guard tap(button("Add")) else { XCTFail("no Add button"); return }
+        shot("add-menu")
+        if tap(button("Add Paper by DOI or Link…")) { shot("add-paper") }
+    }
+
+    func test05LibraryHomeSheets() throws {
+        try XCTSkipUnless(wants("storage") || wants("clean-up"))
+        launch(phone ? [] : ["-allColumns"])
+        if phone { app.navigationBars.buttons.element(boundBy: 0).tap() }
+        if wants("storage") {
+            let storage = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Library Storage'")).firstMatch
+            for _ in 0..<8 where !(storage.exists && storage.isHittable) { phone ? scroll() : scroll(atX: 0.12) }
+            if tap(storage) {
+                shot("library-storage")
+                scroll(); shot("library-storage-2")
+                dismissSheet()
+            } else { XCTFail("no Library Storage button") }
+        }
+        if wants("clean-up") {
+            let clean = button("Clean Up Library…")
+            for _ in 0..<8 where !(clean.exists && clean.isHittable) { phone ? scroll() : scroll(atX: 0.12) }
+            if tap(clean) {
+                shot("clean-up", settle: 3)
+                scroll(); shot("clean-up-2")
+                dismissSheet()
+            } else { XCTFail("no Clean Up Library button") }
+        }
+    }
+
+    // MARK: - paper info
+
+    /// The fixture's stress papers: long journal names and titles, 60 authors, none, many tags, CJK, RTL.
+    static let infoPapers: [(key: String, text: String)] = [
+        ("neurips", "Training Compute-Optimal Large Language Models"),
+        ("pnas", "A randomised, double-blind"),
+        ("longwords", "Pneumonoultramicroscopicsilicovolcanoconiosis"),
+        ("sixty", "A consortium-scale atlas of human brain cell types"),
+        ("anonymous", "Untitled working notes on segmentation"),
+        ("tags", "A paper with many tags"),
+        ("abstracturl", "Data and code for the cortex atlas"),
+        ("cjk", "单细胞空间转录组学"),
+        ("rtl", "خرائط الخلايا"),
+        ("retracted", "A retracted study of everything"),
+    ]
+
+    func test06PaperInfo() {
+        for (key, text) in Self.infoPapers where wants("info-\(key)") {
+            // iPhone: the info page; iPad: a paper without files shows its info in the reader's column
+            launch(phone ? ["-openInfo", "fx:\(key)"] : ["-openPaper", "fx:\(key)", "-fullScreen"], waitFor: nil)
+            _ = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", text)).firstMatch.waitForExistence(timeout: 15)
+            shot("info-\(key)")
+            if ["neurips", "tags", "sixty", "abstracturl"].contains(key) { scroll(); shot("info-\(key)-2") }
+            app.terminate()
+        }
+    }
+
+    func test07CiteSheet() {
+        guard wants("share") else { return }
+        launch(phone ? ["-openInfo", "fx:neurips"] : ["-openPaper", "fx:neurips", "-fullScreen"], waitFor: nil)
+        Thread.sleep(forTimeInterval: 2)
+        guard tap(button("Share")) else { XCTFail("no Share button"); return }
+        shot("share-sheet", settle: 2.5)
+        scroll(); shot("share-sheet-2")
+    }
+
+    // MARK: - the reader
+
+    func test08ReaderScroll() {
+        guard ["reader-scroll", "citation-card", "figures", "figure-viewer", "highlights", "reader-contents", "reader-info"].contains(where: wants) else { return }
+        launch(["-openPaper", "fx:reading"], waitFor: nil)
+        waitForReader()
+        if wants("reader-scroll") {
+            _ = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Made on device'")).firstMatch.waitForExistence(timeout: 6)
+            shot("reader-scroll")   // the published-version banner and the summary card on top
+            scroll(2); shot("reader-scroll-2")
+            scroll(3); shot("reader-scroll-3")
+        }
+        readerTop()
+        if wants("figure") {
+            if tap(button("Figures")) {
+                shot("figures", settle: 2)
+                let first = app.images.matching(NSPredicate(format: "label CONTAINS 'Figure'")).firstMatch
+                if first.exists, first.isHittable { first.tap(); shot("figure-viewer", settle: 2) }
+                dismissSheet()
+            } else { XCTFail("no Figures button") }
+        }
+        if wants("highlights") {
+            if readerMenu("Highlights & Notes") {
+                shot("highlights", settle: 2)
+                dismissSheet()
+            } else { XCTFail("no Highlights & Notes") }
+        }
+        if wants("reader-contents") {
+            if readerMenu("Contents") { shot("reader-contents"); dismissSheet() }
+        }
+        if wants("reader-info") {
+            if readerMenu("Paper Info") { shot("reader-info"); dismissSheet() }
+        }
+        // last: tapping the page to close the card also hides the bars
+        if wants("citation") {
+            let cite = app.webViews.links["1"].firstMatch
+            if !cite.exists { app.swipeDown(velocity: .fast); app.swipeDown(velocity: .fast) }
+            if tap(cite, timeout: 4) {
+                shot("citation-card", settle: 2)
+            } else { XCTFail("no citation link") }
+        }
+    }
+
+    func test09ReaderPages() {
+        guard ["reader-page", "reader-landscape"].contains(where: wants) else { return }
+        launch(["-openPaper", "fx:reading", "-readerPaged", "YES"], waitFor: nil)
+        waitForReader()
+        if wants("reader-page") {
+            shot("reader-page")
+            app.swipeLeft(); shot("reader-page-2", settle: 1.5)
+            app.swipeLeft(); shot("reader-page-3", settle: 1.5)
+        }
+        if wants("reader-landscape") {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            shot("reader-landscape-page", settle: 3)
+            app.terminate()
+            launch(["-openPaper", "fx:reading"], waitFor: nil)
+            waitForReader()
+            shot("reader-landscape-scroll", settle: 2)
+            scroll(2); shot("reader-landscape-scroll-2")
+        }
+    }
+
+    // MARK: - New for You
+
+    func test10ForYou() {
+        guard wants("foryou") else { return }
+        launch(["-openForYou"], waitFor: "Your papers")
+        shot("foryou")
+        scroll(2); shot("foryou-2")
+        scroll(2); shot("foryou-3")
+        scroll(3); shot("foryou-4")
+        app.terminate()
+        launch(["-openForYou", "-uiTestForYouProblem",
+                "Couldn’t reach OpenAlex: api.openalex.org answered HTTP 429 (Too Many Requests) after 3 tries. Add your own OpenAlex API key in New for You’s settings, or try again later."],
+               waitFor: "Your papers")
+        shot("foryou-problem")
+        app.terminate()
+        launch(["-openForYou", "-uiTestVariant", "empty"], waitFor: nil)
+        shot("foryou-empty", settle: 2.5)
+    }
+
+    func test11EmptyLibrary() {
+        guard wants("empty") else { return }
+        launch(["-uiTestVariant", "empty"], waitFor: nil)
+        shot("library-empty", settle: 2.5)
+    }
+
+    func test12Onboarding() {
+        guard wants("onboarding") else { return }
+        launch(["-uiTestOnboarding"], waitFor: nil)
+        shot("onboarding", settle: 2)
+        scroll(); shot("onboarding-2")
+    }
+}
+
+extension XCUIElement {
+    func tapIfThere() { if exists && isHittable { tap() } }
+}

@@ -180,7 +180,8 @@ final class SummaryMaker: ObservableObject {
         guard let full = await controller.summarySource(words: SummaryWriter.wordBudget, abstract: abstract),
               full.split(separator: " ").count >= 80 else { hide(); return }
         let hash = SummaryWriter.sourceHash(full)
-        if !force, let saved = await SummaryStore.read(id, model: model), saved.source == hash, !saved.text.isEmpty {
+        // (UI tests: the fixture's summary, whatever it was made from)
+        if !force, let saved = await SummaryStore.read(id, model: model), saved.source == hash || LibraryModel.uiTesting, !saved.text.isEmpty {
             guard !Task.isCancelled else { return }
             show("done", saved.text, note: SummaryModel.note(saved.model))
             return

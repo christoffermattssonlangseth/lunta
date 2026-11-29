@@ -89,14 +89,21 @@ final class LibraryModel: ObservableObject {
     /// Test hook (Debug builds only): `-testLibrary <folder>` opens a scratch library in
     /// <folder>/Library with its own cache, device id and backups, and leaves the real library,
     /// iCloud and the background services (Drive copy, feeds, citation add-ins) alone.
+    /// UI tests (`-uiTestFixture <folder>`, iOS): a scratch library made from a fixture in the
+    /// app's temporary folder (iOS/UITestFixture.swift).
     #if DEBUG
     nonisolated static let testLibrary: URL? = {
         let a = ProcessInfo.processInfo.arguments
+        if a.contains("-uiTestFixture") {
+            return FileManager.default.temporaryDirectory.appendingPathComponent("lunta-ui-test", isDirectory: true)
+        }
         guard let i = a.firstIndex(of: "-testLibrary"), i + 1 < a.count else { return nil }
         return URL(fileURLWithPath: a[i + 1], isDirectory: true)
     }()
+    nonisolated static let uiTesting = ProcessInfo.processInfo.arguments.contains("-uiTestFixture")
     #else
     nonisolated static let testLibrary: URL? = nil
+    nonisolated static let uiTesting = false
     #endif
 
     /// This device's id ("mac-1a2b3c4d"), which names its change log and reading-position file.
