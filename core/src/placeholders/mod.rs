@@ -693,7 +693,7 @@ fn openalex_works(j: &Value) -> Vec<PaperMeta> {
             title: metadata::strip_tags(&s(&w["title"])),
             authors: w["authorships"].as_array().map(|a| a.iter().map(|x| s(&x["author"]["display_name"])).filter(|n| !n.is_empty()).collect()).unwrap_or_default(),
             date: s(&w["publication_date"]),
-            journal: s(&w["primary_location"]["source"]["display_name"]),
+            journal: crate::journal::server_name(&s(&w["primary_location"]["source"]["display_name"])),
             volume: s(&b["volume"]),
             issue: s(&b["issue"]),
             pages,

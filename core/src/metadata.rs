@@ -748,7 +748,7 @@ pub(crate) fn crossref_item(m: &Value) -> PaperMeta {
     };
     // a preprint's server: bioRxiv, medRxiv (Crossref has no container for them)
     if work_type == "posted-content" && journal.is_empty() {
-        journal = if !institution.is_empty() { institution } else { preprint_server(&s(&m["DOI"])).to_string() };
+        journal = if !institution.is_empty() { crate::journal::server_name(&institution) } else { preprint_server(&s(&m["DOI"])).to_string() };
     }
     PaperMeta {
         title,
@@ -1061,7 +1061,7 @@ pub(crate) fn pdf_candidates_with(m: &PaperMeta, get: Get) -> Vec<PdfCandidate> 
         push(u, &format!("{l} (accepted manuscript)"), "accepted");
     }
     for (u, l) in oa.preprints {
-        push(u, &format!("{l} (preprint)"), "preprint");
+        push(u, &format!("{} (preprint)", crate::journal::server_name(&l)), "preprint");
     }
     let mut typed = m.clone();
     if crate::worktype::from_type(&typed.work_type).is_none() {
@@ -1517,7 +1517,8 @@ pub(crate) fn parse_works(j: &Value) -> Vec<DiscoverHit> {
             authors,
             work_type,
             date: s(&w["publication_date"]),
-            journal: s(&w["primary_location"]["source"]["display_name"]),
+            // (a preprint server without OpenAlex's host: "bioRxiv", not "bioRxiv (Cold Spring Harbor Laboratory)")
+            journal: crate::journal::server_name(&s(&w["primary_location"]["source"]["display_name"])),
             volume: s(&b["volume"]),
             issue: s(&b["issue"]),
             pages,

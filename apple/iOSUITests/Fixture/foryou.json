@@ -69,7 +69,7 @@
     "B. Author"
    ],
    "date": "2026-11-20",
-   "journal": "bioRxiv",
+   "journal": "bioRxiv (Cold Spring Harbor Laboratory)",
    "doi": "10.1101/2026.11.18.1",
    "url": "",
    "abstract": "We present a method. We present a method. We present a method. We present a method. We present a method. We present a method. We present a method. We present a method. ",
@@ -150,7 +150,7 @@
  "disliked": [],
  "boosted": [],
  "lastRun": "@NOW@",
- "digest": "Segmentation dominates today: [SpaCut](foryou://paper?key=10%2E1002%2Fadvs%2E78423) fuses morphology with transcripts, and a [human study](foryou://paper?key=10%2E1073%2Fpnas%2E2026%2E1) asks your question in fetal tissue.",
+ "digest": "Segmentation dominates today: [SpaCut](foryou://paper?key=10%2E1002%2Fadvs%2E78423) fuses morphology with transcripts in organoids ( [↗](foryou://paper?key=10%2E1002%2Fadvs%2E78423)), a [human study](foryou://paper?key=10%2E1073%2Fpnas%2E2026%2E1) asks your question in fetal tissue, and boundary analysis ( [↗](foryou://paper?key=10%2E1101%2F2026%2E11%2E18%2E1), [↗](foryou://paper?key=10%2E1038%2Fs41592%2D026%2D1), [↗](foryou://paper?key=10%2E1073%2Fpnas%2E2026%2E1)) rounds it out.",
  "digestFor": "v2|10.1002/advs.78423|10.1073/pnas.2026.1|10.1101/2026.11.18.1|10.1038/s41592-026-1",
  "morning": 390,
  "preprints": "few"

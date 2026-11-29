@@ -301,7 +301,18 @@ final class LayoutCheckTests: XCTestCase {
         guard wants("foryou") else { return }
         launch(["-openForYou"], waitFor: "Your papers")
         shot("foryou")
+        // the digest cites the papers by their numbers in the list below (fixture: ↗ links, one of them
+        // to the second paper), and a preprint server is named as it calls itself
+        // (a row is one button, its label the row's texts; rows load as they scroll in)
+        func labels() -> [String] { (app.staticTexts.allElementsBoundByIndex + app.buttons.allElementsBoundByIndex).map(\.label) }
+        var texts = labels()
+        let digest = texts.first { $0.hasPrefix("Segmentation dominates today") } ?? ""
+        XCTAssertTrue(digest.contains("in organoids (1), a human study") && digest.contains("boundary analysis (2, 3, 4) rounds"), "[\(config)] digest: \(digest)")
+        XCTAssertFalse(digest.contains("↗") || digest.contains("( "), "[\(config)] digest: \(digest)")
         scroll(2); shot("foryou-2")
+        texts += labels()
+        XCTAssertTrue(texts.contains { t in ["1. SpaCut", "2. Layer-specific", "3. Pneumono", "4. Benchmarking"].contains { t.hasPrefix($0) } }, "[\(config)] the day's papers are numbered")
+        XCTAssertFalse(texts.contains { $0.contains("Cold Spring Harbor") }, "[\(config)] bioRxiv's host in a byline")
         scroll(2); shot("foryou-3")
         scroll(3); shot("foryou-4")
         app.terminate()

@@ -139,7 +139,8 @@ pub fn find_view(r: &FeedRecord, opened: i64, now: i64, tz_min: i32) -> FindView
         title: r.title.clone(),
         authors: r.authors.clone(),
         byline: text::byline(r),
-        journal: r.journal.clone(),
+        // ("bioRxiv", also in feeds kept from before the core named it so)
+        journal: crate::journal::server_name(&r.journal),
         date: r.date.clone(),
         published: time::published_label(&r.date, now, tz_min),
         doi: r.doi.clone(),

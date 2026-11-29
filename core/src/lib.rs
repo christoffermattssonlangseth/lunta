@@ -286,6 +286,9 @@ impl Library {
     /// Adds a paper (or, if one with the same DOI exists, attaches the new files to it; a web
     /// page: one at the same address).
     pub fn add_paper(&self, meta: PaperMeta, pdf: Option<Vec<u8>>, epub: Option<Vec<u8>>, fulltext: Option<String>) -> Result<Paper> {
+        // a preprint server by its own name ("bioRxiv (Cold Spring Harbor Laboratory)" from a feed kept
+        // from before the core named it so)
+        let meta = PaperMeta { journal: journal::server_name(&meta.journal), ..meta };
         let existing = self.find_by_doi(meta.doi.clone()).map(|p| p.id).or_else(|| self.find_by_other_id(&meta)).or_else(|| {
             if meta.doi.is_empty() && worktype::is_web(&meta.work_type) { self.find_by_url(meta.url.clone()).map(|p| p.id) } else { None }
         });
@@ -1101,6 +1104,13 @@ pub fn citation_styles() -> Vec<model::CitationStyleInfo> {
 #[uniffi::export]
 pub fn citation_style(key: String) -> model::CitationStyle {
     model::CitationStyle::from_key(&key).unwrap_or(model::CitationStyle::Apa)
+}
+
+/// A preprint server by its own name, without the host OpenAlex or Crossref add ("bioRxiv (Cold
+/// Spring Harbor Laboratory)" → "bioRxiv"); any other name as it is.
+#[uniffi::export]
+pub fn preprint_server_name(name: String) -> String {
+    journal::server_name(&name)
 }
 
 /// A journal's name as OpenAlex has it, for following it in New for You (network).

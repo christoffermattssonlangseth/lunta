@@ -12,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.ClickableText
@@ -89,7 +90,8 @@ fun ForYouScreen(model: AppModel) {
                 item { Digest(model, feed.digest, feed.digestShare, fy.summarizing) }
             }
             if (feed.latest.isNotEmpty()) {
-                items(feed.latest, key = { "l" + it.key }) { f -> FindCard(model, f) }
+                // numbered, as the digest cites them ("(1)", "(3, 4)")
+                itemsIndexed(feed.latest, key = { _, it -> "l" + it.key }) { i, f -> FindCard(model, f, i + 1) }
             } else if (feed.hasSetup && !fy.running && feed.problem == null) {
                 item {
                     Text(
@@ -229,13 +231,13 @@ private fun Digest(model: AppModel, parts: List<uniffi.lunta_core.DigestPart>, s
 /** One paper: what it is, why it was picked, its summary (or the abstract's start), and actions. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FindCard(model: AppModel, f: FindView) {
+private fun FindCard(model: AppModel, f: FindView, number: Int? = null) {
     val fy = model.forYou
     val ctx = LocalContext.current
     var addMenu by remember { mutableStateOf(false) }
     Card(Modifier.fillMaxWidth().padding(vertical = 6.dp).clickable { model.push(Screen.ForYouFind(f.key)) }) {
         Column(Modifier.padding(14.dp)) {
-            Text(f.title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Text(if (number != null) "$number. ${f.title}" else f.title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (f.openAccess) { Icon(Icons.Outlined.LockOpen, "Open access", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.tertiary); Spacer(Modifier.width(4.dp)) }
                 Text(f.byline, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)

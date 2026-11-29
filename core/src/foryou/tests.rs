@@ -375,6 +375,32 @@ fn links_the_digest_to_its_papers() {
 }
 
 #[test]
+fn the_digest_cites_the_papers_numbers() {
+    // as the author saw it: "organoids ( ↗), … boundary molecular diversity ( ↗), and … analysis ( ↗, ↗, ↗, ↗)"
+    let batch: Vec<FeedRecord> = (1..=6).map(|i| rec(&format!("10.1/{i}"), &format!("Paper {i}"))).collect();
+    let l = |i: u32| feed_link(&format!("10.1/{i}"));
+    let model = "Themes: organoids ([1](1)), midbrain–hindbrain boundary molecular diversity ([2](2)), and analysis ([3](3), [4](4), [5](5), [6](6)).";
+    let stored = link_digest(model, &batch);
+    let shown = number_cites(&stored, &batch);
+    assert_eq!(
+        shown,
+        format!("Themes: organoids ([1]({})), midbrain–hindbrain boundary molecular diversity ([2]({})), and analysis ([3]({}), [4]({}), [5]({}), [6]({})).", l(1), l(2), l(3), l(4), l(5), l(6))
+    );
+    let pieces = digest_pieces(&stored, &batch);
+    let text: String = pieces.iter().map(|p| p.text.as_str()).collect();
+    assert_eq!(text, "Themes: organoids (1), midbrain–hindbrain boundary molecular diversity (2), and analysis (3, 4, 5, 6).");
+    assert_eq!(pieces.iter().find(|p| p.text == "4").and_then(|p| p.key.clone()).as_deref(), Some("10.1/4"));
+    // a cite after a phrase gets its brackets; numbers in the list's order; a paper no longer in
+    // the list loses its number, and its brackets with it
+    let digest = format!("Fusion [↗]({}) [↗]({}) leads, and more [↗]({}).", l(5), l(2), l(9));
+    assert_eq!(number_cites(&digest, &batch), format!("Fusion ([2]({}), [5]({})) leads, and more.", l(2), l(5)));
+    assert_eq!(number_cites(&format!("Gone ( [↗]({})).", l(9)), &batch), "Gone.");
+    // shared: the numbers of the list after it
+    let share = share_text(&stored, &batch[..2]);
+    assert!(share.starts_with("New for You (Lunta)\n\nThemes: organoids (1), midbrain–hindbrain boundary molecular diversity (2), and analysis.\n\nPapers:\n1. Paper 1"), "{share}");
+}
+
+#[test]
 fn first_sentences_stand_in_for_a_summary() {
     let a = "We built a map. It has many cells and much detail about them. A third sentence goes on and on.";
     assert_eq!(first_sentences(a, 200), a);

@@ -61,6 +61,23 @@ fn without_qualifier(s: &str) -> String {
     s
 }
 
+/// Preprint servers by the names they go by.
+const SERVERS: [&str; 16] = [
+    "bioRxiv", "medRxiv", "arXiv", "Research Square", "SSRN", "PsyArXiv", "ChemRxiv", "OSF Preprints", "Preprints", "Preprints.org", "Authorea", "SocArXiv",
+    "EarthArXiv", "engrXiv", "TechRxiv", "Qeios",
+];
+
+/// A preprint server's name without the host OpenAlex or Crossref put after it: "bioRxiv (Cold
+/// Spring Harbor Laboratory)" → "bioRxiv", "arXiv (Cornell University)" → "arXiv", "medrxiv" →
+/// "medRxiv"; any other name as it is.
+pub fn server_name(name: &str) -> String {
+    let bare = without_qualifier(name);
+    match SERVERS.iter().find(|s| s.eq_ignore_ascii_case(&bare)) {
+        Some(s) => s.to_string(),
+        None => name.trim().to_string(),
+    }
+}
+
 /// A journal's name as a citation writes it: without PubMed's and OpenAlex's qualifiers
 /// ("(Oxford, England)", "(Cornell University)") and NLM's subtitles and translations ("Brain : a
 /// journal of neurology" → "Brain", "Biomedicine & pharmacotherapy = Biomédecine…"), and in title
@@ -193,6 +210,27 @@ mod tests {
             ("Wiley Interdisciplinary Reviews: Systems Biology and Medicine", "Wiley Interdisciplinary Reviews: Systems Biology and Medicine"),
         ] {
             assert_eq!(clean_name(stored), written, "{stored}");
+        }
+    }
+
+    #[test]
+    fn preprint_servers_by_their_own_names() {
+        for (stored, shown) in [
+            ("bioRxiv (Cold Spring Harbor Laboratory)", "bioRxiv"),
+            ("medRxiv (Cold Spring Harbor Laboratory)", "medRxiv"),
+            ("arXiv (Cornell University)", "arXiv"),
+            ("Research Square (Research Square)", "Research Square"),
+            ("PsyArXiv (OSF Preprints)", "PsyArXiv"),
+            ("biorxiv", "bioRxiv"),
+            ("bioRxiv", "bioRxiv"),
+            ("SSRN", "SSRN"),
+            // journals as they are, their brackets too
+            ("Bioinformatics (Oxford, England)", "Bioinformatics (Oxford, England)"),
+            ("SSRN Electronic Journal", "SSRN Electronic Journal"),
+            ("Nature", "Nature"),
+            ("", ""),
+        ] {
+            assert_eq!(server_name(stored), shown, "{stored}");
         }
     }
 

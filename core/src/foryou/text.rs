@@ -103,7 +103,7 @@ pub fn byline(r: &FeedRecord) -> String {
         Some(a) => a.clone(),
         None => String::new(),
     };
-    [who, r.journal.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+    [who, crate::journal::server_name(&r.journal)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
 /// The first sentences of an abstract, up to about `max` characters: what a paper shows when no
@@ -478,6 +478,64 @@ pub fn repair_digest(text: &str) -> String {
     out
 }
 
+/// The digest's ↗ links as the papers' numbers in the list below it, in brackets as the journals'
+/// digest cites: "organoids ( [↗](a))" → "organoids ([1](a))", "analysis [↗](c), [↗](d) and" →
+/// "analysis ([3](c), [4](d)) and". `papers` is the list in the order it is shown (a paper's number
+/// is its place there); a link to a paper no longer in it goes.
+pub fn number_cites(text: &str, papers: &[FeedRecord]) -> String {
+    static ARROW: OnceLock<Regex> = OnceLock::new();
+    let links: Vec<(usize, usize, String)> = re(&ARROW, r"\[↗\]\((foryou://[^)\s]+)\)")
+        .captures_iter(text)
+        .map(|c| {
+            let m = c.get(0).unwrap();
+            (m.start(), m.end(), c[1].to_string())
+        })
+        .collect();
+    // links with only spaces, commas, semicolons or "and" between them cite together
+    let joins = |s: &str| s.split(|c: char| c.is_whitespace() || c == ',' || c == ';').all(|w| w.is_empty() || w == "and" || w == "&");
+    let mut out = String::new();
+    let mut last = 0;
+    let mut i = 0;
+    while i < links.len() {
+        let mut j = i;
+        while j + 1 < links.len() && joins(&text[links[j].1..links[j + 1].0]) {
+            j += 1;
+        }
+        let (start, end) = (links[i].0, links[j].1);
+        let mut cites: Vec<(usize, &str)> = links[i..=j]
+            .iter()
+            .filter_map(|(_, _, url)| {
+                let key = feed_key(url)?;
+                papers.iter().position(|r| r.key == key).map(|n| (n + 1, url.as_str()))
+            })
+            .collect();
+        cites.sort();
+        cites.dedup_by_key(|c| c.0);
+        let cites = cites.iter().map(|(n, url)| format!("[{n}]({url})")).collect::<Vec<_>>().join(", ");
+        let before = text[last..start].trim_end();
+        let after = &text[end..];
+        if before.ends_with('(') && after.trim_start().starts_with(')') {
+            // already in brackets: "( ↗)" → "(1)"
+            let open = &before[..before.len() - 1];
+            if cites.is_empty() {
+                out.push_str(open.trim_end());
+            } else {
+                out.push_str(&format!("{open}({cites})"));
+            }
+            last = end + (after.len() - after.trim_start().len()) + 1;
+        } else {
+            out.push_str(before);
+            if !cites.is_empty() {
+                out.push_str(&format!(" ({cites})"));
+            }
+            last = end;
+        }
+        i = j + 1;
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
 /// A piece of the digest: text, or a link to a paper in the feed (`key`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DigestPiece {
@@ -489,7 +547,7 @@ pub struct DigestPiece {
 /// foryou.json's Markdown links this way).
 pub fn digest_pieces(digest: &str, batch: &[FeedRecord]) -> Vec<DigestPiece> {
     static LINK: OnceLock<Regex> = OnceLock::new();
-    let text = link_bracketed(&repair_digest(digest), batch);
+    let text = number_cites(&link_bracketed(&repair_digest(digest), batch), batch);
     let re = re(&LINK, r"\[([^\]]+)\]\(([^)\s]*)\)");
     let mut out = vec![];
     let mut last = 0;
@@ -515,7 +573,8 @@ pub fn digest_pieces(digest: &str, batch: &[FeedRecord]) -> Vec<DigestPiece> {
 pub fn share_text(digest: &str, papers: &[FeedRecord]) -> String {
     static ARROW: OnceLock<Regex> = OnceLock::new();
     static LINK: OnceLock<Regex> = OnceLock::new();
-    let text = link_bracketed(&repair_digest(digest), papers);
+    // the papers' numbers in the list after it ("(1, 3)"), or none without a list
+    let text = number_cites(&link_bracketed(&repair_digest(digest), papers), papers);
     let text = re(&ARROW, r"\s?\[↗\]\([^)]*\)").replace_all(&text, "");
     let mut text = re(&LINK, r"\[([^\]]+)\]\([^)]*\)").replace_all(&text, "$1").to_string();
     let list: Vec<String> = papers

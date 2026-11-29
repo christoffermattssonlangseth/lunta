@@ -87,8 +87,12 @@ struct FeedRecord: Codable, Hashable {
         found = Date(); inLibrary = h.inLibrary
     }
 
+    /// The journal, a preprint server by its own name ("bioRxiv", in feeds kept from before the core
+    /// dropped OpenAlex's "(Cold Spring Harbor Laboratory)").
+    var venue: String { preprintServerName(name: journal) }
+
     var hit: DiscoverHit {
-        DiscoverHit(meta: PaperMeta(title: title, authors: authors, date: date, journal: journal, volume: "", issue: "",
+        DiscoverHit(meta: PaperMeta(title: title, authors: authors, date: date, journal: venue, volume: "", issue: "",
                                     pages: "", publisher: "", doi: doi, pmid: "", pmcid: "", arxiv: "", url: url,
                                     abstractText: abstract, keywords: [], license: ""),
                     citedBy: UInt32(max(0, citedBy)), openAccess: openAccess, inLibrary: inLibrary)
@@ -885,7 +889,8 @@ final class WatchCenter: ObservableObject {
 
     /// The digest as plain text to send someone, followed by its papers with their links.
     nonisolated static func shareText(digest: String, papers: [FeedRecord]) -> String {
-        var text = linkBracketed(repairDigest(digest), batch: papers)
+        // the papers' numbers in the list after it ("(1, 3)"), or none without a list
+        var text = numberCites(linkBracketed(repairDigest(digest), batch: papers), papers: papers)
             .replacingOccurrences(of: #"\s?\[↗\]\([^)]*\)"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"\[([^\]]+)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
         let list = papers.enumerated().map { i, r in
@@ -894,6 +899,53 @@ final class WatchCenter: ObservableObject {
         }
         if !list.isEmpty { text += "\n\nPapers:\n" + list.joined(separator: "\n") }
         return "New for You (Lunta)\n\n" + text
+    }
+
+    /// The digest's ↗ links as the papers' numbers in the list below it, in brackets as the journals'
+    /// digest cites (the core's number_cites): "organoids ( [↗](a))" → "organoids ([1](a))",
+    /// "analysis [↗](c), [↗](d)" → "analysis ([3](c), [4](d))". `papers` is the list as shown (a
+    /// paper's number is its place there); a link to a paper no longer in it goes.
+    nonisolated static func numberCites(_ text: String, papers: [FeedRecord]) -> String {
+        guard let re = try? NSRegularExpression(pattern: #"\[↗\]\((foryou://[^)\s]+)\)"#) else { return text }
+        let ns = text as NSString
+        let links = re.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard !links.isEmpty else { return text }
+        // links with only spaces, commas, semicolons or "and" between them cite together
+        func joins(_ s: String) -> Bool {
+            s.split(whereSeparator: { $0.isWhitespace || $0 == "," || $0 == ";" }).allSatisfy { $0 == "and" || $0 == "&" }
+        }
+        func trimEnd(_ s: String) -> String { var s = s; while s.last?.isWhitespace == true { s.removeLast() }; return s }
+        var out = "", last = 0, i = 0
+        while i < links.count {
+            var j = i
+            while j + 1 < links.count,
+                  joins(ns.substring(with: NSRange(location: NSMaxRange(links[j].range), length: links[j + 1].range.location - NSMaxRange(links[j].range)))) {
+                j += 1
+            }
+            let start = links[i].range.location, end = NSMaxRange(links[j].range)
+            var cites: [(n: Int, url: String)] = []
+            for m in links[i...j] {
+                let url = ns.substring(with: m.range(at: 1))
+                guard let key = URL(string: url).flatMap(feedKey(from:)), let n = papers.firstIndex(where: { $0.key == key }),
+                      !cites.contains(where: { $0.n == n + 1 }) else { continue }
+                cites.append((n + 1, url))
+            }
+            let list = cites.sorted { $0.n < $1.n }.map { "[\($0.n)](\($0.url))" }.joined(separator: ", ")
+            let before = trimEnd(ns.substring(with: NSRange(location: last, length: start - last)))
+            let after = ns.substring(from: end)
+            let afterTrimmed = after.drop(while: \.isWhitespace)
+            if before.hasSuffix("("), afterTrimmed.hasPrefix(")") {
+                // already in brackets: "( ↗)" → "(1)"
+                let open = String(before.dropLast())
+                out += list.isEmpty ? trimEnd(open) : "\(open)(\(list))"
+                last = end + ((after as NSString).length - (String(afterTrimmed) as NSString).length) + 1
+            } else {
+                out += before + (list.isEmpty ? "" : " (\(list))")
+                last = end
+            }
+            i = j + 1
+        }
+        return out + ns.substring(from: last)
     }
 
     /// Bare "(foryou://…)" left in a digest without its link text (digests made before linkDigest
@@ -1334,8 +1386,9 @@ struct WatchInbox: View {
             }
             if !center.latestFinds.isEmpty {
                 Section {
-                    ForEach(center.latestFinds) { f in
-                        row(f).tag(f.id)
+                    // numbered, as the digest cites them
+                    ForEach(Array(center.latestFinds.enumerated()), id: \.element.id) { i, f in
+                        row(f, number: i + 1).tag(f.id)
                     }
                 } header: {
                     if !hasDigest { ForYouHeader(title: "Your papers", systemImage: "sparkles") }
@@ -1421,7 +1474,9 @@ struct WatchInbox: View {
             if center.state.digest.isEmpty {
                 HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Summarizing the papers…").font(.callout).foregroundStyle(.secondary) }
             } else {
-                Text((try? AttributedString(markdown: WatchCenter.linkBracketed(WatchCenter.repairDigest(center.state.digest), batch: center.digestBatch),
+                // cited by the papers' numbers in the list below ("(1)", "(3, 4, 5, 6)"), as the journals' digest
+                Text((try? AttributedString(markdown: WatchCenter.numberCites(WatchCenter.linkBracketed(WatchCenter.repairDigest(center.state.digest), batch: center.digestBatch),
+                                                                              papers: center.latestFinds.map(\.record)),
                                             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
                      ?? AttributedString(center.state.digest))
                     .font(.callout).tint(.luntaTeal)
@@ -1479,15 +1534,15 @@ struct WatchInbox: View {
         }
     }
 
-    @ViewBuilder private func row(_ f: WatchFind) -> some View {
+    @ViewBuilder private func row(_ f: WatchFind, number: Int? = nil) -> some View {
         #if os(iOS)
-        NavigationLink { DiscoverDetail(hit: f.hit) } label: { FeedRow(find: f) }
+        NavigationLink { DiscoverDetail(hit: f.hit) } label: { FeedRow(find: f, number: number) }
             .swipeActions {
                 Button("Not for Me", systemImage: "hand.thumbsdown") { center.dismiss(f) }.tint(.gray)
                 Button("More Like This", systemImage: "hand.thumbsup") { center.boost(f) }.tint(.luntaTeal)
             }
         #else
-        FeedRow(find: f)
+        FeedRow(find: f, number: number)
             .contextMenu {
                 Button(f.record.boosted == true ? "Undo More Like This" : "More Like This", systemImage: "hand.thumbsup") { center.boost(f) }
                 Button("Not for Me", systemImage: "hand.thumbsdown") { center.dismiss(f) }
@@ -1501,12 +1556,14 @@ struct FeedRow: View {
     @EnvironmentObject var model: LibraryModel
     @ObservedObject private var center = WatchCenter.shared
     let find: WatchFind
+    /// its place in the day's papers (what the digest cites), none for earlier ones
+    var number: Int? = nil
     @State private var adding = false
 
     var body: some View {
         let r = find.record
         VStack(alignment: .leading, spacing: 7) {
-            Text(r.title).font(.headline).lineLimit(3)
+            Text(number.map { "\($0). \(r.title)" } ?? r.title).font(.headline).lineLimit(3)
             HStack(spacing: 5) {
                 if r.openAccess { Image(systemName: "lock.open").foregroundStyle(.green).help("Open access") }
                 Text(byline(r)).lineLimit(1)
@@ -1583,7 +1640,7 @@ struct FeedRow: View {
 
     private func byline(_ r: FeedRecord) -> String {
         let who = r.authors.first.map { r.authors.count > 1 ? "\($0) et al." : $0 } ?? ""
-        return [who, r.journal].filter { !$0.isEmpty }.joined(separator: " · ")
+        return [who, r.venue].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
 

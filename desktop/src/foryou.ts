@@ -224,7 +224,8 @@ function paintList() {
   }
   if (f.problem && !running) kids.push(problemBox(f));
   if (f.has_interests && f.latest.length && f.digest.length) kids.push(digestBox(f));
-  if (f.latest.length) kids.push(...f.latest.map(row));
+  // numbered, as the digest cites them ("(1)", "(3, 4)")
+  if (f.latest.length) kids.push(...f.latest.map((x, i) => row(x, i + 1)));
   else if (f.has_interests && !running && !f.problem) {
     kids.push(h('p.fy-empty', { text: (f.earlier.length ? 'Nothing new today.' : 'Nothing yet.') + ' New papers are picked once a day; ↻ looks now.' }));
   }
@@ -232,7 +233,7 @@ function paintList() {
   if (f.earlier.length) {
     kids.push(h('button.fy-earlier', { onclick: () => { showEarlier = !showEarlier; paintList(); } },
       `${showEarlier ? '▾' : '▸'} Earlier (${f.earlier.length})`));
-    if (showEarlier) kids.push(...f.earlier.map(row));
+    if (showEarlier) kids.push(...f.earlier.map((x) => row(x)));
   }
   fill(list, ...kids);
 }
@@ -482,7 +483,7 @@ function select(key: string) {
   document.querySelector(`#list .fy-row[data-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'nearest' });
 }
 
-function row(f: Find): HTMLElement {
+function row(f: Find, number?: number): HTMLElement {
   return h('div.fy-row' + (f.key === selected ? '.on' : ''), {
     'data-key': f.key,
     onclick: () => select(f.key),
@@ -500,7 +501,7 @@ function row(f: Find): HTMLElement {
       ]);
     },
   },
-    h('div.fy-title', { text: f.title }),
+    h('div.fy-title', { text: number ? `${number}. ${f.title}` : f.title }),
     h('div.fy-byline', {}, f.open_access ? h('span.fy-oa', { text: '🔓', title: 'Open access' }) : null, f.byline),
     f.published ? h('div.fy-dim', { text: f.published }) : null,
     f.preview ? h(f.summary ? 'div.fy-summary' : 'div.fy-abstract', { text: f.preview }) : null,
