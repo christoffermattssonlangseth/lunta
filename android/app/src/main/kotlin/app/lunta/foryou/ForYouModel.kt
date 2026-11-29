@@ -212,7 +212,7 @@ class ForYouModel(private val model: AppModel) {
                 val id = withContext(Dispatchers.IO) {
                     p.inLibrary
                         ?: p.doi.takeIf { it.isNotBlank() }?.let { lib.findByDoi(it)?.id }
-                        ?: p.doi.takeIf { it.isNotBlank() }?.let { runCatching { lib.addFromInput(it, model.progress).paper.id }.getOrNull() }
+                        ?: p.doi.takeIf { it.isNotBlank() }?.let { model.addQuickly(it, a.findMeta(p.key)) }   // in the library at once, the rest after
                         ?: a.findMeta(p.key)?.let { lib.addPaper(it, null, null, null).id }
                 } ?: throw IllegalStateException("Couldn't add “${p.title}”.")
                 withContext(Dispatchers.IO) {
@@ -321,7 +321,7 @@ class ForYouModel(private val model: AppModel) {
                 val id = withContext(Dispatchers.IO) {
                     p.inLibrary
                         ?: p.doi.takeIf { it.isNotBlank() }?.let { lib.findByDoi(it)?.id }
-                        ?: p.doi.takeIf { it.isNotBlank() }?.let { runCatching { lib.addFromInput(it, model.progress).paper.id }.getOrNull() }
+                        ?: p.doi.takeIf { it.isNotBlank() }?.let { model.addQuickly(it, h.findMeta(p.key)) }   // in the library at once, the rest after
                         ?: h.findMeta(p.key)?.let { lib.addPaper(it, null, null, null).id }
                 } ?: throw IllegalStateException("Couldn't add “${p.title}”.")
                 withContext(Dispatchers.IO) {
@@ -415,7 +415,7 @@ class ForYouModel(private val model: AppModel) {
                 val id = withContext(Dispatchers.IO) {
                     f.inLibrary
                         ?: f.doi.takeIf { it.isNotBlank() }?.let { lib.findByDoi(it)?.id }
-                        ?: f.doi.takeIf { it.isNotBlank() }?.let { runCatching { lib.addFromInput(it, model.progress).paper.id }.getOrNull() }
+                        ?: f.doi.takeIf { it.isNotBlank() }?.let { model.addQuickly(it, fy.findMeta(f.key)) }   // in the library at once, the rest after
                         ?: fy.findMeta(f.key)?.let { lib.addPaper(it, null, null, null).id }
                 } ?: throw IllegalStateException("Couldn't add “${f.title}”.")
                 withContext(Dispatchers.IO) {

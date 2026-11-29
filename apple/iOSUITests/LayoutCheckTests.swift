@@ -337,6 +337,86 @@ final class LayoutCheckTests: XCTestCase {
         shot("onboarding", settle: 2)
         scroll(); shot("onboarding-2")
     }
+
+    // MARK: - adding on a slow connection
+
+    func element(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
+
+    /// What the stubbed add (`-uiTestSlowAdd`, UITestFixture.installSlowAdd) took to show the paper,
+    /// in the test's log and the result bundle.
+    func note(_ what: String, _ seconds: TimeInterval) {
+        let line = String(format: "[%@] %@: %.2f s", config, what, seconds)
+        print(line)
+        let a = XCTAttachment(string: line)
+        a.name = "\(config)__timing-\(what)"
+        a.lifetime = .keepAlways
+        add(a)
+    }
+
+    /// Add Paper by DOI on a slow connection (details 4 s, PDF 2 s later, reading view 5 s after
+    /// that): the paper is in the list at once, its page says what is being done and fills in, its
+    /// PDF can be read as soon as it's in, and the reading view is then offered, not forced.
+    func test13AddPaperSlowly() {
+        guard wants("adding") else { return }
+        launch(["-uiTestSlowAdd"])
+        guard tap(button("Add")), tap(button("Add Paper by DOI or Link…")) else { XCTFail("[\(config)] no Add Paper"); return }
+        let field = app.alerts.textFields.firstMatch
+        guard field.waitForExistence(timeout: 4) else { XCTFail("[\(config)] no DOI field"); return }
+        field.typeText("10.5555/ui-test.slow")
+        let t0 = Date()
+        app.alerts.buttons["Add"].firstMatch.tap()
+        // in the list (iPad: open beside it) under its DOI, before anything is looked up
+        let placeholder = app.staticTexts["10.5555/ui-test.slow"].firstMatch
+        // (its DOI as its title: shown before the details, which take 4 s, came; the time includes the
+        // UI test's own queries, slow on a simulator: the app's log has its own, "Lunta: add …")
+        XCTAssertTrue(placeholder.waitForExistence(timeout: 3.5), "[\(config)] the paper isn't shown at once")
+        note("add-to-shown", Date().timeIntervalSince(t0))
+        if phone { placeholder.tap() }
+        XCTAssertTrue(element("adding.progress").waitForExistence(timeout: 2), "[\(config)] its page says nothing of what is being done")
+        note("add-to-page", Date().timeIntervalSince(t0))
+        shot("adding-details", settle: 0.3)
+        // the details fill in where it is
+        XCTAssertTrue(app.staticTexts["A slowly added paper about spatial transcriptomics"].firstMatch.waitForExistence(timeout: 10), "[\(config)] the details didn't fill in")
+        note("add-to-details", Date().timeIntervalSince(t0))
+        // its PDF: Read (iPhone's info page), or shown in the reader (iPad)
+        if phone {
+            XCTAssertTrue(tap(button("Read"), timeout: 8), "[\(config)] no Read once the PDF is in")
+        }
+        note("add-to-pdf", Date().timeIntervalSince(t0))
+        // the reading view made while the PDF is read: offered, not switched to
+        let ready = element("reader.readingViewReady")
+        XCTAssertTrue(ready.waitForExistence(timeout: 12), "[\(config)] the reading view wasn't offered")
+        note("add-to-reading-view", Date().timeIntervalSince(t0))
+        XCTAssertFalse(app.webViews.firstMatch.exists, "[\(config)] switched to the reading view without asking")
+        shot("adding-ready", settle: 0.5)
+        if tap(button("Switch")) {
+            XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 10), "[\(config)] Switch didn't open the reading view")
+        }
+    }
+
+    /// New for You's Add on a slow connection: Read at once, and the paper opens at once with what
+    /// the feed knew, saying what is being done.
+    func test14ForYouAddSlowly() {
+        guard wants("adding") else { return }
+        launch(["-openForYou", "-uiTestSlowAdd"], waitFor: "Your papers")
+        // a row's Add (not the toolbar's Add menu)
+        let add = app.collectionViews.buttons.matching(NSPredicate(format: "label == 'Add'")).firstMatch
+        for _ in 0..<6 where !(add.exists && add.isHittable) { scroll() }
+        guard add.exists else { XCTFail("[\(config)] no Add in New for You"); return }
+        let t0 = Date()
+        add.tap()
+        let read = app.buttons.matching(NSPredicate(format: "label == 'Read'")).firstMatch
+        XCTAssertTrue(read.waitForExistence(timeout: 3), "[\(config)] no Read at once after Add")
+        note("foryou-add-to-read", Date().timeIntervalSince(t0))
+        read.tap()
+        // (iPhone: the row's page first, with Read Paper)
+        if button("Read Paper").waitForExistence(timeout: 2) { button("Read Paper").tap() }
+        XCTAssertTrue(element("adding.progress").waitForExistence(timeout: 2), "[\(config)] the opened paper says nothing of what is being done")
+        note("foryou-add-to-open", Date().timeIntervalSince(t0))
+        shot("foryou-adding", settle: 0.3)
+        XCTAssertTrue(element("reader.readingViewReady").waitForExistence(timeout: 16), "[\(config)] the PDF wasn't shown, or the reading view not offered")
+        note("foryou-add-to-reading-view", Date().timeIntervalSince(t0))
+    }
 }
 
 extension XCUIElement {

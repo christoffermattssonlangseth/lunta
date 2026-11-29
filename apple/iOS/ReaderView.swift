@@ -74,6 +74,9 @@ struct ReaderView: View {
     @State private var remakeRequest: RemakeRequest?
     @State private var remaking: String?
     @State private var remakeNote: String?
+    /// The reading view was made while the PDF was being read (a paper just added): offered, the
+    /// PDF stays where it is until Switch.
+    @State private var readingViewReady = false
 
     init(paperID: String) {
         self.paperID = paperID
@@ -156,7 +159,10 @@ struct ReaderView: View {
         }
         // Remake Reading View…: asks first, shows progress, then how it went; the new view when it's made
         .modifier(RemakeProgress(paperID: paperID, request: $remakeRequest, text: remaking ?? remakeNote, busy: remaking != nil,
-                                 remake: remake, made: reloadBook))
+                                 remake: remake, made: readingViewMade))
+        // a paper just added: its PDF shows as soon as it's in (its info page meanwhile), the reading view is offered
+        .modifier(AddedPaperReader(paperID: paperID, offered: $readingViewReady, inPDF: mode == .pdf, bottom: 16,
+                                   switchNow: reloadBook, pdfArrived: pdfArrived))
         // find in paper: over the page, so the page keeps its size (and its pages)
         .modifier(FindOverlay(find: find, theme: mode == .reading ? theme : nil))
         .modifier(goToPageModifier)
@@ -708,6 +714,20 @@ struct ReaderView: View {
             try? await Task.sleep(for: .seconds(6))
             if remakeNote == note { remakeNote = nil }
         }
+    }
+
+    /// A paper just added: its PDF came in. Shown, if there is nothing else to show.
+    private func pdfArrived() {
+        guard !loading, book == nil, pdfURL == nil, downloadProblem == nil else { return }
+        mode = .pdf   // (opened by the switch to it: onChange(of: mode))
+        if let p = model.paper(paperID) { model.markOpened(p) }
+    }
+
+    /// A reading view was made for this paper: shown, unless the PDF is being read (a paper just
+    /// added, readable as its PDF first): then offered, so the page doesn't change under the reader.
+    private func readingViewMade() {
+        if mode == .pdf, pdfURL != nil, remaking == nil { readingViewReady = true; return }
+        reloadBook()
     }
 
     /// Opens the paper's reading view again (it was remade), at the same place.

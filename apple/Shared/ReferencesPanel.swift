@@ -108,7 +108,8 @@ final class ReferencesModel: ObservableObject {
         guard let input = r.addInput, inLibrary[r.index] == nil, !adding.contains(r.index) else { return }
         adding.insert(r.index)
         failed.remove(r.index)
-        let id = await model.add(input)
+        // one: in the library at once (its details on their way); Add All Missing: one after another
+        let id = quiet ? await model.add(input) : await model.startAdd(input)
         adding.remove(r.index)
         if let id { inLibrary[r.index] = id } else {
             failed.insert(r.index)

@@ -144,7 +144,15 @@ struct LibraryView: View {
             .alert("Add Paper", isPresented: $adding) {
                 TextField("DOI, PMCID or link (web pages too)", text: $input)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                Button("Add") { let i = input; input = ""; Task { await model.add(i) } }
+                Button("Add") {
+                    let i = input; input = ""
+                    // in the list at once (its details, PDF and reading view on their way), shown there
+                    Task {
+                        guard let id = await model.startAdd(i) else { return }
+                        if !model.papers.contains(where: { $0.id == id }) { model.query = ""; model.source = .all }
+                        reveal = id
+                    }
+                }
                 Button("Cancel", role: .cancel) { input = "" }
             }
             .alert("Lunta", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
@@ -156,7 +164,7 @@ struct LibraryView: View {
           ScrollViewReader { proxy in
             List {
               ForEach(model.papers) { p in
-                NavigationLink(value: p.id) { PaperRow(paper: p, snippet: model.snippets[p.id], updates: model.paperUpdates[p.id], inDrive: model.inDrive(p.id), preparing: model.preparing[p.id]) }
+                NavigationLink(value: p.id) { PaperRow(paper: p, snippet: model.snippets[p.id], updates: model.paperUpdates[p.id], inDrive: model.inDrive(p.id), preparing: model.preparing[p.id], problem: model.addProblems[p.id]) }
                     .id(p.id)
                     .listRowBackground(reveal == p.id ? Color.luntaTeal.opacity(0.18) : nil)
                     .modifier(PaperRowActions(paper: p, deleting: $deleting, organizing: $organizing, sharing: $sharing, prompt: $prompt))
@@ -347,6 +355,8 @@ struct PaperRow: View {
     var inDrive: Set<FileKind> = []
     /// Just added and its PDF or reading view still on its way: what is being done.
     var preparing: String? = nil
+    /// Just added and its details couldn't be found (its page says why, with Retry).
+    var problem: String? = nil
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -381,6 +391,9 @@ struct PaperRow: View {
                     if let preparing {
                         ProgressView().controlSize(.mini)
                         Text(preparing).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    } else if problem != nil {
+                        Label("Details not found", systemImage: "exclamationmark.triangle")
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
             }

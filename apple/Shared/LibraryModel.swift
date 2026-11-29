@@ -462,16 +462,220 @@ final class LibraryModel: ObservableObject {
 
     // MARK: - Adding papers
 
-    /// Adds a paper by DOI, link or PMCID and returns its id: converted for reading when an open
-    /// XML version exists, else (`findPDF`) with a legal open-access PDF when there is one (its
-    /// reading view made from that). `known` fills in what the lookup missed (e.g. arXiv DOIs,
-    /// which Crossref doesn't know, from a search result's metadata).
-    ///
-    /// The paper is in the list as soon as its details are known (a second or so), marked as
-    /// being prepared (`preparing`); the reading view is made meanwhile (it was started with the
-    /// lookup) and the PDF looked for after it. Returns when all of that is done.
+    /// Why a paper added by `startAdd` has no details (they couldn't be found): shown on its row
+    /// and page with Retry. The paper stays as it was put in (its id as its title).
+    @Published var addProblems: [String: String] = [:]
+    /// What each paper being added (or that couldn't be) was added by: for Retry.
+    private var addRequests: [String: AddRequest] = [:]
+    /// The background part of each add (`finishAdd`): its result is the paper's id then.
+    private var addTasks: [String: Task<String?, Never>] = [:]
+    struct AddRequest { let input: String; let known: PaperMeta?; let findPDF: Bool }
+
+    /// Adds a paper by DOI, link, PMCID, PubMed or arXiv id and returns its id at once: it is in
+    /// the list, and can be opened, before anything is looked up (`Library.startAdd`: the id, a
+    /// search result's details in `known`). Its details, reading view (an open XML version) and,
+    /// without one, a legal open-access PDF and the reading view from it come in the background
+    /// (`finishAdd`), its row and page saying which (`preparing`); a reader that has it open shows
+    /// the PDF when it is in and offers the reading view when it is made. A paper already in the
+    /// library is given at once. Web pages, and inputs naming no paper, are looked up first
+    /// (`addLookingUp`). `known` fills in what the lookup misses (arXiv DOIs, which Crossref
+    /// doesn't know).
+    func startAdd(_ input: String, known: PaperMeta? = nil, findPDF: Bool = true) async -> String? {
+        let input = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty else { return nil }
+        if known == nil, isWebLink(input: input) { return await addLookingUp(input, known: known, findPDF: findPDF) }
+        let lib = self.lib, t0 = Date()
+        guard let start = try? await Task.detached(priority: .userInitiated, operation: { try lib.startAdd(input: input, known: known) }).value else {
+            return await addLookingUp(input, known: known, findPDF: findPDF)
+        }
+        let id = start.paper.id
+        if start.existing {
+            // added before, or being added now: open that one
+            return id
+        }
+        addRequests[id] = AddRequest(input: input, known: known, findPDF: findPDF)
+        preparing[id] = "Finding the details…"
+        reload()
+        addTasks[id] = Task { await self.finishAdd(id) }
+        NSLog("Lunta: add %@: in the library in %.0f ms", input, Date().timeIntervalSince(t0) * 1000)
+        return id
+    }
+
+    /// Adds a paper (as `startAdd`) and returns its id when its details, PDF and reading view are
+    /// in (or couldn't be found): adding many at once (New for You's Add All, a reference list).
     @discardableResult
     func add(_ input: String, known: PaperMeta? = nil, findPDF: Bool = true) async -> String? {
+        guard let id = await startAdd(input, known: known, findPDF: findPDF) else { return nil }
+        guard let task = addTasks[id] else { return id }
+        return await task.value
+    }
+
+    /// The paper's id when its background add (`finishAdd`) is done (another id if it turned out
+    /// to be in the library already); at once when none is running.
+    func addFinished(_ id: String) async -> String? {
+        guard let task = addTasks[id] else { return lib.paper(id: id) == nil ? nil : id }
+        return await task.value
+    }
+
+    /// Retry on a paper whose details couldn't be found: the background part of adding it again.
+    func retryAdd(_ id: String) {
+        guard addTasks[id] == nil, let p = lib.paper(id: id) else { return }
+        if addRequests[id] == nil {
+            // (added before the app was last opened: by what it has)
+            let m = p.meta
+            let input = [m.doi, m.arxiv.isEmpty ? "" : "arXiv:\(m.arxiv)", m.pmcid, m.pmid.isEmpty ? "" : "PMID: \(m.pmid)", m.url].first { !$0.isEmpty } ?? m.title
+            addRequests[id] = AddRequest(input: input, known: nil, findPDF: true)
+        }
+        addProblems[id] = nil
+        preparing[id] = "Finding the details…"
+        addTasks[id] = Task { await self.finishAdd(id) }
+    }
+
+    /// The background part of adding a paper `startAdd` put in: its details looked up while the
+    /// reading view is made from an open XML version (the details first: its title and authors fill
+    /// in as soon as they are found), then, without one, a free PDF (`findPDF`: readable from then
+    /// on) and the reading view made from it. Returns the paper's id (another one when the details
+    /// show it was in the library by another of its ids, `Library.fillIn`).
+    private func finishAdd(_ id: String) async -> String? {
+        defer { addTasks[id] = nil }
+        guard let req = addRequests[id] else { return id }
+        let input = req.input, lib = self.lib
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("lunta-add-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let started = Date()
+        // the reading view needs none of the details: made while they are looked up
+        let conversion = Task.detached(priority: .userInitiated) { () -> Converted? in
+            #if DEBUG
+            if let stub = LibraryModel.addStub { return await stub.readingView(input) }
+            #endif
+            guard let r = try? await Paper2Epub.convert(input, into: tmp), let epub = try? Data(contentsOf: r.file) else { return nil }
+            return Converted(epub: epub, text: r.fulltext, meta: Self.meta(from: r))
+        }
+        let looked = await Task.detached(priority: .userInitiated) { () -> PaperMeta? in
+            #if DEBUG
+            if let stub = LibraryModel.addStub { return await stub.details(input) }
+            #endif
+            return try? resolveMetadata(input: input)
+        }.value
+        var m = looked ?? .empty
+        var conv: Converted?
+        var convDone = false
+        if m.title.isEmpty {
+            conv = await conversion.value; convDone = true
+            if let c = conv {
+                if m.doi.isEmpty { m = c.meta } else {
+                    m.title = c.meta.title
+                    if m.authors.isEmpty { m.authors = c.meta.authors }
+                }
+            }
+        }
+        Self.fill(&m, from: req.known)
+        guard !m.title.isEmpty || !m.doi.isEmpty else {
+            preparing[id] = nil
+            addProblems[id] = "Couldn’t find the details of “\(input)”. Check the DOI or link, or try again when you’re online."
+            NSLog("Lunta: add %@: no details (%.1f s)", input, Date().timeIntervalSince(started))
+            return id
+        }
+        var pid = id
+        let details = m
+        if let now = try? await Task.detached(operation: { try lib.fillIn(id: id, meta: details) }).value {
+            pid = now
+        }
+        if pid != id {
+            // it was in the library already (by another of its ids): that one it is
+            preparing[id] = nil
+            addRequests[id] = nil
+            NotificationCenter.default.post(name: .luntaPaperMoved, object: id, userInfo: ["to": pid])
+        }
+        NSLog("Lunta: add %@: details in %.1f s", input, Date().timeIntervalSince(started))
+        defer { preparing[pid] = nil; addRequests[pid] = nil }
+        // an open XML version that isn't made in 3 s: a free PDF meanwhile, readable while it is made
+        var pdfMeanwhile: Task<Bool, Never>?
+        var pdfLookedFor = false
+        if !convDone {
+            preparing[pid] = "Making the reading view…"
+            reload()
+            if req.findPDF {
+                pdfMeanwhile = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(3))
+                    guard let self, !Task.isCancelled else { return false }
+                    await self.pdfWhileAdding(pid)
+                    if self.preparing[pid] != nil { self.preparing[pid] = "Making the reading view…" }
+                    return true
+                }
+            }
+            conv = await conversion.value
+            // (made: the PDF search goes on by itself, if it started; not made: it is waited for)
+            pdfMeanwhile?.cancel()
+            if conv == nil { pdfLookedFor = await pdfMeanwhile?.value ?? false }
+        }
+        if let c = conv, lib.paper(id: pid)?.hasEpub == false {
+            try? await Task.detached {
+                try lib.attachFile(id: pid, kind: .epub, data: c.epub)
+                try lib.attachFile(id: pid, kind: .fulltext, data: Data(c.text.utf8))
+            }.value
+            reload()
+            NSLog("Lunta: add %@: reading view in %.1f s", input, Date().timeIntervalSince(started))
+            NotificationCenter.default.post(name: .luntaReadingViewMade, object: pid)
+            return pid
+        }
+        reload()
+        // no open XML version: a legal open-access PDF, and the reading view from it
+        guard let added = lib.paper(id: pid) else { return pid }
+        if added.hasPdf, !added.hasEpub {
+            // (found meanwhile): the reading view from it
+            preparing[pid] = "Making the reading view…"
+            await makeReadingView(pid)
+            reload()
+            return pid
+        }
+        if req.findPDF, !pdfLookedFor, !added.hasPdf, !added.meta.doi.isEmpty || !added.meta.arxiv.isEmpty || !added.meta.pmcid.isEmpty {
+            if await self.findPDF(pid) != nil {
+                NSLog("Lunta: add %@: PDF and reading view in %.1f s", input, Date().timeIntervalSince(started))
+                return pid
+            }
+        }
+        if !added.hasPdf { status = "Added “\(added.meta.title)” (no open full text found)" }
+        return pid
+    }
+
+    /// A free PDF for a paper being added, while its reading view is still being made: in, and
+    /// shown by a reader that has the paper open (`luntaPDFArrived`).
+    private func pdfWhileAdding(_ id: String) async {
+        guard let p = lib.paper(id: id), !p.hasPdf, !p.meta.doi.isEmpty || !p.meta.arxiv.isEmpty || !p.meta.pmcid.isEmpty else { return }
+        preparing[id] = "Finding the PDF…"
+        let lib = self.lib
+        let found = await Task.detached(priority: .userInitiated) { () -> Bool in
+            #if DEBUG
+            if let stub = LibraryModel.addStub {
+                guard let data = await stub.pdf(id) else { return false }
+                return (try? lib.attachFile(id: id, kind: .pdf, data: data)) != nil
+            }
+            #endif
+            return ((try? lib.findPdf(id: id)) ?? nil) != nil
+        }.value
+        reload()
+        if found, lib.paper(id: id)?.hasPdf == true { NotificationCenter.default.post(name: .luntaPDFArrived, object: id) }
+    }
+
+    /// A reading view made while adding: the book, its text, and the details it read.
+    struct Converted: Sendable { let epub: Data; let text: String; let meta: PaperMeta }
+
+    #if DEBUG
+    /// UI tests (`-uiTestSlowAdd`, iOS/UITestFixture.swift): adding without the network, each
+    /// step taking its time, to check what the paper's page shows meanwhile.
+    struct AddStub: Sendable {
+        var details: @Sendable (String) async -> PaperMeta?
+        var readingView: @Sendable (String) async -> Converted?
+        var pdf: @Sendable (String) async -> Data?
+    }
+    nonisolated(unsafe) static var addStub: AddStub?
+    #endif
+
+    /// The old way, for what `Library.startAdd` can't put in at once (a web page, an input naming no
+    /// paper): the details looked up first, then the paper is in the list and its reading view and
+    /// PDF follow (as `finishAdd`). Returns when all of that is done.
+    private func addLookingUp(_ input: String, known: PaperMeta?, findPDF: Bool) async -> String? {
         let input = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty else { return nil }
         // a plain web page or blog post (a page that declares a DOI is added as that paper);
@@ -742,7 +946,7 @@ final class LibraryModel: ObservableObject {
         }?.meta
     }
 
-    static func meta(from c: ConversionResult?) -> PaperMeta {
+    nonisolated static func meta(from c: ConversionResult?) -> PaperMeta {
         guard let c else { return .empty }
         var m = PaperMeta.empty
         m.title = c.meta.title
@@ -900,7 +1104,8 @@ final class LibraryModel: ObservableObject {
         Task { await discover(q) }
     }
 
-    /// Adds a discovered paper (with a reading view when an open version exists). Returns its id.
+    /// Adds a discovered paper and returns its id at once, with the details the result has (its
+    /// details from Crossref, its reading view or PDF come in the background: `startAdd`).
     @discardableResult
     func addDiscovered(_ hit: DiscoverHit) async -> String? {
         if let id = hit.inLibrary { return id }
@@ -911,7 +1116,7 @@ final class LibraryModel: ObservableObject {
         var id: String?
         if !hit.meta.doi.isEmpty {
             id = lib.findByDoi(doi: hit.meta.doi)?.id
-            if id == nil { id = await add(hit.meta.doi, known: hit.meta) }
+            if id == nil { id = await startAdd(hit.meta.doi, known: hit.meta) }
         }
         if id == nil {
             let lib = self.lib
@@ -919,12 +1124,19 @@ final class LibraryModel: ObservableObject {
             id = try? await Task.detached { try lib.addPaper(meta: meta, pdf: nil, epub: nil, fulltext: nil) }.value.id
             reload()
         }
-        if let id, let i = discoverResults.firstIndex(where: { $0.meta.doi == hit.meta.doi && $0.meta.title == hit.meta.title }) {
+        guard let id else { return nil }
+        markAdded(hit, id)
+        // its details may show it was in the library already (by another id): the result is that one
+        Task { if let now = await addFinished(id), now != id { markAdded(hit, now) } }
+        return id
+    }
+
+    private func markAdded(_ hit: DiscoverHit, _ id: String) {
+        if let i = discoverResults.firstIndex(where: { $0.meta.doi == hit.meta.doi && $0.meta.title == hit.meta.title }) {
             discoverResults[i].inLibrary = id
         }
         // the same paper in New for You shows as added too (and counts as a paper you wanted)
-        if let id { WatchCenter.shared.added(key: Self.hitKey(hit), id: id) }
-        return id
+        WatchCenter.shared.added(key: Self.hitKey(hit), id: id)
     }
 
     // MARK: - Finding PDFs
@@ -937,9 +1149,20 @@ final class LibraryModel: ObservableObject {
         let had = preparing[id]
         preparing[id] = "Finding the PDF…"
         defer { preparing[id] = had }
-        let source = await Task.detached(priority: .userInitiated) { (try? lib.findPdf(id: id)) ?? nil }.value
+        var source = await Task.detached(priority: .userInitiated) { () -> String? in
+            #if DEBUG
+            if let stub = LibraryModel.addStub {
+                guard let data = await stub.pdf(id) else { return nil }
+                try? lib.attachFile(id: id, kind: .pdf, data: data)
+                return "the UI test"
+            }
+            #endif
+            return (try? lib.findPdf(id: id)) ?? nil
+        }.value
+        if source != nil, lib.paper(id: id)?.hasPdf != true { source = nil }
         // the paper can be opened (as its PDF) now: the reading view is made after
         reload()
+        if source != nil { NotificationCenter.default.post(name: .luntaPDFArrived, object: id) }
         if source != nil, lib.paper(id: id)?.hasEpub == false {
             preparing[id] = "Making the reading view…"
             await makeReadingView(id)
@@ -991,6 +1214,18 @@ final class LibraryModel: ObservableObject {
     @discardableResult
     func makeReadingView(_ id: String) async -> Bool {
         guard let p = lib.paper(id: id) else { return false }
+        #if DEBUG
+        if let stub = Self.addStub {
+            guard let c = await stub.readingView("pdf:\(id)") else { return false }
+            let lib = self.lib
+            try? await Task.detached {
+                try lib.attachFile(id: id, kind: .epub, data: c.epub)
+                try lib.attachFile(id: id, kind: .fulltext, data: Data(c.text.utf8))
+            }.value
+            NotificationCenter.default.post(name: .luntaReadingViewMade, object: id)
+            return true
+        }
+        #endif
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("lunta-conv-\(UUID())")
         defer { try? FileManager.default.removeItem(at: tmp) }
         var result: ConversionResult?

@@ -4,6 +4,12 @@ extension Notification.Name {
     /// A paper's reading view was made or remade on this device (object: the paper's id): a reader
     /// that has the paper open shows the new one.
     static let luntaReadingViewMade = Notification.Name("luntaReadingViewMade")
+    /// A paper's PDF came in on this device (Find PDF, or found while adding it; object: the
+    /// paper's id): a reader that has the paper open with nothing to show shows it.
+    static let luntaPDFArrived = Notification.Name("luntaPDFArrived")
+    /// A paper just added turned out to be in the library already, by another of its ids (object:
+    /// the id it was added under; userInfo "to": the paper's id): a reader of it opens that one.
+    static let luntaPaperMoved = Notification.Name("luntaPaperMoved")
 }
 
 /// Papers whose reading views are to be made again, waiting for Remake or Cancel.
@@ -117,6 +123,56 @@ struct RemakeProgress: ViewModifier {
             .modifier(RemakeReadingViewAlert(request: $request) { _ in remake() })
             .onReceive(NotificationCenter.default.publisher(for: .luntaReadingViewMade)) { n in
                 if n.object as? String == paperID { made() }
+            }
+    }
+}
+
+/// Over the PDF of a paper just added: its reading view has been made, Switch to it (the PDF
+/// stays put otherwise). iPhone, iPad and Mac readers.
+struct ReadingViewReadyBar: View {
+    let switchNow: () -> Void
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "book").foregroundStyle(Color.luntaTeal)
+            Text("Reading view ready").font(.callout.weight(.medium))
+            Spacer(minLength: 4)
+            Button("Switch", action: switchNow).buttonStyle(.borderedProminent).tint(.luntaTeal)
+            Button(action: dismiss) { Image(systemName: "xmark").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
+                .buttonStyle(.borderless).foregroundStyle(.secondary)
+                .accessibilityLabel("Stay in the PDF")
+        }
+        .padding(.leading, 14).padding(.trailing, 4).padding(.vertical, 2)
+        .background(.regularMaterial, in: Capsule())
+        .frame(maxWidth: 460)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("reader.readingViewReady")
+    }
+}
+
+/// A reader of a paper just added: `pdfArrived` when its PDF comes in (Find PDF, or found while
+/// adding it), and the reading view, made while the PDF is read, offered (`offered`) over it.
+struct AddedPaperReader: ViewModifier {
+    let paperID: String
+    @Binding var offered: Bool
+    let inPDF: Bool
+    let bottom: CGFloat
+    let switchNow: () -> Void
+    let pdfArrived: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .bottom) {
+                if offered, inPDF {
+                    ReadingViewReadyBar(switchNow: { offered = false; switchNow() }, dismiss: { offered = false })
+                        .padding(.horizontal, 12).padding(.bottom, bottom)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(.easeOut(duration: 0.2), value: offered)
+            .onReceive(NotificationCenter.default.publisher(for: .luntaPDFArrived)) { n in
+                if n.object as? String == paperID { pdfArrived() }
             }
     }
 }

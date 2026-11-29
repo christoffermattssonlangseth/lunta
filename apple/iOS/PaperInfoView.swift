@@ -37,6 +37,8 @@ struct PaperInfoView: View {
                     if !p.meta.authors.isEmpty {
                         Text(p.meta.authors.joined(separator: ", ")).font(.subheadline).foregroundStyle(.secondary).lineLimit(5)
                     }
+                    // just added: its details, PDF and reading view on their way
+                    AddingStatus(paperID: p.id)
                     actions(p)
                     PaperDownloadLine(paperID: p.id)
                     if !p.hasPdf {
@@ -152,6 +154,7 @@ struct PaperInfoView: View {
                         else { note = "No open-access PDF found. Download it from the publisher, then add it from Files (or share it to Lunta)." }
                     }
                 } label: { Label("Find PDF", systemImage: "magnifyingglass") }
+                .disabled(model.preparing[p.id] != nil)   // (just added: its PDF and reading view on their way)
                 .buttonStyle(canRead && p.hasEpub ? AnyButtonStyle(.bordered) : AnyButtonStyle(.borderedProminent)).tint(.luntaTeal)
             }
             if !p.hasEpub && (p.hasPdf || !p.meta.pmcid.isEmpty || !p.meta.doi.isEmpty) {
@@ -161,6 +164,7 @@ struct PaperInfoView: View {
                         model.reload()
                     }
                 } label: { Label("Reading View", systemImage: "wand.and.stars") }
+                .disabled(model.preparing[p.id] != nil)
                 .buttonStyle(.bordered)
             }
         }

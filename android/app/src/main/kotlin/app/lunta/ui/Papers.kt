@@ -151,7 +151,7 @@ fun PapersScreen(model: AppModel, place: Place) {
                                     }
                                 },
                             ) {
-                                PaperRow(r) { if (openRow != null) openRow = null else model.push(Screen.Info(r.paper.id)) }
+                                PaperRow(r, model.adding[r.paper.id] ?: model.addProblems[r.paper.id]?.let { "Details not found" }) { if (openRow != null) openRow = null else model.push(Screen.Info(r.paper.id)) }
                             }
                             HorizontalDivider(Modifier.padding(start = 32.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
                         }
@@ -179,7 +179,7 @@ private fun SearchField(query: String, onChange: (String) -> Unit) {
 }
 
 @Composable
-private fun PaperRow(r: Row, onClick: () -> Unit) {
+private fun PaperRow(r: Row, adding: String? = null, onClick: () -> Unit) {
     val p = r.paper
     Row(
         Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).clickable(onClick = onClick).padding(vertical = 10.dp, horizontal = 12.dp),
@@ -193,7 +193,8 @@ private fun PaperRow(r: Row, onClick: () -> Unit) {
                 p.meta.title.ifBlank { "Untitled" }, style = MaterialTheme.typography.bodyLarge,
                 fontWeight = if (p.read) FontWeight.Normal else FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
-            val sub = listOf(authorsLine(p), p.meta.journal, p.meta.year()).filter { it.isNotBlank() }.joinToString(" · ")
+            // just added: what is being done for it, in the journal's place until it's in
+            val sub = listOf(authorsLine(p), adding ?: p.meta.journal, p.meta.year()).filter { it.isNotBlank() }.joinToString(" · ")
             if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             r.snippet?.let { Text(highlighted(it), Modifier.padding(top = 3.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis) }
         }

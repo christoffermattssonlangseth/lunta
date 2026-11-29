@@ -56,7 +56,9 @@ export const api = {
   bibFiles: () => invoke<Record<string, string>>('bib_files'),
   setBibFile: (source: string, path: string | null) => invoke<void>('set_bib_file', { source, path }),
   updateBibFiles: () => invoke<Record<string, string>>('update_bib_files'),
-  addPaper: (input: string) => invoke<{ paper: Paper; note: string | null }>('add_paper', { input }),
+  /** In the library at once (`adding`: its details, PDF and reading view come as "adding" events), or the one there (`existing`). */
+  addPaper: (input: string) => invoke<{ paper: Paper; note: string | null; existing: boolean; adding: boolean }>('add_paper', { input }),
+  retryAdd: (id: string, input: string) => invoke<void>('retry_add', { id, input }),
   citePaper: (doi: string, arxiv: string, reference?: string) => invoke<{ id: string | null; label: string }>('cite_paper', { doi, arxiv, reference: reference ?? null }),
   // the citation card in the PDF view (pdfcite.ts)
   pdfPrepareCitations: (id: string) => invoke<void>('pdf_prepare_citations', { id }),

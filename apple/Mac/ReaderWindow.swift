@@ -51,6 +51,9 @@ struct ReaderWindow: View {
     @State private var remakeRequest: RemakeRequest?
     @State private var remaking: String?
     @State private var remakeNote: String?
+    /// The reading view was made while the PDF was being read (a paper just added): offered, the
+    /// PDF stays where it is until Switch.
+    @State private var readingViewReady = false
 
     init(paperID: String) {
         self.paperID = paperID
@@ -124,6 +127,8 @@ struct ReaderWindow: View {
                                 if listening { NarrationBar(narrator: narrator) { stopListening() } }
                             }
                             .overlay(alignment: .top) { ResumeNote(text: position.note).animation(.easeOut, value: position.note) }
+                    } else if model.preparing[paperID] != nil || model.addProblems[paperID] != nil {
+                        adding
                     } else if let error {
                         readingError(error)
                     } else {
@@ -145,7 +150,16 @@ struct ReaderWindow: View {
             }
             // Remake Reading View…: asks first, shows progress, then how it went
             .modifier(RemakeProgress(paperID: paperID, request: $remakeRequest, text: remaking ?? remakeNote, busy: remaking != nil,
-                                     remake: remake, made: reloadBook))
+                                     remake: remake, made: readingViewMade))
+            // a paper just added: its PDF shows as soon as it's in (what is being done meanwhile), the reading view is offered
+            .modifier(AddedPaperReader(paperID: paperID, offered: $readingViewReady, inPDF: mode == .pdf, bottom: 54,
+                                       switchNow: { mode = .reading; reloadBook() }, pdfArrived: {
+                guard book == nil else { return }
+                error = nil
+                mode = .pdf
+                pdfArrived += 1
+                if let p = model.paper(paperID) { model.markOpened(p) }
+            }))
             // find in paper (⌘F): over the page, so the page keeps its size (and its pages)
             .modifier(FindOverlay(find: find, theme: mode == .reading ? theme : nil))
             .toolbar {
@@ -312,6 +326,26 @@ struct ReaderWindow: View {
     }
 
     /// The reading view couldn't be opened (not made yet, or not downloaded): why, with Try Again.
+    /// A paper just added, with nothing to read yet: what is known of it, and what is being done.
+    private var adding: some View {
+        let p = model.paper(paperID)
+        return VStack(spacing: 12) {
+            Text(p?.meta.title ?? "").font(.title2.weight(.semibold)).multilineTextAlignment(.center)
+            if let a = p?.meta.authorLine, !a.isEmpty { Text(a).foregroundStyle(.secondary) }
+            AddingStatus(paperID: paperID).padding(.top, 6)
+        }
+        .padding(40)
+        .frame(maxWidth: 560)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// A reading view was made for this paper: shown, unless the PDF is being read (a paper just
+    /// added, readable as its PDF first): then offered, so the page doesn't change under the reader.
+    private func readingViewMade() {
+        if mode == .pdf, book == nil, model.fileURL(paperID, .pdf) != nil, remaking == nil { readingViewReady = true; return }
+        reloadBook()
+    }
+
     private func readingError(_ error: String) -> some View {
         ContentUnavailableView {
             Label("No reading view", systemImage: "book")

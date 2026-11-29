@@ -93,6 +93,21 @@ fun InfoScreen(model: AppModel, id: String) {
                 ) { Text("doi:${p.meta.doi}", style = MaterialTheme.typography.bodySmall) }
             }
 
+            // just added: its details, PDF and reading view on their way, or why its details weren't found
+            model.adding[p.id]?.let { stage ->
+                Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text(stage, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            model.addProblems[p.id]?.let { why ->
+                Column(Modifier.padding(top = 12.dp)) {
+                    Text(why, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedButton({ model.retryAdd(p.id) }, Modifier.padding(top = 6.dp)) { Text("Retry") }
+                }
+            }
+
             Spacer(Modifier.height(16.dp))
             // Read: the reading view when there is one, else the PDF
             Button(

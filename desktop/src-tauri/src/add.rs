@@ -118,6 +118,54 @@ pub fn add(lib: &Library, input: &str, log: &Logger) -> Result<Added, String> {
     Ok(Added { paper, note })
 }
 
+/// What adding a paper in the background is doing (the "adding" event): its stage ("Finding the
+/// details…", "Finding the PDF…", "Making the reading view…"), then `done`, with `error` when its
+/// details couldn't be found (it stays, with Retry), `now` its id when it turned out to be in the
+/// library already by another id, and `note` when no reading view could be made.
+#[derive(serde::Serialize, Clone)]
+pub struct AddingEvent {
+    pub id: String,
+    pub stage: Option<String>,
+    pub done: bool,
+    pub error: Option<String>,
+    pub now: Option<String>,
+    pub note: Option<String>,
+}
+
+struct Stage(tauri::AppHandle, String);
+
+impl lunta_core::ProgressListener for Stage {
+    fn on_progress(&self, message: String) {
+        use tauri::Emitter;
+        let _ = self.0.emit("adding", AddingEvent { id: self.1.clone(), stage: Some(message), done: false, error: None, now: None, note: None });
+    }
+}
+
+/// Adds a paper without waiting for the network (`Library::start_add`): in the library at once
+/// with what is known (the id in `input`, `known`: a feed's details), its details, PDF and
+/// reading view in the background (`finish`). Returns the paper and whether it was there already;
+/// None when the input names no paper (a title, a web page): then `add` looks it up first.
+pub fn start(app: &tauri::AppHandle, lib: &std::sync::Arc<Library>, input: &str, known: Option<PaperMeta>) -> Result<Option<(Paper, bool)>, String> {
+    let Some(s) = lib.start_add(input.trim().to_string(), known).map_err(|e| e.to_string())? else { return Ok(None) };
+    if !s.existing {
+        finish(app.clone(), lib.clone(), s.paper.id.clone(), input.trim().to_string());
+    }
+    Ok(Some((s.paper, s.existing)))
+}
+
+/// The background part of adding (`Library::finish_add`), telling the window as it goes ("adding").
+pub fn finish(app: tauri::AppHandle, lib: std::sync::Arc<Library>, id: String, input: String) {
+    std::thread::spawn(move || {
+        use tauri::Emitter;
+        let r = lib.finish_add(id.clone(), input, true, Some(std::sync::Arc::new(Stage(app.clone(), id.clone()))));
+        let e = match r {
+            Ok(o) => AddingEvent { now: (o.paper.id != id).then(|| o.paper.id.clone()), id, stage: None, done: true, error: None, note: o.note },
+            Err(e) => AddingEvent { id, stage: None, done: true, error: Some(e.to_string()), now: None, note: None },
+        };
+        let _ = app.emit("adding", e);
+    });
+}
+
 /// The status bar's lines from the core's progress.
 struct Progress(Logger);
 

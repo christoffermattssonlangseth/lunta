@@ -380,3 +380,13 @@ h4 .mini { margin-left: auto; }
 .citations details { margin-top: 2px; display: flex; flex-direction: column; gap: 8px; }
 .citations details > .cite-step { margin-top: 8px; }
 .citations summary { cursor: pointer; font-size: 13px; color: var(--dim); }
+
+/* a paper being added: what is being done for it (its page, its reader), or why its details weren't found */
+.adding { display: flex; align-items: center; gap: 8px; color: var(--dim); }
+.spinner { width: 12px; height: 12px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; display: inline-block; animation: spin .8s linear infinite; flex: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.adding-problem { display: flex; align-items: center; gap: 10px; color: var(--dim); }
+.adding-problem p { margin: 0; }
+/* the reading view made while the PDF is read: offered, not forced */
+.rv-ready { position: absolute; left: 50%; bottom: 70px; transform: translateX(-50%); z-index: 20; display: flex; align-items: center; gap: 10px;
+  padding: 8px 14px; border-radius: 999px; background: var(--bg, #fff); box-shadow: 0 4px 18px rgba(0,0,0,.18); }

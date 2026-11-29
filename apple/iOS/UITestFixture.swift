@@ -139,8 +139,43 @@ enum UITestFixture {
         return out
     }
 
+    /// `-uiTestSlowAdd`: adding a paper goes through LibraryModel.addStub, each step slow (as on
+    /// a bad connection), to see what the paper's row, page and reader show meanwhile: its details
+    /// after 4 s, no open XML version (4.2 s), its PDF 2 s after that, the reading view made from
+    /// the PDF 5 s after that (the fixture's). An input with "notfound" in it has no details.
+    static func installSlowAdd() {
+        guard ProcessInfo.processInfo.arguments.contains("-uiTestSlowAdd"), let src = folder else { return }
+        let epub = try? Data(contentsOf: src.appendingPathComponent("reading.epub"))
+        let text = (try? String(contentsOf: src.appendingPathComponent("reading.txt"), encoding: .utf8)) ?? ""
+        LibraryModel.addStub = LibraryModel.AddStub(
+            details: { input in
+                try? await Task.sleep(for: .seconds(4))
+                guard !input.contains("notfound") else { return nil }
+                var m = PaperMeta.empty
+                m.title = "A slowly added paper about spatial transcriptomics"
+                m.authors = ["Ada Lovelace", "Rosalind Franklin"]
+                m.journal = "Journal of Slow Connections"
+                m.date = "2026-11-01"
+                m.doi = input.replacingOccurrences(of: "https://doi.org/", with: "")
+                return m
+            },
+            readingView: { input in
+                if input.hasPrefix("pdf:") {
+                    try? await Task.sleep(for: .seconds(5))
+                    guard let epub else { return nil }
+                    return LibraryModel.Converted(epub: epub, text: text, meta: .empty)
+                }
+                try? await Task.sleep(for: .seconds(4.2))
+                return nil
+            },
+            pdf: { _ in
+                try? await Task.sleep(for: .seconds(2))
+                return await MainActor.run { pdf("A slowly added paper about spatial transcriptomics") }
+            })
+    }
+
     /// A small PDF: the title and a few lines on each of three pages.
-    private static func pdf(_ title: String) -> Data {
+    static func pdf(_ title: String) -> Data {
         let r = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842))
         return r.pdfData { ctx in
             for page in 1...3 {

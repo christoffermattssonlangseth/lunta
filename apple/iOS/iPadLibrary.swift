@@ -110,7 +110,7 @@ struct iPadLibrary: View {
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
             Button("Add") {
                 let i = input; input = ""
-                Task { if let id = await model.add(i) { open(id) } }
+                Task { if let id = await model.startAdd(i) { open(id) } }
             }
             Button("Cancel", role: .cancel) { input = "" }
         }
@@ -198,7 +198,7 @@ struct iPadLibrary: View {
         ScrollViewReader { proxy in
             List(selection: $selected) {
                 ForEach(model.papers) { p in
-                    PaperRow(paper: p, snippet: model.snippets[p.id], updates: model.paperUpdates[p.id], inDrive: model.inDrive(p.id), preparing: model.preparing[p.id])
+                    PaperRow(paper: p, snippet: model.snippets[p.id], updates: model.paperUpdates[p.id], inDrive: model.inDrive(p.id), preparing: model.preparing[p.id], problem: model.addProblems[p.id])
                         .tag(p.id)
                         .id(p.id)
                         .listRowBackground(reveal == p.id ? Color.luntaTeal.opacity(0.18) : nil)

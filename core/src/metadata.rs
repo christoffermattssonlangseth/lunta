@@ -359,6 +359,26 @@ pub(crate) fn identify(input: &str) -> Option<Ident> {
     None
 }
 
+/// What an input says about its paper without asking anyone: its DOI, PubMed ID, PMCID or arXiv
+/// id, and the link as given ("https://…"). Its title is the input itself, until the details
+/// come (`Library::start_add`). None when there is no identifier in it (a title, a web page).
+pub fn placeholder(input: &str) -> Option<PaperMeta> {
+    let s = input.trim();
+    let mut m = PaperMeta { title: s.to_string(), ..Default::default() };
+    match identify(s)? {
+        Ident::Arxiv(a) => m.arxiv = a,
+        Ident::Pmcid(p) => m.pmcid = p,
+        Ident::Ppr(p) => m.url = format!("https://europepmc.org/article/PPR/{p}"),
+        Ident::Doi(d) => m.doi = d,
+        Ident::Pii(_) => {}
+        Ident::Pmid(p) => m.pmid = p,
+    }
+    if m.url.is_empty() && (s.starts_with("http://") || s.starts_with("https://")) {
+        m.url = s.to_string();
+    }
+    Some(m)
+}
+
 /// Whether `resolve` finds something to look up in the input (see `identify`). A link without
 /// one is a web page (`webmeta::is_web_link`).
 pub fn has_identifier(input: &str) -> bool {

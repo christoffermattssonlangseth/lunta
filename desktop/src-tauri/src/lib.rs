@@ -472,15 +472,36 @@ fn logger(app: &AppHandle) -> add::Logger {
 struct AddResult {
     paper: PaperDto,
     note: Option<String>,
+    /// It was in the library already.
+    existing: bool,
+    /// Its details, PDF and reading view are on their way ("adding" events).
+    adding: bool,
 }
 
+/// Add a Paper…: by an id or a link to one, in the library at once (the rest in the background,
+/// `add::start`); a web page, or an input naming no paper, after its lookup.
 #[tauri::command]
 async fn add_paper(app: AppHandle, state: State<'_, AppState>, input: String) -> R<AddResult> {
     let lib = state.lib()?;
     let log = logger(&app);
-    tauri::async_runtime::spawn_blocking(move || add::add(&lib, &input, &log).map(|a| AddResult { paper: a.paper.into(), note: a.note }))
-        .await
-        .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || {
+        if !lunta_core::is_web_link(input.clone()) {
+            if let Some((paper, existing)) = add::start(&app, &lib, &input, None)? {
+                return Ok(AddResult { paper: paper.into(), note: None, existing, adding: !existing });
+            }
+        }
+        add::add(&lib, &input, &log).map(|a| AddResult { paper: a.paper.into(), note: a.note, existing: false, adding: false })
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Retry on a paper whose details couldn't be found when it was added.
+#[tauri::command]
+async fn retry_add(app: AppHandle, state: State<'_, AppState>, id: String, input: String) -> R<()> {
+    let lib = state.lib()?;
+    add::finish(app, lib, id, input);
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -935,6 +956,7 @@ pub fn run() {
             delete_paper,
             cite,
             add_paper,
+            retry_add,
             cite_paper,
             attach_pdf,
             make_reading_view,

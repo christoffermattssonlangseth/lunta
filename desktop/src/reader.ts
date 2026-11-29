@@ -9,7 +9,7 @@ import { convertFileSrc } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { ask } from '@tauri-apps/plugin-dialog';
 import { api, type Annotation, type Paper, type PageSelection, type TocItem } from './api';
-import { fill, h, $, status, copy, menu, type MenuItem } from './ui';
+import { fill, h, $, status, copy, menu, authorsShort, type MenuItem } from './ui';
 import { showPdf, closePdf, pdfZoom, pdfFind, pdfFindStep, pdfFindClear } from './pdf';
 import { closeFigureOverlay, figMarks, figureList, figureOpen, refreshFigureMarks, shownCaption, showFigureGrid, showFigureViewer, type CaptionHighlights, type Fig } from './figures';
 import { cropStyle, fileName, hashBytes, markTitle, placeMarks, regionOf, type FigureRegion, type Mark } from './figure-marks';
@@ -120,6 +120,49 @@ window.addEventListener('message', (e) => {
   }
 });
 
+// ---- papers being added ----
+
+/** Papers just added whose details, PDF or reading view are on their way: what is being done, or
+ *  why their details couldn't be found (main.ts keeps it from the "adding" events). */
+export const addingNow = new Map<string, { stage?: string; error?: string }>();
+
+/** A paper being added changed (its details, its PDF or its reading view came in): the reader that
+ *  has it open shows what it can now. Nothing to show yet: what is being done; its PDF as soon as
+ *  it's in; its reading view then offered while the PDF is read (Switch), not forced on it. */
+export async function paperChanged(id: string) {
+  if (!paper || paper.id !== id) return;
+  const was = paper;
+  const p = await api.paper(id);
+  if (!p || !paper || paper.id !== id) return;
+  paper = p;
+  const t = document.querySelector<HTMLElement>('#reader .toolbar .title');
+  if (t) t.textContent = p.meta.title;
+  const segs = document.querySelectorAll<HTMLButtonElement>('#reader .segmented button');
+  if (segs.length === 2) { segs[0].disabled = !p.has_epub; segs[1].disabled = !p.has_pdf; }
+  const showing = mode === 'pdf' ? was.has_pdf : was.has_epub;
+  if (!showing) {
+    // nothing to read yet: the PDF or the reading view, whichever came, else what is being done
+    if (p.has_pdf || p.has_epub) { mode = p.has_epub && mode === 'reading' ? 'reading' : p.has_pdf ? 'pdf' : 'reading'; render(); }
+    await show();
+    return;
+  }
+  if (mode === 'pdf' && !was.has_epub && p.has_epub && !document.querySelector('#rv-ready')) {
+    $('#reader').append(h('div#rv-ready.rv-ready', {},
+      h('span', { text: 'Reading view ready' }),
+      h('button.primary', { text: 'Switch', onclick: () => { document.querySelector('#rv-ready')?.remove(); savePosition(); mode = 'reading'; render(); show(); } }),
+      h('button.icon', { text: '×', title: 'Stay in the PDF', onclick: () => document.querySelector('#rv-ready')?.remove() })));
+  }
+}
+
+/** The reader's page while a paper just added has nothing to read yet. */
+function addingPage(p: Paper): HTMLElement {
+  const a = addingNow.get(p.id);
+  return h('div.empty', {},
+    h('h2', { text: p.meta.title }),
+    p.meta.authors.length ? h('p', { text: authorsShort(p.meta.authors) }) : null,
+    a?.error ? h('p', { text: a.error }) : h('p.adding', {}, h('span.spinner'), a?.stage || (mode === 'pdf' ? 'No PDF yet.' : 'No reading view yet. Use “Make Reading View” in the library.')));
+}
+
 // ---- opening and closing ----
 
 export async function openReader(p: Paper, m: 'reading' | 'pdf', closed: () => void) {
@@ -225,6 +268,11 @@ async function show() {
   clearInterval(saver);
   closePdf();
   const page = $('#page');
+  if (mode === 'pdf' && !p.has_pdf) {
+    frame = null;
+    page.replaceChildren(addingPage(p));
+    return;
+  }
   if (mode === 'pdf') {
     frame = null;
     try { await showPdf(page, p.id, (id) => openRef(id)); }
@@ -233,7 +281,7 @@ async function show() {
     return;
   }
   if (!p.has_epub) {
-    page.replaceChildren(h('div.empty', {}, h('p', { text: 'No reading view yet. Use “Make Reading View” in the library.' })));
+    page.replaceChildren(addingPage(p));
     return;
   }
   try {

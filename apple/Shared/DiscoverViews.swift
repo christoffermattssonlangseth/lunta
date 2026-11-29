@@ -43,6 +43,33 @@ extension EnvironmentValues {
     }
 }
 
+/// A paper being added: what is being done for it now ("Finding the details…", "Finding the
+/// PDF…", "Making the reading view…"), or why its details couldn't be found, with Retry.
+/// Nothing once it is in.
+struct AddingStatus: View {
+    @EnvironmentObject var model: LibraryModel
+    let paperID: String
+
+    var body: some View {
+        if let problem = model.addProblems[paperID] {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(problem, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary)
+                Button { model.retryAdd(paperID) } label: { Label("Retry", systemImage: "arrow.clockwise") }
+                    .buttonStyle(.bordered).tint(.luntaTeal)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("adding.problem")
+        } else if let doing = model.preparing[paperID] {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(doing).font(.callout).foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("adding.progress")
+        }
+    }
+}
+
 /// Opens a paper from the search results: the reader window on the Mac, the reader on iPhone.
 struct OpenAddedPaper: View {
     let id: String
@@ -57,7 +84,8 @@ struct OpenAddedPaper: View {
             .buttonStyle(compact ? AnyButtonStyle(.borderless) : AnyButtonStyle(.borderedProminent))
             .help("Open this paper")
         #else
-        NavigationLink(value: ReadTarget(id: id)) { label }
+        // (the library's stack opens it: a link pushed nothing from a page New for You pushed by its item)
+        Button { NotificationCenter.default.post(name: .luntaReadPaper, object: id) } label: { label }
             .buttonStyle(compact ? AnyButtonStyle(.borderless) : AnyButtonStyle(.borderedProminent))
         #endif
     }

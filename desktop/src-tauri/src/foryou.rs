@@ -248,14 +248,14 @@ pub async fn foryou_mark_opened(app: AppHandle) -> R<()> {
 pub async fn foryou_add(app: AppHandle, state: State<'_, AppState>, key: String, must_read: bool) -> R<String> {
     let f = handle(&app)?;
     let lib = state.lib()?;
-    let log = crate::logger(&app);
     tauri::async_runtime::spawn_blocking(move || -> R<String> {
         let meta: PaperMeta = f.find_meta(&key).ok_or("That paper is no longer in New for You.")?;
         let existing = (!meta.doi.is_empty()).then(|| lib.find_by_doi(meta.doi.clone())).flatten();
         let id = match existing {
             Some(p) => p.id,
             None => {
-                let by_doi = if meta.doi.is_empty() { None } else { crate::add::add(&lib, &meta.doi, &log).ok().map(|a| a.paper.id) };
+                // in the library at once with the feed's details; its own, its PDF and reading view after
+                let by_doi = if meta.doi.is_empty() { None } else { crate::add::start(&app, &lib, &meta.doi, Some(meta.clone())).ok().flatten().map(|(p, _)| p.id) };
                 match by_doi {
                     Some(id) => id,
                     None => lib.add_paper(meta, None, None, None).map_err(|e| e.to_string())?.id,
@@ -356,14 +356,14 @@ pub async fn foryou_highlight_dismiss(app: AppHandle, key: String) -> R<()> {
 pub async fn foryou_highlight_add(app: AppHandle, state: State<'_, AppState>, key: String, must_read: bool) -> R<String> {
     let j = highlights(&app)?;
     let lib = state.lib()?;
-    let log = crate::logger(&app);
     tauri::async_runtime::spawn_blocking(move || -> R<String> {
         let meta: PaperMeta = j.find_meta(key.clone()).ok_or("That paper is no longer in the highlights.")?;
         let existing = (!meta.doi.is_empty()).then(|| lib.find_by_doi(meta.doi.clone())).flatten();
         let id = match existing {
             Some(p) => p.id,
             None => {
-                let by_doi = if meta.doi.is_empty() { None } else { crate::add::add(&lib, &meta.doi, &log).ok().map(|a| a.paper.id) };
+                // in the library at once with the feed's details; its own, its PDF and reading view after
+                let by_doi = if meta.doi.is_empty() { None } else { crate::add::start(&app, &lib, &meta.doi, Some(meta.clone())).ok().flatten().map(|(p, _)| p.id) };
                 match by_doi {
                     Some(id) => id,
                     None => lib.add_paper(meta, None, None, None).map_err(|e| e.to_string())?.id,
@@ -474,14 +474,14 @@ pub async fn foryou_across_dismiss(app: AppHandle, key: String) -> R<()> {
 pub async fn foryou_across_add(app: AppHandle, state: State<'_, AppState>, key: String, must_read: bool) -> R<String> {
     let a = across(&app)?;
     let lib = state.lib()?;
-    let log = crate::logger(&app);
     tauri::async_runtime::spawn_blocking(move || -> R<String> {
         let meta: PaperMeta = a.find_meta(key.clone()).ok_or("That paper is no longer in Across science.")?;
         let existing = (!meta.doi.is_empty()).then(|| lib.find_by_doi(meta.doi.clone())).flatten();
         let id = match existing {
             Some(p) => p.id,
             None => {
-                let by_doi = if meta.doi.is_empty() { None } else { crate::add::add(&lib, &meta.doi, &log).ok().map(|a| a.paper.id) };
+                // in the library at once with the feed's details; its own, its PDF and reading view after
+                let by_doi = if meta.doi.is_empty() { None } else { crate::add::start(&app, &lib, &meta.doi, Some(meta.clone())).ok().flatten().map(|(p, _)| p.id) };
                 match by_doi {
                     Some(id) => id,
                     None => lib.add_paper(meta, None, None, None).map_err(|e| e.to_string())?.id,

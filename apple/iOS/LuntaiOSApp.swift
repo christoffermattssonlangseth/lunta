@@ -172,6 +172,7 @@ final class ModelHolder: ObservableObject {
             let url = try await Task.detached { try UITestFixture.build(into: root) }.value
             let lib = try await Task.detached { try LibraryModel.openLibrary(root: url) }.value
             let m = LibraryModel(lib: lib, root: url, inCloud: false)
+            UITestFixture.installSlowAdd()
             model = m
             started(m)
         } catch {

@@ -7,6 +7,7 @@ import android.os.Build
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.lunta.data.LibraryMode
@@ -479,10 +480,73 @@ class AppModel(val app: Application) {
         out.note?.let { info = "Added “${out.paper.meta.title}”, but no reading view could be made: $it" }
     }
 
-    /** DOI, PMCID, arXiv id or a link (a web page or blog post without a DOI is added as one). */
+    /** Papers just added whose details, PDF or reading view are on their way: what is being done. */
+    val adding = mutableStateMapOf<String, String>()
+    /** Papers just added whose details couldn't be found: why (their page has Retry). */
+    val addProblems = mutableStateMapOf<String, String>()
+
+    /**
+     * DOI, PMCID, arXiv id or a link: in the library at once with what is known (`startAdd`), its page
+     * opened, its details, PDF and reading view in the background (`finishAdd`). A web page or blog
+     * post without a DOI, or an input naming no paper, is looked up first.
+     */
     fun addByInput(text: String) {
         val lib = library ?: return
-        busy("Looking up…", { withContext(Dispatchers.IO) { lib.addFromInput(text, progress) } }) { added(it) }
+        scope.launch {
+            val start = if (isWebLink(text)) null else
+                withContext(Dispatchers.IO) { runCatching { lib.startAdd(text, null) }.getOrNull() }
+            if (start == null) {
+                busy("Looking up…", { withContext(Dispatchers.IO) { lib.addFromInput(text, progress) } }) { added(it) }
+                return@launch
+            }
+            if (!start.existing) finishAdd(start.paper.id, text)
+            reload()
+            resetTo(Screen.Home)
+            push(Screen.Papers(Place.All))
+            push(Screen.Info(start.paper.id))
+        }
+    }
+
+    /**
+     * Adds a paper by its DOI with what is known of it (a feed's details) without waiting for the
+     * network; the rest comes in the background. The paper's id, or null when the input names no paper.
+     */
+    suspend fun addQuickly(input: String, known: PaperMeta?): String? {
+        val lib = library ?: return null
+        val start = withContext(Dispatchers.IO) { runCatching { lib.startAdd(input, known) }.getOrNull() } ?: return null
+        if (!start.existing) finishAdd(start.paper.id, input)
+        return start.paper.id
+    }
+
+    /** The background part of adding (`Library.finishAdd`): `adding` says what is being done. */
+    private fun finishAdd(id: String, input: String) {
+        val lib = library ?: return
+        val stage = object : ProgressListener {
+            override fun onProgress(message: String) {
+                scope.launch { if (id in adding) { adding[id] = message; reload() } }
+            }
+        }
+        scope.launch {
+            addProblems.remove(id)
+            adding[id] = "Finding the details…"
+            try {
+                val out = withContext(Dispatchers.IO) { lib.finishAdd(id, input, true, stage) }
+                adding.remove(id)
+                out.note?.takeIf { !out.paper.hasEpub && !out.paper.hasPdf }?.let { info = "Added “${out.paper.meta.title}”, but no open full text was found." }
+            } catch (e: Exception) {
+                adding.remove(id)
+                addProblems[id] = e.message ?: e.toString()
+            }
+            reload()
+        }
+    }
+
+    /** Retry on a paper whose details couldn't be found when it was added. */
+    fun retryAdd(id: String) {
+        val m = paper(id)?.meta ?: return
+        val input = listOf(m.doi, m.arxiv.takeIf { it.isNotBlank() }?.let { "arXiv:$it" } ?: "", m.pmcid,
+            m.pmid.takeIf { it.isNotBlank() }?.let { "PMID: $it" } ?: "", m.url).firstOrNull { it.isNotBlank() } ?: m.title
+        finishAdd(id, input)
     }
 
     fun addPdf(stream: InputStream, name: String) {

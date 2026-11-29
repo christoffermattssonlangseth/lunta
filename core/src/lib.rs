@@ -289,7 +289,7 @@ impl Library {
         // a preprint server by its own name ("bioRxiv (Cold Spring Harbor Laboratory)" from a feed kept
         // from before the core named it so)
         let meta = PaperMeta { journal: journal::server_name(&meta.journal), ..meta };
-        let existing = self.find_by_doi(meta.doi.clone()).map(|p| p.id).or_else(|| self.find_by_other_id(&meta)).or_else(|| {
+        let existing = self.find_by_doi(meta.doi.clone()).map(|p| p.id).or_else(|| self.find_by_other_id(&meta, None)).or_else(|| {
             if meta.doi.is_empty() && worktype::is_web(&meta.work_type) { self.find_by_url(meta.url.clone()).map(|p| p.id) } else { None }
         });
         let id = existing.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -328,7 +328,7 @@ impl Library {
     /// or PMCID: the same paper added before by another of its ids (an arXiv paper added with the
     /// journal's DOI arXiv gave, before Lunta kept arXiv's own; a paper added by its PMID without
     /// a DOI, then by its DOI).
-    fn find_by_other_id(&self, meta: &PaperMeta) -> Option<String> {
+    fn find_by_other_id(&self, meta: &PaperMeta, except: Option<String>) -> Option<String> {
         let g = self.inner.lock().unwrap();
         let low = |s: &str| s.trim().to_lowercase();
         let arxiv = low(&meta.arxiv);
@@ -337,7 +337,102 @@ impl Library {
             (!arxiv.is_empty() && low(&p.arxiv) == arxiv)
                 || ((meta.doi.is_empty() || p.doi.is_empty()) && ((!pmid.is_empty() && low(&p.pmid) == pmid) || (!pmcid.is_empty() && low(&p.pmcid) == pmcid)))
         };
-        g.state.papers.iter().find(|(_, p)| same(&p.meta)).map(|(id, _)| id.clone())
+        g.state.papers.iter().find(|(id, p)| except.as_deref() != Some(id.as_str()) && same(&p.meta)).map(|(id, _)| id.clone())
+    }
+
+    /// The paper in the library that an input names (its DOI, PubMed ID, PMCID or arXiv id, as
+    /// `metadata::placeholder` reads them), without asking anyone: Add opens it instead of adding
+    /// it again.
+    pub fn find_by_input(&self, input: String) -> Option<Paper> {
+        let m = metadata::placeholder(&input)?;
+        self.find_by_doi(m.doi.clone()).or_else(|| self.find_by_other_id(&m, None).and_then(|id| self.paper(id)))
+    }
+
+    /// Adding a paper without waiting for the network: it is in the library at once with what is
+    /// known (the identifier in `input`, with the input as its title; `known`, a search result's
+    /// or a feed's details, over that), to be opened while its details, PDF and reading view
+    /// come (`fill_in`, then the files; `add_in_background` does it all). A paper already in the
+    /// library by one of these ids is given instead (`existing`). None when the input names no
+    /// paper (a title, a web page) and nothing is known: then the details have to be looked up
+    /// first.
+    pub fn start_add(&self, input: String, known: Option<PaperMeta>) -> Result<Option<AddStart>> {
+        let known = known.filter(|k| !k.title.trim().is_empty() || !k.doi.trim().is_empty());
+        let mut meta = match (metadata::placeholder(&input), &known) {
+            (Some(m), _) => m,
+            (None, Some(_)) => PaperMeta::default(),
+            (None, None) => return Ok(None),
+        };
+        if let Some(k) = &known {
+            // a search result's title over the input as typed
+            if !k.title.trim().is_empty() {
+                meta.title.clear();
+            }
+            merge_meta(&mut meta, k);
+        }
+        if meta.title.trim().is_empty() {
+            meta.title = input.trim().to_string();
+        }
+        let found = self.find_by_doi(meta.doi.clone()).or_else(|| self.find_by_other_id(&meta, None).and_then(|id| self.paper(id)));
+        if let Some(paper) = found {
+            return Ok(Some(AddStart { paper, existing: true }));
+        }
+        let paper = self.add_paper(meta, None, None, None)?;
+        Ok(Some(AddStart { paper, existing: false }))
+    }
+
+    /// The details looked up for a paper `start_add` put in: they replace what it had (the input
+    /// as its title, a search result's details), which fills in what they lack. When they show
+    /// the paper was in the library already (added before by another of its ids: its DOI found
+    /// for a PubMed ID), that one gets them, with the new one's Must Read, star, tags and
+    /// folders, and the new one goes. Returns the id the paper has now.
+    pub fn fill_in(&self, id: String, meta: PaperMeta) -> Result<String> {
+        let old = self.paper(id.clone()).ok_or_else(|| CoreError::NotFound(id.clone()))?;
+        let mut m = PaperMeta { journal: journal::server_name(&meta.journal), ..meta };
+        if m.title.trim().is_empty() {
+            m.title = old.meta.title.clone();
+        }
+        merge_meta(&mut m, &old.meta);
+        let want = metadata::normalize_doi(&m.doi);
+        let other = {
+            let g = self.inner.lock().unwrap();
+            (!want.is_empty())
+                .then(|| g.state.papers.iter().find(|(pid, p)| **pid != id && metadata::normalize_doi(&p.meta.doi) == want).map(|(pid, _)| pid.clone()))
+                .flatten()
+        }
+        .or_else(|| self.find_by_other_id(&m, Some(id.clone())));
+        if let Some(other) = other {
+            let o = self.paper(other.clone()).ok_or_else(|| CoreError::NotFound(other.clone()))?;
+            let mut merged = o.meta.clone();
+            merge_meta(&mut merged, &m);
+            if merged != o.meta {
+                self.op(OpKind::SetMeta { paper: other.clone(), meta: merged })?;
+            }
+            if old.must_read && !o.must_read {
+                self.set_must_read(other.clone(), true)?;
+            }
+            if old.starred && !o.starred {
+                self.set_starred(other.clone(), true)?;
+            }
+            for t in old.tags.iter().filter(|t| !o.tags.contains(t)) {
+                self.set_tag(other.clone(), t.clone(), true)?;
+            }
+            for c in old.collections.iter().filter(|c| !o.collections.contains(c)) {
+                self.set_membership(c.clone(), other.clone(), true)?;
+            }
+            self.delete_paper(id)?;
+            self.reindex()?;
+            return Ok(other);
+        }
+        {
+            let mut g = self.inner.lock().unwrap();
+            let complete = has_key_details(&m);
+            g.write(OpKind::SetMeta { paper: id.clone(), meta: m })?;
+            if complete {
+                g.fix_keys(&[id.clone()])?;
+            }
+        }
+        self.reindex()?;
+        Ok(id)
     }
 
     pub fn attach_file(&self, id: String, kind: FileKind, data: Vec<u8>) -> Result<()> {
@@ -1044,6 +1139,20 @@ fn paper_of(g: &Inner, id: &str) -> Paper {
 fn merge_meta(m: &mut PaperMeta, o: &PaperMeta) {
     macro_rules! f { ($($x:ident),*) => { $( if m.$x.is_empty() { m.$x = o.$x.clone(); } )* } }
     f!(title, authors, date, journal, volume, issue, pages, publisher, doi, pmid, pmcid, arxiv, url, abstract_text, keywords, license, work_type, series, accessed);
+}
+
+/// A paper put in the library by `Library::start_add`, or the one that was there already.
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct AddStart {
+    pub paper: Paper,
+    /// It was in the library already: open it, nothing to look up.
+    pub existing: bool,
+}
+
+/// What an input says about its paper without asking anyone (see `metadata::placeholder`).
+#[uniffi::export]
+pub fn placeholder_meta(input: String) -> Option<PaperMeta> {
+    metadata::placeholder(&input)
 }
 
 // ---- free functions exported to Swift ----

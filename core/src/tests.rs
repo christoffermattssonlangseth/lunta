@@ -1782,3 +1782,65 @@ fn a_question_title_no_authors_and_an_article_number() {
     e.meta.pages = "17".into();
     assert!(export::citation(&e, CitationStyle::Harvard).contains("187(8), p. 17."));
 }
+
+#[test]
+fn a_paper_is_added_at_once_and_its_details_come_after() {
+    let lib = open(&tmp().join("lib"), "mac");
+    // by its DOI, as typed: in the library at once (no network), titled by the input
+    let t = std::time::Instant::now();
+    let s = lib.start_add("https://doi.org/10.1016/j.cell.2024.02.030".into(), None).unwrap().unwrap();
+    assert!(t.elapsed().as_millis() < 200, "start_add took {:?}", t.elapsed());
+    assert!(!s.existing);
+    assert_eq!(s.paper.meta.doi, "10.1016/j.cell.2024.02.030");
+    assert_eq!(s.paper.meta.title, "https://doi.org/10.1016/j.cell.2024.02.030");
+    assert_eq!(s.paper.meta.url, "https://doi.org/10.1016/j.cell.2024.02.030");
+    // asked again (any of its forms): the same paper, nothing added
+    let again = lib.start_add("doi:10.1016/J.CELL.2024.02.030".into(), None).unwrap().unwrap();
+    assert!(again.existing);
+    assert_eq!(again.paper.id, s.paper.id);
+    assert_eq!(lib.find_by_input("10.1016/j.cell.2024.02.030".into()).unwrap().id, s.paper.id);
+    assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).len(), 1);
+    // the details looked up replace the input as its title; what they lack stays
+    let id = lib.fill_in(s.paper.id.clone(), sample()).unwrap();
+    assert_eq!(id, s.paper.id);
+    let p = lib.paper(id.clone()).unwrap();
+    assert_eq!(p.meta.title, sample().title);
+    assert_eq!(p.meta.url, "https://doi.org/10.1016/j.cell.2024.02.030");
+    assert!(!p.cite_key.is_empty());
+
+    // a search result's details over the input; the lookup's over those, theirs where it has none
+    let hit = PaperMeta { title: "Attention Is All You Need".into(), authors: vec!["Ashish Vaswani".into()], abstract_text: "The dominant…".into(), arxiv: "1706.03762".into(), ..Default::default() };
+    let s = lib.start_add("arXiv:1706.03762".into(), Some(hit)).unwrap().unwrap();
+    assert_eq!(s.paper.meta.title, "Attention Is All You Need");
+    assert_eq!(s.paper.meta.arxiv, "1706.03762");
+    lib.fill_in(s.paper.id.clone(), PaperMeta { title: "Attention is all you need".into(), doi: "10.48550/arXiv.1706.03762".into(), arxiv: "1706.03762".into(), ..Default::default() }).unwrap();
+    let p = lib.paper(s.paper.id.clone()).unwrap();
+    assert_eq!(p.meta.title, "Attention is all you need");
+    assert_eq!(p.meta.abstract_text, "The dominant…");
+    assert_eq!(p.meta.authors, vec!["Ashish Vaswani".to_string()]);
+
+    // nothing to go on (a title, no details): looked up first
+    assert!(lib.start_add("cellular architecture of lesions".into(), None).unwrap().is_none());
+    assert!(placeholder_meta("cellular architecture of lesions".into()).is_none());
+    assert_eq!(placeholder_meta("PMID: 31597960".into()).unwrap().pmid, "31597960");
+    assert_eq!(placeholder_meta("PMC4718556".into()).unwrap().pmcid, "PMC4718556");
+}
+
+#[test]
+fn a_paper_added_by_another_id_joins_the_one_there() {
+    let lib = open(&tmp().join("lib"), "mac");
+    let there = lib.add_paper(sample(), None, None, None).unwrap().id;
+    // added by its PubMed ID (not known by it): the lookup finds the DOI of the one there
+    let s = lib.start_add("PMID: 38490180".into(), None).unwrap().unwrap();
+    assert!(!s.existing);
+    lib.set_must_read(s.paper.id.clone(), true).unwrap();
+    lib.set_tag(s.paper.id.clone(), "lesions".into(), true).unwrap();
+    let id = lib.fill_in(s.paper.id.clone(), PaperMeta { pmid: "38490180".into(), ..sample() }).unwrap();
+    assert_eq!(id, there);
+    assert!(lib.paper(s.paper.id).is_none());
+    let p = lib.paper(there).unwrap();
+    assert_eq!(p.meta.pmid, "38490180");
+    assert!(p.must_read);
+    assert_eq!(p.tags, vec!["lesions".to_string()]);
+    assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).len(), 1);
+}

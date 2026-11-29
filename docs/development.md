@@ -1086,7 +1086,12 @@ a saved summary, and a reading view (`reading.epub`, made by `make-fixture-epub.
 are left alone, and the test points the core's HTTP client at a closed port, so nothing goes online.
 More launch arguments: `-uiTestVariant empty` (the empty states), `-uiTestOnboarding` (the storage
 question first), `-uiTestForYouProblem <text>`, `-openPaper fx:<key>` and `-openInfo fx:<key>` (a
-fixture paper by its key).
+fixture paper by its key), and `-uiTestSlowAdd`: adding a paper goes through a stub as slow as a bad
+connection (its details after 4 s, no open XML version, its PDF 2 s later, the reading view from it 5 s
+after that; `UITestFixture.installSlowAdd`). The `adding` screens use it: Add Paper by DOI and New for
+You’s Add must show the paper before its details come (under its DOI; the app logs "Lunta: add …: in the library in N ms"), its page must say what is being done ("Finding the
+details…"), its details fill in, its PDF opens, and the reading view is offered over the PDF ("Reading
+view ready", Switch), not switched to; the times are attached to the result bundle (`timing-…`).
 
 On every screen (`LayoutChecker.swift`), from the accessibility tree:
 

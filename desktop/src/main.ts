@@ -8,7 +8,7 @@ import { api, smartApi, type Paper, type Row, type Sidebar, type Source, type Ci
 import { editDetails, editSmart, blankSmart } from './editors';
 import { setupDrag, type Payload } from './drag';
 import { fill, h, $, status, prompt, menu, menuBelow, copy, authorsShort, type MenuItem } from './ui';
-import { openReader, readerPaper, closeReader, showHighlightWhenReady, findInReader } from './reader';
+import { openReader, readerPaper, closeReader, showHighlightWhenReady, findInReader, addingNow, paperChanged } from './reader';
 import { startUpdateChecks, checkNow, updatesApi } from './updates';
 import { aiSettingsDialog, libraryAskButton, setAskOpener } from './ai';
 import { setOpenPaper, voiceDialog } from './listen';
@@ -292,7 +292,8 @@ function renderList() {
         h('span.mustread', { text: p.must_read ? '🔖' : '', title: p.must_read ? 'Must Read' : '' })),
       h('div.main', {},
         h('div.title', { text: m.title || '(untitled)' }),
-        h('div.sub', { text: [authorsShort(m.authors), m.journal, p.year].filter(Boolean).join(' · ') }),
+        // just added: what is being done for it, in the journal's place until it's in
+        h('div.sub', { text: [authorsShort(m.authors), addingLine(p.id) ?? m.journal, p.year].filter(Boolean).join(' · ') }),
         sn ? snippet(sn) : null),
       h('div.files', {},
         updatesBadge(p.id),
@@ -450,6 +451,7 @@ function renderDetail() {
     updatesBanner(p),
     h('h2', { text: m.title || '(untitled)' }),
     h('p.authors', { text: m.authors.join(', ') }),
+    addingStatus(p),
     h('p.venue', { text: [m.journal, [m.volume, m.issue && `(${m.issue})`].filter(Boolean).join(''), m.pages, m.date || p.year].filter(Boolean).join(' · ') }),
     ids.length ? h('p.ids', {}, link ? h('a', { href: '#', text: ids.join(' · '), onclick: (e: Event) => { e.preventDefault(); openUrl(link); } }) : ids.join(' · ')) : null,
     citeKeyField(p),
@@ -485,18 +487,54 @@ async function work<T>(label: string, p: () => Promise<T>): Promise<T | undefine
   finally { busy--; if (busy === 0 && $('#status').classList.contains('busy')) status(''); }
 }
 
+/** A paper being added: what is being done for it, or that its details weren't found. */
+function addingLine(id: string): string | undefined {
+  const a = addingNow.get(id);
+  return a ? (a.error ? 'Details not found' : a.stage) : undefined;
+}
+
+/** On a paper's page while it is being added: what is being done, or why its details couldn't be found, with Retry. */
+function addingStatus(p: Paper): HTMLElement | null {
+  const a = addingNow.get(p.id);
+  if (!a) return null;
+  if (a.error) {
+    const m = p.meta;
+    const input = m.doi || (m.arxiv && `arXiv:${m.arxiv}`) || m.pmcid || (m.pmid && `PMID: ${m.pmid}`) || m.url || m.title;
+    return h('div.adding-problem', {}, h('p', { text: a.error }),
+      h('button', { text: 'Retry', onclick: () => { addingNow.set(p.id, { stage: 'Finding the details…' }); renderAll(); api.retryAdd(p.id, input).catch((e) => status(String(e), 'error')); } }));
+  }
+  return h('p.adding', {}, h('span.spinner'), a.stage || 'Adding…');
+}
+
+function renderAll() { renderList(); renderDetail(); }
+
+// adding in the background (add::finish): rows, the paper's page and its reader follow
+listen<{ id: string; stage: string | null; done: boolean; error: string | null; now: string | null; note: string | null }>('adding', async (e) => {
+  const a = e.payload;
+  if (!a.done) addingNow.set(a.id, { stage: a.stage || undefined });
+  else if (a.error) addingNow.set(a.id, { error: a.error });
+  else addingNow.delete(a.id);
+  if (a.done && a.now && selected === a.id) selected = a.now;
+  if (!$('#library').hidden) await reload();
+  await paperChanged(a.now || a.id);
+});
+
 async function addPaper() {
   const input = await prompt('Add a paper', '', 'DOI, PMCID, PubMed ID, arXiv id, or a link (articles, web pages, blog posts)', 'Add');
   if (!input) return;
   const r = await work(`Adding ${input}…`, () => api.addPaper(input));
   if (!r) return;
+  // in the list at once, its details, PDF and reading view on their way
+  if (r.adding && !addingNow.has(r.paper.id)) addingNow.set(r.paper.id, { stage: 'Finding the details…' });
   source = { kind: 'all' };
   query = '';
   $<HTMLInputElement>('#search').value = '';
   selected = r.paper.id;
   await reload();
   select(r.paper.id);
-  if (r.note) status(`Added “${r.paper.meta.title}”, without a reading view: ${r.note}`, 'error');
+  if (r.existing) status(`“${r.paper.meta.title}” is in your library`);
+  else if (r.adding) status(`Added ${input}: finding its details…`);
+  else if (r.note) status(`Added “${r.paper.meta.title}”, without a reading view: ${r.note}`, 'error');
   else status(`Added “${r.paper.meta.title}”`);
 }
 

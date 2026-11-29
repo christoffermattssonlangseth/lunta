@@ -173,6 +173,100 @@ impl Library {
         Ok(AddOutcome { paper, note })
     }
 
+    /// The rest of adding a paper `start_add` put in at once: its details looked up (and the
+    /// reading view made from an open XML or HTML version at the same time), then, with no
+    /// such version, a free PDF (the paper can be read as its PDF from then on) and the reading
+    /// view made from it. `stage` hears what is being done, in turn: "Finding the details…",
+    /// "Making the reading view…", "Finding the PDF…", "Making the reading view…" (each a
+    /// moment to show the paper again: its details, then its PDF, are in). Returns the paper as
+    /// it is now (another id when it turned out to be in the library already, see `fill_in`).
+    /// When the details can't be found (and no full text either) the paper stays as it was put
+    /// in and the error says why: Retry calls this again. Blocks (network).
+    pub fn finish_add(&self, id: String, input: String, find_pdf: bool, stage: Option<Arc<dyn ProgressListener>>) -> Result<AddOutcome> {
+        let say = Say(stage);
+        let quiet = Say(None);
+        let input = input.trim().to_string();
+        say.say("Finding the details…");
+        std::thread::scope(|s| -> Result<AddOutcome> {
+            // the reading view needs none of the details: made while they are looked up
+            let mut making = Some(s.spawn(|| run(Conv::Input(input.clone()), &quiet)));
+            let meta = crate::resolve_metadata(input.clone());
+            let mut m = meta.as_ref().ok().cloned().unwrap_or_default();
+            let mut early = None;
+            if m.title.is_empty() && m.doi.is_empty() {
+                // nothing found: what the reading view read, if one is made
+                let c = making.take().map(|h| h.join().unwrap_or_else(|_| Err("The converter stopped.".to_string()))).unwrap_or_else(|| Err(String::new()));
+                if let Ok((_, _, r)) = &c {
+                    m = meta_from(r);
+                }
+                if m.title.is_empty() && m.doi.is_empty() {
+                    let why = match (&meta, &c) {
+                        (Err(e), _) => e.to_string(),
+                        (_, Err(e)) => e.clone(),
+                        _ => String::new(),
+                    };
+                    return Err(inv(format!("Couldn’t find the details of “{input}”.{}", if why.is_empty() { String::new() } else { format!(" {why}") })));
+                }
+                early = Some(c);
+            }
+            let id = self.fill_in(id, m)?;
+            let conv = match early {
+                Some(c) => c,
+                None => {
+                    let conv = making.take().ok_or(CoreError::NotFound(id.clone()))?;
+                    if !conv.is_finished() {
+                        say.say("Making the reading view…");
+                    }
+                    // an open XML version is quick to make (or to fail); one that isn't, a free PDF
+                    // meanwhile, so the paper can be read as its PDF while it is made
+                    let wait = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                    while !conv.is_finished() && std::time::Instant::now() < wait {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    if !conv.is_finished() && find_pdf {
+                        self.pdf_while_adding(&id, &say);
+                        if !conv.is_finished() {
+                            say.say("Making the reading view…");
+                        }
+                    }
+                    conv.join().unwrap_or_else(|_| Err("The converter stopped.".to_string()))
+                }
+            };
+            let mut note = None;
+            match conv {
+                Ok((epub, text, r)) => {
+                    // details without a title (a DOI Crossref has no title for): the reading view's
+                    if self.paper(id.clone()).is_some_and(|p| p.meta.title == input) && !r.meta.title.is_empty() {
+                        let from = meta_from(&r);
+                        self.fill_in(id.clone(), PaperMeta { title: from.title, authors: from.authors, ..Default::default() })?;
+                    }
+                    self.attach_file(id.clone(), FileKind::Epub, epub)?;
+                    self.attach_file(id.clone(), FileKind::Fulltext, text.into_bytes())?;
+                }
+                Err(e) => {
+                    note = Some(e);
+                    if find_pdf {
+                        self.pdf_while_adding(&id, &say);
+                    }
+                    let p = self.paper(id.clone()).ok_or(CoreError::NotFound(id.clone()))?;
+                    if let Some(pdf) = self.file_path(id.clone(), FileKind::Pdf) {
+                        say.say("Making the reading view…");
+                        match run(Conv::PaperPdf(PathBuf::from(pdf), p.meta.doi.clone()), &quiet) {
+                            Ok((epub, text, _)) => {
+                                self.attach_file(id.clone(), FileKind::Epub, epub)?;
+                                self.attach_file(id.clone(), FileKind::Fulltext, text.into_bytes())?;
+                                note = None;
+                            }
+                            Err(e) => note = Some(e),
+                        }
+                    }
+                }
+            }
+            let paper = self.paper(id.clone()).ok_or(CoreError::NotFound(id))?;
+            Ok(AddOutcome { paper, note })
+        })
+    }
+
     /// Adds a web page or blog post by its address: its details from the page (read today), its
     /// reading view from its main text (images fetched). `html`: the page as the browser has it
     /// (the browser extension's Save); without it the page is fetched once. A page that declares
@@ -365,5 +459,17 @@ impl Library {
             }
         }
         Ok(o.into())
+    }
+}
+
+impl Library {
+    /// A free PDF for a paper being added (`finish_add`), if it has none and an id to find it by.
+    fn pdf_while_adding(&self, id: &str, say: &Say) {
+        let Some(p) = self.paper(id.to_string()) else { return };
+        if p.has_pdf || (p.meta.doi.is_empty() && p.meta.arxiv.is_empty() && p.meta.pmcid.is_empty()) {
+            return;
+        }
+        say.say("Finding the PDF…");
+        let _ = self.find_pdf(id.to_string());
     }
 }

@@ -111,7 +111,13 @@ struct LibraryWindow: View {
         // not safeAreaInset: an inset on the window (or the table) stops rows being dragged out of
         // the paper table onto sidebar folders (SwiftUI on macOS 26)
         .overlay(alignment: .bottom) { StatusBar() }
-        .sheet(isPresented: $addingPaper) { AddPaperSheet() }
+        .sheet(isPresented: $addingPaper) {
+            // in the list at once (its details, PDF and reading view on their way), selected there
+            AddPaperSheet { id in
+                if !model.papers.contains(where: { $0.id == id }) { model.query = ""; model.source = .all }
+                selection = [id]
+            }
+        }
         .sheet(item: $model.bibImport) { r in
             BibImportReportView(result: r) { BibFiles.shared.choose(source: r.folderID, name: r.folder, model: model) }
         }
@@ -423,7 +429,9 @@ struct PaperTable: View {
             .width(18)
             TableColumn("Title") { p in
                 PaperTitleCell(title: p.meta.title.isEmpty ? "Untitled" : p.meta.title, bold: !p.read,
-                               searching: !model.query.isEmpty, snippet: model.snippets[p.id] ?? "", journal: p.meta.journal)
+                               searching: !model.query.isEmpty, snippet: model.snippets[p.id] ?? "",
+                               // just added: what is being done for it, in the journal's place until it's in
+                               journal: model.preparing[p.id] ?? (model.addProblems[p.id] != nil ? "Details not found: select it to retry" : p.meta.journal))
             }
             .width(min: 240, ideal: 380)
             TableColumn("Authors") { p in Text(p.meta.authorLine).lineLimit(1).foregroundStyle(.secondary) }
@@ -625,6 +633,8 @@ struct PaperDetail: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 header
+                // just added: its details, PDF and reading view on their way
+                AddingStatus(paperID: paper.id)
                 actions
                 if let note { Text(note).font(.callout).foregroundStyle(.secondary) }
                 if !paper.meta.abstractText.isEmpty {
@@ -725,7 +735,7 @@ struct PaperDetail: View {
                     Button { run("Searching open-access sources…") { await findPDF() } } label: {
                         Label("Find PDF", systemImage: "magnifyingglass")
                     }
-                    .disabled(busy != nil)
+                    .disabled(busy != nil || model.preparing[paper.id] != nil)   // (just added: being looked for)
                     Button { choosingPDF = true } label: { Label("Add PDF…", systemImage: "doc.badge.plus") }
                         .help("Add a PDF you downloaded to this paper (or drop it here)")
                 }
@@ -733,7 +743,7 @@ struct PaperDetail: View {
                     Button { run("Making reading view…") { _ = await model.makeReadingView(paper.id); model.reload() } } label: {
                         Label("Reading View", systemImage: "wand.and.stars")
                     }
-                    .disabled(busy != nil)
+                    .disabled(busy != nil || model.preparing[paper.id] != nil)
                 }
             }
             .controlSize(.large)
@@ -922,6 +932,7 @@ struct AddPaperSheet: View {
     @EnvironmentObject var model: LibraryModel
     @Environment(\.dismiss) private var dismiss
     @State private var input = ""
+    var added: (String) -> Void = { _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -942,7 +953,7 @@ struct AddPaperSheet: View {
     private func add() {
         let i = input
         dismiss()
-        Task { await model.add(i) }
+        Task { if let id = await model.startAdd(i) { added(id) } }
     }
 }
 
