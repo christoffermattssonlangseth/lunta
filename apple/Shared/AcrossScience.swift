@@ -297,7 +297,7 @@ struct AcrossRow: View {
                 Spacer(minLength: 8)
                 Button { center.dismiss(paper) } label: {
                     Image(systemName: "hand.thumbsdown").foregroundStyle(.secondary)
-                        .frame(width: 40, height: 32).contentShape(Rectangle())
+                        .frame(minWidth: 40, minHeight: 32).contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel("Not for Me")

@@ -1273,9 +1273,14 @@ struct ForYouHeader<Trailing: View>: View {
     let systemImage: String
     var subtitle: String? = nil
     @ViewBuilder var trailing: () -> Trailing
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(alignment: .center, spacing: 8) {
+        // accessibility text sizes: the buttons under the title, which then has the row's width
+        // (beside it, "From the journals you follow" broke after every word)
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                                                  : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+        layout {
             VStack(alignment: .leading, spacing: 2) {
                 Label {
                     Text(title).foregroundStyle(.primary)
@@ -1287,7 +1292,7 @@ struct ForYouHeader<Trailing: View>: View {
                     Text(subtitle).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Spacer()
+            if !typeSize.isAccessibilitySize { Spacer() }
             trailing()
         }
         .textCase(nil)
@@ -1539,7 +1544,7 @@ struct FeedRow: View {
                 Spacer(minLength: 8)
                 ShareLink(item: find.hit.shareText, subject: Text(r.title)) {
                     Image(systemName: "square.and.arrow.up").foregroundStyle(.secondary)
-                        .frame(width: 40, height: 32).contentShape(Rectangle())
+                        .frame(minWidth: 40, minHeight: 32).contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel("Share")
@@ -1547,14 +1552,14 @@ struct FeedRow: View {
                 Button { center.boost(find) } label: {
                     Image(systemName: r.boosted == true ? "hand.thumbsup.fill" : "hand.thumbsup")
                         .foregroundStyle(r.boosted == true ? Color.luntaTeal : Color.secondary)
-                        .frame(width: 40, height: 32).contentShape(Rectangle())
+                        .frame(minWidth: 40, minHeight: 32).contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(r.boosted == true ? "Undo More Like This" : "More Like This")
                 .help("More like this: papers like it rank higher")
                 Button { center.dismiss(find) } label: {
                     Image(systemName: "hand.thumbsdown").foregroundStyle(.secondary)
-                        .frame(width: 40, height: 32).contentShape(Rectangle())
+                        .frame(minWidth: 40, minHeight: 32).contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel("Not for Me")

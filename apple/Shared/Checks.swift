@@ -312,6 +312,11 @@ struct UpdatesBanner: View {
         if !hidden, let u = model.paperUpdates[paperID], let content = content(u) {
             content
             .font(.callout)
+            #if os(iOS)
+            // over the reader: at the accessibility text sizes the headline broke after every word and
+            // the banner took most of an iPhone's screen (UI checks, se-light-axl)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            #endif
             .padding(.horizontal, 14).padding(.vertical, 8)
             .background(tint(u).opacity(0.12))
             .overlay(alignment: .bottom) { Divider() }
@@ -369,7 +374,7 @@ struct UpdatesBanner: View {
             }
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    headline.fixedSize(horizontal: false, vertical: true)
+                    headline.lineLimit(3).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                     close
                 }

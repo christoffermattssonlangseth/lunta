@@ -134,6 +134,16 @@ struct StorageChoiceView: View {
         #endif
     }
 
+    private func optionName(_ s: LibraryStorage) -> some View {
+        Label(s.name, systemImage: StorageText.icon(s)).font(.headline).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var recommendedBadge: some View {
+        Text("Recommended").font(.caption.weight(.semibold)).foregroundStyle(.white)
+            .padding(.horizontal, 7).padding(.vertical, 2).background(Capsule().fill(Color.luntaTeal))
+            .fixedSize()
+    }
+
     private func option(_ s: LibraryStorage) -> some View {
         let on = chosen == s
         let off = s == .iCloud && !iCloudAvailable
@@ -142,12 +152,11 @@ struct StorageChoiceView: View {
                 Image(systemName: on ? "largecircle.fill.circle" : "circle")
                     .font(.title3).foregroundStyle(on ? Color.luntaTeal : .secondary)
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        Label(s.name, systemImage: StorageText.icon(s)).font(.headline)
-                        if s == recommended && !off {
-                            Text("Recommended").font(.caption.weight(.semibold)).foregroundStyle(.white)
-                                .padding(.horizontal, 7).padding(.vertical, 2).background(Capsule().fill(Color.luntaTeal))
-                        }
+                    // the badge under the name when both don't fit on a line (accessibility text sizes on
+                    // an iPhone squeezed "iCloud Drive" to a letter a line)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { optionName(s); if s == recommended && !off { recommendedBadge } }
+                        VStack(alignment: .leading, spacing: 4) { optionName(s); if s == recommended && !off { recommendedBadge } }
                     }
                     Text(off ? StorageText.iCloudUnavailable : StorageText.explanation(s))
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
