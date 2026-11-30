@@ -214,7 +214,7 @@ struct FolderUnavailableView: View {
                 if checking { ProgressView().controlSize(.small) }
                 if local != nil { Button("Use the Copy on This Mac") { useLocal() } }
                 Button("Choose Again…") { Task { await chooseAgain() } }
-                Button("Try Again") { tryAgain() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                Button("Try Again") { tryAgain() }.buttonStyle(.borderedProminent).tint(.luntaTealFill).keyboardShortcut(.defaultAction)
             }
         }
         .padding(28)

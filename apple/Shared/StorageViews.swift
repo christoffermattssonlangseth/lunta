@@ -112,7 +112,7 @@ struct StorageChoiceView: View {
                     Spacer()
                     if drive.signingIn { ProgressView().controlSize(.small) }
                     Button(chosen == .googleDrive ? "Sign In with Google…" : "Continue") { go() }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.borderedProminent).tint(.luntaTealFill)
                         .disabled(drive.signingIn || (chosen == .iCloud && !iCloudAvailable))
                         .keyboardShortcut(.defaultAction)
                 }
@@ -140,7 +140,7 @@ struct StorageChoiceView: View {
 
     private var recommendedBadge: some View {
         Text("Recommended").font(.caption.weight(.semibold)).foregroundStyle(.white)
-            .padding(.horizontal, 7).padding(.vertical, 2).background(Capsule().fill(Color.luntaTeal))
+            .padding(.horizontal, 7).padding(.vertical, 2).background(Capsule().fill(Color.luntaTealFill))
             .fixedSize()
     }
 

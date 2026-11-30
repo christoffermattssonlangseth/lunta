@@ -248,7 +248,7 @@ private struct FlowChips: View {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text("\(s.id)").font(.caption2.weight(.bold)).foregroundStyle(.white)
                             .frame(minWidth: 16).padding(.vertical, 1)
-                            .background(tint(s), in: RoundedRectangle(cornerRadius: 4))
+                            .background(tint(s, fill: true), in: RoundedRectangle(cornerRadius: 4))
                         Image(systemName: icon(s)).font(.caption2).foregroundStyle(tint(s))
                         Text(s.label).font(.caption).lineLimit(1).foregroundStyle(.secondary)
                         if case .external = s.kind {
@@ -269,9 +269,10 @@ private struct FlowChips: View {
         }
     }
 
-    private func tint(_ s: AskSource) -> Color {
+    /// (`fill`: behind white text)
+    private func tint(_ s: AskSource, fill: Bool = false) -> Color {
         if case .external = s.kind { return .luntaCopper }
-        return .luntaTeal
+        return fill ? .luntaTealFill : .luntaTeal
     }
 }
 
@@ -288,7 +289,7 @@ private struct ProposalCard: View {
             case .pending:
                 Button("Dismiss") { engine.dismiss(proposal) }.buttonStyle(.borderless)
                 Button("Apply") { Task { await engine.apply(proposal) } }
-                    .buttonStyle(.borderedProminent).tint(.luntaTeal).controlSize(.small)
+                    .buttonStyle(.borderedProminent).tint(.luntaTealFill).controlSize(.small)
             case .applied:
                 Label("Done", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(Color.luntaTeal)
             case .dismissed:
@@ -319,7 +320,7 @@ private struct OpenModelDownload: View {
                 Button { Task { await open.prepare(); engine.objectWillChange.send() } } label: {
                     Label("Download \(OpenModel.displayName)", systemImage: "arrow.down.circle.fill").padding(.horizontal, 6)
                 }
-                .buttonStyle(.borderedProminent).tint(.luntaTeal)
+                .buttonStyle(.borderedProminent).tint(.luntaTealFill)
             case .downloading(let f):
                 ProgressView(value: f) { Text("Downloading… \(Int(f * 100))%").font(.caption) }.frame(maxWidth: 260)
             case .loading:

@@ -283,7 +283,7 @@ struct DriveBridgeView: View {
                         HStack {
                             Text("Sign in with the Google account the Android app uses.")
                             Spacer()
-                            Button("Connect Google Drive…") { bridge.connect() }.buttonStyle(.borderedProminent).disabled(bridge.syncing)
+                            Button("Connect Google Drive…") { bridge.connect() }.buttonStyle(.borderedProminent).tint(.luntaTealFill).disabled(bridge.syncing)
                         }
                         if let note = GoogleDriveClient.signInNote {
                             Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

@@ -202,7 +202,7 @@ struct AcrossScienceSection: View {
             Text("Every morning, the standout new paper in each field of science, outside your own: from cell biology and medicine to physics, mathematics and the social sciences, picked from the top journals.")
                 .font(.callout).foregroundStyle(.secondary)
             Button { center.setOn(true) } label: { Label("Show Across Science", systemImage: "globe") }
-                .buttonStyle(.borderedProminent).tint(.luntaTeal).disabled(center.running)
+                .buttonStyle(.borderedProminent).tint(.luntaTealFill).disabled(center.running)
         }
         .padding(.vertical, 4)
     }
@@ -289,7 +289,7 @@ struct AcrossRow: View {
                         }
                         .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                         .padding(.horizontal, 14).padding(.vertical, 6)
-                        .background(Capsule().fill(Color.luntaTeal))
+                        .background(Capsule().fill(Color.luntaTealFill))
                         .fixedSize()
                     }
                     .buttonStyle(.borderless).disabled(adding)

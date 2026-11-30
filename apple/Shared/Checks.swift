@@ -441,7 +441,7 @@ struct UpdatesBanner: View {
     /// A phone's width: the switch, and the other choices in More.
     @ViewBuilder private func compactActions(_ v: PublishedVersion) -> some View {
         Button("Switch to Published Version…") { confirming = true }
-            .buttonStyle(.borderedProminent).tint(Color.luntaTeal).controlSize(.small)
+            .buttonStyle(.borderedProminent).tint(.luntaTealFill).controlSize(.small)
         Menu {
             Button("Link Both") { model.linkPublishedVersion(paperID) }
             Button("Keep the Preprint") { model.keepPreprint(paperID) }

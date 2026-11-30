@@ -211,10 +211,10 @@ struct PDFCitationCard: View {
             status
             HStack(spacing: 8) {
                 if let id = inLibrary {
-                    Button("Open in Lunta") { open(id) }.buttonStyle(.borderedProminent)
+                    Button("Open in Lunta") { open(id) }.buttonStyle(.borderedProminent).tint(.luntaTealFill)
                 } else if let ids {
                     Button(adding ? "Adding…" : "Add to Lunta") { add(ids) }
-                        .buttonStyle(.borderedProminent).disabled(adding)
+                        .buttonStyle(.borderedProminent).tint(.luntaTealFill).disabled(adding)
                 }
                 if let url = paperURL { Button("Open Paper") { openURL(url) } }
                 if !looking, ids == nil, let url = scholarURL { Button("Search") { openURL(url) } }

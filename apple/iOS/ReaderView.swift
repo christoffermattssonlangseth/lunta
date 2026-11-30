@@ -100,7 +100,7 @@ struct ReaderView: View {
                 EpubWebViewIOS(url: chapters?.url ?? URL(fileURLWithPath: book.combined), readAccess: URL(fileURLWithPath: book.dir),
                                fontScale: fontScale, theme: theme, paged: paged, findBar: find.shown, banner: mode == .reading ? bannerHeight : 0,
                                scrollRequest: scrollRequest, controller: controller,
-                               onPinch: { step in fontScale = min(2.2, max(0.7, ((fontScale + step * 0.1) * 10).rounded() / 10)) },
+                               onPinch: { step in fontScale = ReaderTextSize.step(fontScale, by: step) },
                                onToggleChrome: {
                                    withAnimation(.easeInOut(duration: 0.22)) { chromeHidden.toggle() }
                                },
@@ -138,7 +138,7 @@ struct ReaderView: View {
                 } description: {
                     Text(downloadProblem)
                 } actions: {
-                    Button("Try Again") { Task { await retryDownload() } }.buttonStyle(.borderedProminent)
+                    Button("Try Again") { Task { await retryDownload() } }.buttonStyle(.borderedProminent).tint(.luntaTealFill)
                     Button("Paper Info") { showInfo = true }
                 }
             } else {
@@ -270,7 +270,7 @@ struct ReaderView: View {
         }
         .sheet(isPresented: $showHighlights) {
             NavigationStack {
-                AnnotationsList(paperID: paperID, missing: mode == .reading ? controller.missingAnnotations : [], onShow: { a in
+                AnnotationsList(paperID: paperID, missing: mode == .reading ? controller.missingAnnotations : [], inPDF: mode == .pdf, onShow: { a in
                     showHighlights = false
                     Task {
                         try? await Task.sleep(for: .milliseconds(350))

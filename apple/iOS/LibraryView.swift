@@ -336,7 +336,7 @@ struct LibraryHome: View {
                 if badge {
                     Text("\(count)").font(.footnote.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
                         .padding(.horizontal, 7).padding(.vertical, 2)
-                        .background(Capsule().fill(Color.luntaTeal))
+                        .background(Capsule().fill(Color.luntaTealFill))
                 } else {
                     Text("\(count)").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                 }
@@ -382,15 +382,18 @@ struct PaperRow: View {
                     Text(snippet.replacingOccurrences(of: "[", with: "").replacingOccurrences(of: "]", with: ""))
                         .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
-                HStack(spacing: 4) {
+                // wraps: at the largest text sizes the pills are wider than an iPad's list column
+                WrapLayout(spacing: 4) {
                     UpdatesPill(updates: updates)
                     if paper.hasEpub { Pill(text: "Read", icon: inDrive.contains(.epub) ? Self.cloud : "book", color: .luntaTeal) }
                     if paper.hasPdf { Pill(text: "PDF", icon: inDrive.contains(.pdf) ? Self.cloud : nil, color: .luntaCopper) }
                     if paper.hasAudio { Pill(text: "Audio", icon: inDrive.contains(.audio) ? Self.cloud : "waveform", color: .purple) }
                     if paper.annotationCount > 0 { Pill(text: "\(paper.annotationCount)", icon: "highlighter", color: .secondary) }
                     if let preparing {
-                        ProgressView().controlSize(.mini)
-                        Text(preparing).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        HStack(spacing: 4) {
+                            ProgressView().controlSize(.mini)
+                            Text(preparing).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
                     } else if problem != nil {
                         Label("Details not found", systemImage: "exclamationmark.triangle")
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -448,11 +451,11 @@ struct PaperRowActions: ViewModifier {
                 Button { deleting = p } label: { Label("Delete", systemImage: "trash") }
                     .tint(.red)
                 Button { organizing = ShareTargetIOS(id: p.id) } label: { Label("Folders & Tags", systemImage: "folder") }
-                    .tint(.luntaTeal)
+                    .tint(.luntaTealFill)
                 Button { model.toggleStar(p) } label: { Label(p.starred ? "Unstar" : "Star", systemImage: p.starred ? "star.slash" : "star") }
                     .tint(.luntaCopper)
                 Button { model.toggleMustRead(p) } label: { Label(p.mustRead ? "Not Must Read" : "Must Read", systemImage: p.mustRead ? "bookmark.slash" : "bookmark") }
-                    .tint(.luntaTeal)
+                    .tint(.luntaTealFill)
                 Button { model.setRead(p, !p.read) } label: { Label(p.read ? "Unread" : "Read", systemImage: p.read ? "circle" : "checkmark.circle") }
                     .tint(.gray)
             }

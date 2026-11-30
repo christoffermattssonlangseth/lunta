@@ -45,7 +45,7 @@ struct SafariExtensionBar: View {
                     .font(.callout).lineLimit(2)
                 Spacer(minLength: 8)
                 Button("Turn On in Safari…") { safari.openSafariSettings() }
-                    .buttonStyle(.borderedProminent).tint(.luntaTeal).controlSize(.small)
+                    .buttonStyle(.borderedProminent).tint(.luntaTealFill).controlSize(.small)
                 Menu {
                     Button("Not Now") { safari.dismissedThisRun = true }
                     Button("Don’t Show Again") { safari.promptOff = true }

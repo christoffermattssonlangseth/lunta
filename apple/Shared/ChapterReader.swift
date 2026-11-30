@@ -520,7 +520,7 @@ struct PageGoneView: View {
             Text("This reading view is too large to show at once on this device: the page ran out of memory and was closed."
                  + (hasPDF ? " The PDF can be read instead." : ""))
         } actions: {
-            if hasPDF { Button("Show PDF", action: showPDF).buttonStyle(.borderedProminent) }
+            if hasPDF { Button("Show PDF", action: showPDF).buttonStyle(.borderedProminent).tint(.luntaTealFill) }
             Button("Try Again", action: retry)
         }
     }

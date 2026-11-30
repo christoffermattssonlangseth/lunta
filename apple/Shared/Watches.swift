@@ -1451,7 +1451,7 @@ struct WatchInbox: View {
             Text("Describe what you work on in a few sentences. Every day Lunta searches OpenAlex, bioRxiv and medRxiv, ranks what's new against your interests and your library, and has the on-device model read the best abstracts and say why each one fits you.")
                 .font(.callout).foregroundStyle(.secondary)
             Button { settings = true } label: { Label("Describe Your Research…", systemImage: "pencil") }
-                .buttonStyle(.borderedProminent).tint(.luntaTeal)
+                .buttonStyle(.borderedProminent).tint(.luntaTealFill)
         }
         .padding(.vertical, 6)
     }
@@ -1539,7 +1539,7 @@ struct WatchInbox: View {
         NavigationLink { DiscoverDetail(hit: f.hit) } label: { FeedRow(find: f, number: number) }
             .swipeActions {
                 Button("Not for Me", systemImage: "hand.thumbsdown") { center.dismiss(f) }.tint(.gray)
-                Button("More Like This", systemImage: "hand.thumbsup") { center.boost(f) }.tint(.luntaTeal)
+                Button("More Like This", systemImage: "hand.thumbsup") { center.boost(f) }.tint(.luntaTealFill)
             }
         #else
         FeedRow(find: f, number: number)
@@ -1590,7 +1590,7 @@ struct FeedRow: View {
                         }
                         .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                         .padding(.horizontal, 14).padding(.vertical, 6)
-                        .background(Capsule().fill(Color.luntaTeal))
+                        .background(Capsule().fill(Color.luntaTealFill))
                         .fixedSize()
                     }
                     .buttonStyle(.borderless).disabled(adding)

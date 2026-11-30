@@ -145,7 +145,7 @@ struct PaperInfoView: View {
                 NavigationLink(value: ReadTarget(id: p.id)) {
                     Label("Read", systemImage: "book").frame(minWidth: 90)
                 }
-                .buttonStyle(.borderedProminent).tint(.luntaTeal).controlSize(.large)
+                .buttonStyle(.borderedProminent).tint(.luntaTealFill).controlSize(.large)
             }
             if !p.hasPdf {
                 Button {
@@ -155,7 +155,7 @@ struct PaperInfoView: View {
                     }
                 } label: { Label("Find PDF", systemImage: "magnifyingglass") }
                 .disabled(model.preparing[p.id] != nil)   // (just added: its PDF and reading view on their way)
-                .buttonStyle(canRead && p.hasEpub ? AnyButtonStyle(.bordered) : AnyButtonStyle(.borderedProminent)).tint(.luntaTeal)
+                .buttonStyle(canRead && p.hasEpub ? AnyButtonStyle(.bordered) : AnyButtonStyle(.borderedProminent)).tint(canRead && p.hasEpub ? .luntaTeal : .luntaTealFill)
             }
             if !p.hasEpub && (p.hasPdf || !p.meta.pmcid.isEmpty || !p.meta.doi.isEmpty) {
                 Button {

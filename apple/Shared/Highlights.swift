@@ -752,6 +752,8 @@ struct AnnotationsList: View {
     let paperID: String
     /// Highlights the reading view couldn't find in its current text (ReaderController.missingAnnotations).
     var missing: Set<String> = []
+    /// Shown over the PDF (the empty list says how to highlight there).
+    var inPDF = false
     var onShow: (Annotation) -> Void
     var onEdit: (Annotation) -> Void
 
@@ -761,7 +763,8 @@ struct AnnotationsList: View {
         List {
             if list.isEmpty {
                 ContentUnavailableView("No highlights yet", systemImage: "highlighter",
-                                       description: Text("Select text in the reading view, then choose Highlight or Add Note."))
+                                       description: Text(inPDF ? "Select text in the PDF, then choose a highlight colour or Note."
+                                                         : "Select text in the reading view, then choose Highlight or Add Note."))
             }
             if lost > 0 {
                 Label(lost == 1 ? "1 highlight isn’t in this version of the reading view. It is kept, with its quote and note."

@@ -213,7 +213,7 @@ struct ReaderWindow: View {
                         .help("Highlights and notes")
                         .disabled(book == nil && mode != .pdf)
                         .popover(isPresented: $showHighlights, arrowEdge: .bottom) {
-                            AnnotationsList(paperID: paperID, missing: mode == .reading ? controller.missingAnnotations : [], onShow: { a in
+                            AnnotationsList(paperID: paperID, missing: mode == .reading ? controller.missingAnnotations : [], inPDF: mode == .pdf, onShow: { a in
                                                 if mode == .pdf { pdfHighlights.show(a) } else { controller.showAnnotation(a.id) } },
                                             onEdit: { a in showHighlights = false; editingAnnotation = a })
                                 .frame(width: 380, height: 460)
@@ -235,10 +235,12 @@ struct ReaderWindow: View {
                             .pickerStyle(.inline)
                         } label: { Image(systemName: "circle.lefthalf.filled") }
                         .help("Theme: \(theme.name)")
-                        Button { fontScale = max(0.7, fontScale - 0.1) } label: { Image(systemName: "textformat.size.smaller") }
+                        Button { fontScale = ReaderTextSize.step(fontScale, by: -1) } label: { Image(systemName: "textformat.size.smaller") }
                             .help("Smaller text")
-                        Button { fontScale = min(1.8, fontScale + 0.1) } label: { Image(systemName: "textformat.size.larger") }
+                            .disabled(ReaderTextSize.atSmallest(fontScale))
+                        Button { fontScale = ReaderTextSize.step(fontScale, by: 1) } label: { Image(systemName: "textformat.size.larger") }
                             .help("Larger text")
+                            .disabled(ReaderTextSize.atLargest(fontScale))
                     }
                 }
                 // the paper's actions (both views)
@@ -778,7 +780,7 @@ struct PDFSidebar: View {
                 }
                 .listStyle(.sidebar)
             case .highlights:
-                AnnotationsList(paperID: paperID, onShow: { highlighter.show($0) }, onEdit: onEdit)
+                AnnotationsList(paperID: paperID, inPDF: true, onShow: { highlighter.show($0) }, onEdit: onEdit)
             }
         }
     }

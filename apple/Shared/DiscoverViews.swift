@@ -82,11 +82,13 @@ struct OpenAddedPaper: View {
         #if os(macOS)
         Button { openWindow(value: id) } label: { label }
             .buttonStyle(compact ? AnyButtonStyle(.borderless) : AnyButtonStyle(.borderedProminent))
+            .tint(compact ? nil : .luntaTealFill)
             .help("Open this paper")
         #else
         // (the library's stack opens it: a link pushed nothing from a page New for You pushed by its item)
         Button { NotificationCenter.default.post(name: .luntaReadPaper, object: id) } label: { label }
             .buttonStyle(compact ? AnyButtonStyle(.borderless) : AnyButtonStyle(.borderedProminent))
+            .tint(compact ? nil : .luntaTealFill)
         #endif
     }
 
@@ -178,7 +180,7 @@ struct DiscoverDetail: View {
                     HStack(spacing: 10) {
                         let busy = adding || model.discoverAdding.contains(LibraryModel.hitKey(hit))
                         Button { add(mustRead: false) } label: { Label(busy ? "Adding…" : "Add to Library", systemImage: "plus") }
-                            .buttonStyle(.borderedProminent).tint(.luntaTeal).disabled(busy)
+                            .buttonStyle(.borderedProminent).tint(.luntaTealFill).disabled(busy)
                         Button { add(mustRead: true) } label: { Label("Add as Must Read", systemImage: "bookmark") }
                             .buttonStyle(.bordered).tint(.luntaTeal).disabled(busy)
                             .help("Add it and put it on your Must Read list")

@@ -62,3 +62,15 @@ struct ThemeSwatch: View {
             .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(.secondary.opacity(0.4)))
     }
 }
+
+/// The reader's text size (readerFontScale): the same steps and limits on the Mac, iPhone and iPad.
+enum ReaderTextSize {
+    static let smallest = 0.7
+    static let largest = 2.2
+    /// One step (0.1) smaller (`by: -1`) or larger, kept to the limits and to whole steps.
+    static func step(_ scale: Double, by steps: Double) -> Double {
+        min(largest, max(smallest, ((scale + steps * 0.1) * 10).rounded() / 10))
+    }
+    static func atSmallest(_ scale: Double) -> Bool { scale <= smallest + 0.001 }
+    static func atLargest(_ scale: Double) -> Bool { scale >= largest - 0.001 }
+}

@@ -720,7 +720,7 @@ struct PaperDetail: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Button { openWindow(value: paper.id) } label: { Label("Read", systemImage: "book.fill") }
-                    .buttonStyle(.borderedProminent).tint(.luntaTeal)
+                    .buttonStyle(.borderedProminent).tint(.luntaTealFill)
                     .disabled(!paper.hasEpub && !paper.hasPdf)
                 // hasPdf also counts a PDF that is only in Google Drive (downloaded when opened):
                 // never Find PDF for it, which would replace it
@@ -811,7 +811,7 @@ struct MultiSelection: View {
                 Button { NotificationCenter.default.post(name: .luntaAskCompare, object: ids) } label: {
                     Label("Compare with Ask", systemImage: "sparkles")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.borderedProminent).tint(.luntaTealFill)
             }
             Button("Find PDFs") { Task { for id in ids { await model.findPDF(id) } } }
             Button(RemakeReadingView.title(ids, model: model)) { RemakeReadingView.shared.makeOrAsk(ids, model: model) }

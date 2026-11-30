@@ -71,7 +71,8 @@ struct iPadLibrary: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .luntaReadPaper)) { n in
-            if let id = n.object as? String, model.paper(id) != nil { selected = id }
+            // (from New for You's or Discover's Read: the reader, in All Papers)
+            if let id = n.object as? String, model.paper(id) != nil { open(id) }
         }
         .onReceive(MorningNotice.shared.$openForYou) { open in
             // the morning notification was tapped
@@ -213,6 +214,7 @@ struct iPadLibrary: View {
                 }
             }
             .listStyle(.plain)
+            .tint(.luntaTealFill)   // the selected row: white on teal, dark mode too
             .refreshable { model.refresh() }
             .modifier(DeletePaperConfirm(paper: $deleting))
             .onChange(of: model.papers.map(\.id)) { _, ids in
@@ -250,13 +252,19 @@ struct iPadLibrary: View {
 
     // MARK: - Reader
 
+    /// The detail column's placeholders: in portrait the list lies over the detail's left side
+    /// (the split view's overlay), so they keep to the part beside it.
+    private var placeholderInset: CGFloat { narrow && columns != .detailOnly ? 380 : 0 }
+
     @ViewBuilder private var detail: some View {
         if model.source == .alerts {
             ContentUnavailableView("New for You", systemImage: "sparkles",
                                    description: Text("Pick a paper to see what it's about and why it fits your research."))
+                .padding(.leading, placeholderInset)
         } else if model.source == .discover {
             ContentUnavailableView("Discover New Papers", systemImage: "globe.europe.africa",
                                    description: Text("Search for papers beyond your library, then pick one."))
+                .padding(.leading, placeholderInset)
         } else if let id = selected, model.paper(id) != nil {
             ReaderView(paperID: id)
                 .id(id)
@@ -272,6 +280,7 @@ struct iPadLibrary: View {
         } else {
             ContentUnavailableView("No paper selected", systemImage: "doc.text",
                                    description: Text("Pick a paper to read it here. Add papers with ⌘N, or drop PDFs on the list."))
+                .padding(.leading, placeholderInset)
         }
     }
 
@@ -287,6 +296,9 @@ struct iPadLibrary: View {
         }
         selected = id
         if r { reveal = id }
+        // portrait: the list lies over the reader, its left half hidden; a paper opened from
+        // elsewhere (Add Paper, Read in New for You, Ask) is shown whole (a tap on a row does the same)
+        else if narrow && columns != .detailOnly { withAnimation { columns = .detailOnly } }
     }
 
     #if DEBUG

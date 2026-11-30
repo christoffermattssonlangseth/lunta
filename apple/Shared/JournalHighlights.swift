@@ -226,7 +226,7 @@ struct JournalHighlightsSection: View {
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 Button { Task { await center.turnOnDefaults() } } label: { Label("Nature, Science and Cell", systemImage: "newspaper") }
-                    .buttonStyle(.borderedProminent).tint(.luntaTeal).disabled(center.running)
+                    .buttonStyle(.borderedProminent).tint(.luntaTealFill).disabled(center.running)
                 Button("Choose Journals…", action: openSettings).buttonStyle(.borderless).tint(.luntaTeal)
             }
         }
@@ -298,7 +298,7 @@ struct HighlightRow: View {
                         }
                         .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                         .padding(.horizontal, 14).padding(.vertical, 6)
-                        .background(Capsule().fill(Color.luntaTeal))
+                        .background(Capsule().fill(Color.luntaTealFill))
                         .fixedSize()
                     }
                     .buttonStyle(.borderless).disabled(adding)

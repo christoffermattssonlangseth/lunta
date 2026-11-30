@@ -24,6 +24,8 @@ extension ReaderAssets {
         '.m-sum-more { -webkit-appearance: none; appearance: none; border: 0; background: none; margin: -6px -8px -6px 0; padding: 4px 8px; border-radius: 7px;' +
         ' cursor: pointer; color: inherit; opacity: .55; font: 600 1rem -apple-system, sans-serif; line-height: 1; -webkit-tap-highlight-color: transparent; }' +
         '.m-sum-more::before { content: "⋯"; }' +
+        // a finger's width to tap (the dots stay small): 48 × 44 pt on a touch screen
+        '@media (pointer: coarse) { .m-sum-more { position: relative; } .m-sum-more::after { content: ""; position: absolute; inset: -10px -8px; } }' +
         '.m-sum-more:hover, .m-summary.m-sum-open .m-sum-more { opacity: .9; background: rgba(127,127,127,.14); }' +
         '.m-sum-loading .m-sum-text { opacity: .5; animation: m-sum-pulse 1.6s ease-in-out infinite; }' +
         '@keyframes m-sum-pulse { 50% { opacity: .25; } }' +

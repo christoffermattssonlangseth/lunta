@@ -134,20 +134,48 @@ struct ReadingViewReadyBar: View {
     let dismiss: () -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "book").foregroundStyle(Color.luntaTeal)
-            Text("Reading view ready").font(.callout.weight(.medium))
-            Spacer(minLength: 4)
-            Button("Switch", action: switchNow).buttonStyle(.borderedProminent).tint(.luntaTeal)
-            Button(action: dismiss) { Image(systemName: "xmark").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
-                .buttonStyle(.borderless).foregroundStyle(.secondary)
-                .accessibilityLabel("Stay in the PDF")
+        // one line; at the largest text sizes (an iPhone SE at AX sizes broke "Switch" letter by
+        // letter) the words above and the buttons under them
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                label.fixedSize()
+                Spacer(minLength: 4)
+                switchButton
+                closeButton
+            }
+            .padding(.leading, 14).padding(.trailing, 4).padding(.vertical, 2)
+            .background(.regularMaterial, in: Capsule())
+            VStack(alignment: .leading, spacing: 4) {
+                label
+                HStack {
+                    switchButton
+                    Spacer(minLength: 4)
+                    closeButton
+                }
+            }
+            .padding(.leading, 14).padding(.trailing, 4).padding(.top, 10).padding(.bottom, 2)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
-        .padding(.leading, 14).padding(.trailing, 4).padding(.vertical, 2)
-        .background(.regularMaterial, in: Capsule())
         .frame(maxWidth: 460)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("reader.readingViewReady")
+    }
+
+    private var label: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "book").foregroundStyle(Color.luntaTeal)
+            Text("Reading view ready").font(.callout.weight(.medium))
+        }
+    }
+
+    private var switchButton: some View {
+        Button("Switch", action: switchNow).buttonStyle(.borderedProminent).tint(.luntaTealFill).fixedSize()
+    }
+
+    private var closeButton: some View {
+        Button(action: dismiss) { Image(systemName: "xmark").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
+            .buttonStyle(.borderless).foregroundStyle(.secondary)
+            .accessibilityLabel("Stay in the PDF")
     }
 }
 

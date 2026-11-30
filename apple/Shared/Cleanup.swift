@@ -195,6 +195,7 @@ extension LibraryModel {
 
 struct CleanupView: View {
     @EnvironmentObject var model: LibraryModel
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var issues: [DetailIssue] = []
     @State private var groups: [DuplicateGroup] = []
     @State private var keep: [String: String] = [:]
@@ -302,13 +303,15 @@ struct CleanupView: View {
                 .buttonStyle(.plain)
             }
             if !g.note.isEmpty { Text(g.note).font(.caption).foregroundStyle(.secondary) }
-            HStack {
+            // (one above the other at the accessibility text sizes: side by side, each word broke)
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout())
+            layout {
                 Button(working.contains(g.id) ? "Merging…" : "Merge, Keep Selected") {
                     guard let k = keep[g.id] else { return }
                     working.insert(g.id)
                     Task { await model.merge(g, keep: k); working.remove(g.id); refresh() }
                 }
-                .buttonStyle(.borderedProminent).tint(.luntaTeal).disabled(working.contains(g.id))
+                .buttonStyle(.borderedProminent).tint(.luntaTealFill).disabled(working.contains(g.id))
                 Button("Not Duplicates") { model.ignoreDuplicates(g); refresh() }.buttonStyle(.bordered)
             }
             .font(.callout)

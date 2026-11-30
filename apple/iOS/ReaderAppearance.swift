@@ -15,16 +15,16 @@ struct ReaderAppearanceSheet: View {
             Form {
                 Section("Text Size") {
                     HStack(spacing: 16) {
-                        Button { fontScale = max(0.7, ((fontScale - 0.1) * 10).rounded() / 10) } label: {
+                        Button { fontScale = ReaderTextSize.step(fontScale, by: -1) } label: {
                             Image(systemName: "textformat.size.smaller").frame(maxWidth: .infinity, minHeight: 36)
                         }
-                        .disabled(fontScale <= 0.7)
+                        .disabled(ReaderTextSize.atSmallest(fontScale))
                         .accessibilityLabel("Smaller Text")
                         Text("\(Int((fontScale * 100).rounded()))%").monospacedDigit().foregroundStyle(.secondary)
-                        Button { fontScale = min(2.2, ((fontScale + 0.1) * 10).rounded() / 10) } label: {
+                        Button { fontScale = ReaderTextSize.step(fontScale, by: 1) } label: {
                             Image(systemName: "textformat.size.larger").frame(maxWidth: .infinity, minHeight: 36)
                         }
-                        .disabled(fontScale >= 2.2)
+                        .disabled(ReaderTextSize.atLargest(fontScale))
                         .accessibilityLabel("Larger Text")
                     }
                     .buttonStyle(.borderless)

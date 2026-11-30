@@ -38,7 +38,8 @@ struct SharePanel: View {
                 Text(one.map { $0.meta.title } ?? "\(papers.count) papers").font(.headline).lineLimit(2)
                 Spacer()
                 #if os(iOS)
-                Button("Done") { dismiss() }
+                // (tinted: the panel's plain button style left it in black, like the title)
+                Button("Done") { dismiss() }.fontWeight(.semibold).foregroundStyle(Color.luntaTeal)
                 #endif
             }
             group("Files") {
@@ -61,19 +62,29 @@ struct SharePanel: View {
             group("Citation") {
                 if let one {
                     ShareLink(item: model.citation(one.id, .apa)) { row("Share citation (APA)", "quote.opening", nil) }
-                    HStack(spacing: 6) {
+                    // (wraps at large text sizes)
+                    WrapLayout(spacing: 6) {
                         copyButton("APA") { model.citation(one.id, .apa) }
                         copyButton("Vancouver") { model.citation(one.id, .vancouver) }
                         copyButton("Nature") { model.citation(one.id, .nature) }
-                        Menu("Other Style") {
+                        Menu {
                             ForEach(citationStyles().filter { ![.apa, .vancouver, .nature].contains($0.style) }, id: \.key) { st in
                                 Button(st.name) { copyText(model.citation(one.id, st.style)); copied = st.name }
                             }
+                        } label: {
+                            capsule(HStack(spacing: 3) {
+                                Text("Other Style")
+                                Image(systemName: "chevron.down").imageScale(.small)
+                            })
                         }
+                        .menuStyle(.button)
+                        #if os(macOS)
+                        .menuIndicator(.hidden)
+                        #endif
                         .fixedSize()
                     }
                 }
-                HStack(spacing: 6) {
+                WrapLayout(spacing: 6) {
                     copyButton("BibTeX") { model.bibtex(ids) }
                     copyButton("RIS") { model.ris(ids) }
                     copyButton("Markdown") { markdown }
@@ -129,10 +140,16 @@ struct SharePanel: View {
             copyText(text())
             copied = title
         } label: {
-            Text(title).font(.callout).padding(.horizontal, 10).padding(.vertical, 5)
-                .background(Color.luntaTeal.opacity(0.12), in: Capsule())
-                .foregroundStyle(Color.luntaTeal)
+            capsule(Text(title))
         }
+    }
+
+    /// A copy button's look (the Other Style menu's too).
+    private func capsule<L: View>(_ label: L) -> some View {
+        label.font(.callout).padding(.horizontal, 10).padding(.vertical, 5)
+            .background(Color.luntaTeal.opacity(0.12), in: Capsule())
+            .foregroundStyle(Color.luntaTeal)
+            .contentShape(Capsule())
     }
 
     private func link(_ p: Paper) -> URL? {

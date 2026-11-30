@@ -116,10 +116,10 @@ struct OutlineView: View {
                         .onSubmit { mode == .outline ? make() : summarize() }
                     if mode == .outline {
                         Button(working ? "Making…" : outline == nil ? "Make Outline" : "Make Again") { make() }
-                            .buttonStyle(.borderedProminent).tint(.luntaTeal).disabled(working)
+                            .buttonStyle(.borderedProminent).tint(.luntaTealFill).disabled(working)
                     } else if modelAvailable {
                         Button(summarizing != nil ? "Summarizing…" : summary == nil ? "Summarize" : "Regenerate") { summarize() }
-                            .buttonStyle(.borderedProminent).tint(.luntaTeal).disabled(summarizing != nil)
+                            .buttonStyle(.borderedProminent).tint(.luntaTealFill).disabled(summarizing != nil)
                     }
                 }
                 if mode == .outline { outlineSide } else { summarySide }

@@ -77,7 +77,7 @@ struct AgentConnectView: View {
                 Label("Connected", systemImage: "checkmark.circle.fill").foregroundStyle(Color.luntaTeal)
                 Button("Remove") { Task { await set(c, on: false) } }.buttonStyle(.borderless)
             } else {
-                Button("Connect") { Task { await set(c, on: true) } }.buttonStyle(.borderedProminent).tint(.luntaTeal)
+                Button("Connect") { Task { await set(c, on: true) } }.buttonStyle(.borderedProminent).tint(.luntaTealFill)
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
@@ -94,7 +94,7 @@ struct AgentConnectView: View {
             if cliInstalled {
                 Label("Installed", systemImage: "checkmark.circle.fill").foregroundStyle(Color.luntaTeal)
             } else {
-                Button("Install") { installCLI() }.buttonStyle(.borderedProminent).tint(.luntaTeal)
+                Button("Install") { installCLI() }.buttonStyle(.borderedProminent).tint(.luntaTealFill)
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
