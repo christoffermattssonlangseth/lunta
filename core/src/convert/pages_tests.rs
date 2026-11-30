@@ -323,3 +323,40 @@ fn web_archive_converts_as_a_page() {
     let r2 = super::convert_webarchive_with(&data, &dir.path().join("b"), &offline()).unwrap();
     assert_eq!((r2.words, r2.images), (r.words, r.images));
 }
+
+/// Frontiers' article information box after the references ("Keywords", "Citation", "Received",
+/// "Copyright", "Disclaimer", each a label over its value, under a visually hidden "Summary"
+/// heading) is no chapter; the keywords come from the page's metadata. A section that only
+/// mentions such words stays.
+#[test]
+fn an_article_information_box_is_no_chapter() {
+    let html = fill_n(
+        r#"<html><head><title>T</title><meta name="citation_title" content="Nuxcell Neo improves vaccine efficacy">
+<meta name="citation_keywords" content="vaccine; immunization; probiotic"></head><body><article>
+<h1>Nuxcell Neo improves vaccine efficacy</h1>
+<section><h2>Introduction</h2><p>{{FILLER}}</p></section>
+<section><h2>Methods</h2><p>The samples were received and accepted for analysis. Copyright of the images is the authors'. {{ABSTRACT}}</p></section>
+<section><h2>References</h2><ol><li>One A. A paper. J Test. 2020.</li><li>Two B. Another paper. J Test. 2021.</li></ol></section>
+<div class="Summary"><h2 class="acc-hidden">Summary</h2><p class="h5">Keywords</p><p>vaccine, immunization, probiotic</p>
+<p class="h5">Citation</p><p>Jesus GFA (2024) Nuxcell Neo improves vaccine efficacy. Front. Vet. Sci. 11:1248811.</p>
+<div class="Summary__dates"><div><p class="h5">Received</p><p>27 June 2023</p></div><div><p class="h5">Accepted</p><p>22 January 2024</p></div></div>
+<p class="h5">Copyright</p><p>© 2024 Jesus. This is an open-access article distributed under the terms of the Creative Commons Attribution License (CC BY).</p>
+<p class="h5">Disclaimer</p><p>All claims expressed in this article are solely those of the authors.</p></div>
+</article></body></html>"#,
+        1500,
+    );
+    let b = page_book(&html, "https://www.frontiersin.org/journals/x/articles/10.3389/x/full", vec![], &offline()).unwrap();
+    let t = titles(&b);
+    assert!(!t.contains(&"Summary"), "{t:?}");
+    let all = all_html(&b);
+    assert!(!all.contains("All claims expressed"), "{all}");
+    assert!(all.contains("received and accepted for analysis"));
+    assert_eq!(b.meta.keywords, vec!["vaccine", "immunization", "probiotic"]);
+    // PLOS's box gives the funding and competing interests too: it stays
+    let plos = html.replace(
+        r#"<p class="h5">Disclaimer</p>"#,
+        r#"<p><strong>Funding:</strong> This study was supported by grant CA96533.</p><p class="h5">Disclaimer</p>"#,
+    );
+    let b = page_book(&plos, "https://journals.plos.org/plosone/article?id=10.1371/x", vec![], &offline()).unwrap();
+    assert!(all_html(&b).contains("supported by grant CA96533"));
+}

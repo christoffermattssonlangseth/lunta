@@ -21,7 +21,7 @@ pub struct XFile {
 pub fn build(book: &Book, cover: Option<&[u8]>) -> Result<Vec<u8>> {
     let mut files = vec![XFile { name: "title.xhtml".into(), title: "Title page".into(), html: title_page(&book.meta) }];
     for (i, ch) in book.chapters.iter().enumerate() {
-        files.push(XFile { name: format!("ch{:02}.xhtml", i + 1), title: ch.title.clone(), html: without_repeated_headings(&ch.html) });
+        files.push(XFile { name: format!("ch{:02}.xhtml", i + 1), title: ch.title.clone(), html: link_dois(&without_repeated_headings(&ch.html)) });
     }
     let files = fix_links(files);
 
@@ -87,6 +87,84 @@ pub fn without_repeated_headings(html: &str) -> String {
         last = whole.end() + cut_to;
     }
     out += &html[last..];
+    out
+}
+
+/// DOIs in the text made links: "Correction to: Scientific Reports 10.1038/s41598-024-62405-4",
+/// "doi: 10.…", "https://doi.org/10.…" as a PDF's reference list prints them. Only outside links,
+/// and only a DOI standing on its own (not the end of another address,
+/// "biorxiv.org/content/10.1101/…"); its closing punctuation and an unbalanced bracket stay out,
+/// one that runs into an escaped character ("&lt;") stays text rather than link half of it.
+/// Swift's `EPUBWriter.linkDOIs`.
+pub fn link_dois(html: &str) -> String {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r#"(?i)(?:(?:https?://)?(?:dx\.)?doi\.org/|doi:\s?)?\b10\.\d{4,9}/[^\s<>"&]+"#).unwrap()
+    });
+    if !html.contains("10.") {
+        return html.to_string();
+    }
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut depth = 0usize; // inside <a>
+    let mut rest = html;
+    while !rest.is_empty() {
+        let lt = rest.find('<').unwrap_or(rest.len());
+        let text = &rest[..lt];
+        if depth == 0 && text.contains("10.") {
+            let mut last = 0;
+            for m in re.find_iter(text) {
+                let before = text[..m.start()].chars().next_back();
+                if before.is_some_and(|c| c.is_alphanumeric() || "/._-:=".contains(c)) {
+                    continue;
+                }
+                let mut s = m.as_str();
+                loop {
+                    let t = s.trim_end_matches(['.', ',', ';', ':', '\'', '"', '\u{201D}', '\u{2019}', '\u{200B}']);
+                    let t = if (t.ends_with(')') && t.matches('(').count() < t.matches(')').count())
+                        || (t.ends_with(']') && t.matches('[').count() < t.matches(']').count())
+                    {
+                        &t[..t.len() - 1]
+                    } else {
+                        t
+                    };
+                    if t.len() == s.len() {
+                        break;
+                    }
+                    s = t;
+                }
+                let end = m.start() + s.len();
+                if text[end..].starts_with('&') {
+                    continue;
+                }
+                let at = s.find("10.").unwrap_or(0);
+                let doi: String = s[at..].chars().filter(|c| !matches!(c, '\u{200B}' | '\u{AD}' | '\u{2060}')).collect();
+                if doi.split_once('/').is_none_or(|(_, suffix)| !suffix.chars().any(|c| c.is_alphanumeric())) {
+                    continue;
+                }
+                out += &text[last..m.start()];
+                out += &format!("<a href=\"https://doi.org/{doi}\">{s}</a>");
+                last = end;
+            }
+            out += &text[last..];
+        } else {
+            out += text;
+        }
+        rest = &rest[lt..];
+        if rest.is_empty() {
+            break;
+        }
+        let gt = rest.find('>').map(|i| i + 1).unwrap_or(rest.len());
+        let tag = &rest[..gt];
+        if tag.starts_with("<a ") || tag == "<a>" {
+            if !tag.ends_with("/>") {
+                depth += 1;
+            }
+        } else if tag.starts_with("</a>") || tag.starts_with("</a ") {
+            depth = depth.saturating_sub(1);
+        }
+        out += tag;
+        rest = &rest[gt..];
+    }
     out
 }
 

@@ -427,8 +427,8 @@ fn references_read_as_the_paper_prints_them() {
     assert!(li(&html, "ref001").contains("Hanahan D, Weinberg RA. The Hallmarks of Cancer."), "{}", li(&html, "ref001"));
     assert!(li(&html, "ref001").ends_with("57–70. <a href=\"https://doi.org/10.1016/S0092-8674(00)81683-9\">doi:10.1016/S0092-8674(00)81683-9</a>"), "{}", li(&html, "ref001"));
     // Frontiers: names with nothing between their parts or between the names
-    assert!(li(&html, "B1").contains("Abadi M., Agarwal A., et al. (2015). TensorFlow"), "{}", li(&html, "B1"));
-    assert!(li(&html, "B2").contains("Lyketsos C G\net al. “Behavioral disturbances in dementia (5th ed.).” Williams"), "{}", li(&html, "B2"));
+    assert!(li(&html, "B1").contains("Abadi M., Agarwal A., et al. (2015). <em>TensorFlow"), "{}", li(&html, "B1"));
+    assert!(li(&html, "B2").contains("Lyketsos C G\net al. “<em>Behavioral disturbances in dementia</em> (5th ed.).” Williams"), "{}", li(&html, "B2"));
     // Springer Nature: the formatted version, with its "et al."
     assert!(li(&html, "CR50").contains("Cheng, X. T. et al. Characterization"), "{}", li(&html, "CR50"));
     assert!(li(&html, "CR51").starts_with("<li id=\"CR51\">Lie PP, et al. 2021. Post-Golgi carriers."), "{}", li(&html, "CR51"));
@@ -452,4 +452,59 @@ fn a_dataset_cited_under_data_availability_reads_as_a_reference() {
         html.contains("<p>Bosch PS, Cho B. 2024. Flamingo participates in multiple models of cell competition. <em>ArrayExpress</em>. S-BIAD1513.</p>"),
         "{html}"
     );
+}
+
+/// DOIs in the text are links: on their own, after "doi:" or as a doi.org address; not one already
+/// linked, the end of another address, closing punctuation or an unbalanced bracket.
+#[test]
+fn dois_in_the_text_are_links() {
+    let l = epub::link_dois;
+    assert_eq!(
+        l("<p>Correction to: <em>Scientific Reports</em> 10.1038/s41598-024-62405-4, published online 21 May 2024</p>"),
+        "<p>Correction to: <em>Scientific Reports</em> <a href=\"https://doi.org/10.1038/s41598-024-62405-4\">10.1038/s41598-024-62405-4</a>, published online 21 May 2024</p>"
+    );
+    assert_eq!(
+        l("<li>Ann Math Stat 23(2):193–212. https://doi.org/10.1214/aoms/1177729437</li>"),
+        "<li>Ann Math Stat 23(2):193–212. <a href=\"https://doi.org/10.1214/aoms/1177729437\">https://doi.org/10.1214/aoms/1177729437</a></li>"
+    );
+    assert_eq!(
+        l("<p>(doi: 10.1016/0006-8993(85)90345-0).</p>"),
+        "<p>(<a href=\"https://doi.org/10.1016/0006-8993(85)90345-0\">doi: 10.1016/0006-8993(85)90345-0</a>).</p>"
+    );
+    // (a zero-width space a PDF left in it stays in the text, not in the address)
+    assert!(l("<li>Commun Biol 4(1):947. 10.1038/s42003-\u{200B}021-02482-7</li>").contains("href=\"https://doi.org/10.1038/s42003-021-02482-7\""));
+    for unchanged in [
+        "<p><a href=\"https://doi.org/10.1/x\">doi:10.1/x</a></p>",
+        "<p>see https://www.biorxiv.org/content/10.1101/2021.06.04.447052v1 here</p>",
+        "<p>10.5 mg/kg and 10.25/30 mm</p>",
+        "<p>an old Wiley DOI 10.1002/(SICI)1097-4636(199912)47:4&lt;146::AID-YEA24&gt;3.0.CO;2-E</p>",
+    ] {
+        assert_eq!(l(unchanged), unchanged);
+    }
+}
+
+/// A formatted reference's journal is in italics, as printed; a supplementary file the XML names
+/// only by its file name links to PMC's copy (or shows no file name at all).
+#[test]
+fn jats_reference_sources_in_italics_and_supplementary_files_linked() {
+    let xml = br#"<article><front><article-meta><article-id pub-id-type="pmcid">PMC7963486</article-id>
+<title-group><article-title>T</article-title></title-group></article-meta></front><body><sec><title>Results</title>
+<p>Text.</p><supplementary-material id="supp1"><label>Supplementary file 1.</label><caption><title>Distances.</title></caption>
+<media xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="elife-63167-supp1.xlsx"/></supplementary-material></sec></body>
+<back><ref-list><title>References</title><ref id="r1"><mixed-citation publication-type="journal">Abadi M, Agarwal A. 2015. TensorFlow. <source>Nature Methods</source> <volume>12</volume>:1-2.</mixed-citation></ref></ref-list></back></article>"#;
+    let doc = xml::parse(xml).unwrap();
+    let none = std::collections::HashMap::new();
+    let mut conv = jats::JatsConverter::new(doc.root(), &none);
+    let html: String = conv.chapters().iter().map(|c| c.html.clone()).collect();
+    assert!(html.contains("<em>Nature Methods</em>"), "{html}");
+    assert!(
+        html.contains("<a href=\"https://pmc.ncbi.nlm.nih.gov/articles/PMC7963486/bin/elife-63167-supp1.xlsx\">elife-63167-supp1.xlsx</a>"),
+        "{html}"
+    );
+    let no_pmc = String::from_utf8_lossy(xml).replace(r#"<article-id pub-id-type="pmcid">PMC7963486</article-id>"#, "");
+    let doc = xml::parse(no_pmc.as_bytes()).unwrap();
+    let mut conv = jats::JatsConverter::new(doc.root(), &none);
+    let html: String = conv.chapters().iter().map(|c| c.html.clone()).collect();
+    assert!(!html.contains("supp1.xlsx"), "{html}");
+    assert!(html.contains("Supplementary file 1."));
 }

@@ -2442,3 +2442,106 @@ fn pdfium_full_page_figure_and_white_shading() {
     assert!(ratio < 1.02, "{} × {}", img.width(), img.height());
     std::fs::remove_dir_all(dir).ok();
 }
+
+/// A title's lines that the page's order put elsewhere join it (a logo between the first line and
+/// the rest), a subtitle in smaller type right under it is part of it, and a label before it
+/// ("Data Descriptor:", "Title:") is not.
+#[test]
+fn the_title_keeps_its_lines_and_subtitle_and_loses_its_label() {
+    let title_of = |p1: Vec<PLine>| {
+        let mut lines = p1;
+        lines.extend(para(LOREM, 0, 72.0, 300.0, 8, 90));
+        let p2 = Page { width: 612.0, height: 792.0, lines: para(LOREM, 1, 72.0, 100.0, 8, 90), graphics: PageGraphics::default() };
+        let (paras, _) = analyse(vec![Page { width: 612.0, height: 792.0, lines, graphics: PageGraphics::default() }, p2]);
+        paras.iter().filter(|p| p.kind == Kind::Title).map(|p| p.text()).collect::<Vec<_>>()
+    };
+    // (the logo's text between the title's first line and the others, in the page's order)
+    assert_eq!(
+        title_of(vec![
+            bold(line("Temporal and spatial variability in", 0, 184.0, 66.0, 22.0)),
+            line("PeerJ", 0, 40.0, 80.0, 12.0),
+            bold(line("snow cover over the Xinjiang Uygur", 0, 184.0, 92.5, 22.0)),
+            bold(line("Autonomous Region, China", 0, 184.0, 119.0, 22.0)),
+        ]),
+        vec!["Temporal and spatial variability in snow cover over the Xinjiang Uygur Autonomous Region, China"]
+    );
+    assert_eq!(
+        title_of(vec![
+            bold(line("Homonymous hemianopia due to cerebral venous thrombosis", 0, 51.0, 87.0, 20.0)),
+            bold(line("A case report", 0, 51.0, 112.0, 16.0)),
+            line("Woo Seok Choi, MDa, Sook Hyun Yoon, MDa", 0, 51.0, 154.0, 10.5),
+        ]),
+        vec!["Homonymous hemianopia due to cerebral venous thrombosis: A case report"]
+    );
+    assert_eq!(without_title_label("Data Descriptor: A catalogue of 136 microbial draft genomes"), "A catalogue of 136 microbial draft genomes");
+    assert_eq!(without_title_label("Title: A Unified World Model in Human Posterior Parietal Cortex"), "A Unified World Model in Human Posterior Parietal Cortex");
+    assert_eq!(without_title_label("Review: what we know"), "what we know");
+    assert_eq!(without_title_label("SARS-CoV-2: a new virus"), "SARS-CoV-2: a new virus");
+    assert_eq!(without_title_label("Hacking the Cell: Network Intrusion by E1A"), "Hacking the Cell: Network Intrusion by E1A");
+}
+
+/// The document information's author is the paper's only when it names people the first page
+/// names: not a log-in, a role or a company ("csproduction", "Mosud.Ali", "Technical Editor").
+#[test]
+fn typesetters_are_no_authors() {
+    for n in ["csproduction", "Mosud.Ali", "sufi01", "Technical Editor", "Medknow Publications Pvt Ltd", "Compaq", "10061", "Unknown"] {
+        assert!(!person_name(n), "{n}");
+    }
+    for n in ["Woo Seok Choi", "M.A. (Ken) Kenward", "Jorge A. Delgado D.", "Małgorzata Wiśniewska"] {
+        assert!(person_name(n), "{n}");
+    }
+    let mut lines = vec![
+        bold(line("Effect of electronic patient record use on mortality", 0, 72.0, 80.0, 18.0)),
+        line("Victor E Pollak and Jonathan A Lorch", 0, 72.0, 120.0, 11.0),
+    ];
+    lines.extend(para(LOREM, 0, 72.0, 300.0, 8, 90));
+    let pages = vec![Page { width: 612.0, height: 792.0, lines, graphics: PageGraphics::default() }];
+    let (paras, _) = analyse(pages.clone());
+    let mut r = White;
+    let log = |_: &str| {};
+    let an = Analyzer::new(pages, &mut r, &log);
+    let guess = |author: &str| an.meta_guess(&paras, &DocInfo { author: author.into(), ..Default::default() }, || None).authors;
+    assert!(guess("Mosud.Ali").is_empty());
+    assert!(guess("Justine Rizon").is_empty(), "a name the first page doesn't give");
+    assert_eq!(guess("Victor E Pollak; Jonathan A Lorch"), vec!["Victor E Pollak", "Jonathan A Lorch"]);
+    assert_eq!(guess("Victor E Pollak {et al.}"), vec!["Victor E Pollak"]);
+}
+
+/// Heading levels: under known sections in bold, a heading as large but not bold, or smaller, is a
+/// subsection; a bold paragraph's lines in lower case, the keywords and a running foot with a web
+/// address are no headings; a bold heading's lower-case second line goes on it.
+#[test]
+fn subsections_under_known_sections_and_no_headings_in_lower_case() {
+    let mut p0 = vec![bold(line("A Paper About Levels of Headings", 0, 72.0, 60.0, 18.0))];
+    p0.push(bold(line("Introduction", 0, 72.0, 100.0, 11.0)));
+    p0.extend(para(LOREM, 0, 72.0, 120.0, 30, 90));
+    let mut p1 = vec![bold(line("Methods", 1, 72.0, 100.0, 11.0))];
+    p1.push(line("Experimental animals", 1, 72.0, 126.0, 11.0));
+    p1.extend(para(LOREM, 1, 72.0, 146.0, 4, 90));
+    p1.push(bold(line("Accelerated spinal cord atrophy in cases", 1, 72.0, 200.0, 9.5)));
+    p1.push(bold(line("with brain lesions", 1, 72.0, 211.0, 9.5)));
+    p1.extend(para(LOREM, 1, 72.0, 230.0, 4, 90));
+    p1.push(bold(line("and can predict spinal cord degeneration", 1, 72.0, 290.0, 9.0)));
+    p1.extend(para(LOREM, 1, 72.0, 305.0, 3, 90));
+    p1.push(bold(line("Keywords: Neuroinflammation; Spinal cord", 1, 72.0, 350.0, 9.0)));
+    p1.extend(para(LOREM, 1, 72.0, 365.0, 3, 90));
+    p1.push(bold(line("Results", 1, 72.0, 420.0, 11.0)));
+    p1.extend(para(LOREM, 1, 72.0, 440.0, 4, 90));
+    p1.push(bold(line("11 www.ecancermedicalscience.com", 1, 72.0, 500.0, 11.0)));
+    p1.extend(para(LOREM, 1, 72.0, 520.0, 4, 90));
+    let (paras, _) = analyse(vec![
+        Page { width: 612.0, height: 792.0, lines: p0, graphics: PageGraphics::default() },
+        Page { width: 612.0, height: 792.0, lines: p1, graphics: PageGraphics::default() },
+    ]);
+    let heads: Vec<(usize, String)> = paras.iter().filter(|p| p.kind == Kind::Heading).map(|p| (p.level, p.text())).collect();
+    assert_eq!(
+        heads,
+        vec![
+            (1, "Introduction".to_string()),
+            (1, "Methods".to_string()),
+            (2, "Experimental animals".to_string()),
+            (2, "Accelerated spinal cord atrophy in cases with brain lesions".to_string()),
+            (1, "Results".to_string()),
+        ]
+    );
+}

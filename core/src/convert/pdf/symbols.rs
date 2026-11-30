@@ -47,6 +47,9 @@ static FAMILIES: &[(&[&str], &[(&str, &str)])] = &[
     (&["AdvEls-ent8"], &[("7", "±")]),
     // Advent's ×
     (&["AdvP7DED"], &[("3", "×")]),
+    // TeX's math symbols (CMSY5–10) without a ToUnicode map: PDFium reads OMS's codes, "0" for the
+    // prime ("k′" read "k⁰"), "1" ∞, "2" ∈ (the calligraphic capitals are letters)
+    (&["CMSY"], &[("!", "→"), ("0", "′"), ("1", "∞"), ("2", "∈"), ("3", "∋"), ("8", "∀"), ("9", "∃"), (";", "∅"), ("f", "{"), ("g", "}"), ("h", "⟨"), ("i", "⟩"), ("j", "|"), ("k", "‖"), ("p", "√"), ("x", "§"), ("y", "†"), ("z", "‡")]),
     // Springer's envelope (corresponding author)
     (&["AdvTT4ff65459"], &[("*", "✉")]),
 ];

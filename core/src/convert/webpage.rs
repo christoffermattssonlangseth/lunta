@@ -784,6 +784,9 @@ fn drop_reason(c: Node) -> bool {
     if matches!(c.attr("role"), Some("navigation") | Some("complementary") | Some("banner")) {
         return true;
     }
+    if is_info_box(c) {
+        return true;
+    }
     if c.classes().iter().any(|x| x.starts_with("MathJax") || x.starts_with("MJX")) {
         return true;
     }
@@ -805,6 +808,51 @@ fn drop_reason(c: Node) -> bool {
         }
     }
     false
+}
+
+/// The labels of an article's information box: what is set apart from the text as its details.
+const INFO_LABELS: &[&str] = &[
+    "keywords", "citation", "cite this article", "received", "accepted", "published", "published online", "volume",
+    "edited by", "reviewed by", "copyright", "disclaimer", "updates", "correspondence", "*correspondence",
+    "article history", "licence", "license", "doi",
+];
+
+/// An article's information box at the end of the page (Frontiers' `<div class="Summary">`
+/// with a visually hidden "Summary" heading: Keywords, Citation, Received, Accepted, Published,
+/// Edited by, Reviewed by, Copyright, Disclaimer, each as a label of its own over its value):
+/// not a section of the text, and the keywords are in the page's metadata already. Three labels
+/// or more, labels a quarter of its paragraphs at least, under 800 words and no heading of its
+/// own but a hidden one (not the article itself, nor a section that names a date in passing); not
+/// one that gives the funding or competing interests too (PLOS's), whose text the paper has nowhere else.
+fn is_info_box(c: Node) -> bool {
+    if !matches!(c.name(), "div" | "section" | "aside" | "dl") {
+        return false;
+    }
+    let label = |n: &Node| {
+        let t = n.plain();
+        let t = t.trim().trim_end_matches(':').trim().to_lowercase();
+        INFO_LABELS.contains(&t.as_str())
+    };
+    let labels: Vec<Node> = c.all(|x| matches!(x.name(), "p" | "dt" | "h4" | "h5" | "h6" | "strong" | "b" | "span" | "div") && label(&x));
+    let mut distinct: Vec<String> = labels.iter().map(|n| n.plain().trim().trim_end_matches(':').trim().to_lowercase()).collect();
+    distinct.sort();
+    distinct.dedup();
+    if distinct.len() < 3 || words(&c.plain()) >= 800 {
+        return false;
+    }
+    // (PLOS's box also gives the funding, competing interests and data availability: it stays)
+    if c.all(|x| matches!(x.name(), "p" | "dt" | "strong" | "b" | "h4" | "h5" | "h6"))
+        .iter()
+        .any(|x| re!(r"(?i)^\W*(funding|financial disclosure|competing interests?|conflicts? of interests?|data availability|abbreviations|author contributions|acknowledg)").is_match(&x.plain()))
+    {
+        return false;
+    }
+    let paras = c.all(|x| matches!(x.name(), "p" | "dt" | "dd")).len();
+    let hidden = |h: &Node| {
+        let tok = h.name_tokens();
+        tok.contains("hidden") || tok.contains("sr") || tok.contains("visually") || tok.contains("offscreen")
+    };
+    labels.len() * 4 >= paras && !c.all(|x| is_heading(x) && x.name() != "h5" && x.name() != "h6").iter().any(|h| !hidden(h))
 }
 
 /// A section of the article marked as one the page's contents list (PLOS: `<div class="section

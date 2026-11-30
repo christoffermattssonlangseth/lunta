@@ -352,6 +352,36 @@ enum GenericPage {
 
     nonisolated(unsafe) static let ownNumber = try! Regex(#"^((?:<span id="[^"]*"></span>\s*)*)\[?(\d{1,4})[.)\]]?(\s*(?:<span id="[^"]*"></span>\s*)+|\s+)"#)
 
+    /// The labels of an article's information box: what is set apart from the text as its details.
+    static let infoLabels: Set<String> = ["keywords", "citation", "cite this article", "received", "accepted", "published",
+                                          "published online", "volume", "edited by", "reviewed by", "copyright", "disclaimer",
+                                          "updates", "correspondence", "*correspondence", "article history", "licence", "license", "doi"]
+
+    /// An article's information box at the end of the page (Frontiers' `<div class="Summary">`
+    /// with a visually hidden "Summary" heading: Keywords, Citation, Received, Accepted, Published,
+    /// Edited by, Reviewed by, Copyright, Disclaimer, each as a label of its own over its value):
+    /// not a section of the text, and the keywords are in the page's metadata already. Three labels
+    /// or more, labels a quarter of its paragraphs at least, under 800 words and no heading of its
+    /// own but a hidden one (not the article itself, nor a section that names a date in passing); not
+    /// one that gives the funding or competing interests too (PLOS's), whose text the paper has nowhere else.
+    static func isInfoBox(_ c: XNode) -> Bool {
+        guard ["div", "section", "aside", "dl"].contains(c.name) else { return false }
+        func labelText(_ n: XNode) -> String {
+            var t = n.plain.trimmingCharacters(in: .whitespacesAndNewlines)
+            while t.hasSuffix(":") { t.removeLast() }
+            return t.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+        let labels = c.all(where: { ["p", "dt", "h4", "h5", "h6", "strong", "b", "span", "div"].contains($0.name) && infoLabels.contains(labelText($0)) })
+        guard Set(labels.map(labelText)).count >= 3, words(c.plain) < 800 else { return false }
+        // (PLOS's box also gives the funding, competing interests and data availability: it stays)
+        if c.all(where: { ["p", "dt", "strong", "b", "h4", "h5", "h6"].contains($0.name) }).contains(where: {
+            $0.plain.matches(#"(?i)^\W*(funding|financial disclosure|competing interests?|conflicts? of interests?|data availability|abbreviations|author contributions|acknowledg)"#)
+        }) { return false }
+        let paras = c.all(where: { ["p", "dt", "dd"].contains($0.name) }).count
+        func hidden(_ h: XNode) -> Bool { !h.nameTokens.isDisjoint(with: ["hidden", "sr", "visually", "offscreen"]) }
+        return labels.count * 4 >= paras && !c.all(where: { isHeading($0) && $0.name != "h5" && $0.name != "h6" }).contains { !hidden($0) }
+    }
+
     static let junkTokens: Set<String> = ["ad", "ads", "advert", "advertisement", "adslot", "banner", "promo", "share", "sharing", "social",
                                           "toolbar", "toolbox", "cookie", "cookies", "consent", "related", "recommended", "recommendations",
                                           "newsletter", "sidebar", "breadcrumb", "breadcrumbs", "skip", "metrics", "altmetric", "signup",
@@ -391,6 +421,7 @@ enum GenericPage {
             if c.attr("aria-hidden") == "true", c.name != "mjx-container", c.firstDescendant("math") == nil, c.firstDescendant("img") == nil { return true }
             if let st = c.attr("style")?.replacingOccurrences(of: " ", with: "").lowercased(), st.contains("display:none") || st.contains("visibility:hidden") { return true }
             if c.attr("role") == "navigation" || c.attr("role") == "complementary" || c.attr("role") == "banner" { return true }
+            if isInfoBox(c) { return true }
             if c.classes.contains(where: { $0.hasPrefix("MathJax") || $0.hasPrefix("MJX") }) { return true }
             if !protected.contains(c.name), c.attr("role") != "main", !c.nameTokens.isDisjoint(with: junkTokens),
                !isTOCSection(c), c.firstDescendant("math") == nil, !c.nameTokens.contains("abstract"), !c.nameTokens.contains("body"),

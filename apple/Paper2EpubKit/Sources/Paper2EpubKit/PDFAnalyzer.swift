@@ -252,6 +252,7 @@ final class PDFAnalyzer {
                 let g = page.pageRef.map { PDFContentScanner(box: mb).scan($0) } ?? PageGraphics()
                 graphics.append(g)
                 let lines = extractLines(page, pno: pno, mb: mb, runs: g.runs, gaps: g.gaps, joints: g.joints, ligatures: g.ligatures)
+                Self.stripLineNumbers(lines)
                 for l in lines { sizes[l.size, default: 0] += l.text.count }
                 pagesLines.append(lines)
             }
@@ -1626,7 +1627,13 @@ final class PDFAnalyzer {
     /// gutters (three columns) the one fewest blocks cross. Also returns how many rows it separates.
     private func findGutter(_ pno: Int, _ nodes: [Node], depth: Int) -> (CGFloat, Int) {
         let W = boxes[pno].width
-        let textual = nodes.filter { $0.text && $0.r.w >= 0.15 * W }
+        // (within a column: lines a little narrower count too, a margin column's beside the text,
+        // "Correspondence to: … Seongbuk-gu, Seoul" in 6.5 pt left of the first column)
+        var minW = 0.15 * W
+        if depth > 0, let x0 = nodes.map(\.r.x0).min(), let x1 = nodes.map(\.r.x1).max() {
+            minW = min(minW, max(0.15 * (x1 - x0), 3 * bodySize))
+        }
+        let textual = nodes.filter { $0.text && $0.r.w >= minW }
         var gaps: [(CGFloat, CGFloat)] = []
         for (ai, a) in textual.enumerated() {
             var rightOf: CGFloat?
@@ -1804,6 +1811,130 @@ final class PDFAnalyzer {
             .matches(#"(?i)^(hhs|nih) public access$|^europe pmc funders? (group|author manuscripts?)$|^author manuscripts?$|^open( access)?$"#)
     }
 
+    /// A preprint's line numbers PDFKit put at the end of the line above ("… individuals108",
+    /// "inflammatory bowel27" / "diseases", bioRxiv 10.64898/2026.10.27.762128): digits right after a
+    /// word at the end of a line, where with the page's other line numbers (glued so, or read as
+    /// lines of their own) they count up from the top of the page down, mostly one by one, on 5
+    /// lines or more and most of those that end so; "CD4", "IL6" at a line's end stay.
+    static func stripLineNumbers(_ lines: [PLine]) {
+        let re = try! NSRegularExpression(pattern: #"(?<=[\p{L}\p{P}])(\d{1,4})\s*$"#)
+        var cands: [(line: PLine, n: Int, at: Int)] = []
+        for l in lines {
+            let ns = l.text as NSString
+            guard let m = re.firstMatch(in: l.text, range: NSRange(location: 0, length: ns.length)),
+                  let n = Int(ns.substring(with: m.range(at: 1))) else { continue }
+            cands.append((l, n, m.range.location))
+        }
+        guard !cands.isEmpty else { return }
+        // with the page's line numbers read as lines of their own ("59", "60", … under
+        // "individuals58"), from the top of the page down: the longest run counting up
+        var seq: [(y: CGFloat, n: Int, cand: Int?)] = cands.enumerated().map { ((($1.line.bbox.y0 + $1.line.bbox.y1) / 2), $1.n, $0) }
+        for l in lines {
+            let t = l.text.trimmingCharacters(in: .whitespaces)
+            if t.count <= 4, t.allSatisfy({ $0.isASCII && $0.isNumber }), let n = Int(t) { seq.append(((l.bbox.y0 + l.bbox.y1) / 2, n, nil)) }
+        }
+        seq.sort { $0.y < $1.y }
+        var best: [Int] = [], run: [Int] = [0]
+        func close() { if run.count > best.count { best = run } }
+        for k in seq.indices.dropFirst() {
+            if (1...3).contains(seq[k].n - seq[run.last!].n) { run.append(k) } else { close(); run = [k] }
+        }
+        close()
+        let ones = zip(best, best.dropFirst()).filter { seq[$1].n - seq[$0].n == 1 }.count
+        guard best.count >= 5, best.count * 3 >= seq.count * 2, ones * 2 >= best.count - 1 else { return }
+        let keep = best.compactMap { seq[$0].cand }
+        for k in keep {
+            let (l, _, at) = cands[k]
+            let digits = (l.text as NSString).substring(from: at).trimmingCharacters(in: .whitespaces)
+            // (the number in the line's last run of text, as PDFKit gives it after a word)
+            guard var last = l.spans.last else { continue }
+            while last.text.last?.isWhitespace == true { last.text.removeLast() }
+            guard last.text.hasSuffix(digits) else { continue }
+            last.text.removeLast(digits.count)
+            l.spans[l.spans.count - 1] = last
+            l.text = (l.text as NSString).substring(to: at)
+        }
+    }
+
+    /// Text starting with a word in lower case ("and can predict…", "with brain PRL"; not "mRNA
+    /// levels", "p53 signalling").
+    static func lowerCaseStart(_ t: String) -> Bool {
+        guard let w = t.split(whereSeparator: \.isWhitespace).first, w.first?.isLowercase == true else { return false }
+        return w.allSatisfy { !($0.isLetter || $0.isNumber) || $0.isLowercase }
+    }
+
+    /// How much of a paragraph is in bold, by its characters.
+    static func boldness(_ p: Para) -> CGFloat {
+        p.lines.reduce(CGFloat(0)) { $0 + $1.bold * CGFloat($1.text.count) } / CGFloat(max(1, p.lines.reduce(0) { $0 + $1.text.count }))
+    }
+
+    /// A bold heading's second line, set apart as a paragraph of its own: in lower case, as large
+    /// and bold, at the same left edge right under it ("Accelerated in vivo spinal cord atrophy in MS
+    /// cases" / "with brain PRL").
+    static func headingGoesOn(_ q: Para, _ p: Para) -> Bool {
+        let qb = q.bbox, pb = p.bbox, t = p.text, qt = q.text.trimmingCharacters(in: .whitespaces)
+        return p.kind == .text && q.kind == .text && p.page == q.page && p.boxed == q.boxed && abs(p.size - q.size) < 0.3
+            && boldness(p) > 0.8 && boldness(q) > 0.8 && p.lines.count == 1 && q.lines.count <= 2
+            && t.count < 60 && qt.count < 110 && lowerCaseStart(t) && !(qt.hasSuffix(".") || qt.hasSuffix(":"))
+            && abs(pb.x0 - qb.x0) < 2 && pb.y0 - qb.y1 >= -0.5 && pb.y0 - qb.y1 < 0.6 * p.size
+    }
+
+    /// The title's next lines where the page's order put them elsewhere: in large type of the
+    /// title's size, at its left edge, straight below (Scientific Data's second and third title
+    /// lines, read with the "SUBJECT CATEGORIES" beside them; a title line on the other side of a
+    /// logo). Then a subtitle in somewhat smaller type right under it ("Homonymous hemianopia due to
+    /// cerebral venous thrombosis" / "A case report"), with ": " between when the title ends without
+    /// punctuation.
+    func titleLinesBelow(_ paras: inout [Para], _ title: Para, body: CGFloat) {
+        let ts = title.size, tx0 = title.bbox.x0
+        while true {
+            let bottom = title.bbox.y1
+            var found: (Para, Int)?
+            for p in paras where p !== title && p.page == 0 && p.boxed == nil && (p.kind == .text || p.kind == .front) {
+                if let k = p.lines.firstIndex(where: { abs($0.size - ts) < 0.35 && abs($0.bbox.x0 - tx0) < 3
+                    && $0.bbox.y0 >= bottom - 0.2 * ts && $0.bbox.y0 - bottom < 0.9 * ts }) { found = (p, k); break }
+            }
+            guard let (p, k) = found else { break }
+            title.lines.append(p.lines.remove(at: k))
+            if p.lines.isEmpty { paras.removeAll { $0 === p } }
+        }
+        // a subtitle: one line, bold as the title is, no author's marks
+        let tb = title.bbox
+        let tbold = title.lines.map(\.bold).reduce(0, +) / CGFloat(max(1, title.lines.count))
+        let sub = paras.first { p in
+            let b = p.bbox, t = p.text
+            return p.page == 0 && p.boxed == nil && (p.kind == .text || p.kind == .front) && p.lines.count == 1
+                && p.size < ts - 0.35 && p.size >= 0.7 * ts && p.size >= body + 2 && abs(p.lines[0].bold - tbold) < 0.2
+                && abs(b.x0 - tb.x0) < 3 && b.y0 >= tb.y1 - 0.2 * ts && b.y0 - tb.y1 < 0.5 * p.size
+                && (2...12).contains(t.split(whereSeparator: \.isWhitespace).count)
+                && t.first?.isUppercase == true && !t.contains(where: { ",*&@†‡".contains($0) })
+                && !t.contains(where: { $0.isASCII && $0.isNumber }) && !Self.articleType(t)
+        }
+        if let p = sub {
+            paras.removeAll { $0 === p }
+            let t = title.text.trimmingCharacters(in: .whitespaces)
+            if let last = t.last, !".:?!—–-".contains(last), let l = title.lines.last {
+                l.text += ":"
+                if !l.spans.isEmpty { l.spans[l.spans.count - 1].text += ":" }
+            }
+            title.lines += p.lines
+        }
+    }
+
+    /// A title without the label printed before it: "Data Descriptor: A catalogue of 136 microbial
+    /// draft genomes…" (Scientific Data), "Title: A Unified World Model…" (a bioRxiv preprint's
+    /// first page), "Research Article: …".
+    static func withoutTitleLabel(_ raw: String) -> String {
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let colon = t.firstIndex(of: ":") else { return t }
+        let label = t[..<colon].trimmingCharacters(in: .whitespaces)
+        let rest = t[t.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        guard (2...40).contains(label.count), t[t.index(after: colon)...].first?.isWhitespace == true,
+              articleType(label) || label.matches(#"(?i)^(full |article |running )?title$"#),
+              rest.split(whereSeparator: \.isWhitespace).count >= 3 else { return t }
+        return rest
+    }
+
     /// Large type on the first page that is no title: an article type, an author manuscript's banner, or
     /// a single word in Latin letters at the top of the page (a logo: "crossm", "Medicine®"; not
     /// "TriQuinoline" under the article type, and a title in Chinese or Japanese has no spaces either).
@@ -1820,6 +1951,8 @@ final class PDFAnalyzer {
             if let q = paras.last, p.kind == .text, q.kind == .text, p.page == q.page, p.boxed == q.boxed, p.size == q.size,
                p.size >= body + 1, p.bbox.y0 - q.bbox.y1 >= 0, p.bbox.y0 - q.bbox.y1 < 0.9 * p.size,
                q.text.count + p.text.count < 400 {
+                q.lines += p.lines
+            } else if let q = paras.last, Self.headingGoesOn(q, p) {
                 q.lines += p.lines
             } else {
                 paras.append(p)
@@ -1848,6 +1981,7 @@ final class PDFAnalyzer {
                 big = paras[ti]
             }
             big.kind = .title
+            titleLinesBelow(&paras, big, body: body)
             if big.lines.count > 1, Self.articleType(big.lines[0].text) {
                 let title = Para(Array(big.lines.dropFirst()), page: big.page, kind: .title)
                 title.boxed = big.boxed
@@ -1865,7 +1999,6 @@ final class PDFAnalyzer {
             let ty = title.bbox.y0, h = boxes[0].height
             paras.removeAll { $0.page == 0 && $0.kind == .figure && $0.bbox.y1 <= ty + 2 && $0.bbox.h < 0.25 * h }
         }
-        var headingSizes = Set<CGFloat>()
         // (a numbered heading's number is set like its words: "33. Jung KH: Enhanced…" with the entry's
         // number in regular type and the rest in a bold-named font is a reference, not a heading)
         func numberBold(_ p: Para) -> Bool {
@@ -1880,12 +2013,17 @@ final class PDFAnalyzer {
             let boldish = p.lines.reduce(CGFloat(0)) { $0 + $1.bold * CGFloat($1.text.count) } / CGFloat(totalChars)
             let numbered = t.matches(#"^(\d+(?:\.\d+)*)\.?\s+[A-Z]"#)
             let endsSentence = t.hasSuffix(".") && n > 60
+            // (a line of a bold paragraph, "and can predict spinal cord degeneration…", the
+            // keywords, or a web address — a running foot, "11 www.ecancermedicalscience.com" — are
+            // no heading)
+            let unnumbered = t.replacingOccurrences(of: #"^\d+(\.\d+)*\.?\s+"#, with: "", options: .regularExpression)
+            if Self.lowerCaseStart(unnumbered) || t.matches(#"(?i)^(key ?words|index terms)\s*[:.—–-]"#)
+                || t.matches(#"(?i)\bwww\.|https?://|@\w"#) { continue }
             if n <= 160 && p.lines.count <= 3 && !endsSentence {
                 if p.size >= body + 1 || Self.knownSections.test(t) || (boldish > 0.85 && n < 110 && p.size >= body - 0.6)
                     || (numbered && boldish > 0.5 && numberBold(p)) {
                     if p.size < body - 1.5 { continue }
                     p.kind = .heading
-                    headingSizes.insert(p.size)
                 }
             }
         }
@@ -1909,17 +2047,38 @@ final class PDFAnalyzer {
         // front matter: page-1 material before the first real section heading (papers only: a book's
         // title page, copyright page and preface stay text)
         if kind == .paper { frontMatter(paras, body: body) }
-        let ranks = headingSizes.sorted(by: >)
-        let big = ranks.filter { $0 >= body + 1 }
         let titleText = paras.first { $0.kind == .title }?.text ?? ""
+        for p in paras where p.kind == .heading && !titleText.isEmpty && PDFBook.similar(p.text.trimmingCharacters(in: .whitespaces), titleText) {
+            p.kind = .title
+        }
+        // the sizes of the headings that are headings in the end (not those that became front
+        // matter, table cells or the title), and the style of the paper's known sections
+        // ("Methods", "Results"): a heading smaller than those, or as large but not bold when they
+        // are, is a subsection ("Neuropathological study" in 9.5 pt under "Methods" in 11 pt;
+        // "Experimental animals" in roman under "Materials and methods" in bold, both 11.5 pt)
+        var sizes: [CGFloat] = []
+        var sections: [(size: CGFloat, bold: Bool)] = []
+        for p in paras where p.kind == .heading {
+            if p.size >= body + 1, !sizes.contains(where: { abs($0 - p.size) < 0.3 }) { sizes.append(p.size) }
+            let t = p.text.trimmingCharacters(in: .whitespaces)
+            if Self.knownSections.test(t) && !t.matches(#"^\d"#) { sections.append((p.size, Self.boldness(p) > 0.5)) }
+        }
+        sizes.sort(by: >)
+        let sectionSize = sections.map(\.size).max()
+        let sectionsBold = sections.filter(\.bold).count * 2 > sections.count
         for p in paras where p.kind == .heading {
             let t = p.text.trimmingCharacters(in: .whitespaces)
-            if !titleText.isEmpty && PDFBook.similar(t, titleText) { p.kind = .title; continue }
             if Self.knownSections.test(t) && !t.matches(#"^\d+\.\d"#) { p.level = 1; continue }
             if let m = Resolver.firstMatch(#"^(\d+(?:\.\d+)*)\.?\s"#, in: t) {
                 p.level = min(3, m.filter { $0 == "." }.count + 1)
+            } else if let s = sectionSize, p.size <= s + 0.3 {
+                if abs(p.size - s) <= 0.3 {
+                    p.level = sectionsBold && Self.boldness(p) <= 0.5 ? 2 : 1
+                } else {
+                    p.level = min(3, 2 + sizes.filter { $0 < s - 0.3 && $0 > p.size + 0.3 }.count)
+                }
             } else {
-                p.level = min(3, (big.firstIndex(of: p.size).map { $0 + 1 }) ?? (big.count + 1))
+                p.level = min(3, (sizes.firstIndex(where: { abs($0 - p.size) < 0.3 }).map { $0 + 1 }) ?? (sizes.count + 1))
             }
         }
         // display equations: mostly math-font lines; merge stacked pieces
@@ -2122,11 +2281,23 @@ final class PDFAnalyzer {
         // (not a file name the typesetter left there: "1471-2105-5-154.fm", "Xia et al.indd",
         // "ppat.1000572 1..15", "ao6c03350 1..8")
         if t.count > 12 && !t.matches(#"(?i)microsoft word|untitled|\.(docx?|pdf|fm|indd|qxd|qxp|tex|dvi|rtf|pmd|p65)\b|^paper$|\s\d+\.\.\d+$|^[\x21-\x7e]+$"#) { m.title = t }
-        if m.title.isEmpty, let tp = paras.first(where: { $0.kind == .title }) { m.title = tp.text }
+        if m.title.isEmpty, let tp = paras.first(where: { $0.kind == .title }) { m.title = Self.withoutTitleLabel(tp.text) }
         let a = ((attrs[PDFDocumentAttribute.authorAttribute] as? String) ?? "").trimmingCharacters(in: .whitespaces)
         if !a.isEmpty && !a.matches(#"(?i)administrator|user|owner|^admin"#) {
-            m.authors = a.components(separatedBy: CharacterSet(charactersIn: ";,")).flatMap { $0.components(separatedBy: " and ") }
-                .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            let authors = a.components(separatedBy: CharacterSet(charactersIn: ";,")).flatMap { $0.components(separatedBy: " and ") }
+                .map { $0.replacingOccurrences(of: "\u{FEFF}", with: "").replacingOccurrences(of: "\u{200B}", with: "")
+                    .replacingOccurrences(of: #"\s*\{?\bet al\.?\}?\s*$"#, with: "", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            // (the typesetter's or the publisher's name, not the authors': "csproduction",
+            // "Mosud.Ali", "sufi01", "Technical Editor", "Medknow Publications Pvt Ltd", or a name the
+            // first page doesn't give: an editor, the person who made the file)
+            let firstPage = (paras.filter { $0.page == 0 }.map(\.text) + (pagesLines.first ?? []).map(\.text))
+                .joined(separator: " ").lowercased()
+            if authors.allSatisfy(Self.personName),
+               let sur = authors.first?.split(whereSeparator: \.isWhitespace).last, Self.named(String(sur), in: firstPage) {
+                m.authors = authors
+            }
         }
         if let d = attrs[PDFDocumentAttribute.creationDateAttribute] as? Date {
             m.date = String(Calendar(identifier: .gregorian).component(.year, from: d))
@@ -2135,6 +2306,27 @@ final class PDFAnalyzer {
             + " " + ((attrs[PDFDocumentAttribute.subjectAttribute] as? String) ?? "")
         if let d = Resolver.doi(in: firstText) ?? Self.quickDOI(doc) { m.doi = d }
         return m
+    }
+
+    /// A surname in the first page's text (lower case): as it is, or its runs of plain letters where
+    /// an accented one may be read in two pieces ("Kwaśnik" as "Kwas´nik").
+    static func named(_ surname: String, in page: String) -> Bool {
+        let sur = surname.lowercased()
+        if page.contains(sur) { return true }
+        let runs = sur.split(whereSeparator: { !($0.isASCII && $0.isLetter) }).filter { $0.count >= 2 }
+        return runs.contains { $0.count >= 3 } && runs.allSatisfy { page.contains($0) }
+    }
+
+    /// A person's name as a PDF's document information gives its authors: two words at least, in
+    /// letters ("Woo Seok Choi", "M.A. (Ken) Kenward", "Jorge A. Delgado D."), not a log-in
+    /// ("csproduction", "Mosud.Ali", "sufi01"), a role or a company ("Technical Editor", "Medknow
+    /// Publications Pvt Ltd", "Compaq").
+    static func personName(_ n: String) -> Bool {
+        let words = n.split(whereSeparator: \.isWhitespace)
+        return (2...6).contains(words.count)
+            && !n.contains(where: { ($0.isASCII && $0.isNumber) || $0 == "@" || $0 == "_" })
+            && words.contains { $0.filter(\.isLetter).count >= 2 }
+            && !n.matches(#"(?i)\b(editor|editorial|production|publications?|publishing|publisher|press|ltd|inc|gmbh|pvt|corp(oration)?|company|unknown|admin|user|owner|office|journal|typesett\w*|compositor|technical|staff|team|department|university|desktop|computer|windows|microsoft)\b"#)
     }
 
     /// Quick DOI sniff from the first pages, before the full analysis.
@@ -2429,7 +2621,7 @@ enum PDFBook {
             case _ where usedCaps.contains(i):
                 break
             case .title:
-                if missingTitle { meta.title = p.text }
+                if missingTitle { meta.title = PDFAnalyzer.withoutTitleLabel(p.text) }
             case .heading where isBook:
                 var t = p.text.trimmingCharacters(in: .whitespaces)
                 if plan != nil {
@@ -2660,7 +2852,8 @@ enum PDFBook {
 
     /// Title, authors, journal and date from Crossref.
     static func crossref(_ doi: String) async -> PaperMeta? {
-        guard let enc = doi.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+        // (p2e --offline: what the PDF alone gives, as paper2epub --offline does)
+        guard !Paper2Epub.offline, let enc = doi.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
               let url = URL(string: "https://api.crossref.org/works/\(enc)"),
               let j = try? await Net.json(url), let m = j["message"] as? [String: Any] else { return nil }
         var meta = PaperMeta()

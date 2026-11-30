@@ -662,8 +662,26 @@ final class JATSConverter {
         let txt = el.child("caption")?.child("title").map { inline($0) } ?? ""
         let href = el.attr("href") ?? el.firstDescendant("media")?.attr("href") ?? ""
         let idAttr = el.attr("id").map { " id=\"\(esc($0))\"" } ?? ""
-        let hrefPart = href.isEmpty ? "" : " <em>(\(esc(href)))</em>"
+        let hrefPart = suppURL(href).map { " <a href=\"\(esc($0))\">\(esc(href.components(separatedBy: "/").last ?? href))</a>" } ?? ""
         return "<p class=\"supp\"\(idAttr)><strong>\(esc(label))</strong> \(txt)\(hrefPart)</p>"
+    }
+
+    /// Where a supplementary file can be opened: its own address, or PMC's copy of a file the XML
+    /// names only ("elife-63167-supp1.xlsx", which opens nothing in a reading view). Nil when
+    /// there is neither: the label and caption stand alone.
+    func suppURL(_ raw: String) -> String? {
+        let href = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if href.isEmpty { return nil }
+        if href.hasPrefix("http://") || href.hasPrefix("https://") { return href }
+        guard let pmcid = articleMeta?.children("article-id").lazy.compactMap({ (a: XNode) -> String? in
+            let v = a.allText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let type = a.attr("pub-id-type") ?? ""
+            guard type == "pmcid" || type == "pmc", !v.isEmpty else { return nil }
+            if v.hasPrefix("PMC") { return v }
+            return v.allSatisfy({ $0.isASCII && $0.isNumber }) ? "PMC" + v : nil
+        }).first else { return nil }
+        if href.contains(where: { "/?# ".contains($0) }) { return nil }
+        return "https://pmc.ncbi.nlm.nih.gov/articles/\(pmcid)/bin/\(href)"
     }
 
     // MARK: - References
@@ -702,7 +720,11 @@ final class JATSConverter {
             for ch in c.children {
                 if ch.isText { s += esc(ch.text); prevEl = false; continue }
                 if ch.name == "pub-id" { continue }
-                let part = node(ch)
+                var part = node(ch)
+                // the journal's or book's name in italics, as the paper prints it
+                if ch.name == "source", !part.trimmingCharacters(in: .whitespaces).isEmpty, !part.contains("<em>"), !part.contains("<i>") {
+                    part = "<em>\(part)</em>"
+                }
                 let startsWord = Self.textOfHTML(part).first.map { $0.isLetter || $0.isNumber } ?? false
                 if prevEl, startsWord, let last = Self.textOfHTML(s).last, last.isLetter || last.isNumber || last == "." { s += " " }
                 prevEl = !part.isEmpty || prevEl

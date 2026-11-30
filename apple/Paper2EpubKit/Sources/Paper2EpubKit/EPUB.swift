@@ -8,9 +8,68 @@ enum EPUBWriter {
         var files: [(name: String, title: String, html: String)] = []
         files.append(("title.xhtml", "Title page", titlePage(book.meta)))
         for (i, ch) in book.chapters.enumerated() {
-            files.append((String(format: "ch%02d.xhtml", i + 1), ch.title, withoutRepeatedHeadings(ch.html)))
+            files.append((String(format: "ch%02d.xhtml", i + 1), ch.title, linkDOIs(withoutRepeatedHeadings(ch.html))))
         }
         return fixLinks(files)
+    }
+
+    private static let doiInText = try! NSRegularExpression(pattern: #"(?i)(?:(?:https?://)?(?:dx\.)?doi\.org/|doi:\s?)?\b10\.\d{4,9}/[^\s<>"&]+"#)
+
+    /// DOIs in the text made links: "Correction to: Scientific Reports 10.1038/s41598-024-62405-4",
+    /// "doi: 10.…", "https://doi.org/10.…" as a PDF's reference list prints them. Only outside links,
+    /// and only a DOI standing on its own (not the end of another address,
+    /// "biorxiv.org/content/10.1101/…"); its closing punctuation and an unbalanced bracket stay out,
+    /// one that runs into an escaped character ("&lt;") stays text rather than link half of it.
+    /// The core's `epub::link_dois`.
+    static func linkDOIs(_ html: String) -> String {
+        guard html.contains("10.") else { return html }
+        var out = ""
+        var depth = 0   // inside <a>
+        var rest = Substring(html)
+        func linked(_ text: Substring) -> String {
+            let text = String(text)
+            let ns = text as NSString
+            var res = "", last = 0
+            for m in doiInText.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                if m.range.location > 0, let before = ns.substring(with: NSRange(location: 0, length: m.range.location)).last,
+                   before.isLetter || before.isNumber || "/._-:=".contains(before) { continue }
+                var s = ns.substring(with: m.range)
+                while true {
+                    var t = s
+                    while let c = t.last, ".,;:'\"\u{201D}\u{2019}\u{200B}".contains(c) { t.removeLast() }
+                    if (t.hasSuffix(")") && t.filter({ $0 == "(" }).count < t.filter({ $0 == ")" }).count)
+                        || (t.hasSuffix("]") && t.filter({ $0 == "[" }).count < t.filter({ $0 == "]" }).count) { t.removeLast() }
+                    if t == s { break }
+                    s = t
+                }
+                let end = m.range.location + (s as NSString).length
+                if end < ns.length, ns.substring(with: NSRange(location: end, length: 1)) == "&" { continue }
+                guard let at = s.range(of: "10.") else { continue }
+                let doi = String(s[at.lowerBound...]).filter { !["\u{200B}", "\u{AD}", "\u{2060}"].contains($0) }
+                guard let slash = doi.firstIndex(of: "/"), doi[doi.index(after: slash)...].contains(where: { $0.isLetter || $0.isNumber }) else { continue }
+                res += ns.substring(with: NSRange(location: last, length: m.range.location - last))
+                res += "<a href=\"https://doi.org/\(doi)\">\(s)</a>"
+                last = end
+            }
+            return res + ns.substring(from: last)
+        }
+        while !rest.isEmpty {
+            let lt = rest.firstIndex(of: "<") ?? rest.endIndex
+            let text = rest[..<lt]
+            out += depth == 0 && text.contains("10.") ? linked(text) : String(text)
+            rest = rest[lt...]
+            if rest.isEmpty { break }
+            let gt = rest.firstIndex(of: ">").map { rest.index(after: $0) } ?? rest.endIndex
+            let tag = rest[..<gt]
+            if tag.hasPrefix("<a ") || tag == "<a>" {
+                if !tag.hasSuffix("/>") { depth += 1 }
+            } else if tag.hasPrefix("</a>") || tag.hasPrefix("</a ") {
+                depth = max(0, depth - 1)
+            }
+            out += tag
+            rest = rest[gt...]
+        }
+        return out
     }
 
     private static let headingThenParagraph = try! NSRegularExpression(pattern: #"<h([1-6])\b[^>]*>([^<]+)</h\1>\s*<p\b[^>]*>"#)

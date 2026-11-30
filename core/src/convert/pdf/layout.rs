@@ -1378,7 +1378,16 @@ impl<'a> Analyzer<'a> {
     /// it separates.
     fn find_gutter(&self, pno: usize, nodes: &[Node], depth: usize) -> (f64, usize) {
         let w = self.pages[pno].width;
-        let textual: Vec<&Node> = nodes.iter().filter(|n| n.text && n.r.w() >= 0.15 * w).collect();
+        // (within a column: lines a little narrower count too, a margin column's beside the text,
+        // "Correspondence to: … Seongbuk-gu, Seoul" in 6.5 pt left of the first column)
+        let min_w = if depth == 0 {
+            0.15 * w
+        } else {
+            let x0 = nodes.iter().map(|n| n.r.x0).fold(f64::INFINITY, f64::min);
+            let x1 = nodes.iter().map(|n| n.r.x1).fold(f64::NEG_INFINITY, f64::max);
+            (0.15 * w).min((0.15 * (x1 - x0)).max(3.0 * self.body_size))
+        };
+        let textual: Vec<&Node> = nodes.iter().filter(|n| n.text && n.r.w() >= min_w).collect();
         let mut gaps: Vec<(f64, f64)> = Vec::new();
         for (ai, a) in textual.iter().enumerate() {
             let ra = a.r;
@@ -1624,6 +1633,7 @@ impl<'a> Analyzer<'a> {
                     && pb.y0 - qb.y1 >= 0.0
                     && pb.y0 - qb.y1 < 0.9 * ps
                     && count(&q.text()) + count(&p.text()) < 400
+                    || heading_goes_on(q, &p)
                 {
                     q.lines.extend(p.lines);
                     continue;
@@ -1659,6 +1669,7 @@ impl<'a> Analyzer<'a> {
                     }
                 }
                 paras[bi].kind = Kind::Title;
+                title_lines_below(&mut paras, bi, body);
                 if paras[bi].lines.len() > 1 && article_type(&paras[bi].lines[0].text) {
                     let rest = paras[bi].lines.split_off(1);
                     let (page, boxed) = (paras[bi].page, paras[bi].boxed);
@@ -1680,7 +1691,6 @@ impl<'a> Analyzer<'a> {
             let h = self.pages[0].height;
             paras.retain(|p| !(p.page == 0 && p.kind == Kind::Figure && p.bbox().y1 <= ty + 2.0 && p.bbox().h() < 0.25 * h));
         }
-        let mut heading_sizes: Vec<f64> = Vec::new();
         // (a box's own headings and labels stay in the box: plain text)
         for p in paras.iter_mut().filter(|p| p.kind == Kind::Text && p.boxed.is_none()) {
             let text = p.text();
@@ -1695,6 +1705,16 @@ impl<'a> Analyzer<'a> {
             let numbered = re!(r"^(\d+(?:\.\d+)*)\.?\s+[A-Z]").is_match(t);
             let ends_sentence = t.ends_with('.') && n > 60;
             let size = p.size();
+            // (a line of a bold paragraph, "and can predict spinal cord degeneration…", the
+            // keywords, or a web address — a running foot, "11 www.ecancermedicalscience.com" — are
+            // no heading)
+            let unnumbered = re!(r"^\d+(\.\d+)*\.?\s+").replace(t, "");
+            if lower_case_start(&unnumbered)
+                || re!(r"(?i)^(key ?words|index terms)\s*[:.—–-]").is_match(t)
+                || re!(r"(?i)\bwww\.|https?://|@\w").is_match(t)
+            {
+                continue;
+            }
             if n <= 160
                 && p.lines.len() <= 3
                 && !ends_sentence
@@ -1707,9 +1727,6 @@ impl<'a> Analyzer<'a> {
                     continue;
                 }
                 p.kind = Kind::Heading;
-                if !heading_sizes.contains(&size) {
-                    heading_sizes.push(size);
-                }
             }
         }
         // runs of 3+ "headings" are usually table cells or figure labels
@@ -1742,25 +1759,51 @@ impl<'a> Analyzer<'a> {
         if !self.book.kind.is_book_like() {
             self.front_matter(&mut paras);
         }
-        heading_sizes.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
-        let big: Vec<f64> = heading_sizes.iter().copied().filter(|&s| s >= body + 1.0).collect();
         let title_text = paras.iter().find(|p| p.kind == Kind::Title).map(|p| p.text()).unwrap_or_default();
+        for p in paras.iter_mut().filter(|p| p.kind == Kind::Heading) {
+            if !title_text.is_empty() && similar(trim(&p.text()), &title_text) {
+                p.kind = Kind::Title;
+            }
+        }
+        // the sizes of the headings that are headings in the end (not those that became front
+        // matter, table cells or the title), and the style of the paper's known sections
+        // ("Methods", "Results"): a heading smaller than those, or as large but not bold when they
+        // are, is a subsection ("Neuropathological study" in 9.5 pt under "Methods" in 11 pt;
+        // "Experimental animals" in roman under "Materials and methods" in bold, both 11.5 pt)
+        let mut sizes: Vec<f64> = Vec::new();
+        let mut sections: Vec<(f64, bool)> = Vec::new();
+        for p in paras.iter().filter(|p| p.kind == Kind::Heading) {
+            let size = p.size();
+            if size >= body + 1.0 && !sizes.iter().any(|&s| (s - size).abs() < 0.3) {
+                sizes.push(size);
+            }
+            let text = p.text();
+            let t = trim(&text);
+            if known_sections().is_match(t) && !re!(r"^\d").is_match(t) {
+                sections.push((size, boldness(p) > 0.5));
+            }
+        }
+        sizes.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+        let section_size = sections.iter().map(|s| s.0).fold(f64::NAN, f64::max);
+        let sections_bold = !sections.is_empty() && sections.iter().filter(|s| s.1).count() * 2 > sections.len();
         for p in paras.iter_mut().filter(|p| p.kind == Kind::Heading) {
             let text = p.text();
             let t = trim(&text);
-            if !title_text.is_empty() && similar(t, &title_text) {
-                p.kind = Kind::Title;
-                continue;
-            }
             if known_sections().is_match(t) && !re!(r"^\d+\.\d").is_match(t) {
                 p.level = 1;
                 continue;
             }
+            let size = p.size();
             if let Some(c) = re!(r"^(\d+(?:\.\d+)*)\.?\s").captures(t) {
                 p.level = 3.min(c[1].matches('.').count() + 1);
+            } else if !section_size.is_nan() && size <= section_size + 0.3 {
+                p.level = if (size - section_size).abs() <= 0.3 {
+                    if sections_bold && boldness(p) <= 0.5 { 2 } else { 1 }
+                } else {
+                    3.min(2 + sizes.iter().filter(|&&s| s < section_size - 0.3 && s > size + 0.3).count())
+                };
             } else {
-                let size = p.size();
-                p.level = 3.min(big.iter().position(|&s| s == size).map(|i| i + 1).unwrap_or(big.len() + 1));
+                p.level = 3.min(sizes.iter().position(|&s| (s - size).abs() < 0.3).map(|i| i + 1).unwrap_or(sizes.len() + 1));
             }
         }
         // display equations: mostly math-font lines; merge stacked pieces
@@ -1949,17 +1992,33 @@ impl<'a> Analyzer<'a> {
         }
         if m.title.is_empty() {
             if let Some(tp) = paras.iter().find(|p| p.kind == Kind::Title) {
-                m.title = tp.text();
+                m.title = without_title_label(&tp.text());
             }
         }
         let a = trim(&info.author);
         if !a.is_empty() && !re!(r"(?i)administrator|user|owner|^admin").is_match(a) {
-            m.authors = a
+            let authors: Vec<String> = a
                 .split([';', ','])
                 .flat_map(|s| s.split(" and "))
-                .map(|s| trim(s).to_string())
+                .map(|s| trim(&re!(r"\s*\{?\bet al\.?\}?\s*$").replace(&s.replace(['\u{FEFF}', '\u{200B}'], ""), "")).to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
+            // (the typesetter's or the publisher's name, not the authors': "csproduction",
+            // "Mosud.Ali", "sufi01", "Technical Editor", "Medknow Publications Pvt Ltd", or a name the
+            // first page doesn't give: an editor, the person who made the file)
+            let first_page = paras
+                .iter()
+                .filter(|p| p.page == 0)
+                .map(|p| p.text())
+                .chain(self.pages.first().into_iter().flat_map(|p| p.lines.iter().map(|l| l.text.clone())))
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
+            if authors.iter().all(|n| person_name(n))
+                && authors.first().and_then(|n| n.split_whitespace().last()).is_some_and(|sur| named_in(sur, &first_page))
+            {
+                m.authors = authors;
+            }
         }
         if let Some(y) = info.year {
             m.date = y.to_string();
@@ -1972,6 +2031,30 @@ impl<'a> Analyzer<'a> {
         }
         m
     }
+}
+
+/// A surname in the first page's text (lower case): as it is, or its runs of plain letters where an
+/// accented one may be read in two pieces ("Kwaśnik" as "Kwas´nik").
+fn named_in(surname: &str, page: &str) -> bool {
+    let sur = surname.to_lowercase();
+    if page.contains(&sur) {
+        return true;
+    }
+    let runs: Vec<&str> = sur.split(|c: char| !c.is_ascii_alphabetic()).filter(|r| r.len() >= 2).collect();
+    runs.iter().any(|r| r.len() >= 3) && runs.iter().all(|r| page.contains(r))
+}
+
+/// A person's name as a PDF's document information gives its authors: two words at least, in
+/// letters ("Woo Seok Choi", "M.A. (Ken) Kenward", "Jorge A. Delgado D."), not a log-in
+/// ("csproduction", "Mosud.Ali", "sufi01"), a role or a company ("Technical Editor", "Medknow
+/// Publications Pvt Ltd", "Compaq").
+pub fn person_name(n: &str) -> bool {
+    let words: Vec<&str> = n.split_whitespace().collect();
+    words.len() >= 2
+        && words.len() <= 6
+        && !n.chars().any(|c| c.is_ascii_digit() || c == '@' || c == '_')
+        && words.iter().any(|w| w.chars().filter(|c| c.is_alphabetic()).count() >= 2)
+        && !re!(r"(?i)\b(editor|editorial|production|publications?|publishing|publisher|press|ltd|inc|gmbh|pvt|corp(oration)?|company|unknown|admin|user|owner|office|journal|typesett\w*|compositor|technical|staff|team|department|university|desktop|computer|windows|microsoft)\b").is_match(n)
 }
 
 /// When the PDF tells hyphenation hyphens apart (lines ending in [`GLUE`]), the hyphens left at
@@ -2101,6 +2184,122 @@ pub fn article_type(text: &str) -> bool {
         r"review and meta-analysis|research and analysis|case reports?|image in medicine)\s*$"
     ))
     .is_match(text)
+}
+
+/// The title's next lines where the page's order put them elsewhere: in large type of the title's
+/// size, at its left edge, straight below (Scientific Data's second and third title lines, read
+/// with the "SUBJECT CATEGORIES" beside them; a title line on the other side of a logo). Then a
+/// subtitle in somewhat smaller type right under it ("Homonymous hemianopia due to cerebral venous
+/// thrombosis" / "A case report"), with ": " between when the title ends without punctuation.
+fn title_lines_below(paras: &mut Vec<Para>, ti: usize, body: f64) {
+    let (ts, tx0) = (paras[ti].size(), paras[ti].bbox().x0);
+    let same_line_size = |l: &PLine| (l.size - ts).abs() < 0.35;
+    loop {
+        let bottom = paras[ti].bbox().y1;
+        let found = paras.iter().enumerate().find_map(|(j, p)| {
+            if j == ti || p.page != 0 || p.boxed.is_some() || !matches!(p.kind, Kind::Text | Kind::Front) {
+                return None;
+            }
+            p.lines.iter().position(|l| {
+                same_line_size(l) && (l.bbox.x0 - tx0).abs() < 3.0 && l.bbox.y0 >= bottom - 0.2 * ts && l.bbox.y0 - bottom < 0.9 * ts
+            })
+            .map(|k| (j, k))
+        });
+        let Some((j, k)) = found else { break };
+        let l = paras[j].lines.remove(k);
+        paras[ti].lines.push(l);
+        if paras[j].lines.is_empty() {
+            paras.remove(j);
+            return title_lines_below(paras, if j < ti { ti - 1 } else { ti }, body);
+        }
+    }
+    // a subtitle: one line, bold as the title is, no author's marks
+    let tb = paras[ti].bbox();
+    let tbold = paras[ti].lines.iter().map(|l| l.bold).sum::<f64>() / paras[ti].lines.len().max(1) as f64;
+    let sub = paras.iter().position(|p| {
+        let b = p.bbox();
+        let t = p.text();
+        p.page == 0
+            && p.boxed.is_none()
+            && matches!(p.kind, Kind::Text | Kind::Front)
+            && p.lines.len() == 1
+            && p.size() < ts - 0.35
+            && p.size() >= 0.7 * ts
+            && p.size() >= body + 2.0
+            && (p.lines[0].bold - tbold).abs() < 0.2
+            && (b.x0 - tb.x0).abs() < 3.0
+            && b.y0 >= tb.y1 - 0.2 * ts
+            && b.y0 - tb.y1 < 0.5 * p.size()
+            && (2..=12).contains(&t.split_whitespace().count())
+            && t.starts_with(|c: char| c.is_uppercase())
+            && !t.contains([',', '*', '&', '@', '†', '‡'])
+            && !t.chars().any(|c| c.is_ascii_digit())
+            && !article_type(&t)
+    });
+    if let Some(j) = sub {
+        let mut p = paras.remove(j);
+        let ti = if j < ti { ti - 1 } else { ti };
+        let t = paras[ti].text();
+        if !t.trim_end().ends_with(['.', ':', '?', '!', '—', '–', '-']) {
+            if let Some(l) = paras[ti].lines.last_mut() {
+                l.text.push(':');
+                if let Some(sp) = l.spans.last_mut() {
+                    sp.text.push(':');
+                }
+            }
+        }
+        paras[ti].lines.append(&mut p.lines);
+    }
+}
+
+/// Text starting with a word in lower case ("and can predict…", "with brain PRL"; not "mRNA
+/// levels", "p53 signalling").
+fn lower_case_start(t: &str) -> bool {
+    let w = t.split_whitespace().next().unwrap_or("");
+    w.starts_with(char::is_lowercase) && w.chars().all(|c| !c.is_alphanumeric() || c.is_lowercase())
+}
+
+/// How much of a paragraph is in bold, by its characters.
+fn boldness(p: &Para) -> f64 {
+    p.lines.iter().map(|l| l.bold * count(&l.text) as f64).sum::<f64>() / p.char_count().max(1) as f64
+}
+
+/// A bold heading's second line, set apart as a paragraph of its own: in lower case, as large and
+/// bold, at the same left edge right under it ("Accelerated in vivo spinal cord atrophy in MS
+/// cases" / "with brain PRL").
+fn heading_goes_on(q: &Para, p: &Para) -> bool {
+    let (qb, pb) = (q.bbox(), p.bbox());
+    let t = p.text();
+    p.kind == Kind::Text
+        && q.kind == Kind::Text
+        && p.page == q.page
+        && p.boxed == q.boxed
+        && (p.size() - q.size()).abs() < 0.3
+        && boldness(p) > 0.8
+        && boldness(q) > 0.8
+        && p.lines.len() == 1
+        && q.lines.len() <= 2
+        && count(&t) < 60
+        && count(&q.text()) < 110
+        && lower_case_start(&t)
+        && !q.text().trim_end().ends_with(['.', ':'])
+        && (pb.x0 - qb.x0).abs() < 2.0
+        && pb.y0 - qb.y1 >= -0.5
+        && pb.y0 - qb.y1 < 0.6 * p.size()
+}
+
+/// A title without the label printed before it: "Data Descriptor: A catalogue of 136 microbial
+/// draft genomes…" (Scientific Data), "Title: A Unified World Model…" (a bioRxiv preprint's first
+/// page), "Research Article: …".
+pub fn without_title_label(t: &str) -> String {
+    let t = trim(t);
+    if let Some(c) = re!(r"^([^:]{2,40}):\s+(\S.*)$").captures(t) {
+        let label = trim(&c[1]);
+        if (article_type(label) || re!(r"(?i)^(full |article |running )?title$").is_match(label)) && c[2].split_whitespace().count() >= 3 {
+            return c[2].to_string();
+        }
+    }
+    t.to_string()
 }
 
 /// An author manuscript's banner, or an open-access badge: "HHS Public Access", "Europe PMC Funders

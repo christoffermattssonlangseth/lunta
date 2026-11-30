@@ -945,7 +945,7 @@ pub fn assemble_book(
             _ if used(&cap_of, i) => {}
             Kind::Title => {
                 if missing_title {
-                    meta.title = p.text();
+                    meta.title = layout::without_title_label(&p.text());
                 }
             }
             Kind::Heading if is_book => {

@@ -293,6 +293,11 @@ pub fn extract_lines(text: &PdfPageText, mb: &MediaBox, pno: usize, hidden: &Hid
             pending_break = !raw_lines.last().unwrap().is_empty();
             continue;
         }
+        // a ligature without a character ("di?erence": MuseoSans' ff in Frontiers' legends): kept
+        // as a mark, for `restore_ligatures` to read from the paper's own words
+        if ch == '\u{0}' && !c.is_generated().unwrap_or(false) && c.loose_bounds().is_ok_and(|r| r.width().value > 0.0) {
+            ch = LIGATURE;
+        }
         if (ch as u32) < 0x20 && ch != '\t' || ch == '\u{fffe}' || ch == '\u{feff}' {
             // PDFium marks a line-end hyphen as U+0002 (and emits no line break after it); in
             // symbol fonts U+0002 is just an unmapped glyph
@@ -945,7 +950,69 @@ pub fn pages(doc: &PdfDocument, log: &dyn Fn(&str)) -> Vec<Page> {
             log(&format!("Reading page {} of {}", pno + 1, n));
         }
     }
+    restore_ligatures(&mut out);
     out
+}
+
+/// Stands for a glyph PDFium read as U+0000 (a ligature whose font has no character for it).
+const LIGATURE: char = '\u{E000}';
+
+/// The ligatures PDFium read without a character ([`LIGATURE`]): each word's "ff", "fi", "fl",
+/// "ffi" or "ffl", the one that makes a word the paper has elsewhere ("di?erence" → "difference",
+/// "e?ect" → "effect"); left out, as before, where none does or more than one.
+fn restore_ligatures(pages: &mut [Page]) {
+    if !pages.iter().flat_map(|p| &p.lines).any(|l| l.text.contains(LIGATURE)) {
+        return;
+    }
+    let word = |c: char| c.is_alphabetic() || c == LIGATURE;
+    let mut vocab: HashSet<String> = HashSet::new();
+    for l in pages.iter().flat_map(|p| &p.lines).filter(|l| !l.text.contains(LIGATURE)) {
+        for w in l.text.split(|c: char| !c.is_alphabetic()).filter(|w| w.chars().count() >= 3) {
+            vocab.insert(w.to_lowercase());
+        }
+    }
+    for l in pages.iter_mut().flat_map(|p| p.lines.iter_mut()).filter(|l| l.text.contains(LIGATURE)) {
+        // what each mark of the line stands for, in order
+        let mut fills: Vec<&'static str> = Vec::new();
+        for w in l.text.split(|c: char| !word(c)).filter(|w| w.contains(LIGATURE)) {
+            let marks = w.matches(LIGATURE).count();
+            let found: Vec<&'static str> = ["ff", "fi", "fl", "ffi", "ffl"]
+                .into_iter()
+                .filter(|lig| {
+                    // (the word, or it with or without a plural's "s": "difference" by "differences")
+                    let c = w.replace(LIGATURE, lig).to_lowercase();
+                    vocab.contains(&c) || vocab.contains(&format!("{c}s")) || c.strip_suffix('s').is_some_and(|x| vocab.contains(x))
+                })
+                .collect();
+            let fill = if found.len() == 1 { found[0] } else { "" };
+            fills.extend(std::iter::repeat_n(fill, marks));
+        }
+        let mut it = fills.iter();
+        let mut fill = |s: &str| -> String {
+            let mut out = String::with_capacity(s.len());
+            for c in s.chars() {
+                if c == LIGATURE {
+                    out += it.next().copied().unwrap_or("");
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        };
+        l.text = fill(&l.text);
+        let mut it2 = fills.iter();
+        for sp in l.spans.iter_mut().filter(|sp| sp.text.contains(LIGATURE)) {
+            let mut out = String::with_capacity(sp.text.len());
+            for c in sp.text.chars() {
+                if c == LIGATURE {
+                    out += it2.next().copied().unwrap_or("");
+                } else {
+                    out.push(c);
+                }
+            }
+            sp.text = out;
+        }
+    }
 }
 
 /// Title, author, subject and creation year from the document information dictionary.
@@ -1043,5 +1110,40 @@ mod script_tests {
         assert!(l.spans.iter().any(|s| s.text == "3" && s.sub && !s.sup), "{:?}", l.spans);
         assert!(l.spans.iter().any(|s| s.text == "2" && s.sup && !s.sub), "{:?}", l.spans);
         assert!(l.spans.iter().all(|s| !(s.text.contains('′') && (s.sup || s.sub))), "{:?}", l.spans);
+    }
+
+    /// A ligature PDFium reads without a character comes back as the one that makes a word the
+    /// paper has elsewhere; left out where none does. TeX's math symbols without a ToUnicode map:
+    /// "0" is the prime.
+    #[test]
+    fn ligatures_without_a_character_and_tex_symbols() {
+        let mk = |t: &str| {
+            let text = t.replace('?', &LIGATURE.to_string());
+            PLine {
+                text: text.clone(),
+                bbox: R::new(0.0, 0.0, 100.0, 10.0),
+                size: 7.0,
+                bold: 0.0,
+                math: 0.0,
+                spans: vec![Span { text: text.clone(), ..Default::default() }],
+                page: 0,
+                cmr: 0.0,
+                mono: 0.0,
+                tag_split: false,
+            }
+        };
+        let mut pages = vec![Page {
+            lines: vec![
+                mk("no significant differences were found, and the effect was small"),
+                mk("(*) Significant di?erence in relation to the e?ect of the zqx?"),
+            ],
+            ..Default::default()
+        }];
+        restore_ligatures(&mut pages);
+        assert_eq!(pages[0].lines[1].text, "(*) Significant difference in relation to the effect of the zqx");
+        assert_eq!(pages[0].lines[1].spans[0].text, pages[0].lines[1].text);
+        let cmsy = super::super::symbols::family("ABCDEF+CMSY10").unwrap();
+        assert_eq!(super::super::symbols::map(cmsy, '0'), Some("′"));
+        assert_eq!(super::super::symbols::map(cmsy, 'A'), None);
     }
 }

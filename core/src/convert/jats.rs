@@ -888,8 +888,37 @@ impl<'a> JatsConverter<'a> {
             .attr("href")
             .or_else(|| el.first_descendant("media").and_then(|m| m.attr("href")))
             .unwrap_or("");
-        let href_part = if href.is_empty() { String::new() } else { format!(" <em>({})</em>", esc(href)) };
+        let href_part = match self.supp_url(href) {
+            Some(url) => format!(" <a href=\"{}\">{}</a>", esc(&url), esc(href.rsplit('/').next().unwrap_or(href))),
+            None => String::new(),
+        };
         format!("<p class=\"supp\"{}><strong>{}</strong> {txt}{href_part}</p>", id_attr(el), esc(&label))
+    }
+
+    /// Where a supplementary file can be opened: its own address, or PMC's copy of a file the XML
+    /// names only ("elife-63167-supp1.xlsx", which opens nothing in a reading view). None when
+    /// there is neither: the label and caption stand alone.
+    fn supp_url(&self, href: &str) -> Option<String> {
+        let href = href.trim();
+        if href.is_empty() {
+            return None;
+        }
+        if href.starts_with("http://") || href.starts_with("https://") {
+            return Some(href.to_string());
+        }
+        let pmcid = self.article_meta()?.children_named("article-id").find_map(|a| {
+            let v = a.all_text().trim().to_string();
+            match a.attr("pub-id-type") {
+                Some("pmcid") if v.starts_with("PMC") => Some(v),
+                Some("pmc") | Some("pmcid") if !v.is_empty() && v.chars().all(|c| c.is_ascii_digit()) => Some(format!("PMC{v}")),
+                Some("pmc") if v.starts_with("PMC") => Some(v),
+                _ => None,
+            }
+        })?;
+        if href.contains(['/', '?', '#', ' ']) {
+            return None;
+        }
+        Some(format!("https://pmc.ncbi.nlm.nih.gov/articles/{pmcid}/bin/{href}"))
     }
 
     // MARK: - References
@@ -944,7 +973,11 @@ impl<'a> JatsConverter<'a> {
                 if ch.name() == "pub-id" {
                     continue;
                 }
-                let part = self.node(ch);
+                let mut part = self.node(ch);
+                // the journal's or book's name in italics, as the paper prints it
+                if ch.name() == "source" && !part.trim().is_empty() && !part.contains("<em>") && !part.contains("<i>") {
+                    part = format!("<em>{part}</em>");
+                }
                 let starts_word = text_of_html(&part).starts_with(|x: char| x.is_alphanumeric());
                 if prev_el && starts_word && text_of_html(&s).ends_with(|x: char| x.is_alphanumeric() || x == '.') {
                     s.push(' ');
