@@ -2545,3 +2545,155 @@ fn subsections_under_known_sections_and_no_headings_in_lower_case() {
         ]
     );
 }
+
+const REVIEW_BODY: &str = "Boxes are everywhere in science and their careful study rewards the patient reader with \
+    insight into containers of every kind, from cardboard to the abstract sets used by mathematicians, and we \
+    describe here a few simple experiments with grey rectangles drawn on a page, measured by a ruler and \
+    recorded in a notebook for later analysis by the authors (Figure 1), who are grateful to everyone who \
+    helped with the boxes during the long winter months of this year and the next (Figure 2).";
+const REVIEW_LEGEND1: [&str; 3] = ["Figure 1. Two boxes side by side over", "a wide one.", "(A) The left box. (B) The right box. (C) The wide box below them."];
+const REVIEW_LEGEND2: [&str; 3] = ["Figure 2. One narrow box over a wide", "one.", "(A) The narrow box. (B) The wide box, drawn last."];
+
+/// A journal's review build, laid out as Editorial Manager makes them: the submission's form (in a
+/// ruled table), the manuscript under its banner ("Manuscript" / "Click here to view linked
+/// References"), double-spaced, its figure legends in the text; the figures one to a page under the
+/// banner of their file ("Figure" / "Click here to access/download;Figure;Figures.pdf"), the first
+/// labelled "Figure 1" at the foot of the page, its panels far apart, the second with no label; a
+/// declaration form. The legends' titles run onto a second line. The same PDF as the Swift
+/// `ReviewBuildTests`.
+pub(crate) fn review_pdf() -> Vec<u8> {
+    // (`top`: the top of the line's type, from the top of the page)
+    fn t(font: &str, size: f64, x: f64, top: f64, s: &str) -> String {
+        format!("BT /{font} {size} Tf {x} {} Td ({s}) Tj ET\n", 792.0 - top - size)
+    }
+    let mut form = t("F1", 16.0, 280.0, 40.0, "Journal of Tests") + &t("F2", 12.0, 250.0, 88.0, "--Manuscript Draft--");
+    let rows = [
+        ("Manuscript Number:", ""),
+        ("Full Title:", "A Tiny Paper Under Review"),
+        ("Article Type:", "Research Article"),
+        ("Keywords:", "boxes; rectangles"),
+        ("Order of Authors:", "Ada Lovelace"),
+        ("Abstract:", "We describe boxes drawn on a page."),
+    ];
+    for (i, (k, v)) in rows.iter().enumerate() {
+        let top = 120.0 + 40.0 * i as f64;
+        form += &t("F2", 10.0, 50.0, top, k);
+        form += &t("F2", 10.0, 190.0, top, v);
+        form += &format!("0.5 w 44 {y} m 568 {y} l S\n", y = 792.0 - top - 20.0);
+    }
+    form += "0.5 w 44 412 524 280 re S 180 412 m 180 692 l S\n";
+    let banner = |item: &str, right: &[&str]| {
+        let mut s = t("F2", 9.4, 5.0, 4.7, item);
+        for (i, r) in right.iter().enumerate() {
+            s += &t("F2", 9.4, 306.0, 4.7 + 10.0 * i as f64, r);
+        }
+        s
+    };
+    let mut ms = banner("Manuscript", &["Click here to view linked References"])
+        + &t("F1", 16.0, 160.0, 80.0, "A Tiny Paper Under Review")
+        + &t("F2", 12.0, 210.0, 120.0, "Ada Lovelace and Alan Turing")
+        + &t("F1", 12.0, 72.0, 170.0, "Introduction");
+    let body = wrap(REVIEW_BODY, 80);
+    for (i, l) in body.iter().enumerate() {
+        ms += &t("F2", 12.0, 72.0, 200.0 + 21.0 * i as f64, l);
+    }
+    for (i, l) in body.iter().enumerate() {
+        ms += &t("F2", 12.0, 72.0, 420.0 + 21.0 * i as f64, l);
+    }
+    let mut legends = t("F1", 12.0, 72.0, 72.0, "Figure legends");
+    for (k, leg) in [REVIEW_LEGEND1, REVIEW_LEGEND2].iter().enumerate() {
+        let top = 110.0 + 110.0 * k as f64;
+        // (the title in bold on two lines, the rest in roman)
+        legends += &t("F1", 12.0, 72.0, top, leg[0]);
+        legends += &t("F1", 12.0, 72.0, top + 21.0, leg[1]);
+        legends += &t("F2", 12.0, 72.0, top + 42.0, leg[2]);
+    }
+    legends += &t("F1", 12.0, 72.0, 360.0, "References");
+    legends += &t("F2", 12.0, 72.0, 390.0, "1. Someone. A paper about boxes. Journal of Boxes 2020.");
+    // (y of a box from its top and bottom, from the top of the page)
+    let rect = |g: f64, x0: f64, top: f64, x1: f64, bottom: f64| format!("{g} g {x0} {} {} {} re f 0 g\n", 792.0 - bottom, x1 - x0, bottom - top);
+    let fig1 = banner("Figure", &["Click here to", "access/download;Figure;Figures.pdf"])
+        + &rect(0.4, 60.0, 60.0, 300.0, 300.0)
+        + &rect(0.7, 320.0, 60.0, 550.0, 300.0)
+        + &rect(0.5, 60.0, 520.0, 550.0, 700.0)
+        + &t("F1", 12.0, 62.0, 44.0, "A")
+        + &t("F1", 12.0, 322.0, 44.0, "B")
+        + &t("F1", 12.0, 62.0, 504.0, "C")
+        + &t("F1", 10.0, 528.0, 757.0, "Figure 1");
+    let fig2 = rect(0.3, 150.0, 60.0, 460.0, 380.0) + &rect(0.6, 60.0, 400.0, 550.0, 720.0) + &t("F1", 12.0, 62.0, 44.0, "A");
+    let decl = banner("Declaration of Interests form", &[])
+        + &t("F1", 14.0, 72.0, 70.0, "DECLARATION OF INTERESTS FORM")
+        + &t("F2", 12.0, 72.0, 110.0, "Please declare any competing interests of the authors on this form.");
+    pdf_of(&[form, ms, legends, fig1, fig2, decl], "")
+}
+
+/// A review build: the form and the declaration are left out and the banners go, the title is the
+/// manuscript's, and each figure page is one figure, all of the page but the banner, numbered by its
+/// label or its place, where its legend is in the text with all of it as its caption.
+#[test]
+#[ignore]
+fn pdfium_review_build_figures_with_their_legends() {
+    let data = review_pdf();
+    if let Some(keep) = std::env::var_os("P2E_TEST_PDF_DIR") {
+        std::fs::write(PathBuf::from(keep).join("review.pdf"), &data).unwrap();
+    }
+    let opts = Options { offline: true, ..Default::default() };
+    let book = build(&data, &PaperMeta::default(), &opts).unwrap();
+    let html: String = book.chapters.iter().map(|c| c.html.as_str()).collect();
+    assert_eq!(book.meta.title, "A Tiny Paper Under Review");
+    for t in ["Manuscript Number", "Article Type", "Click here", "access/download", "DECLARATION", "competing interests"] {
+        assert!(!html.contains(t) && !book.meta.affiliations_html.contains(t), "{t}: {html}");
+    }
+    let figs: Vec<&BookImage> = book.images.iter().filter(|i| !i.file_name.contains("cover")).collect();
+    assert_eq!(figs.len(), 2, "{:?}", figs.iter().map(|i| &i.file_name).collect::<Vec<_>>());
+    let caption = |n: usize| {
+        let f = html.split("<figure>").nth(n).unwrap_or_default();
+        let c = f.split("<figcaption>").nth(1).and_then(|c| c.split("</figcaption>").next()).unwrap_or_default();
+        (f.split("src=\"../images/").nth(1).and_then(|s| s.split('"').next()).unwrap_or_default().to_string(), c.to_string())
+    };
+    let (img1, cap1) = caption(1);
+    let (img2, cap2) = caption(2);
+    assert!(img1.starts_with("p3-") && img2.starts_with("p4-"), "{img1} {img2}");
+    // (the titles in bold)
+    let plain = |s: &str| re!(r"<[^>]+>").replace_all(s, "").into_owned();
+    assert!(cap1.starts_with("<strong>Figure 1."), "{cap1}");
+    assert_eq!(plain(&cap1), REVIEW_LEGEND1.join(" "));
+    assert_eq!(plain(&cap2), REVIEW_LEGEND2.join(" "));
+    assert!(html.contains("alt=\"Figure 1\"") && html.contains("alt=\"Figure 2\""), "{html}");
+    // (in the legends' place, and nothing else of them left in the text)
+    assert!(html.find("Figure legends").unwrap() < html.find("<figure>").unwrap());
+    assert_eq!(html.matches("The left box").count(), 1, "{html}");
+    // Figure 1 is all of its page: panels A and B and, far below them, C (490 × 656 pt with its letters)
+    let img = image::load_from_memory(&figs.iter().find(|i| i.file_name == img1).unwrap().data).unwrap();
+    let ratio = img.height() as f64 / img.width() as f64;
+    assert!(ratio > 1.25, "{} × {}", img.width(), img.height());
+    assert!(!html.contains(">Figure 1<"), "the page's label is no caption: {html}");
+}
+
+/// The review build's pieces found on their own: the form, the banners, what is left out and what is a figure.
+#[test]
+fn review_build_banners_forms_and_figure_items() {
+    let l = |t: &str, x: f64, y: f64| line(t, 0, x, y, 9.4);
+    let page = |lines: Vec<PLine>| Page { width: 612.0, height: 792.0, lines, graphics: PageGraphics::default() };
+    let b = review::prepare(vec![page(vec![l("Figure", 5.0, 4.7), l("Click here to", 306.0, 4.7), l("access/download;Figure;Figure3.tif", 306.0, 14.7)])]).1.unwrap();
+    // (a banner, but no figure on a page without pictures)
+    assert!(b.figures.is_empty() && b.kept == vec![0]);
+    let form = vec![l("Manuscript Number:", 50.0, 120.0), l("Full Title: A Paper", 50.0, 160.0), l("Order of Authors:", 50.0, 200.0)];
+    assert!(review::form_page(&form));
+    assert!(!review::form_page(&[l("Abstract: we study boxes", 50.0, 100.0), l("Keywords: boxes", 50.0, 120.0)]));
+    // (an ordinary paper is left as it is: no banner, no form)
+    let (pages, r) = review::prepare(vec![page(vec![l("Abstract: we study boxes", 50.0, 100.0)])]);
+    assert!(r.is_none() && pages.len() == 1);
+    // the form, a cover letter and a response to the reviewers go; the manuscript stays, renumbered
+    let (pages, r) = review::prepare(vec![
+        page(form),
+        page(vec![l("Cover Letter", 5.0, 4.7), l("Click here to access/download;Cover Letter;letter.pdf", 306.0, 4.7), l("Dear Editor,", 72.0, 100.0)]),
+        page(vec![l("Manuscript", 5.0, 4.7), l("Click here to view linked References", 430.0, 4.7), l("A Paper", 72.0, 100.0)]),
+        page(vec![l("Response to Reviewers", 5.0, 4.7), l("We thank the reviewers.", 72.0, 100.0)]),
+    ]);
+    let r = r.unwrap();
+    assert_eq!(r.kept, vec![2]);
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), vec!["A Paper"]);
+    assert_eq!(pages[0].lines[0].page, 0);
+}

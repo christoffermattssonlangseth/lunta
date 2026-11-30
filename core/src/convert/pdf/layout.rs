@@ -143,6 +143,9 @@ pub struct Para {
     pub ink_width: Option<f64>,
     /// A picture's text alternative where it has text (an algorithm's box)
     pub alt: Option<String>,
+    /// A review build's page of figure: its label ("Figure 3"), for finding its legend in the text
+    /// (`review.rs`)
+    pub figure_label: Option<String>,
 }
 
 impl Para {
@@ -162,6 +165,7 @@ impl Para {
             blank: None,
             ink_width: None,
             alt: None,
+            figure_label: None,
         }
     }
     pub fn text(&self) -> String {
@@ -415,6 +419,8 @@ pub struct Region {
     pub image: Option<BookImage>,
     /// the text of an algorithm's box, as its picture's alternative
     pub alt: Option<String>,
+    /// a review build's figure page: its label (`review.rs`)
+    pub label: Option<String>,
 }
 
 /// A block for the reading order: one line or region, or a box of them (`items`: their indices).
@@ -449,6 +455,10 @@ pub struct Analyzer<'a> {
     used_names: HashSet<String>,
     /// The text columns' left and right ends, by the side of the page (`equations.rs`)
     pub(crate) doc_edges: [(Vec<f64>, Vec<f64>); 2],
+    /// The PDF's page of each page analysed, when some were left out (`review.rs`)
+    pub page_map: Vec<usize>,
+    /// A review build's pages of figure: label and area (`review.rs`)
+    pub review_figures: HashMap<usize, (String, R)>,
 }
 
 impl<'a> Analyzer<'a> {
@@ -479,6 +489,8 @@ impl<'a> Analyzer<'a> {
             log,
             used_names: HashSet::new(),
             doc_edges,
+            page_map: Vec::new(),
+            review_figures: HashMap::new(),
         };
         a.find_running();
         a
@@ -759,7 +771,7 @@ impl<'a> Analyzer<'a> {
             if pno == 0 && running >= 5 && pictures < 0.5 * r.area() {
                 continue;
             }
-            regions.push(Region { rect: r, kind: Kind::Figure, image: None, alt: None });
+            regions.push(Region { rect: r, kind: Kind::Figure, image: None, alt: None, label: None });
         }
 
         // a caption drawn over the white of the figure's picture (a picture placed with room for its caption, or
@@ -883,11 +895,11 @@ impl<'a> Analyzer<'a> {
                     inside.sort_by(|a, b| (a.bbox.y0, a.bbox.x0).partial_cmp(&(b.bbox.y0, b.bbox.x0)).unwrap_or(std::cmp::Ordering::Equal));
                     inside.iter().map(|l| trim(&line_ends_cleaned(&l.text)).to_string()).collect::<Vec<_>>().join(" ")
                 });
-                regions.push(Region { rect: r, kind: if algorithm { Kind::Figure } else { Kind::Table }, image: None, alt });
+                regions.push(Region { rect: r, kind: if algorithm { Kind::Figure } else { Kind::Table }, image: None, alt, label: None });
             } else if algorithm {
                 continue;
             } else if let Some(tr) = self.text_table_region(ci, lines, page) {
-                regions.push(Region { rect: tr, kind: Kind::Table, image: None, alt: None });
+                regions.push(Region { rect: tr, kind: Kind::Table, image: None, alt: None, label: None });
             }
         }
         // expand regions with nearby short labels (axis labels, panel letters); not a caption, nor the
@@ -1012,6 +1024,11 @@ impl<'a> Analyzer<'a> {
     // MARK: - Rendering crops
 
     pub fn render(&mut self, pno: usize, rect: R, photo: bool, name: &str) -> Option<BookImage> {
+        self.render_trimmed(pno, rect, photo, name, false)
+    }
+
+    /// [`Self::render`], cut to the ink when `trim` (with a margin): a review build's page of figure.
+    pub fn render_trimmed(&mut self, pno: usize, rect: R, photo: bool, name: &str, trim: bool) -> Option<BookImage> {
         let page = &self.pages[pno];
         let r = R::new(rect.x0 - 4.0, rect.y0 - 4.0, rect.x1 + 4.0, rect.y1 + 4.0)
             .intersection(&R::new(0.0, 0.0, page.width, page.height));
@@ -1019,9 +1036,17 @@ impl<'a> Analyzer<'a> {
             return None;
         }
         let scale = (200.0 / 72.0f64).min(1600.0 / r.w().max(r.h()));
-        let img = self.renderer.render(pno, r, scale)?;
+        let mut img = self.renderer.render(self.doc_page(pno), r, scale)?;
+        if trim {
+            img = trim_to_ink(img, (8.0 * scale).round() as u32);
+        }
         let name = self.unique_name(name);
         encode(&img, photo, &name)
+    }
+
+    /// The PDF's page for a page analysed.
+    pub(crate) fn doc_page(&self, pno: usize) -> usize {
+        self.page_map.get(pno).copied().unwrap_or(pno)
     }
 
     /// `name`, or with "-2", "-3"… when an image of that name was made already: an EPUB (a zip) may
@@ -1074,6 +1099,12 @@ impl<'a> Analyzer<'a> {
         for rs in page_regions.iter_mut() {
             rs.retain(|g| counts.get(&key(&g.rect)).copied().unwrap_or(0) < limit);
         }
+        // a review build's page of figure is that figure, all of it
+        for (pno, (label, rect)) in &self.review_figures {
+            if let Some(rs) = page_regions.get_mut(*pno) {
+                *rs = vec![Region { rect: *rect, kind: Kind::Figure, image: None, alt: Some(label.clone()), label: Some(label.clone()) }];
+            }
+        }
         let mut all: Vec<Para> = Vec::new();
         let mut sidenotes: Vec<Para> = Vec::new();
         let n = self.pages.len();
@@ -1086,7 +1117,7 @@ impl<'a> Analyzer<'a> {
                 let photo = self.pages[pno].graphics.images.iter().any(|g| rr.intersection(g).area() > 0.3 * rr.area());
                 let name =
                     format!("p{}-{}{}", pno + 1, if g.kind == Kind::Table { "table" } else { "figure" }, i + 1);
-                g.image = self.render(pno, rr, photo, &name);
+                g.image = self.render_trimmed(pno, rr, photo, &name, g.label.is_some());
             }
             let free: Vec<PLine> = lines
                 .iter()
@@ -1175,6 +1206,7 @@ impl<'a> Analyzer<'a> {
             p.region = Some(g.rect);
             p.asset = g.image;
             p.alt = g.alt;
+            p.figure_label = g.label;
             units.push(p);
         }
         units.extend(equations);
@@ -2156,6 +2188,26 @@ fn merge_clusters(cs: &mut Vec<Cluster>, should_merge: impl Fn(&R, &R) -> bool) 
 }
 
 /// JPEG for photos, PNG for line art and equations.
+/// The image cut to what is drawn on it (anything but near white), with `pad` pixels around it.
+pub fn trim_to_ink(img: image::RgbImage, pad: u32) -> image::RgbImage {
+    let (w, h) = img.dimensions();
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    for (x, y, p) in img.enumerate_pixels() {
+        if p.0.iter().any(|&c| c < 240) {
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        }
+    }
+    if x1 < x0 || y1 < y0 {
+        return img;
+    }
+    let (x0, y0) = (x0.saturating_sub(pad), y0.saturating_sub(pad));
+    let (x1, y1) = ((x1 + pad + 1).min(w), (y1 + pad + 1).min(h));
+    image::imageops::crop_imm(&img, x0, y0, x1 - x0, y1 - y0).to_image()
+}
+
 pub fn encode(img: &image::RgbImage, photo: bool, name: &str) -> Option<BookImage> {
     let mut out = Vec::new();
     if photo {

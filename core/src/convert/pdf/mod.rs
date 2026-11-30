@@ -13,6 +13,7 @@ pub mod extract;
 pub mod layout;
 pub mod notes;
 pub mod refs;
+pub mod review;
 pub mod symbols;
 
 use super::{esc, fail, net, Book, BookImage, Chapter, ConvertError, Heading, Options, PaperMeta, Result};
@@ -218,9 +219,26 @@ pub fn build(data: &[u8], extra: &PaperMeta, opts: &Options) -> Result<Book> {
     let pages = extract::pages(&doc, &log);
     let info = extract::doc_info(&doc);
     let heights: Vec<f64> = pages.iter().map(|p| p.height).collect();
-    let outline = outline(&doc, &heights);
+    let mut outline = outline(&doc, &heights);
+    // (a journal's review build: its form and letters left out, its pages of figure made figures)
+    let (pages, review) = review::prepare(pages);
     let mut renderer = extract::PdfiumRenderer::new(&doc);
     let mut an = Analyzer::new(pages, &mut renderer, &log);
+    if let Some(r) = review {
+        opts.log(&format!("Review build: {} of {n} pages, {} pages of figure", r.kept.len(), r.figures.len()));
+        if r.kept.len() < n {
+            // (the outline's pages among those kept: an entry on a page left out goes to the next kept)
+            outline.retain_mut(|e| match r.kept.iter().position(|&k| k >= e.page) {
+                Some(i) => {
+                    e.page = i;
+                    true
+                }
+                None => false,
+            });
+            an.page_map = r.kept;
+        }
+        an.review_figures = r.figures;
+    }
     an.book.outline = outline;
     an.work_type = opts.work_type.clone().unwrap_or_default();
     let paras = an.analyze();
@@ -579,6 +597,21 @@ pub fn assemble_book(
     let mut merged: Vec<Para> = Vec::new();
     for p in paras {
         let text = p.text();
+        // (a caption's bold title going on on the line right under it: "Figure 3. Boxes drawn in" / "grey")
+        if p.kind == Kind::Text && p.lines.len() == 1 && text.chars().next().is_some_and(|c| c.is_lowercase()) {
+            if let Some(c) = merged.last_mut().filter(|c| c.kind == Kind::Caption && c.page == p.page) {
+                let (first, last, l) = (&c.lines[0], c.lines.last().unwrap(), &p.lines[0]);
+                if l.bold > 0.5
+                    && last.bold > 0.5
+                    && l.bbox.y0 >= last.bbox.y1 - 1.0
+                    && l.bbox.y0 - last.bbox.y1 < 1.5 * l.size
+                    && (l.bbox.x0 - first.bbox.x0).abs() < 2.0
+                {
+                    c.lines.extend(p.lines);
+                    continue;
+                }
+            }
+        }
         if p.kind == Kind::Text && text.chars().next().is_some_and(|c| c.is_lowercase()) {
             // (past figures, legends, front matter, notes and boxes set between the columns)
             let skip = |q: &Para| {
@@ -643,12 +676,14 @@ pub fn assemble_book(
     let merged = folded;
     // the reference list: one entry per reference
     let (merged, ref_entry) = refs::mark(merged, body_size);
+    // a review build's figures where their legends are in the text, the legends their captions
+    let (merged, mut cap_of) = review::place_figures(merged);
     // attach captions to the nearest figure/table on the same page
+    // (not to a review build's figure page: its legend is in the text, or it has none)
     let is_table_caption = |c: &Para| re!(r"(?i)^(supplementary\s+)?table").is_match(&c.text());
-    let mut cap_of: Vec<(usize, usize)> = Vec::new();
     let used = |cap_of: &Vec<(usize, usize)>, j: usize| cap_of.iter().any(|x| x.1 == j);
     for (i, p) in merged.iter().enumerate() {
-        if !matches!(p.kind, Kind::Figure | Kind::Table | Kind::Code) {
+        if !matches!(p.kind, Kind::Figure | Kind::Table | Kind::Code) || p.figure_label.is_some() {
             continue;
         }
         let mut best: Option<usize> = None;
@@ -685,11 +720,11 @@ pub fn assemble_book(
     // one below it: the caption at the top is the full page's (Fig. 1 on its own page, its caption at the top
     // of the next one over Fig. 2, Fig. 2's caption under it)
     for (i, p) in merged.iter().enumerate() {
-        if p.kind != Kind::Figure || cap_of.iter().any(|x| x.0 == i) || !p.region.map(|r| r.area() > 40000.0).unwrap_or(false) {
+        if p.kind != Kind::Figure || p.figure_label.is_some() || cap_of.iter().any(|x| x.0 == i) || !p.region.map(|r| r.area() > 40000.0).unwrap_or(false) {
             continue;
         }
         let Some(k) = cap_of.iter().position(|&(g, c)| {
-            merged[g].kind == Kind::Figure
+            merged[g].kind == Kind::Figure && merged[g].figure_label.is_none()
                 && merged[g].page == p.page + 1
                 && merged[c].bbox().y1 <= merged[g].bbox().y0 + 2.0
                 && !merged.iter().any(|q| q.page == p.page + 1 && q.kind == Kind::Figure && q.bbox().y0 < merged[c].bbox().y0)
@@ -714,6 +749,7 @@ pub fn assemble_book(
     }
     for (i, p) in merged.iter().enumerate() {
         if !matches!(p.kind, Kind::Figure | Kind::Table)
+            || p.figure_label.is_some()
             || cap_of.iter().any(|x| x.0 == i)
             || !p.region.map(|r| r.area() > 40000.0).unwrap_or(false)
         {

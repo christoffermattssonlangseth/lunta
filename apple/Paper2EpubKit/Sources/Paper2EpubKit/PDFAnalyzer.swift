@@ -35,7 +35,7 @@ final class PLine {
     /// an equation's number split off this line's end (PDFEquations.swift), until the equations are found
     var tagOf: PLine?
     var spans: [Span]
-    let page: Int
+    var page: Int
 
     init(text: String, bbox: R, size: CGFloat, bold: CGFloat, math: CGFloat, spans: [Span], page: Int) {
         self.text = text; self.bbox = bbox; self.size = size; self.bold = bold; self.math = math
@@ -60,6 +60,9 @@ final class Para {
     var eqLabel: String?, crop: R?, blank: R?, inkWidth: CGFloat?
     /// A picture's text alternative where it has text (an algorithm's box)
     var alt: String?
+    /// A review build's page of figure: its label ("Figure 3"), for finding its legend in the text
+    /// (PDFReview.swift)
+    var figureLabel: String?
 
     init(_ lines: [PLine], page: Int, kind: Kind = .text, region: R? = nil) {
         self.lines = lines; self.page = page; self.kind = kind; self.region = region
@@ -229,6 +232,11 @@ final class PDFAnalyzer {
     var indexPages: [Range<Int>] = []
     /// The text columns' left and right ends, by the side of the page (PDFEquations.swift)
     var docEdges: [Int: (lefts: [CGFloat], rights: [CGFloat])] = [:]
+    /// The PDF's page of each page analysed, when some were left out (PDFReview.swift)
+    var pageMap: [Int] = []
+    /// A review build's pages of figure: label and area (PDFReview.swift)
+    var reviewFigures: [Int: (label: String, rect: R)] = [:]
+    func docPage(_ pno: Int) -> Int { pno < pageMap.count ? pageMap[pno] : pno }
 
     init(doc: PDFDocument, log: @escaping (String) -> Void) {
         self.doc = doc
@@ -253,11 +261,13 @@ final class PDFAnalyzer {
                 graphics.append(g)
                 let lines = extractLines(page, pno: pno, mb: mb, runs: g.runs, gaps: g.gaps, joints: g.joints, ligatures: g.ligatures)
                 Self.stripLineNumbers(lines)
-                for l in lines { sizes[l.size, default: 0] += l.text.count }
                 pagesLines.append(lines)
             }
             if pno % 5 == 4 { log("Reading page \(pno + 1) of \(doc.pageCount)") }
         }
+        // (a journal's review build: its form and letters left out, its pages of figure made figures)
+        prepareReview()
+        for l in pagesLines.joined() { sizes[l.size, default: 0] += l.text.count }
         if let best = sizes.max(by: { ($0.value, $0.key) < ($1.value, $1.key) }) { bodySize = best.key }
         // When PDFKit itself takes out the hyphenation hyphens (it can tell them apart in this PDF), the
         // hyphens left at line ends are real ones ("sample-|level"): keep them when the lines are joined.
@@ -926,7 +936,7 @@ final class PDFAnalyzer {
     }
 
     private func findRunning() {
-        let n = doc.pageCount
+        let n = pagesLines.count
         guard n >= 2 else { return }
         var c: [String: Int] = [:]
         for (pno, lines) in pagesLines.enumerated() {
@@ -1018,7 +1028,8 @@ final class PDFAnalyzer {
 
     // MARK: - Figure / table regions
 
-    struct Region { var rect: R; var kind: Para.Kind; var image: BookImage?; var alt: String? = nil }
+    /// (`label`: a review build's figure page's, PDFReview.swift)
+    struct Region { var rect: R; var kind: Para.Kind; var image: BookImage?; var alt: String? = nil; var label: String? = nil }
 
     private struct Cluster { var rect: R; var hasImage: Bool; var n: Int }
 
@@ -1342,8 +1353,9 @@ final class PDFAnalyzer {
 
     // MARK: - Rendering crops
 
-    func render(_ pno: Int, _ rect: R, photo: Bool, name: String) -> BookImage? {
-        guard let page = doc.page(at: pno) else { return nil }
+    /// A crop of the page as an image; cut to the ink when `trim` (with a margin): a review build's page of figure.
+    func render(_ pno: Int, _ rect: R, photo: Bool, name: String, trim: Bool = false) -> BookImage? {
+        guard let page = doc.page(at: docPage(pno)) else { return nil }
         let mb = boxes[pno]
         var r = R(x0: rect.x0 - 4, y0: rect.y0 - 4, x1: rect.x1 + 4, y1: rect.y1 + 4)
             .intersection(R(x0: 0, y0: 0, x1: mb.width, y1: mb.height))
@@ -1358,7 +1370,8 @@ final class PDFAnalyzer {
         ctx.scaleBy(x: scale, y: scale)
         ctx.translateBy(x: -r.x0, y: -(mb.height - r.y1))
         page.draw(with: .mediaBox, to: ctx)
-        guard let img = ctx.makeImage() else { return nil }
+        guard var img = ctx.makeImage() else { return nil }
+        if trim, let ink = Self.inkBox(ctx, pad: Int((8 * scale).rounded())), let cut = img.cropping(to: ink) { img = cut }
         r = rect
         imageCounter += 1
         let name = uniqueName(name)
@@ -1370,6 +1383,22 @@ final class PDFAnalyzer {
         CGImageDestinationAddImage(dest, img, nil)
         guard CGImageDestinationFinalize(dest) else { return nil }
         return BookImage(fileName: "\(name).png", data: out as Data, mediaType: "image/png")
+    }
+
+    /// What is drawn in the context (anything but near white), with `pad` pixels around it.
+    static func inkBox(_ ctx: CGContext, pad: Int) -> CGRect? {
+        guard let data = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        let w = ctx.width, h = ctx.height, row = ctx.bytesPerRow
+        var x0 = w, y0 = h, x1 = -1, y1 = -1
+        for y in 0..<h {
+            let line = data + y * row
+            for x in 0..<w where line[4 * x] < 240 || line[4 * x + 1] < 240 || line[4 * x + 2] < 240 {
+                x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y)
+            }
+        }
+        guard x1 >= x0, y1 >= y0 else { return nil }
+        let (a, b) = (max(0, x0 - pad), max(0, y0 - pad))
+        return CGRect(x: a, y: b, width: min(w, x1 + pad + 1) - a, height: min(h, y1 + pad + 1) - b)
     }
 
     // MARK: - Assembly
@@ -1387,6 +1416,10 @@ final class PDFAnalyzer {
         for rs in pageRegions { for k in Set(rs.map { key($0.rect) }) { counts[k, default: 0] += 1 } }
         let limit = max(3, Int(0.3 * Double(pageRegions.count)))
         pageRegions = pageRegions.map { rs in rs.filter { (counts[key($0.rect)] ?? 0) < limit } }
+        // a review build's page of figure is that figure, all of it
+        for (pno, f) in reviewFigures where pno < pageRegions.count {
+            pageRegions[pno] = [Region(rect: f.rect, kind: .figure, image: nil, alt: f.label, label: f.label)]
+        }
         for pno in pagesLines.indices {
             let lines = pageLines[pno]
             var regions = pageRegions[pno]
@@ -1395,7 +1428,8 @@ final class PDFAnalyzer {
                 // (a picture that fills much of it, or a cut of a larger one: a figure placed with its caption's room)
                 let photo = graphics[pno].images.contains { rr.intersection($0).area > 0.3 * rr.area }
                 regions[i].image = autoreleasepool {
-                    render(pno, rr, photo: photo, name: "p\(pno + 1)-\(regions[i].kind == .table ? "table" : "figure")\(i + 1)")
+                    render(pno, rr, photo: photo, name: "p\(pno + 1)-\(regions[i].kind == .table ? "table" : "figure")\(i + 1)",
+                           trim: regions[i].label != nil)
                 }
             }
             var free = lines.filter { l in
@@ -1418,7 +1452,7 @@ final class PDFAnalyzer {
                 blocks += code
             }
             all += paragraphs(pno, rest, regions, equations: blocks)
-            if pno % 5 == 4 { log("Laying out page \(pno + 1) of \(doc.pageCount)") }
+            if pno % 5 == 4 { log("Laying out page \(pno + 1) of \(pagesLines.count)") }
         }
         // (a margin text on many pages is the book's furniture, a part's name in the margin: not a note)
         var marginPages: [String: Set<Int>] = [:]
@@ -1497,6 +1531,7 @@ final class PDFAnalyzer {
             let p = Para([], page: pno, kind: g.kind, region: g.rect)
             p.asset = g.image
             p.alt = g.alt
+            p.figureLabel = g.label
             units.append(p)
         }
         units += equations
@@ -2435,9 +2470,12 @@ enum PDFBook {
         // the reference list: one entry per reference
         let (withRefs, refEntry) = PDFReferences.mark(merged, body: an.bodySize)
         merged = withRefs
+        // a review build's figures where their legends are in the text, the legends their captions
+        var capOf: [Int: Int]
+        (merged, capOf) = placeReviewFigures(merged)
         // attach captions to the nearest figure/table on the same page
-        var capOf: [Int: Int] = [:]
-        for (i, p) in merged.enumerated() where p.kind == .figure || p.kind == .table || p.kind == .code {
+        // (not to a review build's figure page: its legend is in the text, or it has none)
+        for (i, p) in merged.enumerated() where (p.kind == .figure || p.kind == .table || p.kind == .code) && p.figureLabel == nil {
             var best: Int?, bd = CGFloat.greatestFiniteMagnitude
             for j in max(0, i - 4)..<min(merged.count, i + 5) {
                 let c = merged[j]
@@ -2457,9 +2495,9 @@ enum PDFBook {
         // a full page of figure without a caption, and on the next page a caption above a figure that has another
         // one below it: the caption at the top is the full page's (Fig. 1 on its own page, its caption at the top
         // of the next one over Fig. 2, Fig. 2's caption under it)
-        for (i, p) in merged.enumerated() where p.kind == .figure && capOf[i] == nil && (p.region.map { $0.area > 40000 } ?? false) {
+        for (i, p) in merged.enumerated() where p.kind == .figure && p.figureLabel == nil && capOf[i] == nil && (p.region.map { $0.area > 40000 } ?? false) {
             guard let (g, c) = capOf.first(where: { g, c in
-                merged[g].kind == .figure && merged[g].page == p.page + 1 && merged[c].bbox.y1 <= merged[g].bbox.y0 + 2
+                merged[g].kind == .figure && merged[g].figureLabel == nil && merged[g].page == p.page + 1 && merged[c].bbox.y1 <= merged[g].bbox.y0 + 2
                     && !merged.contains { $0.page == p.page + 1 && $0.kind == .figure && $0.bbox.y0 < merged[c].bbox.y0 }
             }) else { continue }
             let q = merged[g]
@@ -2471,7 +2509,7 @@ enum PDFBook {
             capOf[i] = c
             capOf[g] = other
         }
-        for (i, p) in merged.enumerated() where (p.kind == .figure || p.kind == .table) && capOf[i] == nil
+        for (i, p) in merged.enumerated() where (p.kind == .figure || p.kind == .table) && p.figureLabel == nil && capOf[i] == nil
             && (p.region.map { $0.area > 40000 } ?? false) {
             var best: Int?
             var bd = Int.max

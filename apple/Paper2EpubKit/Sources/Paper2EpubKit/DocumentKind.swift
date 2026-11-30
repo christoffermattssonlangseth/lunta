@@ -156,7 +156,9 @@ extension PDFAnalyzer {
         s.outlineEntries = entries.count
         s.outlineTop = entries.filter { $0.level == 1 }.count
         s.outlineDepth = entries.map(\.level).max() ?? 0
-        let front = Array(0..<min(n, 20)), back = Array(max(min(n, 20), n - 30)..<n)
+        // (the pages read: a review build's form and letters are left out)
+        let m = pagesLines.count
+        let front = Array(0..<min(m, 20)), back = Array(max(min(m, 20), m - 30)..<m)
         var firstText = ""
         for i in 0..<min(n, 6) { firstText += (doc.page(at: i)?.string ?? "") + "\n" }
         let lastText = doc.page(at: n - 1)?.string ?? ""
@@ -179,7 +181,7 @@ extension PDFAnalyzer {
         }
         for pno in back where heads(pno).contains(where: { $0.matches(#"(?i)^(subject |general )?index$"#) }) { s.indexPage = true; break }
         var numbered = 0
-        for pno in 0..<n {
+        for pno in 0..<m {
             let ls = topDown(pno)
             guard let top = ls.first else { continue }
             if ls.prefix(2).contains(where: { Self.chapterLabelRE.test($0.text.trimmingCharacters(in: .whitespaces)) && $0.text.lowercased().hasPrefix("chapter") }) {
@@ -189,7 +191,7 @@ extension PDFAnalyzer {
             if (top.bbox.y0 < 0.2 * h && Self.headNumber(top.text) != nil)
                 || (ls.last.map { $0.bbox.y1 > 0.85 * h && Self.headNumber($0.text) != nil } ?? false) { numbered += 1 }
         }
-        s.numberedHeads = Double(numbered) / Double(max(1, n))
+        s.numberedHeads = Double(numbered) / Double(max(1, m))
         return s
     }
 }

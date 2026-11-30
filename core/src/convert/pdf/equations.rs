@@ -405,7 +405,7 @@ impl Analyzer<'_> {
             return None;
         }
         let scale = (200.0 / 72.0f64).min(1600.0 / r.w().max(r.h()));
-        let mut img = self.renderer.render(pno, r, scale)?;
+        let mut img = self.renderer.render(self.doc_page(pno), r, scale)?;
         let (w, h) = (img.width() as i64, img.height() as i64);
         if let Some(b) = blank {
             let (x0, y0) = (((b.x0 - r.x0) * scale).floor() as i64, ((b.y0 - r.y0) * scale).floor() as i64);
