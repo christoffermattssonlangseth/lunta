@@ -69,7 +69,7 @@ struct LuntaApp: App {
         Settings { AppSettingsView() }
         WindowGroup("Reader", for: String.self) { $paperID in
             if let model = holder.model, let id = paperID {
-                ReaderWindow(paperID: id).environmentObject(model)
+                FollowsMovedPaper(id: id) { ReaderWindow(paperID: $0) }.environmentObject(model)
             }
         }
         .defaultSize(width: 1000, height: 800)

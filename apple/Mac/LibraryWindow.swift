@@ -124,6 +124,7 @@ struct LibraryWindow: View {
         .referenceChecks()   // Check a Reference List, retractions, published versions (Checks.swift)
         .outlineSheet()   // Outline from Highlights (Outline.swift)
         .modifier(EditSheet(editing: $editing))
+        .followsMovedPapers($selection)   // a paper just added that was in the library already
         .onReceive(NotificationCenter.default.publisher(for: .luntaAddPaper)) { _ in addingPaper = true }
         .onReceive(NotificationCenter.default.publisher(for: .luntaAskCompare)) { n in
             guard let ids = n.object as? [String] else { return }

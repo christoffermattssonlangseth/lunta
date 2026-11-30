@@ -1819,8 +1819,12 @@ fn a_paper_is_added_at_once_and_its_details_come_after() {
     assert_eq!(p.meta.abstract_text, "The dominant…");
     assert_eq!(p.meta.authors, vec!["Ashish Vaswani".to_string()]);
 
-    // nothing to go on (a title, no details): looked up first
-    assert!(lib.start_add("cellular architecture of lesions".into(), None).unwrap().is_none());
+    // a title: in at once as typed, its paper found by it after (`finish_add`)
+    let t = lib.start_add("  cellular architecture of lesions ".into(), None).unwrap().unwrap();
+    assert!(!t.existing);
+    assert_eq!(t.paper.meta.title, "cellular architecture of lesions");
+    assert!(t.paper.meta.doi.is_empty() && t.paper.meta.url.is_empty());
+    assert!(lib.start_add("  ".into(), None).unwrap().is_none());
     assert!(placeholder_meta("cellular architecture of lesions".into()).is_none());
     assert_eq!(placeholder_meta("PMID: 31597960".into()).unwrap().pmid, "31597960");
     assert_eq!(placeholder_meta("PMC4718556".into()).unwrap().pmcid, "PMC4718556");
@@ -1843,4 +1847,121 @@ fn a_paper_added_by_another_id_joins_the_one_there() {
     assert!(p.must_read);
     assert_eq!(p.tags, vec!["lesions".to_string()]);
     assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).len(), 1);
+}
+
+#[test]
+fn a_web_page_is_added_at_once_by_its_address() {
+    let lib = open(&tmp().join("lib"), "mac");
+    let s = lib.start_add("https://www.example.com/blog/a%20post/?utm_source=x#top".into(), None).unwrap().unwrap();
+    assert!(!s.existing);
+    assert_eq!(s.paper.meta.title, "example.com/blog/a post");
+    assert_eq!(s.paper.meta.url, "https://www.example.com/blog/a%20post/?utm_source=x#top");
+    assert!(crate::worktype::is_web(&s.paper.meta.work_type));
+    assert_eq!(lib.pending_add(s.paper.id.clone()).unwrap().input, "https://www.example.com/blog/a%20post/?utm_source=x#top");
+    // the same page again: that one
+    let again = lib.start_add("https://www.example.com/blog/a%20post/?utm_source=x#top".into(), None).unwrap().unwrap();
+    assert!(again.existing);
+    assert_eq!(again.paper.id, s.paper.id);
+    assert_eq!(crate::web_placeholder_title("https://example.org:8443/"), "example.org");
+    assert_eq!(crate::web_placeholder_title("http://blog.example.org/2024/05/notes"), "blog.example.org/2024/05/notes");
+}
+
+/// One device's op, written as it would have (its log in ops/).
+fn write_op(root: &std::path::Path, device: &str, at: i64, kind: crate::store::OpKind) {
+    use std::io::Write;
+    let op = crate::store::Op { at, device: device.into(), kind };
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(root.join("ops").join(format!("{device}.jsonl"))).unwrap();
+    writeln!(f, "{}", serde_json::to_string(&op).unwrap()).unwrap();
+}
+
+#[test]
+fn an_add_cut_short_goes_on_where_it_was_started() {
+    let root = tmp().join("lib");
+    let id = {
+        let lib = open(&root, "mac");
+        let s = lib.start_add("10.1016/j.cell.2024.02.030".into(), None).unwrap().unwrap();
+        let a = lib.pending_add(s.paper.id.clone()).unwrap();
+        assert_eq!((a.input.as_str(), a.device.as_str(), a.problem.as_str()), ("10.1016/j.cell.2024.02.030", "mac", ""));
+        // the app closed before it was done
+        s.paper.id
+    };
+    // opened again on the device that started it: it goes on
+    let lib = open(&root, "mac");
+    assert_eq!(lib.adds_to_resume(), vec![AddToResume { paper_id: id.clone(), input: "10.1016/j.cell.2024.02.030".into() }]);
+    // not while it is going on in this process
+    assert!(lib.claim_add(&id));
+    assert!(!lib.claim_add(&id));
+    assert!(lib.adds_to_resume().is_empty());
+    lib.release_add(&id);
+    // another device leaves it to the one that started it (which may be at it now)
+    let phone = open(&root, "phone");
+    assert!(phone.adds_to_resume().is_empty());
+    // done: the mark goes, nothing to go on with anywhere
+    lib.add_done(id.clone(), None).unwrap();
+    assert!(lib.pending_add(id.clone()).is_none());
+    assert!(lib.adds_to_resume().is_empty());
+
+    // one the iPad started 11 minutes ago and never finished: taken over by the next device to open
+    let then = model::now_ms() - 11 * 60 * 1000;
+    let pid = "ipad-paper".to_string();
+    let meta = PaperMeta { title: "PMID: 38490180".into(), pmid: "38490180".into(), ..Default::default() };
+    write_op(&root, "ipad", then, crate::store::OpKind::AddPaper { paper: pid.clone(), meta });
+    write_op(&root, "ipad", then, crate::store::OpKind::SetAdding { paper: pid.clone(), adding: Some(PendingAdd { input: "PMID: 38490180".into(), ..Default::default() }) });
+    let fresh = open(&root, "phone");
+    assert_eq!(fresh.pending_add(pid.clone()).unwrap().device, "ipad");
+    drop(fresh);
+    let phone = open(&root, "phone");
+    assert_eq!(phone.adds_to_resume(), vec![AddToResume { paper_id: pid.clone(), input: "PMID: 38490180".into() }]);
+    // taken: the Mac, opened after, leaves it to the phone
+    assert_eq!(phone.pending_add(pid.clone()).unwrap().device, "phone");
+    let mac = open(&root, "mac");
+    assert!(mac.adds_to_resume().is_empty());
+}
+
+#[test]
+fn details_not_found_stay_with_retry_after_a_relaunch() {
+    let root = tmp().join("lib");
+    let id = {
+        let lib = open(&root, "mac");
+        let s = lib.start_add("10.9999/not-a-real-doi".into(), None).unwrap().unwrap();
+        lib.add_done(s.paper.id.clone(), Some("Couldn’t find the details of “10.9999/not-a-real-doi”.".into())).unwrap();
+        s.paper.id
+    };
+    let lib = open(&root, "mac");
+    let a = lib.pending_add(id.clone()).unwrap();
+    assert_eq!(a.input, "10.9999/not-a-real-doi");
+    assert_eq!(a.problem, "Couldn’t find the details of “10.9999/not-a-real-doi”.");
+    assert_eq!(lib.add_problems().get(&id).map(String::as_str), Some(a.problem.as_str()));
+    // it waits for Retry: not taken up by itself
+    assert!(lib.adds_to_resume().is_empty());
+    // on another device too
+    assert!(open(&root, "phone").add_problems().contains_key(&id));
+    // Retry: being added again, the problem gone
+    lib.set_adding(id.clone(), a.input).unwrap();
+    assert!(lib.add_problems().is_empty());
+    assert_eq!(lib.adds_to_resume().len(), 1);
+    // a paper that isn't being added gets no mark when an add of it is done
+    let other = lib.add_paper(sample(), None, None, None).unwrap().id;
+    lib.add_done(other.clone(), None).unwrap();
+    assert!(lib.pending_add(other).is_none());
+}
+
+#[test]
+fn a_page_s_details_are_cleaned_when_saved_from_it() {
+    let m = clean_page_meta(PaperMeta {
+        title: " A <i>Drosophila</i> atlas ".into(),
+        authors: vec![" Ada Lovelace ".into(), "".into()],
+        journal: "bioRxiv".into(),
+        date: "2022 Jan 12".into(),
+        abstract_text: "<p>We map <b>every</b> cell &amp; its state (P<0.001).</p>\n<p>Second paragraph.</p>".into(),
+        url: " https://www.biorxiv.org/content/10.1101/2021.06.04.447052v1 ".into(),
+        ..Default::default()
+    });
+    assert_eq!(m.title, "A Drosophila atlas");
+    assert_eq!(m.authors, vec!["Ada Lovelace".to_string()]);
+    assert_eq!(m.date, "2022-01-12");
+    assert_eq!(m.abstract_text, "We map every cell & its state (P<0.001). Second paragraph.");
+    assert_eq!(m.url, "https://www.biorxiv.org/content/10.1101/2021.06.04.447052v1");
+    assert_eq!(clean_page_meta(PaperMeta { date: "&lt;p&gt;".into(), abstract_text: "&lt;p&gt;Escaped&lt;/p&gt;".into(), ..Default::default() }).abstract_text, "Escaped");
+    assert_eq!(clean_page_meta(PaperMeta { date: "soon".into(), ..Default::default() }).date, "");
 }

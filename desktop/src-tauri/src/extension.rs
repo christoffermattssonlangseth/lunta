@@ -265,15 +265,18 @@ fn route(cx: &Ctx, r: &Request) -> (u16, Value) {
             let Ok(Value::Object(j)) = serde_json::from_slice::<Value>(&r.body) else {
                 return (400, json!({"error": "bad JSON"}));
             };
-            let mut p = save(cx, &lib, &j);
+            let saved = save(cx, &lib, &j);
+            let mut p = match saved {
+                Ok(p) => p,
+                // why, for the panel (not "Lunta answered 500")
+                Err(why) => return (422, json!({"error": why})),
+            };
             // no PDF link on the page (PubMed): look for a free copy while saving
-            if let Some(q) = p.as_ref().filter(|q| !q.has_pdf && j.get("findPdf").and_then(Value::as_bool) == Some(true)) {
-                p = find_pdf(cx, &lib, &q.id).or(p);
+            if !p.has_pdf && j.get("findPdf").and_then(Value::as_bool) == Some(true) {
+                p = find_pdf(cx, &lib, &p.id).unwrap_or(p);
             }
-            if p.is_some() {
-                changed(cx, "Saved from the browser.");
-            }
-            (if p.is_none() { 500 } else { 200 }, status(p.as_ref()))
+            changed(cx, "Saved from the browser.");
+            (200, status(Some(&p)))
         }
         // the extension's "Open" (no lunta:// link, which browsers ask about on every site)
         ("POST", "/open") => {
@@ -351,16 +354,22 @@ fn logger(cx: &Ctx) -> add::Logger {
     add::Logger(Arc::new(move |m: &str| n("status", m)))
 }
 
-fn save(cx: &Ctx, lib: &Library, j: &Map<String, Value>) -> Option<Paper> {
-    let s = |k: &str| j.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+fn save(cx: &Ctx, lib: &Library, j: &Map<String, Value>) -> Result<Paper, String> {
+    let s = |k: &str| j.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
     let (doi, title) = (s("doi"), s("title"));
     if let Some(p) = pagetext::find_paper(lib, &doi, &title) {
-        return Some(p);
+        return Ok(p);
     }
+    // why the lookups failed, for when the page doesn't say enough either
+    let mut why = vec![];
     if !doi.is_empty() && !cx.offline {
-        let _ = add::add(lib, &doi, &logger(cx));
-        if let Some(p) = lib.find_by_doi(doi.clone()) {
-            return Some(p);
+        match add::add(lib, &doi, &logger(cx)) {
+            Ok(_) => {
+                if let Some(p) = lib.find_by_doi(doi.clone()) {
+                    return Ok(p);
+                }
+            }
+            Err(e) => why.push(e),
         }
     }
     // no DOI: the PubMed or PMC id (PubMed's pages), so the paper gets its details and can find a PDF
@@ -370,14 +379,15 @@ fn save(cx: &Ctx, lib: &Library, j: &Map<String, Value>) -> Option<Paper> {
     if !cx.offline {
         for input in [&pmcid, &pmid, &arxiv_input] {
             if !input.is_empty() {
-                if let Ok(a) = add::add(lib, input, &logger(cx)) {
-                    return Some(a.paper);
+                match add::add(lib, input, &logger(cx)) {
+                    Ok(a) => return Ok(a.paper),
+                    Err(e) => why.push(e),
                 }
             }
         }
     }
-    // no DOI (or lookup failed): save what the page told us
-    let meta = PaperMeta {
+    // no DOI (or lookup failed): save what the page told us (its date as ISO, its abstract without markup)
+    let meta = lunta_core::clean_page_meta(PaperMeta {
         title,
         authors: j
             .get("authors")
@@ -393,11 +403,19 @@ fn save(cx: &Ctx, lib: &Library, j: &Map<String, Value>) -> Option<Paper> {
         url: s("url"),
         abstract_text: s("abstract"),
         ..Default::default()
-    };
+    });
     if meta.title.is_empty() {
-        return None;
+        let ids = [&meta.doi, &meta.pmcid, &meta.pmid, &arxiv_input].iter().filter(|x| !x.is_empty()).map(|x| x.as_str()).collect::<Vec<_>>().join(", ");
+        return Err(if ids.is_empty() {
+            "This page gives no title or DOI Lunta can read. Add the paper in Lunta by its DOI or link.".into()
+        } else {
+            format!(
+                "Lunta couldn't look up {ids}{}, and the page gives no title to save it by.",
+                why.first().map(|w| format!(" ({})", w.lines().next().unwrap_or(w).trim_end_matches('.'))).unwrap_or_default()
+            )
+        });
     }
-    lib.add_paper(meta, None, None, None).ok()
+    lib.add_paper(meta, None, None, None).map_err(|e| format!("Lunta couldn't save “{}”: {e}", s("title")))
 }
 
 /// Looks for a free, legal PDF of a paper (as File › Find PDF does) and makes its reading view if it
@@ -660,6 +678,15 @@ mod tests {
         assert_eq!(st, 200, "{j}");
         let id = j["id"].as_str().unwrap().to_string();
         assert_eq!(lib.paper(id).unwrap().meta.arxiv, "1706.03762");
+        // what a page said, cleaned: its date as ISO, its abstract without its HTML
+        let (st, j) = call("POST", "/save", ext, br#"{"title":"A preprint saved from bioRxiv","date":"2022 Jan 12","abstract":"<p>We map <b>every</b> cell.</p>"}"#);
+        assert_eq!(st, 200, "{j}");
+        let p = lib.paper(j["id"].as_str().unwrap().to_string()).unwrap();
+        assert_eq!((p.meta.date.as_str(), p.meta.abstract_text.as_str()), ("2022-01-12", "We map every cell."));
+        // nothing to save it by: says why, not "500"
+        let (st, j) = call("POST", "/save", ext, br#"{"title":"","authors":[]}"#);
+        assert_eq!(st, 422);
+        assert!(j["error"].as_str().unwrap().contains("no title or DOI"), "{j}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -103,7 +103,7 @@ fn month_of(w: &str) -> Option<u32> {
 
 /// A date as written on pages and in exports, as ISO ("2019-04-25", "2019-04", "2019"); "" when
 /// there is none. Takes "2019-04-25T10:00:00Z", "2019/04/25", "Apr 25, 2019", "25 April 2019",
-/// "Thursday, April 25, 2019", "April 2019", "2019".
+/// "Thursday, April 25, 2019", "April 2019", "2019", and PubMed's "2022 Jan 12", "2022 Jan".
 pub fn iso_date(s: &str) -> String {
     let s = s.trim();
     if s.is_empty() {
@@ -119,6 +119,12 @@ pub fn iso_date(s: &str) -> String {
             _ => format!("{y:04}"),
         }
     };
+    // "2022 Jan 12", "2022 Jan" (PubMed's, citation_date on many journals' pages)
+    if let Some(c) = re!(r"(?i)^(\d{4})\s+([a-z]{3,9})\.?(?:\s+(\d{1,2}))?\b").captures(s) {
+        if let Some(m) = month_of(&c[2]) {
+            return ok(c[1].parse().unwrap_or(0), m, c.get(3).and_then(|x| x.as_str().parse().ok()).unwrap_or(0));
+        }
+    }
     if let Some(c) = re!(r"^(\d{4})(?:[-/.](\d{1,2})(?:[-/.](\d{1,2}))?)?(?:$|[T\s/])").captures(s) {
         let y = c[1].parse().unwrap_or(0);
         let m = c.get(2).and_then(|x| x.as_str().parse().ok()).unwrap_or(0);

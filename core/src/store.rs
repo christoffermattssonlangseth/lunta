@@ -52,6 +52,10 @@ pub enum OpKind {
     /// How BibTeX outputs shorten long author lists, for the whole library so every device writes
     /// the same .bib (`export::BibtexOptions`; the latest wins; older versions skip this op).
     SetBibtexOptions { max_authors: u32, shown_authors: u32 },
+    /// A paper being added, or whose details couldn't be found (`PendingAdd`; the op's device
+    /// and time say who adds it and since when); None: done. The latest wins; older versions
+    /// skip this op.
+    SetAdding { paper: String, adding: Option<crate::model::PendingAdd> },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -74,6 +78,8 @@ pub struct PaperState {
     pub collections: BTreeSet<String>,
     /// The latest `SetCiteKey` for the paper: (key, at, device).
     pub key_claim: Option<(String, i64, String)>,
+    /// Being added, or its details not found (`SetAdding`).
+    pub adding: Option<crate::model::PendingAdd>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -210,6 +216,11 @@ impl State {
                     self.bib_fields.remove(paper);
                 } else {
                     self.bib_fields.insert(paper.clone(), fields.clone());
+                }
+            }
+            OpKind::SetAdding { paper, adding } => {
+                if let Some(p) = self.papers.get_mut(paper) {
+                    p.adding = adding.clone().map(|a| crate::model::PendingAdd { device: op.device.clone(), since: op.at, ..a });
                 }
             }
             OpKind::SetBibtexOptions { max_authors, shown_authors } => {

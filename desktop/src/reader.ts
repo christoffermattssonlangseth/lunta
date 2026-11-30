@@ -154,6 +154,24 @@ export async function paperChanged(id: string) {
   }
 }
 
+/** A paper just added turned out to be in the library already, by another of its ids (`from` is
+ *  gone): a reader of it opens that one (`to`), where its own reading left off. */
+export async function paperMoved(from: string, to: string) {
+  if (!paper || paper.id !== from) return;
+  const p = await api.paper(to);
+  if (!p || !paper || paper.id !== from) return;
+  // (the one added had nothing to read yet: nothing of it to keep)
+  summaryClosed(from);
+  askPaperClosed(from);
+  closeFind();
+  closeAppearance();
+  closePdf();
+  while (closeFigureOverlay());
+  figures = [];
+  frame = null;
+  await openReader(p, p.has_epub ? 'reading' : 'pdf', onClose ?? (() => {}));
+}
+
 /** The reader's page while a paper just added has nothing to read yet. */
 function addingPage(p: Paper): HTMLElement {
   const a = addingNow.get(p.id);

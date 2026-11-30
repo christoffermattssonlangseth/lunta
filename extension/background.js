@@ -17,8 +17,16 @@ async function api(path, options = {}) {
     throw new Error("Lunta isn't running. Open the Lunta app and try again.");
   }
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || `Lunta answered ${r.status}`);
+  if (!r.ok) throw new Error(j.error || failed(path, r.status));
   return j;
+}
+
+// An answer without Lunta's reason (an older Lunta): what was being done, in words.
+function failed(path, status) {
+  const what = { "/save": "save this paper", "/webpage": "save this page", "/pdf": "save the PDF", "/findpdf": "find a PDF",
+                 "/fulltext": "use this page's full text", "/open": "open the paper", "/status": "check this page" }[path.split("?")[0]] || "do that";
+  return status === 404 && /^\/(open|findpdf|pdf)$/.test(path.split("?")[0]) ? `Lunta couldn't ${what}: the paper isn't in the library any more.`
+    : `Lunta couldn't ${what} (it answered ${status}). Try again, or add the paper in Lunta by its DOI or link.`;
 }
 
 function base64ToBytes(b64) {

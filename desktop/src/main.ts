@@ -8,7 +8,7 @@ import { api, smartApi, type Paper, type Row, type Sidebar, type Source, type Ci
 import { editDetails, editSmart, blankSmart } from './editors';
 import { setupDrag, type Payload } from './drag';
 import { fill, h, $, status, prompt, menu, menuBelow, copy, authorsShort, type MenuItem } from './ui';
-import { openReader, readerPaper, closeReader, showHighlightWhenReady, findInReader, addingNow, paperChanged } from './reader';
+import { openReader, readerPaper, closeReader, showHighlightWhenReady, findInReader, addingNow, paperChanged, paperMoved } from './reader';
 import { startUpdateChecks, checkNow, updatesApi } from './updates';
 import { aiSettingsDialog, libraryAskButton, setAskOpener } from './ai';
 import { setOpenPaper, voiceDialog } from './listen';
@@ -63,6 +63,7 @@ function showWelcomeError(t: string) { const e = $('#lib-error'); e.textContent 
 async function showLibrary() {
   $('#library').hidden = false;
   $<HTMLSelectElement>('#sort').value = sort;
+  await resumeAdds();
   await reload();
   // New for You: the day's papers at the morning time; a paper opened from it shows in All Papers
   setForYouHooks({ badge: renderSidebar, libraryChanged: () => { reload(); }, openPaper: async (id) => {
@@ -508,6 +509,14 @@ function addingStatus(p: Paper): HTMLElement | null {
 
 function renderAll() { renderList(); renderDetail(); }
 
+/** At start: adds the app was closed in the middle of go on, and papers whose details weren't found keep their Retry. */
+async function resumeAdds() {
+  const r = await api.resumeAdds().catch(() => null);
+  if (!r) return;
+  for (const id of r.resumed) if (!addingNow.has(id)) addingNow.set(id, { stage: 'Finding the details…' });
+  for (const [id, error] of Object.entries(r.problems)) if (!addingNow.has(id)) addingNow.set(id, { error });
+}
+
 // adding in the background (add::finish): rows, the paper's page and its reader follow
 listen<{ id: string; stage: string | null; done: boolean; error: string | null; now: string | null; note: string | null }>('adding', async (e) => {
   const a = e.payload;
@@ -515,7 +524,10 @@ listen<{ id: string; stage: string | null; done: boolean; error: string | null; 
   else if (a.error) addingNow.set(a.id, { error: a.error });
   else addingNow.delete(a.id);
   if (a.done && a.now && selected === a.id) selected = a.now;
+  if (a.done && a.now && picked.delete(a.id)) picked.add(a.now);
   if (!$('#library').hidden) await reload();
+  // in the library already by another id: a reader of the one added opens that one
+  if (a.done && a.now) await paperMoved(a.id, a.now);
   await paperChanged(a.now || a.id);
 });
 

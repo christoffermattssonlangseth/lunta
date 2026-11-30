@@ -25,8 +25,8 @@ struct LibraryView: View {
                 .navigationDestination(for: SidebarItem.self) { item in
                     papersScreen(item).onAppear { if model.source != item { model.source = item } }
                 }
-                .navigationDestination(for: String.self) { id in PaperInfoView(paperID: id, embedded: true, canRead: true) }
-                .navigationDestination(for: ReadTarget.self) { t in ReaderView(paperID: t.id) }
+                .navigationDestination(for: String.self) { id in FollowsMovedPaper(id: id) { PaperInfoView(paperID: $0, embedded: true, canRead: true) } }
+                .navigationDestination(for: ReadTarget.self) { t in FollowsMovedPaper(id: t.id) { ReaderView(paperID: $0) } }
         }
         .onReceive(NotificationCenter.default.publisher(for: .luntaReadPaper)) { n in
             if let id = n.object as? String, model.paper(id) != nil { path.append(ReadTarget(id: id)) }
@@ -131,7 +131,7 @@ struct LibraryView: View {
             .sheet(isPresented: $asking) {
                 NavigationStack(path: $askPath) {
                     AssistantPanel(engine: ask, onPaper: { id in askPath.append(id) })
-                        .navigationDestination(for: String.self) { id in ReaderView(paperID: id) }
+                        .navigationDestination(for: String.self) { id in FollowsMovedPaper(id: id) { ReaderView(paperID: $0) } }
                         .toolbar(.hidden, for: .navigationBar)
                 }
                 .environmentObject(model)

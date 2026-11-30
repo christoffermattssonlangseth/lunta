@@ -478,17 +478,15 @@ struct AddResult {
     adding: bool,
 }
 
-/// Add a Paper…: by an id or a link to one, in the library at once (the rest in the background,
-/// `add::start`); a web page, or an input naming no paper, after its lookup.
+/// Add a Paper…: by an id, a link (to an article or a web page) or a title, in the library at
+/// once (the rest in the background, `add::start`).
 #[tauri::command]
 async fn add_paper(app: AppHandle, state: State<'_, AppState>, input: String) -> R<AddResult> {
     let lib = state.lib()?;
     let log = logger(&app);
     tauri::async_runtime::spawn_blocking(move || {
-        if !lunta_core::is_web_link(input.clone()) {
-            if let Some((paper, existing)) = add::start(&app, &lib, &input, None)? {
-                return Ok(AddResult { paper: paper.into(), note: None, existing, adding: !existing });
-            }
+        if let Some((paper, existing)) = add::start(&app, &lib, &input, None)? {
+            return Ok(AddResult { paper: paper.into(), note: None, existing, adding: !existing });
         }
         add::add(&lib, &input, &log).map(|a| AddResult { paper: a.paper.into(), note: a.note, existing: false, adding: false })
     })
@@ -496,12 +494,35 @@ async fn add_paper(app: AppHandle, state: State<'_, AppState>, input: String) ->
     .map_err(err)?
 }
 
-/// Retry on a paper whose details couldn't be found when it was added.
+/// Retry on a paper whose details couldn't be found when it was added: by what it was added by
+/// (kept in the library), else `input`.
 #[tauri::command]
 async fn retry_add(app: AppHandle, state: State<'_, AppState>, id: String, input: String) -> R<()> {
     let lib = state.lib()?;
+    let input = lib.pending_add(id.clone()).map(|a| a.input).filter(|i| !i.is_empty()).unwrap_or(input);
     add::finish(app, lib, id, input);
     Ok(())
+}
+
+#[derive(Serialize)]
+struct PendingAdds {
+    /// Adds cut short when the app was closed, going on now ("adding" events follow).
+    resumed: Vec<String>,
+    /// Papers whose details couldn't be found when they were added, and why (Retry).
+    problems: HashMap<String, String>,
+}
+
+/// At start (and when another library is opened): adds the app was closed in the middle of go
+/// on (`Library::adds_to_resume`), and the papers whose details weren't found keep their Retry.
+#[tauri::command]
+fn resume_adds(app: AppHandle, state: State<'_, AppState>) -> R<PendingAdds> {
+    let lib = state.lib()?;
+    let mut resumed = vec![];
+    for a in lib.adds_to_resume() {
+        resumed.push(a.paper_id.clone());
+        add::finish(app.clone(), lib.clone(), a.paper_id, a.input);
+    }
+    Ok(PendingAdds { resumed, problems: lib.add_problems() })
 }
 
 #[derive(Serialize)]
@@ -957,6 +978,7 @@ pub fn run() {
             cite,
             add_paper,
             retry_add,
+            resume_adds,
             cite_paper,
             attach_pdf,
             make_reading_view,

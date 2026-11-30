@@ -163,6 +163,7 @@ class AppModel(val app: Application) {
             s = LibrarySync.localDir(root.absolutePath, device, state, settings.testRemoteDir, true, progress)
         }
         library = lib; librarySync = s; driveAuth = auth
+        addsResumed = false
         positions = Positions(root, device, "${Build.MODEL} (Android)")
     }
 
@@ -357,6 +358,23 @@ class AppModel(val app: Application) {
             )
         }
         papers = ps; collections = cols; tags = tg; smartFolders = sf
+        // papers whose details weren't found (kept in the library: from before a relaunch, or another
+        // device), and those of adds going on here as they are
+        val problems = withContext(Dispatchers.IO) { lib.addProblems() }.toMutableMap()
+        for ((id, why) in addProblems) if (id in adding) problems[id] = why
+        if (problems != addProblems.toMap()) { addProblems.clear(); addProblems.putAll(problems) }
+        if (!addsResumed) { addsResumed = true; resumeAdds() }
+    }
+
+    /** Whether the adds the app was closed in the middle of were taken up since the library was opened. */
+    private var addsResumed = false
+
+    /** Adds cut short when the app was closed go on (`Library.addsToResume`: this device's, and another's it left for over ten minutes). */
+    private fun resumeAdds() {
+        val lib = library ?: return
+        scope.launch {
+            for (a in withContext(Dispatchers.IO) { lib.addsToResume() }) if (a.paperId !in adding) finishAdd(a.paperId, a.input)
+        }
     }
 
     private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
@@ -486,15 +504,15 @@ class AppModel(val app: Application) {
     val addProblems = mutableStateMapOf<String, String>()
 
     /**
-     * DOI, PMCID, arXiv id or a link: in the library at once with what is known (`startAdd`), its page
-     * opened, its details, PDF and reading view in the background (`finishAdd`). A web page or blog
-     * post without a DOI, or an input naming no paper, is looked up first.
+     * DOI, PMCID, arXiv id, a link (to an article or a web page) or a title: in the library at once
+     * with what is known (`startAdd`), its page opened, its details, PDF and reading view in the
+     * background (`finishAdd`; a page read, a paper found by its title). The library keeps the add
+     * marked until it is done, so it goes on if the app is closed first (`resumeAdds`).
      */
     fun addByInput(text: String) {
         val lib = library ?: return
         scope.launch {
-            val start = if (isWebLink(text)) null else
-                withContext(Dispatchers.IO) { runCatching { lib.startAdd(text, null) }.getOrNull() }
+            val start = withContext(Dispatchers.IO) { runCatching { lib.startAdd(text, null) }.getOrNull() }
             if (start == null) {
                 busy("Looking up…", { withContext(Dispatchers.IO) { lib.addFromInput(text, progress) } }) { added(it) }
                 return@launch
@@ -532,20 +550,41 @@ class AppModel(val app: Application) {
             try {
                 val out = withContext(Dispatchers.IO) { lib.finishAdd(id, input, true, stage) }
                 adding.remove(id)
+                if (out.paper.id != id) moved(id, out.paper.id)
                 out.note?.takeIf { !out.paper.hasEpub && !out.paper.hasPdf }?.let { info = "Added “${out.paper.meta.title}”, but no open full text was found." }
             } catch (e: Exception) {
+                val why = e.message ?: e.toString()
+                // (asked twice: the add going on says how it went)
+                if (why == "This paper is being added already.") return@launch
                 adding.remove(id)
-                addProblems[id] = e.message ?: e.toString()
+                addProblems[id] = why
             }
             reload()
         }
     }
 
-    /** Retry on a paper whose details couldn't be found when it was added. */
+    /** A paper just added turned out to be in the library already, by another of its ids (`from` is
+     *  gone): its page and reader on the stack open that one. */
+    private fun moved(from: String, to: String) {
+        addProblems.remove(from)
+        for (i in stack.indices) {
+            stack[i] = when (val s = stack[i]) {
+                is Screen.Info -> if (s.id == from) Screen.Info(to) else s
+                is Screen.Reader -> if (s.id == from) s.copy(id = to) else s
+                is Screen.Journal -> if (s.id == from) Screen.Journal(to) else s
+                else -> s
+            }
+        }
+    }
+
+    /** Retry on a paper whose details couldn't be found when it was added: by what it was added by
+     *  (kept in the library), else by what it has. */
     fun retryAdd(id: String) {
+        val lib = library ?: return
         val m = paper(id)?.meta ?: return
-        val input = listOf(m.doi, m.arxiv.takeIf { it.isNotBlank() }?.let { "arXiv:$it" } ?: "", m.pmcid,
-            m.pmid.takeIf { it.isNotBlank() }?.let { "PMID: $it" } ?: "", m.url).firstOrNull { it.isNotBlank() } ?: m.title
+        val input = lib.pendingAdd(id)?.input?.takeIf { it.isNotBlank() }
+            ?: listOf(m.doi, m.arxiv.takeIf { it.isNotBlank() }?.let { "arXiv:$it" } ?: "", m.pmcid,
+                m.pmid.takeIf { it.isNotBlank() }?.let { "PMID: $it" } ?: "", m.url).firstOrNull { it.isNotBlank() } ?: m.title
         finishAdd(id, input)
     }
 

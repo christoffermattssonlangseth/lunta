@@ -160,6 +160,8 @@ pub fn finish(app: tauri::AppHandle, lib: std::sync::Arc<Library>, id: String, i
         let r = lib.finish_add(id.clone(), input, true, Some(std::sync::Arc::new(Stage(app.clone(), id.clone()))));
         let e = match r {
             Ok(o) => AddingEvent { now: (o.paper.id != id).then(|| o.paper.id.clone()), id, stage: None, done: true, error: None, note: o.note },
+            // (asked twice: the add going on tells the window itself)
+            Err(e) if e.to_string() == "This paper is being added already." => return,
             Err(e) => AddingEvent { id, stage: None, done: true, error: Some(e.to_string()), now: None, note: None },
         };
         let _ = app.emit("adding", e);

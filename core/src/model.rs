@@ -44,6 +44,25 @@ impl PaperMeta {
     }
 }
 
+/// A paper being added whose details, PDF or reading view are still to come (`Library::start_add`),
+/// or whose details couldn't be found (`problem`: its page has Retry). Kept in the library's logs
+/// (`OpKind::SetAdding`), so an add cut short by the app being closed goes on when it is opened
+/// again (`Library::adds_to_resume`), and Retry is still there.
+#[derive(uniffi::Record, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct PendingAdd {
+    /// What it was added by: a DOI, PubMed ID, PMCID or arXiv id, a link, a title.
+    pub input: String,
+    /// Why its details couldn't be found; empty while it is being added.
+    pub problem: String,
+    /// The device adding it (the op's): only that one goes on with it, unless it is stale.
+    #[serde(skip)]
+    pub device: String,
+    /// When it was started (or last taken up), Unix ms (the op's).
+    #[serde(skip)]
+    pub since: i64,
+}
+
 /// A paper a document cites, as the document keeps it: its id there and its details.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct CitedPaper {

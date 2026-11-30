@@ -178,14 +178,113 @@ impl Library {
     /// such version, a free PDF (the paper can be read as its PDF from then on) and the reading
     /// view made from it. `stage` hears what is being done, in turn: "Finding the details…",
     /// "Making the reading view…", "Finding the PDF…", "Making the reading view…" (each a
-    /// moment to show the paper again: its details, then its PDF, are in). Returns the paper as
-    /// it is now (another id when it turned out to be in the library already, see `fill_in`).
-    /// When the details can't be found (and no full text either) the paper stays as it was put
-    /// in and the error says why: Retry calls this again. Blocks (network).
+    /// moment to show the paper again: its details, then its PDF, are in). A title is first
+    /// looked up at Crossref ("Finding the paper…"); a web page is read ("Reading example.com…"),
+    /// its details and reading view from it (a page that declares a DOI goes on as that paper).
+    /// Returns the paper as it is now (another id when it turned out to be in the library
+    /// already, see `fill_in`). When the details can't be found (and no full text either), or
+    /// the page can't be read (a robot check), the paper stays as it was put in and the error
+    /// says why: Retry calls this again. The paper's mark (`pending_add`) goes when it is done,
+    /// or keeps the error. One add of a paper at a time in a process (an error for a second).
+    /// Blocks (network).
     pub fn finish_add(&self, id: String, input: String, find_pdf: bool, stage: Option<Arc<dyn ProgressListener>>) -> Result<AddOutcome> {
-        let say = Say(stage);
-        let quiet = Say(None);
         let input = input.trim().to_string();
+        if !self.claim_add(&id) {
+            return Err(inv("This paper is being added already."));
+        }
+        struct Release<'a>(&'a Library, String);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                self.0.release_add(&self.1);
+            }
+        }
+        let _release = Release(self, id.clone());
+        // marked as being added here, from now (Retry, an add taken up again, one from before 1.3)
+        let me = self.device();
+        if !self.pending_add(id.clone()).is_some_and(|a| a.problem.is_empty() && a.device == me && a.input == input) {
+            self.set_adding(id.clone(), input.clone())?;
+        }
+        let say = Say(stage);
+        let r = if crate::webmeta::is_web_link(&input) {
+            self.finish_web_add(id.clone(), &input, find_pdf, &say)
+        } else if crate::metadata::has_identifier(&input) {
+            self.finish_paper_add(id.clone(), input.clone(), find_pdf, &say)
+        } else {
+            // a title: its paper at Crossref, then as that paper
+            say.say("Finding the paper…");
+            match crate::refcite::resolve_reference(&input) {
+                Ok(Some(ids)) if !ids.doi.is_empty() || !ids.arxiv.is_empty() => {
+                    let by = if ids.doi.is_empty() { format!("arXiv:{}", ids.arxiv) } else { ids.doi.clone() };
+                    self.finish_paper_add(id.clone(), by, find_pdf, &say)
+                }
+                Ok(_) => Err(inv(format!("Couldn’t find a paper titled “{input}”. Add it by its DOI or a link to it, or check the title."))),
+                Err(e) => Err(inv(format!("Couldn’t look up “{input}”: {e}"))),
+            }
+        };
+        match &r {
+            Ok(o) => self.add_done(o.paper.id.clone(), None)?,
+            Err(e) => self.add_done(id, Some(e.to_string()))?,
+        }
+        r
+    }
+}
+
+impl Library {
+    /// A web page put in by `start_add`: read, then its details and reading view from it.
+    fn finish_web_add(&self, id: String, url: &str, find_pdf: bool, say: &Say) -> Result<AddOutcome> {
+        let host = url.split('/').nth(2).unwrap_or(url).trim_start_matches("www.");
+        say.say(&format!("Reading {host}…"));
+        let (final_url, html) = crate::webmeta::fetch(url).map_err(|e| match e {
+            CoreError::Invalid(m) => inv(m),
+            e => inv(format!("Couldn’t read {host}: {e}")),
+        })?;
+        let page = crate::webmeta::read(&html, &final_url, "");
+        if !page.scholarly_id.is_empty() {
+            // the page is a paper's: added as that paper (its address stays its link)
+            say.say(&format!("The page is a paper's: {}", page.scholarly_id));
+            // (not a web page: the paper's details only)
+            let p = self.paper(id.clone()).ok_or(CoreError::NotFound(id.clone()))?;
+            let meta = PaperMeta { title: page.scholarly_id.clone(), url: p.meta.url.clone(), ..Default::default() };
+            self.op(crate::store::OpKind::SetMeta { paper: id.clone(), meta })?;
+            return self.finish_paper_add(id, page.scholarly_id.clone(), find_pdf, say);
+        }
+        let old = self.paper(id.clone()).ok_or(CoreError::NotFound(id.clone()))?;
+        if let Some(there) = self.find_by_url(page.url.clone()).filter(|p| p.id != id) {
+            // in the library already by its address (redirected, or its canonical one)
+            let now = self.join_into(&old, there.id, &PaperMeta::default())?;
+            let paper = self.paper(now.clone()).ok_or(CoreError::NotFound(now))?;
+            return Ok(AddOutcome { paper, note: None });
+        }
+        let mut m = page.meta.clone();
+        if m.title.trim().is_empty() {
+            // (keeps the site and path it was put in with)
+            m.title = String::new();
+        }
+        let id = self.fill_in(id, m)?;
+        say.say("Making the reading view…");
+        let tmp = std::env::temp_dir().join(format!("lunta-web-{}", uuid::Uuid::new_v4()));
+        let s = say.clone();
+        let opts = Options { log: Some(Box::new(move |m: &str| s.say(m))), offline: false, doi: None, work_type: None };
+        let conv = convert::convert_web_page_with(&page, &tmp, &opts)
+            .map_err(|e| e.to_string())
+            .and_then(|r| std::fs::read(&r.file).map(|d| (d, r.fulltext.clone())).map_err(|e| e.to_string()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let note = match conv {
+            Ok((epub, text)) => {
+                self.attach_file(id.clone(), FileKind::Epub, epub)?;
+                self.attach_file(id.clone(), FileKind::Fulltext, text.into_bytes())?;
+                None
+            }
+            Err(e) => Some(e),
+        };
+        let paper = self.paper(id.clone()).ok_or(CoreError::NotFound(id))?;
+        Ok(AddOutcome { paper, note })
+    }
+
+    /// A paper put in by `start_add` with an identifier (`input`): its details, reading view and PDF.
+    fn finish_paper_add(&self, id: String, input: String, find_pdf: bool, say: &Say) -> Result<AddOutcome> {
+        let say = say.clone();
+        let quiet = Say(None);
         say.say("Finding the details…");
         std::thread::scope(|s| -> Result<AddOutcome> {
             // the reading view needs none of the details: made while they are looked up
@@ -240,9 +339,13 @@ impl Library {
                         let from = meta_from(&r);
                         self.fill_in(id.clone(), PaperMeta { title: from.title, authors: from.authors, ..Default::default() })?;
                     }
-                    self.attach_file(id.clone(), FileKind::Epub, epub)?;
-                    self.attach_file(id.clone(), FileKind::Fulltext, text.into_bytes())?;
+                    // (a paper it turned out to be, that has its own reading view, keeps it)
+                    if !self.paper(id.clone()).is_some_and(|p| p.has_epub) {
+                        self.attach_file(id.clone(), FileKind::Epub, epub)?;
+                        self.attach_file(id.clone(), FileKind::Fulltext, text.into_bytes())?;
+                    }
                 }
+                Err(_) if self.paper(id.clone()).is_some_and(|p| p.has_epub) => {}
                 Err(e) => {
                     note = Some(e);
                     if find_pdf {
@@ -266,7 +369,10 @@ impl Library {
             Ok(AddOutcome { paper, note })
         })
     }
+}
 
+#[uniffi::export]
+impl Library {
     /// Adds a web page or blog post by its address: its details from the page (read today), its
     /// reading view from its main text (images fetched). `html`: the page as the browser has it
     /// (the browser extension's Save); without it the page is fetched once. A page that declares

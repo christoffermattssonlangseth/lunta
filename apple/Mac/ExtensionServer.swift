@@ -171,10 +171,15 @@ final class ExtensionServer {
             }
         case ("POST", "/save"):
             guard let j = try? JSONSerialization.jsonObject(with: r.body) as? [String: Any] else { return (400, ["error": "bad JSON"]) }
-            let p = await model.saveFromPage(j)
+            let p: Paper
+            switch await model.saveFromPageExplained(j) {
+            case .success(let saved): p = saved
+            // why, for the panel (not "Lunta answered 500")
+            case .failure(let why): return (422, ["error": why.message])
+            }
             // no PDF link on the page (PubMed): look for a free copy while saving
-            if let p, !p.hasPdf, j["findPdf"] as? Bool == true { _ = await model.findPDF(p.id); return (200, status(of: model.paper(p.id))) }
-            return (p == nil ? 500 : 200, status(of: p))
+            if !p.hasPdf, j["findPdf"] as? Bool == true { _ = await model.findPDF(p.id); return (200, status(of: model.paper(p.id))) }
+            return (200, status(of: p))
         case ("POST", "/open"):
             // the panel's Open: no lunta:// link, which Safari asks about on every site
             guard let id = r.query["id"], model.paper(id) != nil else { return (404, ["error": "unknown paper"]) }

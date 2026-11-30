@@ -59,6 +59,8 @@ export const api = {
   /** In the library at once (`adding`: its details, PDF and reading view come as "adding" events), or the one there (`existing`). */
   addPaper: (input: string) => invoke<{ paper: Paper; note: string | null; existing: boolean; adding: boolean }>('add_paper', { input }),
   retryAdd: (id: string, input: string) => invoke<void>('retry_add', { id, input }),
+  /** Adds cut short when the app was closed go on ("adding" events); papers whose details weren't found, and why. */
+  resumeAdds: () => invoke<{ resumed: string[]; problems: Record<string, string> }>('resume_adds'),
   citePaper: (doi: string, arxiv: string, reference?: string) => invoke<{ id: string | null; label: string }>('cite_paper', { doi, arxiv, reference: reference ?? null }),
   // the citation card in the PDF view (pdfcite.ts)
   pdfPrepareCitations: (id: string) => invoke<void>('pdf_prepare_citations', { id }),

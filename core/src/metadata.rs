@@ -197,7 +197,7 @@ pub(crate) fn enc(s: &str) -> String {
 
 /// "%2F" → "/" (a DOI in a link's query, "?doi=10.1002%2Fanie.2019"); the text as it is when it
 /// isn't valid UTF-8 after decoding.
-fn percent_decoded(s: &str) -> String {
+pub(crate) fn percent_decoded(s: &str) -> String {
     if !s.contains('%') {
         return s.to_string();
     }

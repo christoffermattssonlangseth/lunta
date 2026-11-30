@@ -1,6 +1,51 @@
 // Lunta extension: finds a paper's metadata on article pages and shows a small panel to save it.
+
+// What the page's tags say, made fit to save when Lunta can't look the paper up (pure: tests in
+// apple/citations-tests/extension-pagemeta.test.js). `var`: the script may be injected again.
+// eslint-disable-next-line no-var
+var luntaPageMeta = (() => {
+  const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+  const month = (w) => { const i = MONTHS.indexOf(String(w || "").slice(0, 3).toLowerCase()); return i < 0 ? 0 : i + 1; };
+  const two = (n) => String(n).padStart(2, "0");
+  const ymd = (y, m, d) => (!y ? "" : !m ? `${y}` : !d || d > 31 ? `${y}-${two(m)}` : `${y}-${two(m)}-${two(d)}`);
+  // "2021/01/01", "2022-01-12T…", "2022 Jan 12", "2022 Jan", "May 15, 2023", "15 May 2023", "2023": as ISO; "" when unreadable
+  function isoDate(s) {
+    s = String(s || "").trim();
+    let m;
+    if ((m = s.match(/^(\d{4})\s+([A-Za-z]{3,9})\.?(?:\s+(\d{1,2}))?\b/)) && month(m[2])) return ymd(m[1], month(m[2]), +m[3] || 0);
+    if ((m = s.match(/^(\d{4})(?:[-/.](\d{1,2})(?:[-/.](\d{1,2}))?)?(?:$|[T\s])/))) return ymd(m[1], +m[2] || 0, +m[3] || 0);
+    if ((m = s.match(/\b([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b/)) && month(m[1])) return ymd(m[3], month(m[1]), +m[2]);
+    if ((m = s.match(/\b(\d{1,2})(?:st|nd|rd|th)?\.?\s+([A-Za-z]{3,9})\.?,?\s+(\d{4})\b/)) && month(m[2])) return ymd(m[3], month(m[2]), +m[1]);
+    if ((m = s.match(/\b([A-Za-z]{3,9})\.?\s+(\d{4})\b/)) && month(m[1])) return ymd(m[2], month(m[1]), 0);
+    if ((m = s.match(/\b(\d{4})\b/))) return m[1];
+    return "";
+  }
+  // The paper's date from its tags: citation_publication_date, unless it is a January 1 that a more
+  // precise date contradicts (bioRxiv and medRxiv give "2021/01/01" for every preprint of the year;
+  // their citation_date / citation_online_date is the day it was posted).
+  function pickDate({ publication = "", date = "", online = "", dc = "" } = {}) {
+    const all = [publication, date, online, dc].map(isoDate).filter(Boolean);
+    if (!all.length) return "";
+    const first = all[0];
+    if (/-01-01$/.test(first) || /^\d{4}$/.test(first)) {
+      const better = all.find((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !/-01-01$/.test(d) && d.slice(0, 4) >= first.slice(0, 4));
+      if (better) return better;
+    }
+    return first;
+  }
+  // An abstract tag with markup in it ("<p>…</p>", escaped or not), as plain text.
+  function plainText(s) {
+    const ent = (t) => t.replace(/&(amp|lt|gt|quot|#39|apos|nbsp);/g, (_, e) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", apos: "'", nbsp: " " })[e])
+      .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n)).replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)));
+    const tags = (t) => t.replace(/<\/?[A-Za-z][A-Za-z0-9:-]*(?:\s[^<>]*)?\/?>/g, " ");
+    return tags(ent(tags(String(s || "")))).replace(/\s+/g, " ").replace(/ ([.,;:?!)\]])/g, "$1").trim();
+  }
+  return { isoDate, pickDate, plainText };
+})();
+if (typeof module !== "undefined" && module.exports) module.exports = luntaPageMeta;
+
 (() => {
-  if (window.top !== window || document.getElementById("lunta-ext-root")) return;
+  if (typeof window === "undefined" || window.top !== window || document.getElementById("lunta-ext-root")) return;
 
   // entities a page escaped twice (bioRxiv: content="H&amp;amp;E" reads as "H&amp;E")
   const unescape = (t) => t.replace(/&(amp|lt|gt|quot|#39|apos);/g, (_, e) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", apos: "'" })[e]);
@@ -198,8 +243,9 @@
     title,
     authors: metas("citation_author"),
     journal: meta("citation_journal_title", "prism.publicationName"),
-    date: (meta("citation_publication_date", "citation_date", "citation_online_date", "dc.date") || "").replace(/\//g, "-"),
-    abstract: meta("citation_abstract", "dc.description", "description"),
+    date: luntaPageMeta.pickDate({ publication: meta("citation_publication_date"), date: meta("citation_date"),
+                                   online: meta("citation_online_date"), dc: meta("dc.date", "prism.publicationDate") }),
+    abstract: luntaPageMeta.plainText(meta("citation_abstract", "dc.description", "description")),
     url: location.href,
   };
   const pdfUrls = findPdfUrls();

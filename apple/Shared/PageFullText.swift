@@ -72,38 +72,71 @@ extension LibraryModel {
     /// by its DOI, or (no DOI, or the lookup failed) with what the page said about it
     /// ({doi, title, authors, journal, date, url, abstract}).
     func saveFromPage(_ j: [String: Any]) async -> Paper? {
-        let doi = (j["doi"] as? String) ?? ""
-        let title = (j["title"] as? String) ?? ""
-        if let existing = findPaper(doi: doi, title: title) { return existing }
-        if !doi.isEmpty {
-            // (its PDF comes from the page, or is looked for by the caller when asked)
-            await add(doi, findPDF: false)
-            if let p = lib.findByDoi(doi: doi) { return p }
-        }
+        if case .success(let p) = await saveFromPageExplained(j) { return p }
+        return nil
+    }
+
+    /// `saveFromPage`, with why it couldn't be saved (for the extension's panel). A lookup that
+    /// fails leaves no paper titled by its id: the page's details go on it (its date as ISO, its
+    /// abstract without markup: `cleanPageMeta`).
+    func saveFromPageExplained(_ j: [String: Any]) async -> Result<Paper, SaveProblem> {
+        let str = { (k: String) in ((j[k] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+        let doi = str("doi"), title = str("title")
+        if let existing = findPaper(doi: doi, title: title) { return .success(existing) }
         // no DOI: the PubMed or PMC id (PubMed's pages), so the paper gets its details and can find a PDF
         // (arXiv's pages: the arXiv id, so it gets arXiv's details, its PDF and its source)
-        let pmid = (j["pmid"] as? String) ?? "", pmcid = (j["pmcid"] as? String) ?? "", arxiv = (j["arxiv"] as? String) ?? ""
-        for input in [pmcid, pmid, arxiv.isEmpty ? "" : "arXiv:" + arxiv] where !input.isEmpty {
-            if let id = await add(input, findPDF: false), let p = paper(id) { return p }
+        let pmid = str("pmid"), pmcid = str("pmcid"), arxiv = str("arxiv")
+        // the first paper put in whose details couldn't be looked up: the page's go on it
+        var placeholder: String?
+        var why: [String] = []
+        for input in [doi, pmcid, pmid, arxiv.isEmpty ? "" : "arXiv:" + arxiv] where !input.isEmpty {
+            // (its PDF comes from the page, or is looked for by the caller when asked)
+            guard let id = await add(input, findPDF: false), let p = paper(id) else { continue }
+            guard let problem = addProblems[id] else { return .success(p) }
+            why.append(problem)
+            if placeholder == nil { placeholder = id } else if id != placeholder { try? lib.deletePaper(id: id) }
         }
         var m = PaperMeta.empty
         m.title = title
         m.authors = (j["authors"] as? [String]) ?? []
-        m.journal = (j["journal"] as? String) ?? ""
-        m.date = (j["date"] as? String) ?? ""
+        m.journal = str("journal")
+        m.date = str("date")
         m.doi = doi
         m.pmid = pmid
         m.pmcid = pmcid
         m.arxiv = arxiv
-        m.url = (j["url"] as? String) ?? ""
-        m.abstractText = (j["abstract"] as? String) ?? ""
-        guard !m.title.isEmpty else { return nil }
+        m.url = str("url")
+        m.abstractText = str("abstract")
+        m = cleanPageMeta(meta: m)
+        guard !m.title.isEmpty else {
+            if let id = placeholder { try? lib.deletePaper(id: id); reload() }
+            let ids = [doi, pmcid, pmid, arxiv.isEmpty ? "" : "arXiv:" + arxiv].filter { !$0.isEmpty }
+            if ids.isEmpty { return .failure(SaveProblem("This page gives no title or DOI Lunta can read. Add the paper in Lunta by its DOI or link.")) }
+            return .failure(SaveProblem("Lunta couldn't look up \(ids.joined(separator: ", ")), and the page gives no title to save it by." + (why.first.map { " \($0)" } ?? "")))
+        }
         let lib = self.lib
         let meta = m
-        let p = try? await Task.detached { try lib.addPaper(meta: meta, pdf: nil, epub: nil, fulltext: nil) }.value
-        reload()
-        return p
+        do {
+            let p: Paper
+            if let id = placeholder {
+                // the paper put in by its id, with the page's details (not its id as its title)
+                let now = try await Task.detached { try lib.fillIn(id: id, meta: meta) }.value
+                try? lib.addDone(id: now, problem: nil)
+                addProblems[now] = nil
+                guard let q = paper(now) else { throw ConversionError.message("the paper is gone") }
+                p = q
+            } else {
+                p = try await Task.detached { try lib.addPaper(meta: meta, pdf: nil, epub: nil, fulltext: nil) }.value
+            }
+            reload()
+            return .success(p)
+        } catch {
+            return .failure(SaveProblem("Lunta couldn't save “\(m.title)”: \(error.readable)"))
+        }
     }
+
+    /// Why a page's paper couldn't be saved, in words for the extension's panel.
+    struct SaveProblem: Error { let message: String; init(_ m: String) { message = m } }
 
     /// Finds a paper by DOI, else by exact (normalised) title.
     func findPaper(doi: String, title: String) -> Paper? {

@@ -428,8 +428,12 @@ fn arg_str(a: &Value, k: &str) -> Option<String> {
 /// The paper ids: a list, or (as some assistants send lists) the list written as a JSON string,
 /// or one id or several separated by commas.
 fn arg_ids(a: &Value) -> Vec<String> {
+    arg_ids_in(a, "ids")
+}
+/// Paper ids under another name (check_citation's `paper_ids`), read as `arg_ids`.
+fn arg_ids_in(a: &Value, k: &str) -> Vec<String> {
     let list = |v: &[Value]| v.iter().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect();
-    match a.get("ids") {
+    match a.get(k) {
         Some(Value::Array(v)) => list(v),
         Some(Value::String(s)) => match serde_json::from_str::<Value>(s.trim()) {
             Ok(Value::Array(v)) => list(&v),
@@ -708,9 +712,14 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
         }
         "check_citation" => {
             let claim = arg_str(a, "claim").ok_or("claim is required")?;
-            let ids: Vec<String> = a.get("paper_ids").and_then(Value::as_array).map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).take(20).collect()).unwrap_or_default();
+            // a list, the list as a string, or one id (as the other tools take `ids`)
+            let mut ids = arg_ids_in(a, "paper_ids");
             if ids.is_empty() {
-                return Err("paper_ids is required".into());
+                ids = arg_ids(a);
+            }
+            ids.truncate(20);
+            if ids.is_empty() {
+                return Err("paper_ids is required: a list of paper ids (from search_papers or list_papers)".into());
             }
             let claim = lunta_core::claims::strip_citations(&claim);
             let papers = lib.claim_papers(claim.clone(), arg_str(a, "context").unwrap_or_default(), ids);
@@ -960,6 +969,8 @@ mod tests {
         assert_eq!(arg_ids(&json!({"ids": "a, b"})), ["a", "b"]);
         assert_eq!(arg_ids(&json!({"ids": "a"})), ["a"]);
         assert!(arg_ids(&json!({})).is_empty());
+        assert_eq!(arg_ids_in(&json!({"paper_ids": "[\"a\"]"}), "paper_ids"), ["a"]);
+        assert_eq!(arg_ids_in(&json!({"paper_ids": "a"}), "paper_ids"), ["a"]);
         assert_eq!(arg_bool(&json!({"read": true}), "read"), Some(true));
         assert_eq!(arg_bool(&json!({"read": "false"}), "read"), Some(false));
         assert_eq!(arg_bool(&json!({}), "read"), None);
@@ -978,6 +989,13 @@ mod tests {
         assert!(lib.paper(p.id.clone()).unwrap().starred);
         assert!(call(&lib, "cite", &json!({"ids": [p.id.clone(), "nope"]})).unwrap_err().contains("nope"));
         assert!(call(&lib, "cite", &json!({"ids": p.id})).unwrap().as_str().unwrap().contains("A paper to mark"));
+        // check_citation: paper_ids as a string, or one id, read as the others read ids
+        for ids in [json!(format!("[\"{}\"]", p.id)), json!(p.id.clone()), json!([p.id.clone()])] {
+            let r = call(&lib, "check_citation", &json!({"claim": "A paper to mark is marked.", "paper_ids": ids})).unwrap();
+            assert_eq!(r["papers"].as_array().unwrap().len(), 1, "{r}");
+            assert_eq!(r["papers"][0]["id"], json!(p.id));
+        }
+        assert!(call(&lib, "check_citation", &json!({"claim": "x y z"})).unwrap_err().contains("paper_ids is required"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -159,6 +159,7 @@ final class LibraryModel: ObservableObject {
         downloadSmallFiles()
         indexFullTextInBackground()
         reload()
+        resumeAdds()
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
@@ -174,6 +175,11 @@ final class LibraryModel: ObservableObject {
         tags = lib.tags()
         loadSmartFolders()
         paperUpdates = lib.allPaperUpdates()
+        // papers whose details weren't found (kept in the library: also from before a relaunch, or
+        // another device), and those of adds going on here as they are
+        var problems = lib.addProblems()
+        for (id, p) in addProblems where addTasks[id] != nil { problems[id] = p }
+        if problems != addProblems { addProblems = problems }
         let every = lib.papers(filter: PaperFilter(collection: nil, tag: nil, starredOnly: false, unreadOnly: false), sort: .added)
         counts = (every.count, every.filter(\.starred).count, every.filter(\.mustRead).count, every.filter { !$0.read }.count)
         #if os(iOS)
@@ -477,13 +483,13 @@ final class LibraryModel: ObservableObject {
     /// without one, a legal open-access PDF and the reading view from it come in the background
     /// (`finishAdd`), its row and page saying which (`preparing`); a reader that has it open shows
     /// the PDF when it is in and offers the reading view when it is made. A paper already in the
-    /// library is given at once. Web pages, and inputs naming no paper, are looked up first
-    /// (`addLookingUp`). `known` fills in what the lookup misses (arXiv DOIs, which Crossref
-    /// doesn't know).
+    /// library is given at once. A web page is put in by its address and a title as typed, the
+    /// same way (the page read, the paper found by its title, after). `known` fills in what the
+    /// lookup misses (arXiv DOIs, which Crossref doesn't know). The library keeps the add marked
+    /// until it is done, so it goes on if the app is closed first (`resumeAdds`).
     func startAdd(_ input: String, known: PaperMeta? = nil, findPDF: Bool = true) async -> String? {
         let input = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty else { return nil }
-        if known == nil, isWebLink(input: input) { return await addLookingUp(input, known: known, findPDF: findPDF) }
         let lib = self.lib, t0 = Date()
         guard let start = try? await Task.detached(priority: .userInitiated, operation: { try lib.startAdd(input: input, known: known) }).value else {
             return await addLookingUp(input, known: known, findPDF: findPDF)
@@ -521,14 +527,40 @@ final class LibraryModel: ObservableObject {
     func retryAdd(_ id: String) {
         guard addTasks[id] == nil, let p = lib.paper(id: id) else { return }
         if addRequests[id] == nil {
-            // (added before the app was last opened: by what it has)
+            // (added before the app was last opened: by what it was added by, else by what it has)
             let m = p.meta
-            let input = [m.doi, m.arxiv.isEmpty ? "" : "arXiv:\(m.arxiv)", m.pmcid, m.pmid.isEmpty ? "" : "PMID: \(m.pmid)", m.url].first { !$0.isEmpty } ?? m.title
+            let kept = lib.pendingAdd(id: id)?.input ?? ""
+            let input = kept.isEmpty ? [m.doi, m.arxiv.isEmpty ? "" : "arXiv:\(m.arxiv)", m.pmcid, m.pmid.isEmpty ? "" : "PMID: \(m.pmid)", m.url].first { !$0.isEmpty } ?? m.title : kept
             addRequests[id] = AddRequest(input: input, known: nil, findPDF: true)
         }
+        if let req = addRequests[id] { try? lib.setAdding(id: id, input: req.input) }
         addProblems[id] = nil
         preparing[id] = "Finding the details…"
         addTasks[id] = Task { await self.finishAdd(id) }
+    }
+
+    /// At launch: adds the app was closed in the middle of go on (`Library.addsToResume`: this
+    /// device's, and another's it left for more than ten minutes).
+    func resumeAdds() {
+        #if DEBUG
+        if LibraryModel.addStub == nil, ProcessInfo.processInfo.arguments.contains("-uiTestFixture") { return }
+        #endif
+        for a in lib.addsToResume() where addTasks[a.paperId] == nil {
+            addRequests[a.paperId] = AddRequest(input: a.input, known: nil, findPDF: true)
+            preparing[a.paperId] = "Finding the details…"
+            addTasks[a.paperId] = Task { await self.finishAdd(a.paperId) }
+            NSLog("Lunta: add %@: going on from before", a.input)
+        }
+    }
+
+    /// The background part of adding (`finishingAdd`); the library's mark of the add goes when it
+    /// is done, or keeps why its details couldn't be found (Retry after a relaunch too).
+    private func finishAdd(_ id: String) async -> String? {
+        defer { addTasks[id] = nil }
+        let now = await finishingAdd(id)
+        let pid = now ?? id
+        if lib.paper(id: pid) != nil { try? lib.addDone(id: pid, problem: addProblems[pid]) }
+        return now
     }
 
     /// The background part of adding a paper `startAdd` put in: its details looked up while the
@@ -536,26 +568,61 @@ final class LibraryModel: ObservableObject {
     /// in as soon as they are found), then, without one, a free PDF (`findPDF`: readable from then
     /// on) and the reading view made from it. Returns the paper's id (another one when the details
     /// show it was in the library by another of its ids, `Library.fillIn`).
-    private func finishAdd(_ id: String) async -> String? {
-        defer { addTasks[id] = nil }
+    private func finishingAdd(_ id: String) async -> String? {
         guard let req = addRequests[id] else { return id }
-        let input = req.input, lib = self.lib
+        var input = req.input
+        let lib = self.lib
+        if isWebLink(input: input) {
+            // a web page: read, its details and reading view from it; a page that declares a DOI goes on as that paper
+            switch await finishWebAdd(id, url: input) {
+            case .done(let pid): return pid
+            case .failed(let why):
+                preparing[id] = nil
+                addProblems[id] = why
+                return id
+            case .paper(let by): input = by
+            }
+        } else if !inputHasIdentifier(input: input) {
+            // a title: its paper at Crossref, then as that paper
+            preparing[id] = "Finding the paper…"
+            let typed = input
+            let found = await Task.detached(priority: .userInitiated) { () -> Result<ReferenceIds?, Error> in
+                #if DEBUG
+                if LibraryModel.addStub != nil { return .success(nil) }
+                #endif
+                return Result { try resolveReference(text: typed) }
+            }.value
+            switch found {
+            case .success(let ids?) where !ids.doi.isEmpty || !ids.arxiv.isEmpty:
+                input = ids.doi.isEmpty ? "arXiv:\(ids.arxiv)" : ids.doi
+                preparing[id] = "Finding the details…"
+            case .success:
+                preparing[id] = nil
+                addProblems[id] = "Couldn’t find a paper titled “\(typed)”. Add it by its DOI or a link to it, or check the title."
+                return id
+            case .failure(let e):
+                preparing[id] = nil
+                addProblems[id] = "Couldn’t look up “\(typed)”: \(e.readable)"
+                return id
+            }
+        }
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("lunta-add-\(UUID())")
         defer { try? FileManager.default.removeItem(at: tmp) }
         let started = Date()
+        let lookup = input
         // the reading view needs none of the details: made while they are looked up
         let conversion = Task.detached(priority: .userInitiated) { () -> Converted? in
             #if DEBUG
-            if let stub = LibraryModel.addStub { return await stub.readingView(input) }
+            if let stub = LibraryModel.addStub { return await stub.readingView(lookup) }
             #endif
-            guard let r = try? await Paper2Epub.convert(input, into: tmp), let epub = try? Data(contentsOf: r.file) else { return nil }
+            guard let r = try? await Paper2Epub.convert(lookup, into: tmp), let epub = try? Data(contentsOf: r.file) else { return nil }
             return Converted(epub: epub, text: r.fulltext, meta: Self.meta(from: r))
         }
         let looked = await Task.detached(priority: .userInitiated) { () -> PaperMeta? in
             #if DEBUG
-            if let stub = LibraryModel.addStub { return await stub.details(input) }
+            if let stub = LibraryModel.addStub { return await stub.details(lookup) }
             #endif
-            return try? resolveMetadata(input: input)
+            return try? resolveMetadata(input: lookup)
         }.value
         var m = looked ?? .empty
         var conv: Converted?
@@ -585,7 +652,7 @@ final class LibraryModel: ObservableObject {
             // it was in the library already (by another of its ids): that one it is
             preparing[id] = nil
             addRequests[id] = nil
-            NotificationCenter.default.post(name: .luntaPaperMoved, object: id, userInfo: ["to": pid])
+            paperMoved(id, to: pid)
         }
         NSLog("Lunta: add %@: details in %.1f s", input, Date().timeIntervalSince(started))
         defer { preparing[pid] = nil; addRequests[pid] = nil }
@@ -656,6 +723,95 @@ final class LibraryModel: ObservableObject {
         }.value
         reload()
         if found, lib.paper(id: id)?.hasPdf == true { NotificationCenter.default.post(name: .luntaPDFArrived, object: id) }
+    }
+
+    /// Papers just added that turned out to be in the library already, by another of their ids
+    /// (the one added is gone): its id → the paper's. Readers and pages of the one added follow
+    /// (`currentID`, `FollowsMovedPaper`).
+    @Published private(set) var movedPapers: [String: String] = [:]
+
+    /// The paper's id now: another one when it was merged into a paper already in the library.
+    func currentID(_ id: String) -> String {
+        var now = id, seen: Set<String> = [id]
+        while let next = movedPapers[now], seen.insert(next).inserted { now = next }
+        return now
+    }
+
+    /// A paper being added turned out to be `to`: it goes, readers, pages and selections of it
+    /// open `to` (`luntaPaperMoved`).
+    private func paperMoved(_ id: String, to: String) {
+        movedPapers[id] = to
+        addProblems[id] = nil
+        preparing[id] = nil
+        NotificationCenter.default.post(name: .luntaPaperMoved, object: id, userInfo: ["to": to])
+    }
+
+    enum WebAdd { case done(String), failed(String), paper(String) }
+
+    /// A web page `startAdd` put in by its address: read (a robot check or cookie wall is an error
+    /// naming the site: Retry), its details and reading view from it. A page that declares a DOI
+    /// goes on as that paper (`.paper`); a page in the library already (by its address) is that
+    /// one.
+    private func finishWebAdd(_ id: String, url: String) async -> WebAdd {
+        let host = URL(string: url)?.host?.replacingOccurrences(of: "www.", with: "") ?? url
+        preparing[id] = "Reading \(host)…"
+        let page: LuntaCore.WebPage
+        do {
+            #if DEBUG
+            if LibraryModel.addStub != nil { throw ConversionError.message("\(host) can't be read in UI tests.") }
+            #endif
+            page = try await Task.detached(priority: .userInitiated) { try fetchWebPage(url: url) }.value
+        } catch { return .failed(error.readable) }
+        let lib = self.lib
+        if !page.scholarlyId.isEmpty {
+            // the page is a paper's: added as that paper, its address kept as its link
+            var m = PaperMeta.empty
+            m.title = page.scholarlyId
+            m.url = lib.paper(id: id)?.meta.url ?? url
+            try? lib.updateMeta(id: id, meta: m)
+            try? lib.setAdding(id: id, input: page.scholarlyId)
+            addRequests[id] = addRequests[id].map { AddRequest(input: page.scholarlyId, known: $0.known, findPDF: $0.findPDF) }
+            preparing[id] = "Finding the details…"
+            reload()
+            return .paper(page.scholarlyId)
+        }
+        if let there = lib.findByUrl(url: page.url), there.id != id {
+            // in the library already by its address (redirected to it, or its canonical one)
+            try? lib.deletePaper(id: id)
+            paperMoved(id, to: there.id)
+            reload()
+            return .done(there.id)
+        }
+        var m = page.meta
+        if m.title.isEmpty { m.title = lib.paper(id: id)?.meta.title ?? page.url }
+        let details = m
+        let pid = (try? await Task.detached { try lib.fillIn(id: id, meta: details) }.value) ?? id
+        reload()
+        defer { preparing[pid] = nil; addRequests[pid] = nil }
+        guard page.article.problem.isEmpty else {
+            status = "Added “\(m.title)” as a web page (too little text for a reading view)"
+            return .done(pid)
+        }
+        preparing[pid] = "Making the reading view…"
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("lunta-web-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let chapters: [Paper2Epub.WebChapter] = page.article.chapters.map { c in
+            (title: c.title, html: c.html, headings: c.headings.map { (level: Int($0.level), id: $0.id, title: $0.title) })
+        }
+        if let r = try? await Paper2Epub.convert(webPage: chapters, imageURLs: page.article.images, title: m.title, authors: m.authors,
+                                                 date: m.date, site: m.journal, url: page.url, into: tmp),
+           let epub = try? Data(contentsOf: r.file) {
+            let text = r.fulltext
+            try? await Task.detached {
+                try lib.attachFile(id: pid, kind: .epub, data: epub)
+                try lib.attachFile(id: pid, kind: .fulltext, data: Data(text.utf8))
+            }.value
+            reload()
+            NotificationCenter.default.post(name: .luntaReadingViewMade, object: pid)
+        } else {
+            status = "Added “\(m.title)” as a web page (no reading view could be made)"
+        }
+        return .done(pid)
     }
 
     /// A reading view made while adding: the book, its text, and the details it read.

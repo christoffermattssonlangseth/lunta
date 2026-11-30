@@ -192,6 +192,7 @@ struct iPadLibrary: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: dropping)
+        .followsMovedPaper($selected)   // a paper just added that was in the library already
     }
 
     private var paperList: some View {

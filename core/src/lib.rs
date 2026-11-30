@@ -101,6 +101,8 @@ pub trait ProgressListener: Send + Sync {
 #[derive(uniffi::Object)]
 pub struct Library {
     inner: Mutex<Inner>,
+    /// Papers whose add is going on in this process (`finish_add`): not started twice.
+    finishing: Mutex<std::collections::HashSet<String>>,
 }
 
 #[uniffi::export]
@@ -112,7 +114,7 @@ impl Library {
         let mut store = Store::open(&PathBuf::from(&root), &device_id)?;
         let state = store.replay()?;
         let index = index::Index::open(&PathBuf::from(&cache_dir).join("index.sqlite"))?;
-        let lib = Library { inner: Mutex::new(Inner { store, state, index, cache: PathBuf::from(&cache_dir), files: Default::default() }) };
+        let lib = Library { inner: Mutex::new(Inner { store, state, index, cache: PathBuf::from(&cache_dir), files: Default::default() }), finishing: Default::default() };
         lib.reindex_quick()?;
         Ok(Arc::new(lib))
     }
@@ -351,16 +353,22 @@ impl Library {
     /// Adding a paper without waiting for the network: it is in the library at once with what is
     /// known (the identifier in `input`, with the input as its title; `known`, a search result's
     /// or a feed's details, over that), to be opened while its details, PDF and reading view
-    /// come (`fill_in`, then the files; `add_in_background` does it all). A paper already in the
-    /// library by one of these ids is given instead (`existing`). None when the input names no
-    /// paper (a title, a web page) and nothing is known: then the details have to be looked up
-    /// first.
+    /// come (`fill_in`, then the files; `finish_add` does it all). A web page is put in by its
+    /// address (titled by its site and path until the page is read), a title as typed (its paper
+    /// found by it). A paper already in the library by one of these ids, or a page by its
+    /// address, is given instead (`existing`). It is marked as being added by this device
+    /// (`pending_add`), so the add goes on if the app is closed before it is done
+    /// (`adds_to_resume`). None only for an empty input.
     pub fn start_add(&self, input: String, known: Option<PaperMeta>) -> Result<Option<AddStart>> {
+        let input = input.trim().to_string();
         let known = known.filter(|k| !k.title.trim().is_empty() || !k.doi.trim().is_empty());
+        let web = known.is_none() && webmeta::is_web_link(&input);
         let mut meta = match (metadata::placeholder(&input), &known) {
             (Some(m), _) => m,
             (None, Some(_)) => PaperMeta::default(),
-            (None, None) => return Ok(None),
+            (None, None) if input.is_empty() => return Ok(None),
+            (None, None) if web => PaperMeta { title: web_placeholder_title(&input), url: input.clone(), work_type: "webpage".into(), ..Default::default() },
+            (None, None) => PaperMeta { title: input.clone(), ..Default::default() },
         };
         if let Some(k) = &known {
             // a search result's title over the input as typed
@@ -370,14 +378,87 @@ impl Library {
             merge_meta(&mut meta, k);
         }
         if meta.title.trim().is_empty() {
-            meta.title = input.trim().to_string();
+            meta.title = input.clone();
         }
-        let found = self.find_by_doi(meta.doi.clone()).or_else(|| self.find_by_other_id(&meta, None).and_then(|id| self.paper(id)));
+        let found = if web {
+            self.find_by_url(input.clone())
+        } else {
+            self.find_by_doi(meta.doi.clone()).or_else(|| self.find_by_other_id(&meta, None).and_then(|id| self.paper(id)))
+        };
         if let Some(paper) = found {
             return Ok(Some(AddStart { paper, existing: true }));
         }
         let paper = self.add_paper(meta, None, None, None)?;
+        self.set_adding(paper.id.clone(), input)?;
         Ok(Some(AddStart { paper, existing: false }))
+    }
+
+    /// Marks a paper as being added by this device, from now (`start_add`; Retry and an add taken
+    /// up again write it anew): by `input`, with no problem.
+    pub fn set_adding(&self, id: String, input: String) -> Result<()> {
+        if self.paper(id.clone()).is_none() {
+            return Err(CoreError::NotFound(id));
+        }
+        self.op(OpKind::SetAdding { paper: id, adding: Some(PendingAdd { input: input.trim().to_string(), ..Default::default() }) })
+    }
+
+    /// An add is over: done (`problem` None: the mark goes), or its details couldn't be found
+    /// (`problem`: kept with the mark, for Retry, also after the app is opened again). Nothing is
+    /// written for a paper that isn't marked and has no problem, or that is gone.
+    pub fn add_done(&self, id: String, problem: Option<String>) -> Result<()> {
+        let Some(now) = self.pending_add(id.clone()).map(Some).or_else(|| self.paper(id.clone()).map(|_| None)) else { return Ok(()) };
+        let problem = problem.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
+        match (now, problem) {
+            (None, None) => Ok(()),
+            (Some(_), None) => self.op(OpKind::SetAdding { paper: id, adding: None }),
+            (now, Some(p)) => {
+                let input = now.map(|n| n.input).unwrap_or_default();
+                self.op(OpKind::SetAdding { paper: id, adding: Some(PendingAdd { input, problem: p, ..Default::default() }) })
+            }
+        }
+    }
+
+    /// The paper's add, if it is being added (on this device or another) or its details couldn't
+    /// be found (`problem`).
+    pub fn pending_add(&self, id: String) -> Option<PendingAdd> {
+        self.inner.lock().unwrap().state.papers.get(&id).and_then(|p| p.adding.clone())
+    }
+
+    /// Papers whose details couldn't be found when they were added, and why: their rows and
+    /// pages say so, with Retry.
+    pub fn add_problems(&self) -> std::collections::HashMap<String, String> {
+        let g = self.inner.lock().unwrap();
+        g.state.papers.iter().filter_map(|(id, p)| p.adding.as_ref().filter(|a| !a.problem.is_empty()).map(|a| (id.clone(), a.problem.clone()))).collect()
+    }
+
+    /// Adds cut short (the app closed while a paper's details, PDF or reading view were on their
+    /// way) to go on with here, now (at launch): this device's own, and another device's that
+    /// it hasn't touched for `ADD_STALE_MS` (it was closed too, or gone; this device takes it
+    /// over, so the other doesn't take it up again too). Not those going on in this process, nor
+    /// those whose details weren't found (they wait for Retry).
+    pub fn adds_to_resume(&self) -> Vec<AddToResume> {
+        let now = model::now_ms();
+        let (me, pending): (String, Vec<(String, PendingAdd)>) = {
+            let g = self.inner.lock().unwrap();
+            (g.store.device.clone(), g.state.papers.iter().filter_map(|(id, p)| p.adding.clone().map(|a| (id.clone(), a))).collect())
+        };
+        let busy = self.finishing.lock().unwrap().clone();
+        let mut out = vec![];
+        for (id, a) in pending {
+            if !a.problem.is_empty() || busy.contains(&id) || a.input.is_empty() {
+                continue;
+            }
+            if a.device != me {
+                if now - a.since < ADD_STALE_MS {
+                    continue;
+                }
+                if self.set_adding(id.clone(), a.input.clone()).is_err() {
+                    continue;
+                }
+            }
+            out.push(AddToResume { paper_id: id, input: a.input });
+        }
+        out
     }
 
     /// The details looked up for a paper `start_add` put in: they replace what it had (the input
@@ -401,27 +482,7 @@ impl Library {
         }
         .or_else(|| self.find_by_other_id(&m, Some(id.clone())));
         if let Some(other) = other {
-            let o = self.paper(other.clone()).ok_or_else(|| CoreError::NotFound(other.clone()))?;
-            let mut merged = o.meta.clone();
-            merge_meta(&mut merged, &m);
-            if merged != o.meta {
-                self.op(OpKind::SetMeta { paper: other.clone(), meta: merged })?;
-            }
-            if old.must_read && !o.must_read {
-                self.set_must_read(other.clone(), true)?;
-            }
-            if old.starred && !o.starred {
-                self.set_starred(other.clone(), true)?;
-            }
-            for t in old.tags.iter().filter(|t| !o.tags.contains(t)) {
-                self.set_tag(other.clone(), t.clone(), true)?;
-            }
-            for c in old.collections.iter().filter(|c| !o.collections.contains(c)) {
-                self.set_membership(c.clone(), other.clone(), true)?;
-            }
-            self.delete_paper(id)?;
-            self.reindex()?;
-            return Ok(other);
+            return self.join_into(&old, other, &m);
         }
         {
             let mut g = self.inner.lock().unwrap();
@@ -1030,6 +1091,50 @@ impl Library {
         self.inner.lock().unwrap().write(kind)
     }
 
+    /// A paper being added (`old`) that turned out to be in the library already (`other`): that
+    /// one gets `m` where it lacks details, and the new one's Must Read, star, tags and folders;
+    /// the new one goes. Returns `other`.
+    pub(crate) fn join_into(&self, old: &Paper, other: String, m: &PaperMeta) -> Result<String> {
+        let o = self.paper(other.clone()).ok_or_else(|| CoreError::NotFound(other.clone()))?;
+        let mut merged = o.meta.clone();
+        merge_meta(&mut merged, m);
+        if merged != o.meta {
+            self.op(OpKind::SetMeta { paper: other.clone(), meta: merged })?;
+        }
+        if old.must_read && !o.must_read {
+            self.set_must_read(other.clone(), true)?;
+        }
+        if old.starred && !o.starred {
+            self.set_starred(other.clone(), true)?;
+        }
+        for t in old.tags.iter().filter(|t| !o.tags.contains(t)) {
+            self.set_tag(other.clone(), t.clone(), true)?;
+        }
+        for c in old.collections.iter().filter(|c| !o.collections.contains(c)) {
+            self.set_membership(c.clone(), other.clone(), true)?;
+        }
+        self.delete_paper(old.id.clone())?;
+        self.reindex()?;
+        Ok(other)
+    }
+
+    /// Claims a paper's add for this process (`finish_add`): false when it is going on already.
+    #[cfg_attr(not(feature = "convert"), allow(dead_code))]
+    pub(crate) fn claim_add(&self, id: &str) -> bool {
+        self.finishing.lock().unwrap().insert(id.to_string())
+    }
+
+    /// This device's id (the logs' `device`).
+    #[cfg_attr(not(feature = "convert"), allow(dead_code))]
+    pub(crate) fn device(&self) -> String {
+        self.inner.lock().unwrap().store.device.clone()
+    }
+
+    #[cfg_attr(not(feature = "convert"), allow(dead_code))]
+    pub(crate) fn release_add(&self, id: &str) {
+        self.finishing.lock().unwrap().remove(id);
+    }
+
     fn collect(&self, ids: Vec<String>) -> Vec<Paper> {
         ids.into_iter().filter_map(|i| self.paper(i)).collect()
     }
@@ -1149,6 +1254,30 @@ pub struct AddStart {
     pub existing: bool,
 }
 
+/// An add another device started and hasn't touched for this long (10 minutes) is taken up by
+/// the next device that opens the library (`Library::adds_to_resume`).
+pub const ADD_STALE_MS: i64 = 10 * 60 * 1000;
+
+/// An add to go on with (`Library::adds_to_resume`): the paper, and what it was added by.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct AddToResume {
+    pub paper_id: String,
+    pub input: String,
+}
+
+/// A web page's title until it is read: its site and path ("example.com/blog/a-post").
+pub(crate) fn web_placeholder_title(url: &str) -> String {
+    let s = url.trim();
+    let rest = s.split_once("://").map(|(_, r)| r).unwrap_or(s);
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest).trim_end_matches('/');
+    let rest = rest.strip_prefix("www.").unwrap_or(rest);
+    let host = rest.split('/').next().unwrap_or(rest);
+    let host = host.rsplit_once(':').filter(|(_, port)| port.chars().all(|c| c.is_ascii_digit())).map(|(h, _)| h).unwrap_or(host);
+    let path = rest.splitn(2, '/').nth(1).unwrap_or("");
+    let path = metadata::percent_decoded(path);
+    if path.is_empty() { host.to_string() } else { format!("{host}/{path}") }
+}
+
 /// What an input says about its paper without asking anyone (see `metadata::placeholder`).
 #[uniffi::export]
 pub fn placeholder_meta(input: String) -> Option<PaperMeta> {
@@ -1247,6 +1376,13 @@ pub fn resolve_metadata(input: String) -> Result<PaperMeta> {
     metadata::resolve(&input)
 }
 
+/// Whether the input has a DOI, PubMed ID, PMCID or arXiv id in it (or is a link with one): what
+/// `resolve_metadata` can look up. A title, or a plain web page's address, has none.
+#[uniffi::export]
+pub fn input_has_identifier(input: String) -> bool {
+    metadata::has_identifier(&input)
+}
+
 /// A link that is a plain web page (no DOI, PubMed ID, PMCID or arXiv id in it): added as a web
 /// page or blog post (`fetch_web_page`), unless the page itself declares a DOI.
 #[uniffi::export]
@@ -1261,6 +1397,28 @@ pub fn is_web_link(input: String) -> bool {
 pub fn fetch_web_page(url: String) -> Result<webmeta::WebPage> {
     let (final_url, html) = webmeta::fetch(&url)?;
     Ok(webmeta::read(&html, &final_url, ""))
+}
+
+/// What the browser extension read off an article page (its citation_* tags), fit to keep when
+/// Lunta can't look the paper up: the date as ISO ("2022 Jan 12", "May 15, 2023", "15 May 2023",
+/// "2021/01/01"; dropped when it can't be read), the title and abstract without markup (a page's
+/// abstract tag with its HTML in it, escaped or not), names and the journal trimmed.
+#[uniffi::export]
+pub fn clean_page_meta(meta: PaperMeta) -> PaperMeta {
+    let text = |s: &str| metadata::strip_tags(s).trim().to_string();
+    PaperMeta {
+        title: text(&meta.title),
+        authors: meta.authors.iter().map(|a| text(a)).filter(|a| !a.is_empty()).collect(),
+        journal: text(&meta.journal),
+        date: webmeta::iso_date(&meta.date),
+        abstract_text: text(&meta.abstract_text),
+        doi: meta.doi.trim().to_string(),
+        pmid: meta.pmid.trim().to_string(),
+        pmcid: meta.pmcid.trim().to_string(),
+        arxiv: meta.arxiv.trim().to_string(),
+        url: meta.url.trim().to_string(),
+        ..meta
+    }
 }
 
 /// Reads a web page's HTML as the browser has it (no network): see `fetch_web_page`.
