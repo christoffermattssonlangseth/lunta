@@ -255,6 +255,7 @@ struct ReaderView: View {
                     Button { outline = OutlineRequest(ids: [paperID], scope: "this paper", inReader: true) } label: { Label("Outline from Highlights…", systemImage: "list.bullet.indent") }
                     Button { showInfo = true } label: { Label("Paper Info", systemImage: "info.circle") }
                 } label: { Label("More", systemImage: "ellipsis.circle").labelStyle(.iconOnly) }
+                .accessibilityIdentifier("reader.more")
             }
         }
         .environment(\.highlightUndo, undoManager)

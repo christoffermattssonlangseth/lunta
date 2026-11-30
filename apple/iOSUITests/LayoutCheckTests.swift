@@ -38,7 +38,11 @@ final class LayoutCheckTests: XCTestCase {
         Bundle(for: LayoutCheckTests.self).url(forResource: "Fixture", withExtension: nil)!.path
     }
 
+    /// The last launch's own arguments (to open the app again the same way).
+    var lastExtra: [String] = []
+
     func launch(_ extra: [String] = [], waitFor text: String? = "Training Compute-Optimal Large Language Models") {
+        lastExtra = extra
         app = XCUIApplication()
         app.launchArguments = ["-uiTestFixture", fixture,
                                "-libraryStorage", "device", "-appAppearance", "system",
@@ -90,11 +94,30 @@ final class LayoutCheckTests: XCTestCase {
 
     func button(_ label: String) -> XCUIElement { app.buttons[label].firstMatch }
 
-    /// The reader's ⋯ menu, then one of its items.
+    /// The reader's ⋯ menu (by its identifier: the published-version banner has a More too), then
+    /// one of its items, scrolling the menu to it: at the largest text sizes the menu is taller than
+    /// the screen and its lower items aren't there (not even in the accessibility tree) until scrolled to.
     @discardableResult
     func readerMenu(_ item: String) -> Bool {
-        guard tap(button("More")) else { return false }
-        return tap(button(item), timeout: 4)
+        let more = element("reader.more")
+        let target = button(item)
+        let items = ["Show PDF", "Show Reading View", "Ask about this Paper", "Contents", "References", "Text & Theme…",
+                     "Listen", "Go to Page…", "Highlights & Notes", "Folders & Tags…", "Edit Details…", "Share…",
+                     "Outline from Highlights…", "Paper Info"]
+        let menu = app.collectionViews.containing(NSPredicate(format: "label IN %@", items)).firstMatch
+        // (iPad in portrait: the first tap may only close the paper list lying over the reader)
+        for _ in 0..<2 where !menu.exists {
+            guard tap(more.waitForExistence(timeout: 6) ? more : button("More")) else { return false }
+            _ = menu.waitForExistence(timeout: 3)
+        }
+        guard menu.exists else { return false }
+        for _ in 0..<6 where !(target.exists && target.isHittable) {
+            // an item not there yet is further down
+            let up = !target.exists || target.frame.minY > menu.frame.midY
+            up ? menu.swipeUp() : menu.swipeDown()
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        return tap(target, timeout: 2)
     }
 
     func dismissSheet() {
@@ -112,10 +135,16 @@ final class LayoutCheckTests: XCTestCase {
         from.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.3)))
     }
 
+    /// Waits for the reading view, laid out (and in pages) once it has listed its figures. Queries
+    /// wait until the app has settled: at the largest text sizes the first layout of the reader kept
+    /// the app busy long enough for an early query to time out ("Timed out while evaluating UI query").
+    /// If it isn't there, the app is opened once more with the same arguments.
     func waitForReader() {
-        _ = app.webViews.firstMatch.waitForExistence(timeout: 20)
-        // the page is laid out (and in pages) once it has listed its figures
-        _ = button("Figures").waitForExistence(timeout: 20)
+        for attempt in 0..<2 {
+            Thread.sleep(forTimeInterval: 3)
+            if button("Figures").waitForExistence(timeout: 30) { break }
+            if attempt == 0 { app.terminate(); launch(lastExtra, waitFor: nil) }
+        }
         Thread.sleep(forTimeInterval: 2)   // the summary card, figures' images
     }
 
@@ -176,18 +205,27 @@ final class LayoutCheckTests: XCTestCase {
         try XCTSkipUnless(wants("storage") || wants("clean-up"))
         launch(phone ? [] : ["-allColumns"])
         if phone { app.navigationBars.buttons.element(boundBy: 0).tap() }
+        // iPad in portrait: the places are in the sidebar, which lies over the list when shown
+        func showSidebar() {
+            let all = app.staticTexts["All Papers"].firstMatch
+            guard !phone, !(all.exists && all.isHittable) else { return }
+            if tap(button("Show Sidebar"), timeout: 3) { Thread.sleep(forTimeInterval: 1) }
+        }
+        showSidebar()
         if wants("storage") {
             let storage = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Library Storage'")).firstMatch
-            for _ in 0..<8 where !(storage.exists && storage.isHittable) { phone ? scroll() : scroll(atX: 0.12) }
+            for _ in 0..<14 where !(storage.exists && storage.isHittable) { phone ? scroll() : scroll(atX: 0.12) }
             if tap(storage) {
                 shot("library-storage")
                 scroll(); shot("library-storage-2")
                 dismissSheet()
             } else { XCTFail("no Library Storage button") }
+            Thread.sleep(forTimeInterval: 1)
+            showSidebar()
         }
         if wants("clean-up") {
             let clean = button("Clean Up Library…")
-            for _ in 0..<8 where !(clean.exists && clean.isHittable) { phone ? scroll() : scroll(atX: 0.12) }
+            for _ in 0..<14 where !(clean.exists && clean.isHittable) { phone ? scroll() : scroll(atX: 0.12) }
             if tap(clean) {
                 shot("clean-up", settle: 3)
                 scroll(); shot("clean-up-2")
@@ -409,9 +447,11 @@ final class LayoutCheckTests: XCTestCase {
         XCTAssertTrue(read.waitForExistence(timeout: 3), "[\(config)] no Read at once after Add")
         note("foryou-add-to-read", Date().timeIntervalSince(t0))
         read.tap()
-        // (iPhone: the row's page first, with Read Paper)
-        if button("Read Paper").waitForExistence(timeout: 2) { button("Read Paper").tap() }
-        XCTAssertTrue(element("adding.progress").waitForExistence(timeout: 2), "[\(config)] the opened paper says nothing of what is being done")
+        // (the reader at once; a row's page with Read Paper only if that's what opened: waiting 2 s for
+        // Read Paper first left the add finished, the PDF in, before the reader was looked at)
+        let progress = element("adding.progress")
+        if !progress.waitForExistence(timeout: 2), button("Read Paper").exists { button("Read Paper").tap() }
+        XCTAssertTrue(progress.waitForExistence(timeout: 2), "[\(config)] the opened paper says nothing of what is being done")
         note("foryou-add-to-open", Date().timeIntervalSince(t0))
         shot("foryou-adding", settle: 0.3)
         XCTAssertTrue(element("reader.readingViewReady").waitForExistence(timeout: 16), "[\(config)] the PDF wasn't shown, or the reading view not offered")

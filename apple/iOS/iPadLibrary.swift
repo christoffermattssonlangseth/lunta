@@ -313,7 +313,10 @@ struct iPadLibrary: View {
             id = model.papers.first?.id
         }
         if let id { selected = id }
-        if args.contains("-fullScreen") { try? await Task.sleep(for: .milliseconds(300)); columns = .detailOnly }
+        if args.contains("-fullScreen") {
+            // (again after the split view has settled: in portrait the list came back over the paper)
+            for wait in [300, 1000] { try? await Task.sleep(for: .milliseconds(wait)); columns = .detailOnly }
+        }
         if args.contains("-allColumns") { try? await Task.sleep(for: .milliseconds(300)); columns = .all }
     }
     #endif
