@@ -2863,7 +2863,7 @@ dependencies = [
 
 [[package]]
 name = "lunta-desktop"
-version = "1.1.0"
+version = "1.2.93"
 dependencies = [
  "block2",
  "lunta-core",
