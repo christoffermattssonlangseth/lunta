@@ -114,6 +114,29 @@ struct Main {
         check(FolderPick.service(forPath: "/Users/a/Documents/Lunta"), nil, "a plain folder")
         check(LibraryStorage.offered.contains(.folder), true, "the Mac offers a folder")
 
+        // which devices: Apple only -> iCloud; anything else -> Google Drive everywhere; one device -> no syncing
+        func plan(_ d: Set<LuntaDevice>, _ cur: LuntaDevice = .mac, iCloud: Bool = true) -> DevicePlan {
+            DevicePlan(selected: d, current: cur, iCloudAvailable: iCloud, thisDevice: cur == .mac ? "this Mac" : "this iPhone")
+        }
+        check(plan([]).storage, .device, "just this Mac: only on this device")
+        check(plan([.mac]).storage, .device, "only the current device: only on this device")
+        check(plan([.iphone]).storage, .iCloud, "Mac and iPhone: iCloud")
+        check(plan([.iphone], .iphone).storage, .device, "just this iPhone")
+        check(plan([.mac], .iphone).storage, .iCloud, "iPhone and Mac: iCloud")
+        check(plan([.iphone], iCloud: false).storage, .googleDrive, "Apple only without iCloud: Google Drive")
+        check(plan([.android]).storage, .googleDrive, "Mac and Android: Google Drive")
+        check(plan([.iphone, .windows, .linux]).storage, .googleDrive, "Apple and Windows: Google Drive")
+        check(plan([.iphone, .windows, .linux]).why, "iCloud doesn’t reach Windows and Linux, so all your devices use Google Drive.", "why names the others")
+        check(plan([.android]).others, [.android], "others leave out this device")
+        check(plan([.android]).line(.android), "Download Lunta from getlunta.app/download.html, open it and choose Google Drive, signed in with the same Google account.", "checklist line")
+        check(plan([.iphone]).line(.iphone), "Install Lunta from the App Store, open it and choose iCloud Drive (it finds your library by itself).", "checklist line, App Store")
+        check(plan([.iphone, .android]).movingNote != nil, true, "Apple devices moving to Google Drive are told how")
+        check(plan([.android]).movingNote == nil, true, "no Apple device among the others: no moving note")
+        check(plan([.iphone]).alreadyThere(.iCloud), "Your library is already in iCloud Drive.", "already in iCloud")
+        check(plan([.android]).alreadyThere(.iCloud), nil, "iCloud with Android: move")
+        check(plan([.iphone]).alreadyThere(.googleDrive) != nil, true, "Apple only in Google Drive: nothing to change")
+        check(DevicePlan.joined(["A", "B", "C"]), "A, B and C", "joined")
+
         if failures > 0 { print("\(failures) failed"); exit(1) }
         print("all passed")
     }

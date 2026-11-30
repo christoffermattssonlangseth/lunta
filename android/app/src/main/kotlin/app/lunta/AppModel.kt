@@ -120,6 +120,18 @@ class AppModel(val app: Application) {
         override fun onProgress(message: String) { status = message }
     }
 
+    /** Onboarding: the other devices for "On your other devices", shown once a Google Drive library is open. */
+    var checklistDevices by mutableStateOf(Onboarding.decode(settings.onboardingDevices))
+        private set
+
+    fun rememberChecklist(devices: Set<OnboardingDevice>) {
+        val others = Onboarding.others(devices).toSet()
+        settings.onboardingDevices = Onboarding.encode(others)
+        checklistDevices = others
+    }
+
+    fun checklistDone() = rememberChecklist(emptySet())
+
     val clientIdMissing: Boolean get() = BuildConfig.GOOGLE_CLIENT_ID.isBlank()
     /** Import Library and Share as BibTeX / RIS (LibraryImport.kt). */
     val imports = LibraryImport(this)
@@ -231,6 +243,7 @@ class AppModel(val app: Application) {
     fun chooseLocal(remoteDir: String = "") {
         scope.launch {
             try {
+                checklistDone()
                 settings.testRemoteDir = remoteDir
                 settings.mode = LibraryMode.Local
                 mode = LibraryMode.Local

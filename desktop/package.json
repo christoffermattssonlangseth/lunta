@@ -7,7 +7,8 @@
     "assets": "node ../scripts/extract-reader-assets.mjs",
     "dev": "npm run assets && vite",
     "build": "npm run assets && tsc --noEmit && vite build",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "test": "node --test tests/"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.4",

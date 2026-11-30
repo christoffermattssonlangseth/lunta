@@ -7,33 +7,9 @@
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
-    <!-- first run: where the library lives -->
+    <!-- first run: which devices, then where the library lives (welcome.ts) -->
     <section id="welcome" hidden>
-      <div class="welcome-card">
-        <img src="/logo.png" alt="" width="96" height="96" />
-        <h1>Welcome to Lunta</h1>
-        <p><b>Where should your library live?</b></p>
-        <div class="welcome-choice" id="drive-choice">
-          <div>
-            <b>Google Drive</b>
-            <p>Sync through your Google account, with Lunta on Android, on a Mac, iPhone or iPad whose
-              library is in Google Drive, and on your other computers. Lunta keeps the library in a
-              “Lunta” folder in your Drive and uses nothing else there. Papers download when you
-              open them.</p>
-            <p class="hint" id="drive-unavailable" hidden>Google sign-in isn’t built into this copy of Lunta.</p>
-          </div>
-          <button id="lib-drive" class="primary">Sign In with Google…</button>
-        </div>
-        <p><b>A folder on this computer</b><br>Any folder. To share it with other computers, pick one
-          that syncs: in Google Drive for desktop, Dropbox or OneDrive. Each computer writes only its own
-          change log in it, so syncing never conflicts.</p>
-        <div class="row">
-          <input id="lib-path" type="text" placeholder="Library folder" spellcheck="false" />
-          <button id="lib-browse">Choose…</button>
-        </div>
-        <p class="error" id="lib-error" hidden></p>
-        <button id="lib-open" class="primary">Use This Folder</button>
-      </div>
+      <div class="welcome-card onb" id="welcome-card"></div>
     </section>
 
     <!-- the library window -->

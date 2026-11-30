@@ -21,8 +21,11 @@ struct LuntaiOSApp: App {
                             Button("OK", role: .cancel) {}
                         } message: { Text(FoundInICloud.message) }
                         .sheet(isPresented: $holder.showStorage) { LibraryStorageSheet().environmentObject(model) }
+                        .sheet(isPresented: $holder.showsOtherDevices) {
+                            if let o = holder.otherDevices { OtherDevicesView(plan: o.plan, storage: o.storage).environmentObject(model) }
+                        }
                 } else if let ask = holder.asking {
-                    StorageChoiceView(recommended: ask.recommended, iCloudAvailable: ask.iCloudAvailable) { holder.choose($0) }
+                    StorageChoiceView(recommended: ask.recommended, iCloudAvailable: ask.iCloudAvailable) { holder.choose($0, plan: $1) }
                 } else if let error = holder.error {
                     ContentUnavailableView("Can't open the library", systemImage: "exclamationmark.triangle", description: Text(error))
                 } else {
@@ -85,6 +88,12 @@ final class ModelHolder: ObservableObject {
     @Published var asking: StorageAsk?
     /// A new device found the library in iCloud and opened it: say so once.
     @Published var foundInICloud = false
+    /// The first launch's devices, once the library is open: "On your other devices".
+    @Published var otherDevices: (plan: DevicePlan, storage: LibraryStorage)?
+    var showsOtherDevices: Bool {
+        get { otherDevices != nil }
+        set { if !newValue { otherDevices = nil } }
+    }
     @Published var showStorage = false
 
     init() {
@@ -117,7 +126,8 @@ final class ModelHolder: ObservableObject {
     }
 
     /// The first-launch answer (for Google Drive, after signing in).
-    func choose(_ s: LibraryStorage) {
+    func choose(_ s: LibraryStorage, plan: DevicePlan) {
+        if OtherDevicesView.worthShowing(plan, s) { otherDevices = (plan, s) }
         #if DEBUG
         if LibraryModel.uiTesting { asking = nil; Task { await openFixture() }; return }
         #endif

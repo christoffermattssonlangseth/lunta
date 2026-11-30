@@ -33,6 +33,7 @@ fun HomeScreen(model: AppModel) {
     var adding by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(false) }
+    var choosingDevices by remember { mutableStateOf(false) }
     var newFolder by remember { mutableStateOf<String?>(null) }   // parent id, "" = top level
     var folderMenu by remember { mutableStateOf<PaperCollection?>(null) }
     var tagMenu by remember { mutableStateOf<String?>(null) }
@@ -167,7 +168,8 @@ fun HomeScreen(model: AppModel) {
             dismissButton = { TextButton({ deleting = null }) { Text("Cancel") } },
         )
     }
-    if (settings) SettingsSheet(model) { settings = false }
+    if (settings) SettingsSheet(model, onChooseDevices = { settings = false; choosingDevices = true }) { settings = false }
+    if (choosingDevices) ChooseDevicesDialog(model) { choosingDevices = false }
 }
 
 private data class FolderNode(val c: PaperCollection, val depth: Int, val hasKids: Boolean)
@@ -220,7 +222,7 @@ private fun PlaceRow(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsSheet(model: AppModel, onDismiss: () -> Unit) {
+private fun SettingsSheet(model: AppModel, onChooseDevices: () -> Unit, onDismiss: () -> Unit) {
     ModalBottomSheet(onDismiss) {
         Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 32.dp)) {
             Text("Library", style = MaterialTheme.typography.titleLarge)
@@ -272,6 +274,11 @@ private fun SettingsSheet(model: AppModel, onDismiss: () -> Unit) {
             OutlinedButton({ onDismiss(); model.leaveLibrary(model.mode == LibraryMode.Drive) }) {
                 Text(if (model.mode == LibraryMode.Drive) "Sign out and choose another library" else "Choose another library")
             }
+            Spacer(Modifier.height(20.dp))
+            Text(Onboarding.HELPER_TITLE, style = MaterialTheme.typography.titleMedium)
+            Text(Onboarding.HELPER_TEXT, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onChooseDevices) { Text(Onboarding.HELPER_BUTTON) }
             Spacer(Modifier.height(20.dp))
             Text("Import", style = MaterialTheme.typography.titleMedium)
             Text(

@@ -21,11 +21,14 @@ struct LuntaApp: App {
                     LibraryWindow().environmentObject(model)
                         .handlesExternalEvents(preferring: ["lunta", "margins"], allowing: ["*"])
                         .modifier(FoundInICloudAlert(isPresented: $holder.foundInICloud))
+                        .sheet(isPresented: $holder.showsOtherDevices) {
+                            if let o = holder.otherDevices { OtherDevicesView(plan: o.plan, storage: o.storage).environmentObject(model) }
+                        }
                 } else if let state = holder.folderUnavailable {
                     FolderUnavailableView(state: state, tryAgain: { holder.retryFolder() },
                                           chosen: { holder.retryFolder() }, useLocal: { holder.useLocalCopy() })
                 } else if let ask = holder.asking {
-                    StorageChoiceView(recommended: ask.recommended, iCloudAvailable: ask.iCloudAvailable) { holder.choose($0) }
+                    StorageChoiceView(recommended: ask.recommended, iCloudAvailable: ask.iCloudAvailable) { holder.choose($0, plan: $1) }
                 } else {
                     Text(holder.error ?? holder.progress).padding()
                 }
@@ -103,6 +106,12 @@ final class ModelHolder: ObservableObject {
     @Published var asking: StorageAsk?
     /// A new Mac found the library in iCloud and opened it: say so once.
     @Published var foundInICloud = false
+    /// The first launch's devices, once the library is open: "On your other devices".
+    @Published var otherDevices: (plan: DevicePlan, storage: LibraryStorage)?
+    var showsOtherDevices: Bool {
+        get { otherDevices != nil }
+        set { if !newValue { otherDevices = nil } }
+    }
     /// The library is in a folder the user chose, and it isn't there: Try Again / Choose Again / the copy on this Mac.
     @Published var folderUnavailable: ChosenFolderState?
     private var server: ExtensionServer?
@@ -150,7 +159,8 @@ final class ModelHolder: ObservableObject {
     }
 
     /// The first-launch answer (for Google Drive, after signing in).
-    func choose(_ s: LibraryStorage) {
+    func choose(_ s: LibraryStorage, plan: DevicePlan) {
+        if OtherDevicesView.worthShowing(plan, s) { otherDevices = (plan, s) }
         LibraryStorage.stored = s
         asking = nil
         Task { await open() }

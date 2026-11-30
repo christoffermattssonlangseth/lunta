@@ -1276,8 +1276,16 @@ cargo run --bin lunta-sync -- fetch <paper-id> --library ~/lunta-test
 
 ### Where the library lives on Apple devices
 
-The first time Lunta opens on a Mac, iPhone or iPad it asks **Where should your library live?**: iCloud Drive,
-Google Drive or only on this device; the Mac also offers **Another Folder… (OneDrive, a shared drive)**. The
+The first time Lunta opens on a Mac, iPhone or iPad it asks **Which devices will you use Lunta on?** (chips:
+iPhone or iPad, Mac, Windows, Linux, Android; this device always on) and then recommends a place
+(`DevicePlan.storage`, `apple/Shared/StorageDecision.swift`, tested in `apple/storage-tests`): only this device →
+only on this device; Apple devices only → iCloud Drive (Google Drive when iCloud isn't available); any Windows,
+Linux or Android → Google Drive on every device. The other places are under **Other choices** (the Mac also
+offers **Another Folder… (OneDrive, a shared drive)**). Once the library is open, **On your other devices** says
+what to do on each of the others (copy or share it), and with Google Drive whether the first sync found a
+library there. Library Storage's **Using Lunta on more devices? › Choose Devices…** asks the same and points at
+the move. The views are in `apple/Shared/DeviceSetupViews.swift`; the desktop (`desktop/src/onboarding.ts`,
+`welcome.ts`) and Android (`Onboarding.kt`) use the same decision and words, so change them together. The
 choice is kept in `UserDefaults` (`libraryStorage`: `icloud` | `googleDrive` | `device` | `folder`), and
 `CloudLibrary.resolve()` opens that place:
 

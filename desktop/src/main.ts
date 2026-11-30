@@ -20,7 +20,8 @@ import { loadUpdates, updatesBadge, updatesBanner, checkMenuItems, paperCheckIte
 import { openTidy, setTidyReload } from './tidy';
 import { outlineDialog, setOutlineOpener } from './outline';
 import { citationsDialog } from './citations';
-import { startDrive, syncLine, cloudMark, paperDriveItems, storageDialog, chooseDriveAtStart, driveAvailable } from './drive';
+import { startDrive, syncLine, cloudMark, paperDriveItems, storageDialog } from './drive';
+import { showWelcome, checklistAfterStart } from './welcome';
 
 let source: Source = { kind: 'all' };
 let query = '';
@@ -38,27 +39,13 @@ async function start() {
   const info = await api.info();
   if (info.opened) return showLibrary();
   $('#welcome').hidden = false;
-  const path = $<HTMLInputElement>('#lib-path');
-  if (info.library) path.value = info.library;
-  if (info.error) showWelcomeError(`Couldn't open the library: ${info.error}`);
-  // Google Drive through the API (drive.ts), greyed out when this build has no Google sign-in
-  const drive = await driveAvailable();
-  $<HTMLButtonElement>('#lib-drive').disabled = !drive;
-  $('#drive-unavailable').hidden = drive;
-  $('#lib-drive').onclick = async () => {
-    if (await chooseDriveAtStart()) { $('#welcome').hidden = true; showLibrary(); }
-  };
-  $('#lib-browse').onclick = async () => {
-    const dir = await openDialog({ directory: true, title: 'Library folder' });
-    if (typeof dir === 'string') path.value = dir;
-  };
-  $('#lib-open').onclick = async () => {
-    try { await api.chooseLibrary(path.value); $('#welcome').hidden = true; showLibrary(); }
-    catch (e) { showWelcomeError(String(e)); }
-  };
+  // which devices Lunta will be used on, then where the library should be (welcome.ts)
+  await showWelcome($('#welcome-card'), info, async () => {
+    $('#welcome').hidden = true;
+    await showLibrary();
+    checklistAfterStart((await api.info()).storage);
+  });
 }
-
-function showWelcomeError(t: string) { const e = $('#lib-error'); e.textContent = t; e.hidden = false; }
 
 async function showLibrary() {
   $('#library').hidden = false;

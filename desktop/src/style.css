@@ -29,15 +29,50 @@ h4 { margin: 14px 0 6px; font-size: 11px; text-transform: uppercase; letter-spac
 .spacer { flex: 1; }
 .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; color: var(--dim); gap: 10px; padding: 20px; text-align: center; }
 
-/* welcome */
-#welcome { height: 100%; display: flex; align-items: center; justify-content: center; background: var(--side); }
-.welcome-card { width: 560px; background: var(--bg); padding: 32px 36px; border-radius: 14px; box-shadow: 0 10px 40px rgba(0,0,0,.12); text-align: center; }
-.welcome-card h1 { margin: 10px 0 8px; font-size: 22px; }
+/* welcome: first run's device-first onboarding, and Library Storage's Choose Devices… (welcome.ts) */
+:root { --accent-text: #9c4520; }
+@media (prefers-color-scheme: dark) { :root { --accent-text: #eb9b70; } }
+#welcome { height: 100%; display: flex; overflow-y: auto; padding: 24px 16px; background: var(--side); }
+.welcome-card { margin: auto; width: min(580px, 100%); background: var(--bg); padding: 28px 32px; border-radius: 14px; box-shadow: 0 10px 40px rgba(0,0,0,.12); text-align: center; }
+.welcome-card > img { display: block; margin: 0 auto 6px; }
 .welcome-card p { color: var(--dim); text-align: left; }
-.welcome-card .row { display: flex; gap: 8px; margin: 18px 0 12px; }
-.welcome-card .row input { flex: 1; }
-.welcome-choice { display: flex; gap: 14px; align-items: center; text-align: left; border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin: 10px 0 16px; }
-.welcome-choice p { margin: 4px 0 0; }
+.welcome-card .row { display: flex; gap: 8px; margin: 12px 0; }
+.welcome-card .row input { flex: 1; min-width: 0; }
+.onb h1, .onb h2, .onb h3.onb-title { margin: 8px 0 6px; font-size: 20px; line-height: 1.25; text-align: left; }
+.onb-title:focus, .onb-card h2:focus { outline: none; }
+p.onb-sub { margin: 0 0 16px; }
+.onb-chips { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 8px; margin: 8px 0 16px; }
+.onb-chip { white-space: normal; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 12px 8px; border-radius: 10px;
+  border: 1.5px solid var(--line); color: var(--dim); min-height: 88px; }
+.onb-chip.on { border-color: var(--accent); background: var(--sel); color: var(--text); }
+.onb-chip[aria-disabled=true] { cursor: default; }
+.onb-chip:focus-visible, .onb button:focus-visible, .onb-modal button:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.onb-icon { display: flex; }
+.onb-label { font-weight: 600; }
+.onb-here { font-size: 11px; color: var(--dim); }
+.onb-buttons { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-top: 8px; }
+.onb button.link, .onb-modal button.link { all: unset; cursor: pointer; color: var(--accent-text); text-decoration: underline; white-space: normal; }
+.onb button.link:disabled { opacity: .45; cursor: default; }
+.onb-card { text-align: left; border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin: 6px 0 12px; }
+.onb-card h2 { margin-top: 0; }
+.onb-card p { margin: 6px 0; }
+.onb-card p.onb-need { color: var(--text); }
+.onb-card > button { margin-top: 6px; white-space: normal; }
+.onb-other { text-align: left; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.onb-other h4 { margin: 6px 0 2px; }
+.onb-folder { align-self: stretch; }
+.onb-folder > button { white-space: normal; }
+p.onb-foot { font-size: 12px; margin: 14px 0 0; }
+.onb-modal { width: min(560px, 94vw); max-height: 90vh; overflow-y: auto; }
+.onb-modal .onb-card { margin: 0; }
+.onb-modal .buttons { flex-wrap: wrap; }
+.onb-checklist p { margin: 0 0 6px; }
+.onb-checklist ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.onb-checklist li { display: flex; gap: 10px; align-items: flex-start; }
+.onb-checklist li .onb-icon { color: var(--dim); flex: none; }
+.onb-found { margin: 0; color: var(--text); }
+.onb-found:empty { display: none; }
+.storage-devices { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 4px; }
 /* Library Storage (drive.ts) */
 .sync-line { margin: 14px 6px 0; font-size: 11px; color: var(--dim); cursor: pointer; }
 .sync-line.error { color: #c0392b; }

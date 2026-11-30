@@ -8,6 +8,8 @@ import { listen } from '@tauri-apps/api/event';
 import { open as openDialog, ask } from '@tauri-apps/plugin-dialog';
 import { h, fill, status, type MenuItem } from './ui';
 import type { Paper } from './api';
+import { chooseDevicesDialog } from './welcome';
+import { HELPER_TITLE, HELPER_TEXT, HELPER_BUTTON } from './onboarding';
 
 export interface DriveStatus {
   available: boolean; storage: 'drive' | 'folder'; library: string | null;
@@ -114,6 +116,16 @@ async function refreshState() {
   remoteOnly = new Set(st.storage === 'drive' && st.download_on_open ? await driveApi.remoteOnly().catch(() => []) : []);
   paintLine();
   dialogRender?.();
+  for (const w of [...watchers]) w(st);
+}
+
+const watchers = new Set<(s: DriveStatus) => void>();
+
+/** Calls `cb` with the sync's state now (if known) and each time it changes; returns a function that stops it. */
+export function watchDrive(cb: (s: DriveStatus) => void): () => void {
+  watchers.add(cb);
+  setTimeout(() => { if (st && watchers.has(cb)) cb(st); }, 0);
+  return () => { watchers.delete(cb); };
 }
 
 // A library in a folder that Google Drive for desktop syncs: since 1.3 Lunta's Google Drive
@@ -287,6 +299,12 @@ export async function storageDialog() {
         drive ? null : button('Move to Google Drive…', moveToDrive, false, !s.available),
         button(drive ? 'Move to a Folder on This Computer…' : 'Move to Another Folder…', moveToFolder)),
       h('p.hint', { text: 'Moving copies the library; the old copy is never changed or deleted.' }),
+      h('div.storage-devices', {},
+        h('b', { text: HELPER_TITLE }),
+        h('div.hint', { text: HELPER_TEXT }),
+        h('div.buttons.left', {}, button(HELPER_BUTTON, () => chooseDevicesDialog({
+          storage: s.storage, driveAvailable: s.available, moveToDrive, moveToFolder,
+        })))),
       busy ? h('p.hint', { text: progress || message }) : message ? h('p' + (isError ? '.cite-problem' : '.hint'), { text: message }) : null,
     );
   }

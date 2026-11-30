@@ -227,3 +227,136 @@ enum LibraryCopyRule: Equatable, Sendable {
         return try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys])
     }
 }
+
+// MARK: - Which devices? (the first launch's first question, and Library Storage's helper)
+
+/// The kinds of device Lunta runs on, as the first launch asks about them. The same ids and words
+/// are in the desktop (desktop/src/onboarding.ts) and Android apps (Onboarding.kt).
+enum LuntaDevice: String, CaseIterable, Sendable {
+    case iphone, mac, windows, linux, android
+
+    var label: String {
+        switch self {
+        case .iphone: return "iPhone or iPad"
+        case .mac: return "Mac"
+        case .windows: return "Windows"
+        case .linux: return "Linux"
+        case .android: return "Android"
+        }
+    }
+
+    var isApple: Bool { self == .iphone || self == .mac }
+}
+
+/// Where the library should live for the devices the user named, and the words that say why and
+/// what to do on the others. `selected` always has `current`.
+struct DevicePlan: Equatable, Sendable {
+    var selected: Set<LuntaDevice>
+    var current: LuntaDevice
+    var iCloudAvailable: Bool
+    /// "this Mac", "this iPhone", "this iPad"
+    var thisDevice: String
+
+    init(selected: Set<LuntaDevice>, current: LuntaDevice, iCloudAvailable: Bool, thisDevice: String) {
+        self.selected = selected.union([current])
+        self.current = current
+        self.iCloudAvailable = iCloudAvailable
+        self.thisDevice = thisDevice
+    }
+
+    static let downloadPage = "getlunta.app/download.html"
+
+    /// The other devices, in the order of the question.
+    var others: [LuntaDevice] { LuntaDevice.allCases.filter { $0 != current && selected.contains($0) } }
+
+    /// Only Apple's devices can use iCloud; anything else means Google Drive on every device; one
+    /// device needs no syncing.
+    var storage: LibraryStorage {
+        if others.isEmpty { return .device }
+        if selected.contains(where: { !$0.isApple }) || !iCloudAvailable { return .googleDrive }
+        return .iCloud
+    }
+
+    private var nonApple: [LuntaDevice] { LuntaDevice.allCases.filter { selected.contains($0) && !$0.isApple } }
+
+    static func joined(_ words: [String]) -> String {
+        switch words.count {
+        case 0: return ""
+        case 1: return words[0]
+        default: return words.dropLast().joined(separator: ", ") + " and " + words.last!
+        }
+    }
+
+    var title: String {
+        switch storage {
+        case .iCloud: return "Use iCloud Drive"
+        case .googleDrive: return "Use Google Drive on every device"
+        default: return "Keep it on \(thisDevice)"
+        }
+    }
+
+    var why: String {
+        switch storage {
+        case .iCloud: return "All your devices are Apple’s, so iCloud Drive keeps them in sync by itself."
+        case .googleDrive:
+            if nonApple.isEmpty { return "iCloud isn’t available on \(thisDevice), so Google Drive keeps your devices in sync." }
+            return "iCloud doesn’t reach \(Self.joined(nonApple.map(\.label))), so all your devices use Google Drive."
+        default: return "With one device there’s nothing to sync. You can move the library to iCloud or Google Drive later, in Library Storage."
+        }
+    }
+
+    /// What the user needs, or nil.
+    var need: String? {
+        switch storage {
+        case .iCloud: return "On each device, be signed in to iCloud with iCloud Drive turned on."
+        case .googleDrive: return "Sign in with the same Google account on each device. Lunta keeps your library in a “Lunta” folder in your Drive and sees only its own files."
+        default: return nil
+        }
+    }
+
+    var button: String {
+        switch storage {
+        case .iCloud: return "Use iCloud Drive"
+        case .googleDrive: return "Sign In with Google…"
+        default: return "Continue"
+        }
+    }
+
+    /// What to choose on the other devices.
+    private var choice: String {
+        storage == .iCloud ? "iCloud Drive (it finds your library by itself)" : "Google Drive, signed in with the same Google account"
+    }
+
+    /// "On your other devices": what to do on `d`.
+    func line(_ d: LuntaDevice) -> String {
+        let get = d == .iphone ? "Install Lunta from the App Store" : "Download Lunta from \(Self.downloadPage)"
+        return "\(get), open it and choose \(choice)."
+    }
+
+    /// For Apple devices already using Lunta with iCloud, when the library goes to Google Drive.
+    var movingNote: String? {
+        guard storage == .googleDrive, others.contains(where: \.isApple) else { return nil }
+        return "Already using Lunta there with iCloud? Move it: on the Mac, Lunta › Library Storage… › Move to Google Drive…; on iPhone or iPad, Library Storage… at the end of the library’s list › Move to Google Drive…"
+    }
+
+    /// The checklist as text, to copy or send to oneself.
+    var shareText: String {
+        var t = "Setting up Lunta on my other devices:\n"
+        for d in others { t += "• \(d.label): \(line(d))\n" }
+        if let m = movingNote { t += m + "\n" }
+        return t
+    }
+
+    /// Library Storage's helper, when the library is already where it should be.
+    func alreadyThere(_ now: LibraryStorage) -> String? {
+        // Google Drive works for Apple's devices too: no need to move it to iCloud
+        if storage == .iCloud && now == .googleDrive { return "Your library is in Google Drive, which works on all of them too: nothing to change." }
+        guard now == storage || (storage == .device && now != .folder) else { return nil }
+        switch now {
+        case .iCloud: return "Your library is already in iCloud Drive."
+        case .googleDrive: return "Your library is already in Google Drive."
+        case .device: return "Your library is already only on \(thisDevice)."
+        case .folder: return nil
+        }
+    }
+}

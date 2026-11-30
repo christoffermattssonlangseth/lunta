@@ -74,138 +74,11 @@ enum StorageText {
     }
 }
 
-// MARK: - First launch
-
-/// "Where should your library live?": shown on a device with no library yet.
-struct StorageChoiceView: View {
-    let recommended: LibraryStorage
-    let iCloudAvailable: Bool
-    /// The user chose (and, for Google Drive, signed in): open the library there.
-    let onChosen: (LibraryStorage) -> Void
-    @State private var selection: LibraryStorage?
-    @ObservedObject private var drive = DriveLibrarySync.shared
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Where should your library live?").font(.largeTitle.weight(.bold))
-                    Text(StorageText.privacy).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                ForEach(LibraryStorage.offered.filter { $0 != .folder }, id: \.self) { s in option(s) }
-                #if os(macOS)
-                // a work Mac without iCloud or Google: a folder in OneDrive, SharePoint, Dropbox or on a network drive
-                VStack(alignment: .leading, spacing: 4) {
-                    Button("Another Folder… (OneDrive, a shared drive)") { Task { await chooseFolder() } }
-                        .buttonStyle(.link)
-                        .disabled(drive.signingIn)
-                    Text("Keep the library in a folder you choose; OneDrive, Dropbox, Box or the network drive syncs it.")
-                        .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.horizontal, 14)
-                #endif
-                if let e = drive.error, (selection ?? recommended) == .googleDrive {
-                    Text(e).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
-                }
-                HStack {
-                    Text(changeLater).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    Spacer()
-                    if drive.signingIn { ProgressView().controlSize(.small) }
-                    Button(chosen == .googleDrive ? "Sign In with Google…" : "Continue") { go() }
-                        .buttonStyle(.borderedProminent).tint(.luntaTealFill)
-                        .disabled(drive.signingIn || (chosen == .iCloud && !iCloudAvailable))
-                        .keyboardShortcut(.defaultAction)
-                }
-            }
-            .padding(28)
-            .frame(maxWidth: 620)
-            .frame(maxWidth: .infinity)
-        }
-        .tint(.luntaTeal)
-    }
-
-    private var chosen: LibraryStorage { selection ?? recommended }
-
-    private var changeLater: String {
-        #if os(macOS)
-        return "You can change this later in Lunta › Settings."
-        #else
-        return "You can change this later in Library Storage, at the end of the library’s list."
-        #endif
-    }
-
-    private func optionName(_ s: LibraryStorage) -> some View {
-        Label(s.name, systemImage: StorageText.icon(s)).font(.headline).fixedSize(horizontal: false, vertical: true)
-    }
-
-    private var recommendedBadge: some View {
-        Text("Recommended").font(.caption.weight(.semibold)).foregroundStyle(.white)
-            .padding(.horizontal, 7).padding(.vertical, 2).background(Capsule().fill(Color.luntaTealFill))
-            .fixedSize()
-    }
-
-    private func option(_ s: LibraryStorage) -> some View {
-        let on = chosen == s
-        let off = s == .iCloud && !iCloudAvailable
-        return Button { selection = s } label: {
-            HStack(alignment: .top, spacing: 14) {
-                Image(systemName: on ? "largecircle.fill.circle" : "circle")
-                    .font(.title3).foregroundStyle(on ? Color.luntaTeal : .secondary)
-                VStack(alignment: .leading, spacing: 6) {
-                    // the badge under the name when both don't fit on a line (accessibility text sizes on
-                    // an iPhone squeezed "iCloud Drive" to a letter a line)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) { optionName(s); if s == recommended && !off { recommendedBadge } }
-                        VStack(alignment: .leading, spacing: 4) { optionName(s); if s == recommended && !off { recommendedBadge } }
-                    }
-                    Text(off ? StorageText.iCloudUnavailable : StorageText.explanation(s))
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    if s == .googleDrive {
-                        // (no library here yet, so no size)
-                        Text(StorageText.driveSpace(nil)).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                    if s == .googleDrive, let note = GoogleDriveClient.signInNote {
-                        Text(note).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(14)
-            .contentShape(Rectangle())
-            .background(RoundedRectangle(cornerRadius: 12).strokeBorder(on ? Color.luntaTeal : Color.secondary.opacity(0.3), lineWidth: on ? 2 : 1))
-        }
-        .buttonStyle(.plain)
-        .disabled(off || drive.signingIn)
-        .opacity(off ? 0.6 : 1)
-    }
-
-    #if os(macOS)
-    /// Another Folder…: pick it, and (an empty one) confirm starting a new library there.
-    private func chooseFolder() async {
-        guard let pick = await FolderChooser.choose(currentLibrary: nil) else { return }
-        switch pick {
-        case .refused(let t): FolderChooser.refuse(t)
-        case .use(let url, let existing):
-            if !existing, !FolderChooser.confirmNew(url) { return }
-            ChosenFolder.save(url)
-            onChosen(.folder)
-        }
-    }
-    #endif
-
-    private func go() {
-        let s = chosen
-        if s == .googleDrive {
-            Task { if await DriveLibrarySync.shared.signIn() { onChosen(.googleDrive) } }
-        } else {
-            onChosen(s)
-        }
-    }
-}
+// MARK: - First launch (the questions: DeviceSetupViews.swift)
 
 /// Said once, on a new device that found the library in iCloud and opened it.
 enum FoundInICloud {
-    static let title = "Your library is in iCloud"
+    static let title = "Found your library in iCloud"
     static let message = "Lunta found the library your other Apple devices keep in iCloud Drive and opened it. If you’d rather keep it in Google Drive (to use it on Android, Windows or Linux too), you can move it in Library Storage."
     static let switchButton = "Use Google Drive Instead…"
 }
@@ -316,6 +189,8 @@ struct LibraryStorageView: View {
     @State private var iCloudAvailable = true
     /// The library's size on disk (iCloud: including what isn't downloaded), for the Google Drive line.
     @State private var librarySize: UInt64?
+    /// "Using Lunta on more devices?": the device question again.
+    @State private var askingDevices = false
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
     #endif
@@ -338,6 +213,15 @@ struct LibraryStorageView: View {
                 }
                 #endif
             } header: { Text("Your library is in") }
+
+            if !mover.working && mover.done == nil {
+                Section {
+                    Text("Tell Lunta which devices you use and it says where your library should be, and how to move it.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Button("Choose Devices…") { askingDevices = true }
+                        .accessibilityIdentifier("storage.devices")
+                } header: { Text("Using Lunta on more devices?") }
+            }
 
             Section {
                 if mover.working {
@@ -372,6 +256,12 @@ struct LibraryStorageView: View {
             guard current != .googleDrive else { return }
             let root = model.libraryURL
             librarySize = await Task.detached(priority: .utility) { LibraryLocation.size(of: root) }.value
+        }
+        .sheet(isPresented: $askingDevices) {
+            DevicesHelperView(current: current, iCloudAvailable: iCloudAvailable,
+                              move: { s in if s == .folder { pickFolder() } else { confirming = s } },
+                              moveTitle: { moveTitle($0) })
+                .environmentObject(model)
         }
         .alert(confirming.map { confirmTitle($0) } ?? "", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }), presenting: confirming) { s in
             Button(s == .googleDrive ? "Sign In and Move" : "Move") { start(s) }

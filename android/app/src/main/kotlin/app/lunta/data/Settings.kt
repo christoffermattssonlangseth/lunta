@@ -98,4 +98,10 @@ class Settings(context: Context) {
     var keepAllPapers: Boolean
         get() = p.getBoolean("keepAllPapers", false)
         set(v) = p.edit { putBoolean("keepAllPapers", v) }
+
+    /** Onboarding: the other devices chosen before signing in to Google, for "On your other devices"
+     *  once the library is open (ids, "mac,iphone"; "" = nothing to show). */
+    var onboardingDevices: String
+        get() = p.getString("onboardingDevices", "")!!
+        set(v) = p.edit { putString("onboardingDevices", v) }
 }

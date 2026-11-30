@@ -218,6 +218,18 @@ final class LayoutCheckTests: XCTestCase {
             if tap(storage) {
                 shot("library-storage")
                 scroll(); shot("library-storage-2")
+                // "Using Lunta on more devices?": the device question again, then the move it suggests
+                let devices = element("storage.devices")
+                for _ in 0..<4 where !(devices.exists && devices.isHittable) { scroll() }
+                if tap(devices) {
+                    shot("storage-devices")
+                    if tap(element("device.android")), tap(button("Continue")) {
+                        shot("storage-devices-plan")
+                        scroll(); shot("storage-devices-plan-2")
+                    } else { XCTFail("[\(config)] no device chips in Library Storage's helper") }
+                    dismissSheet()
+                    Thread.sleep(forTimeInterval: 1)
+                } else { XCTFail("[\(config)] no Choose Devices… in Library Storage") }
                 dismissSheet()
             } else { XCTFail("no Library Storage button") }
             Thread.sleep(forTimeInterval: 1)
@@ -372,8 +384,23 @@ final class LayoutCheckTests: XCTestCase {
     func test12Onboarding() {
         guard wants("onboarding") else { return }
         launch(["-uiTestOnboarding"], waitFor: nil)
+        // which devices? (this one on and fixed)
         shot("onboarding", settle: 2)
-        scroll(); shot("onboarding-2")
+        XCTAssertTrue(element("device.iphone").exists, "[\(config)] no device chips")
+        // with Android: Google Drive on every device
+        guard tap(element("device.android")), tap(button("Continue")) else { XCTFail("[\(config)] no Continue"); return }
+        shot("onboarding-drive")
+        scroll(); shot("onboarding-drive-2")
+        // back, Apple only: iCloud Drive
+        app.swipeDown(velocity: .slow)
+        guard tap(button("Back to devices")), tap(element("device.android")), tap(element("device.mac")), tap(button("Continue")) else {
+            XCTFail("[\(config)] couldn't go back to the devices"); return
+        }
+        shot("onboarding-icloud")
+        // chosen: the library opens, and says what to do on the Mac
+        guard tap(element("plan.go")) else { XCTFail("[\(config)] no Use iCloud Drive"); return }
+        _ = app.staticTexts["On your other devices"].firstMatch.waitForExistence(timeout: 20)
+        shot("onboarding-other-devices", settle: 2)
     }
 
     // MARK: - adding on a slow connection

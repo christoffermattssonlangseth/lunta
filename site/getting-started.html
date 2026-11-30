@@ -67,43 +67,38 @@
 <section>
 <h2 id="setup">1. Choose your setup</h2>
 <p>Your library (papers, PDFs, reading views, highlights and notes) is kept in your own cloud storage, not on
-a Lunta server. Which storage depends on your devices:</p>
+a Lunta server. The first time you open Lunta, it asks <strong>which devices you will use it on</strong> and
+suggests where the library should live. The rule is simple:</p>
 <div class="table-scroll">
 <table>
-  <thead><tr><th scope="col">Your devices</th><th scope="col">Where the library lives</th><th scope="col">What to do</th></tr></thead>
+  <thead><tr><th scope="col">Your devices</th><th scope="col">Where the library lives</th><th scope="col">What to do on each device</th></tr></thead>
   <tbody>
-  <tr><td>Mac, iPhone, iPad only</td><td>iCloud Drive</td><td>When Lunta asks where your library should
-    live, choose <strong>iCloud Drive</strong> (be signed in to iCloud). The library syncs by itself.</td></tr>
-  <tr><td>A Mac, iPhone or iPad plus Android, Windows or Linux, or no iCloud (a managed work Mac, say)</td>
-    <td>Google Drive</td><td>When Lunta asks, choose <strong>Google Drive</strong> and sign in with your
-    Google account, the same on every device. Each device syncs with the <em>Lunta</em> folder in your
-    Drive while Lunta is open on it.</td></tr>
-  <tr><td>Apple devices on iCloud, plus Android, Windows or Linux</td><td>iCloud Drive, with a copy in Google
-    Drive</td><td>On the Mac, choose <strong>Lunta › Also Sync with Google Drive…</strong> and connect your
-    Google account. Sign in with the same account on Android, Windows or Linux. The Mac passes changes
-    between the two while Lunta is open on it, every few minutes.</td></tr>
-  <tr><td>Android, Windows or Linux only</td><td>Google Drive</td><td>On Android, sign in with your Google
-    account in the app. On Windows and Linux, install Google Drive for desktop and open the <em>Lunta</em>
-    folder in your Drive as the library when Lunta asks for one on first start.</td></tr>
+  <tr><td>Only Apple's: Mac, iPhone, iPad</td><td>iCloud Drive</td><td>Choose <strong>iCloud Drive</strong>, and
+    be signed in to iCloud with iCloud Drive turned on. It syncs by itself; a new device finds the library
+    without asking.</td></tr>
+  <tr><td>Anything else: Windows, Linux or Android, alone or with Apple devices</td><td>Google Drive, on every
+    device</td><td>Choose <strong>Google Drive</strong> and sign in with the same Google account on each
+    device. Lunta keeps your library in a <em>Lunta</em> folder in your Drive and sees only its own files.</td></tr>
+  <tr><td>Just one device</td><td>Only on that device</td><td>Nothing to sync. You can move the library to
+    iCloud or Google Drive later.</td></tr>
   </tbody>
 </table>
 </div>
+<p>After choosing, Lunta lists what to do on your other devices (which you can copy or send to yourself).
+Google Drive syncs while Lunta is open: at start, every few minutes and soon after a change; a paper's PDF
+and reading view download when you open it.</p>
 
-<h3 id="where">Where your library lives</h3>
-<p>The first time you open Lunta on a Mac, iPhone or iPad, it asks where your library should live. Lunta has
-no server and no account: your papers, highlights and notes go only to the place you choose.</p>
-<ul>
-  <li><strong>iCloud Drive</strong>, recommended if all your devices are Apple's. If your iCloud already has a
-    Lunta library (you use Lunta on another Mac, iPhone or iPad), Lunta opens it without asking.</li>
-  <li><strong>Google Drive</strong>, if you also use Lunta on Android, Windows or Linux, or can't use iCloud.
-    The library is kept on the device and synced with the <em>Lunta</em> folder in your Drive while Lunta is
-    open: at start, every few minutes and soon after a change. Until Google has verified Lunta, its sign-in
-    page shows a warning: choose <strong>Advanced › Go to Lunta</strong>.</li>
-  <li><strong>Only on this device</strong>, not synced.</li>
-</ul>
-<p>To change it later: on the Mac, <strong>Lunta › Settings › Library › Change…</strong>; on iPhone and iPad,
-<strong>Library Storage…</strong> at the end of the library's list. Lunta copies the library to the new place
-and leaves the old copy where it was.</p>
+<h3 id="where">Chose the wrong one?</h3>
+<p>Open <strong>Library Storage</strong> (on the Mac, <strong>Lunta › Library Storage…</strong>; on iPhone and
+iPad, <strong>Library Storage…</strong> at the end of the library's list; on Windows and Linux,
+<strong>Settings ▾ › Library Storage…</strong>) and choose <strong>Choose Devices…</strong> under
+<em>Using Lunta on more devices?</em>. Lunta says where the library should be and moves it there
+(<strong>Move to Google Drive…</strong>, for example). It copies the library and leaves the old copy where it
+was.</p>
+<p class="muted">Advanced: a Mac whose library is in iCloud can keep it there and also sync it with Google
+Drive (<strong>Lunta › Also Sync with Google Drive…</strong>), passing changes between the two while Lunta is
+open on the Mac. Google Drive on every device is simpler. On a work Mac with OneDrive, Dropbox, Box or a
+network drive instead, <strong>Another Folder…</strong> keeps the library in a folder that service syncs.</p>
 </section>
 
 <section>
