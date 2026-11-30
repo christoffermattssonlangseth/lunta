@@ -405,6 +405,17 @@ test('superscript digits and bracketed numbers in the text: "x.¹", "MRI,²˒³"
   assert.equal(r.doc.getElementById('q').querySelectorAll('span').length, 0);
 });
 
+test('after a short word: "it<sup>4,5</sup>", "in<sup>2</sup>", "it⁴˒⁵" are citations; "cm<sup>2</sup>", "x<sup>2</sup>", "R<sup>2</sup>" are not', () => {
+  const p = page(`<p id="q">that project to it<sup id="a">4,5</sup>, seen in<sup id="b">2</sup> mice, and to it⁴˒⁵ again; 3 cm<sup id="c">2</sup>, x<sup id="d">2</sup>, R<sup id="e">2</sup> = 0.9.</p>` + fiveRefs);
+  const q = p.doc.getElementById('q'), text = q.textContent;
+  const sup = (id) => p.doc.getElementById(id);
+  for (const id of ['a', 'b']) assert.ok(sup(id).classList.contains('m-cite-mark'), id);
+  for (const id of ['c', 'd', 'e']) assert.ok(!sup(id).classList.contains('m-cite-mark'), id);
+  const groups = q.querySelectorAll('span').filter((s) => s.className === 'm-cite-mark').map((s) => s.textContent);
+  assert.deepEqual(groups, ['⁴˒⁵']);
+  assert.equal(q.textContent, text);
+});
+
 test('in pages the card keeps out of the bars: below or above the citation, never under the toolbar or the home bar', () => {
   const p = page(html);
   const El = p.doc.createElement('x').constructor;

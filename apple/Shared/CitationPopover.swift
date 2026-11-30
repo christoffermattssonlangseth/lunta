@@ -228,14 +228,20 @@ extension ReaderAssets {
         }
         return '';
       }
-      // what comes before a citation: a word of three or more letters (not "x²", "cm²") or a
-      // punctuation mark; not a digit ("10³"), a space ("Smith 1,2"), or nothing
-      function citeAfter(before){
+      // what comes before a citation: a word of three or more letters (not "x²", "cm²"), a short
+      // common word ("it⁸,⁹", "in¹²"), or a punctuation mark; not a digit ("10³"), a space
+      // ("Smith 1,2"), or nothing. A group ("8,9", "10–15") may follow any word: units and
+      // variables take one exponent, not a list or a range.
+      var SHORT_WORDS = /^(it|is|as|in|of|to|we|by|on|or|at|an|be|so|us|up|do|if|no|he|me|my|ii|iv|vi)$/i;
+      function citeAfter(before, text){
         var c = before.charAt(before.length - 1);
         if (!c) return false;
         if (/[.,;:!?)\]”’"'%]/.test(c)) return true;
         var run = before.match(/[A-Za-zÀ-ɏͰ-Ͽ]+$/);
-        return !!run && run[0].length >= 3;
+        if (!run) return false;
+        if (run[0].length >= 3 || SHORT_WORDS.test(run[0])) return true;
+        var ns = text ? citeNumbers(String(text).replace(/[()\[\]]/g, '')) : null;
+        return !!ns && ns.length > 1 && run[0].length >= 2;
       }
       function citeOk(t, max){
         var ns = citeNumbers(t.replace(/[()\[\]]/g, ''));
@@ -277,7 +283,7 @@ extension ReaderAssets {
           var links = (outer ? [outer] : []).concat(Array.prototype.slice.call(inner));
           // linked: only links into the reference list (a footnote's marker is a note, not a citation)
           if (links.length && !links.every(function(a){ return a.getAttribute('href') && refTarget(a); })) return;
-          if (!links.length && !citeAfter(charBefore(sup))) return;
+          if (!links.length && !citeAfter(charBefore(sup), t)) return;
           sup.classList.add('m-cite-mark');
           links.forEach(function(a){ a.classList.add('m-cite-a'); });
           markNumbers(sup);
@@ -297,7 +303,7 @@ extension ReaderAssets {
           UNI.lastIndex = 0;
           while ((m = UNI.exec(d))) {
             var before = d.slice(0, m.index) || charBefore(tn);
-            if (citeOk(m[0], max) && citeAfter(before)) hits.push([m.index, m[0].length]);
+            if (citeOk(m[0], max) && citeAfter(before, m[0])) hits.push([m.index, m[0].length]);
           }
           if (!hits.length) return;
           hits.sort(function(a, b){ return a[0] - b[0]; });
