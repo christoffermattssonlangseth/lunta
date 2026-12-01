@@ -1992,6 +1992,12 @@ impl<'a> Analyzer<'a> {
             if affil && (re!(r"(?i)e-?mail:|correspond").is_match(&text) || re!(r"^\d\s?[A-Z]").is_match(&text)) {
                 p.kind = Kind::Front;
             }
+            // the affiliations as a footnote in small type at the foot of the first page, each after
+            // its marker ("aCardiovascular Institute; bCenter for …; ‡Work conducted at …")
+            let h = self.pages[p.page].height;
+            if affil && p.size() <= body - 0.4 && p.bbox().y0 > 0.75 * h && re!(r"^(\d{1,2}|[a-z]|[*∗†‡§¶#])\s?\p{Lu}").is_match(trim(&text)) {
+                p.kind = Kind::Front;
+            }
             // "A and B contributed equally to this work." at the foot of the first page
             if count(&text) < 300 && re!(r"(?i)contributed equally|equal(ly)? contribut|these authors contributed").is_match(&text) {
                 p.kind = Kind::Front;
@@ -2052,8 +2058,21 @@ impl<'a> Analyzer<'a> {
                 m.authors = authors;
             }
         }
+        // no authors in the document information: the byline under the title (a LaTeX report's
+        // "Ada Byron*,1, Alan Turing2,a and Grace Hopper†,1"); a book's are its title page's
+        let paper = !self.book.kind.is_book_like();
+        if paper && m.authors.is_empty() {
+            m.authors = byline_authors(paras);
+        }
         if let Some(y) = info.year {
             m.date = y.to_string();
+        }
+        // a date printed on its own above the title ("2026-12-01" in a technical report's corner) is
+        // the paper's, not the year the PDF was made
+        if paper {
+            if let Some(d) = self.printed_date(paras) {
+                m.date = d;
+            }
         }
         let first_text = paras.iter().take(60).filter(|p| p.page < 2).map(|p| p.text()).collect::<Vec<_>>().join(" ")
             + " "
@@ -2063,6 +2082,156 @@ impl<'a> Analyzer<'a> {
         }
         m
     }
+}
+
+impl Analyzer<'_> {
+    /// A date on a line of its own above the title of the first page (or in its top fifth), as
+    /// YYYY-MM-DD: "2026-12-01", "December 1, 2026", "1 December 2026".
+    fn printed_date(&self, paras: &[Para]) -> Option<String> {
+        let page = self.pages.first()?;
+        let top = paras
+            .iter()
+            .find(|p| p.page == 0 && p.kind == Kind::Title)
+            .map(|p| p.bbox().y0)
+            .unwrap_or(0.2 * page.height)
+            .min(0.25 * page.height);
+        page.lines.iter().filter(|l| l.bbox.y1 <= top + 2.0).find_map(|l| iso_date(&l.text))
+    }
+}
+
+/// A date given on its own ([`super::book::is_date_line`]) as YYYY-MM-DD.
+pub fn iso_date(t: &str) -> Option<String> {
+    let t = trim(t);
+    if !super::book::is_date_line(t) {
+        return None;
+    }
+    const MONTHS: [&str; 12] =
+        ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+    let words: Vec<&str> = t.split(|c: char| c.is_whitespace() || c == ',' || c == '-').filter(|w| !w.is_empty()).collect();
+    let (mut y, mut mo, mut d) = (0, 0, 0);
+    for w in &words {
+        if let Some(i) = MONTHS.iter().position(|m| m.eq_ignore_ascii_case(w)) {
+            mo = i + 1;
+        } else if let Ok(n) = w.parse::<usize>() {
+            if w.len() == 4 {
+                y = n;
+            } else if t.contains('-') && mo == 0 {
+                mo = n;
+            } else {
+                d = n;
+            }
+        }
+    }
+    ((1..=12).contains(&mo) && (1..=31).contains(&d) && y >= 1900).then(|| format!("{y:04}-{mo:02}-{d:02}"))
+}
+
+/// The authors from the byline under the title on the first page (or the second, after a cover):
+/// the lines of names right under it, each name's markers of affiliations and notes left off
+/// ("Ada Byron*,1, Alan Turing2,a, … and Grace Hopper†,1"; "Ada Byron a, Alan Turing b,⁎"). Empty
+/// unless every piece of those lines is a person's name.
+pub fn byline_authors(paras: &[Para]) -> Vec<String> {
+    let Some(ti) = paras.iter().position(|p| p.kind == Kind::Title) else { return Vec::new() };
+    let page = paras[ti].page;
+    if page > 1 {
+        return Vec::new();
+    }
+    let mut names: Vec<String> = Vec::new();
+    let mut skipped = 0;
+    for p in paras[ti + 1..].iter().take(40) {
+        if p.page != page || p.kind == Kind::Abstract {
+            break;
+        }
+        // (an ORCID link under each name)
+        if re!(r"(?i)^(https?://)?(orcid\.org/)?\d{4}-\d{4}-\d{4}-\d{3}[\dX]$").is_match(trim(&p.text())) {
+            continue;
+        }
+        let found = if matches!(p.kind, Kind::Front | Kind::Text | Kind::Heading) { byline_names(&p.text(), !names.is_empty()) } else { None };
+        match found {
+            Some(n) => names.extend(n),
+            None if !names.is_empty() => break,
+            // (the title's second part, an article type, a subtitle)
+            None => {
+                skipped += 1;
+                if skipped > 2 {
+                    break;
+                }
+            }
+        }
+    }
+    names
+}
+
+/// The names of a byline's line (or lines): `None` unless every piece is a person's name, and there
+/// are two of them, or markers after them, or the byline goes on from lines before (`more`).
+pub fn byline_names(text: &str, more: bool) -> Option<Vec<String>> {
+    let t = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let t = re!(r"^(?i:by)\s+").replace(&t, "").into_owned();
+    if t.is_empty()
+        || count(&t) > 3000
+        || re!(r"[@:()\[\]]|https?|www\.|^[\d*∗†‡§¶#⁎✉]").is_match(&t)
+        || re!(r"(?i)universit|institut|department|\bdept\b|\bschool\b|college|hospital|laborator|faculty|\bcent(er|re)\b|\bresearch\b|\binc\b|\bltd\b|corporation|foundation|academy|ministry|clinic|\bprogram|\bgroup\b|\blab\b|\bsciences?\b|correspond|contributed|equally|e-?mail").is_match(&t)
+    {
+        return None;
+    }
+    // the markers right after a name: digits, symbols, and letters after a first of those
+    // ("Wang*,1", "Zhou2,a", "Baker†,2,a,b", "George4,‡")
+    let mk = r"(?:\d{1,2}|[¹²³⁰-⁹]+|[*∗†‡§¶#⁎✉]+)";
+    let marks = re!(&format!(r"([\p{{L}}.])\s?({mk}(?:\s?,\s?(?:{mk}|[a-z]\b))*)"));
+    let mut marked = marks.is_match(&t);
+    let t = marks.replace_all(&t, "$1").into_owned();
+    let mut names: Vec<String> = Vec::new();
+    for piece in re!(r"\s*(?:,|;|&|\band\b)\s*").split(&t) {
+        let piece = piece.trim_matches(|c: char| c.is_whitespace() || "*∗†‡§¶#⁎✉".contains(c));
+        // markers set apart: "Ada Byron a", or a piece of nothing else ("b", "⁎", "2")
+        if piece.is_empty() || re!(r"^([a-z]|\d{1,2}|[¹²³⁰-⁹]+)$").is_match(piece) {
+            marked |= !piece.is_empty();
+            continue;
+        }
+        let piece = match re!(r"^(.*\p{L}{2}\.?)((?:\s+[a-z])+)$").captures(piece) {
+            Some(c) => {
+                marked = true;
+                c[1].to_string()
+            }
+            None => piece.to_string(),
+        };
+        // (a full stop as a marker: PLOS's "Ada Byron1., Alan Turing2.")
+        let piece = re!(r"(\p{Ll}{2})\.$").replace(&piece, "$1").into_owned();
+        if re!(r"^(Jr|Sr|II|III|IV)\.?$").is_match(&piece) {
+            if let Some(last) = names.last_mut() {
+                *last = format!("{last} {piece}");
+                continue;
+            }
+            return None;
+        }
+        // degrees: "MD", "PhD"
+        if re!(r"^(MD|M\.D\.|PhD|Ph\.D\.|MSc|BSc|MPH|MS|MA|BA|DPhil|DSc|RN|MBBS|MBChB|DVM|PharmD|DrPH|MBA|FACS|FRCP\w*|FRCS\w*)$").is_match(&piece) {
+            continue;
+        }
+        if !byline_name(&piece) {
+            return None;
+        }
+        names.push(piece);
+    }
+    (!names.is_empty() && (names.len() >= 2 || marked || more)).then_some(names)
+}
+
+/// A person's name as a byline gives it: two to five words, each capitalised ("Ada", "McNulty",
+/// "Jean-Pierre", "O’Neil"), an initial ("J.", "J.-P.", "E") or a particle ("van", "de"), one of them
+/// a name in letters; no word of a title ("Study", "Review", "Learning").
+fn byline_name(n: &str) -> bool {
+    let words: Vec<&str> = n.split_whitespace().collect();
+    if !(2..=5).contains(&words.len()) {
+        return false;
+    }
+    let word = re!(r"^\p{Lu}[\p{L}'’‐-]*\p{Ll}[\p{L}'’‐-]*\.?$");
+    let initial = re!(r"^\p{Lu}\.?(?:[‐-]?\p{Lu}\.?)*$");
+    let particle = re!(r"^(van|von|de|der|den|del|della|di|da|dos|das|du|la|le|bin|ibn|al|el|ter|ten|zu|y)$");
+    let title_word = re!(
+        r"(?i)^(the|an|of|for|in|on|with|from|to|via|using|study|review|analysis|case|report|introduction|abstract|approach|methods?|towards?|new|novel|models?|learning|data|networks?|cells?|proteins?|genes?|human|deep|large|language|foundation|supplementary|information|materials?|article|letter|original|edition|volume|journal|survey|perspective|commentary|editorial)$"
+    );
+    words.iter().all(|w| (word.is_match(w) || initial.is_match(w) || particle.is_match(w)) && !title_word.is_match(w))
+        && words.iter().any(|w| word.is_match(w))
+        && !particle.is_match(words[words.len() - 1])
 }
 
 /// A surname in the first page's text (lower case): as it is, or its runs of plain letters where an

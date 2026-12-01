@@ -2501,8 +2501,10 @@ fn typesetters_are_no_authors() {
     let log = |_: &str| {};
     let an = Analyzer::new(pages, &mut r, &log);
     let guess = |author: &str| an.meta_guess(&paras, &DocInfo { author: author.into(), ..Default::default() }, || None).authors;
-    assert!(guess("Mosud.Ali").is_empty());
-    assert!(guess("Justine Rizon").is_empty(), "a name the first page doesn't give");
+    // (then the byline under the title gives them)
+    let byline = vec!["Victor E Pollak", "Jonathan A Lorch"];
+    assert_eq!(guess("Mosud.Ali"), byline);
+    assert_eq!(guess("Justine Rizon"), byline, "a name the first page doesn't give");
     assert_eq!(guess("Victor E Pollak; Jonathan A Lorch"), vec!["Victor E Pollak", "Jonathan A Lorch"]);
     assert_eq!(guess("Victor E Pollak {et al.}"), vec!["Victor E Pollak"]);
 }
@@ -2696,4 +2698,180 @@ fn review_build_banners_forms_and_figure_items() {
     assert_eq!(pages.len(), 1);
     assert_eq!(pages[0].lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), vec!["A Paper"]);
     assert_eq!(pages[0].lines[0].page, 0);
+}
+
+/// The names of a byline, each name's markers left off: a LaTeX technical report's superscripts
+/// mixing digits, letters and symbols ("Ada Byron*,1", "Grace Hopper2,a", "Niklaus Wirth†,2,a,b"),
+/// "and" before the last, an Elsevier byline's letters set apart, PLOS's full stops; never a
+/// subtitle, an article type, a journal or the affiliations.
+#[test]
+fn byline_names_without_their_markers() {
+    let names = |t: &str| byline_names(t, false);
+    assert_eq!(
+        names("Ada Byron*,1, Alan Turing*,1, Grace Hopper2,a, Donald E. Knuth3,‡, Niklaus Wirth†,2,a,b and Margaret Hamilton†,1").unwrap(),
+        vec!["Ada Byron", "Alan Turing", "Grace Hopper", "Donald E. Knuth", "Niklaus Wirth", "Margaret Hamilton"]
+    );
+    // the next line of the same byline: one name with its markers, or none at all
+    assert_eq!(byline_names("Barbara Liskov1,", true).unwrap(), vec!["Barbara Liskov"]);
+    assert_eq!(names("Ada Byron a, Alan Turing b, ⁎").unwrap(), vec!["Ada Byron", "Alan Turing"]);
+    assert_eq!(names("Ada Byron1., Alan Turing2., Jean-Pierre van der Berg1,3*").unwrap(), vec!["Ada Byron", "Alan Turing", "Jean-Pierre van der Berg"]);
+    assert_eq!(names("Ada Byron, MD, PhD, and Martin L. King Jr.").unwrap(), vec!["Ada Byron", "Martin L. King Jr."]);
+    assert_eq!(names("J.-P. Sartre¹, M. Curie²").unwrap(), vec!["J.-P. Sartre", "M. Curie"]);
+    for t in [
+        "1 Example Lab, 2 University of Somewhere, 3 Another Institute",
+        "* These authors contributed equally. † These authors jointly supervised this work.",
+        "Corresponding author(s): ada@example.org",
+        "A Case Study",
+        "Research Article",
+        "Nature Communications",
+        "Methods and Applications",
+        "Ada Byron",
+        "Deep Learning, Large Language Models and Cells",
+    ] {
+        assert_eq!(names(t), None, "{t}");
+    }
+    assert_eq!(iso_date("2026-12-01").as_deref(), Some("2026-12-01"));
+    assert_eq!(iso_date("December 1, 2026").as_deref(), Some("2026-12-01"));
+    assert_eq!(iso_date("1 December 2026").as_deref(), Some("2026-12-01"));
+    assert_eq!(iso_date("Received 1 December 2026"), None);
+    // a page of references gives many DOIs: none of them is the paper's
+    assert_eq!(lone_doi("Cite this article: … https://doi.org/10.1000/own.2026.1 …").as_deref(), Some("10.1000/own.2026.1"));
+    assert_eq!(lone_doi("1. A. Author. J. Chem. 2009. doi:10.1000/ref.2009.1\n2. B. Author. 2010. doi:10.1000/ref.2010.2"), None);
+}
+
+/// A LaTeX technical report's first page (as `report_pdf` draws it): the date in the corner above
+/// the title, the byline of names with superscript markers, the affiliations, the note on who
+/// contributed equally, "Corresponding author(s)", an abstract without a heading and the
+/// affiliations' footnote at the foot. The authors and the date come from the page; the footnote is
+/// front matter, not the abstract's last paragraph.
+#[test]
+fn a_reports_byline_and_date_on_the_first_page() {
+    let mut p0 = vec![
+        line("2026-12-01", 0, 500.0, 28.0, 9.0),
+        bold(line("Forecasting Responses of Model Organisms", 0, 62.0, 85.0, 20.0)),
+        bold(line("to Many Small Interventions", 0, 62.0, 109.0, 20.0)),
+        bold(line("Ada Byron*,1, Alan Turing*,1, Grace Hopper2,a, Edsger Dijkstra2,b, Barbara Liskov1,", 0, 62.0, 145.0, 9.0)),
+        bold(line("Donald E. Knuth3,‡, Frances Allen1, Niklaus Wirth†,2,a,b and Margaret Hamilton†,1", 0, 62.0, 158.0, 9.0)),
+        line("1Example Lab, 2University of Somewhere, 3Another Institute", 0, 62.0, 182.0, 8.0),
+        line("*These authors contributed equally. †These authors jointly supervised this work.", 0, 62.0, 202.0, 8.0),
+        line("Corresponding author(s): ada@example.org, margaret@example.org", 0, 62.0, 214.0, 8.0),
+    ];
+    p0.extend(para(LOREM, 0, 62.0, 250.0, 8, 90));
+    p0.push(line("aCardiac Institute; bCenter for Cell Therapy and Department of Pathology; cDepartment of Medicine,", 0, 62.0, 740.0, 6.5));
+    p0.push(line("University of Somewhere. ‡Work conducted in collaboration with the Example Lab.", 0, 62.0, 748.0, 6.5));
+    let mut p1 = vec![bold(line("1. Introduction", 1, 62.0, 87.0, 13.0))];
+    for k in 0..4 {
+        p1.extend(para(LOREM, 1, 62.0, 115.0 + 110.0 * k as f64, 8, 90).into_iter().map(|mut l| {
+            l.size = 11.0;
+            l
+        }));
+    }
+    let pages = vec![
+        Page { width: 595.0, height: 842.0, lines: p0, graphics: PageGraphics::default() },
+        Page { width: 595.0, height: 842.0, lines: p1, graphics: PageGraphics::default() },
+    ];
+    let mut r = White;
+    let log = |_: &str| {};
+    let mut an = Analyzer::new(pages, &mut r, &log);
+    let paras = an.analyze();
+    let info = DocInfo { year: Some(2027), ..Default::default() };
+    let m = an.meta_guess(&paras, &info, || None);
+    assert_eq!(
+        m.authors,
+        vec![
+            "Ada Byron", "Alan Turing", "Grace Hopper", "Edsger Dijkstra", "Barbara Liskov", "Donald E. Knuth", "Frances Allen", "Niklaus Wirth",
+            "Margaret Hamilton"
+        ]
+    );
+    assert_eq!(m.date, "2026-12-01");
+    assert!(m.doi.is_empty());
+    let kind = |s: &str| paras.iter().find(|p| p.text().contains(s)).map(|p| p.kind);
+    for s in ["Ada Byron", "Example Lab", "contributed equally", "Corresponding author", "Cardiac Institute"] {
+        assert_eq!(kind(s), Some(Kind::Front), "{s}");
+    }
+    assert_eq!(kind("quick brown fox"), Some(Kind::Abstract));
+}
+
+/// A LaTeX technical report of three pages (made-up names): the date in the top corner, a title of
+/// two lines, a byline of nine names with superscript markers of digits, letters and symbols over
+/// two lines, the affiliations, the notes on contributions, "Corresponding author(s)", an abstract
+/// without a heading, the affiliations' footnote at the foot; the introduction; and references that
+/// give DOIs on the last page. No DOI of its own, and no author in the document information that
+/// the page names.
+pub(crate) fn report_pdf() -> Vec<u8> {
+    fn t(font: &str, size: f64, x: f64, y: f64, s: &str) -> String {
+        format!("BT /{font} {size} Tf {x} {y} Td ({s}) Tj ET\n")
+    }
+    // a line of pieces, every other one raised in small type ("Ada Byron", "*,1", ", Alan Turing", …)
+    fn sup(font: &str, size: f64, x: f64, y: f64, pieces: &[&str]) -> String {
+        let mut s = format!("BT /{font} {size} Tf {x} {y} Td ");
+        for (i, p) in pieces.iter().enumerate() {
+            if i % 2 == 1 {
+                s += &format!("/F2 {} Tf 3 Ts ({p}) Tj 0 Ts /{font} {size} Tf ", size * 0.7);
+            } else {
+                s += &format!("({p}) Tj ");
+            }
+        }
+        s + "ET\n"
+    }
+    let prose = "Predicting how simple organisms respond to many small interventions is central to understanding them and to planning";
+    let text = |y0: f64, n: usize, size: f64| -> String {
+        (0..n).map(|i| t("F2", size, 62.0, y0 - (size + 2.0) * i as f64, if i + 1 == n { "experiments that test them." } else { prose })).collect()
+    };
+    let p1 = String::new()
+        + &t("F2", 9.0, 500.0, 760.0, "2026-12-01")
+        + &t("F1", 20.0, 62.0, 700.0, "Forecasting Responses of Model Organisms")
+        + &t("F1", 20.0, 62.0, 676.0, "to Many Small Interventions")
+        + &sup("F3", 9.0, 62.0, 640.0, &["Ada Byron", "*,1", ", Alan Turing", "*,1", ", Grace Hopper", "2,a", ", Edsger Dijkstra", "2,b", ", Barbara Liskov", "1", ","])
+        + &sup("F3", 9.0, 62.0, 627.0, &["Donald E. Knuth", "3,\\207", ", Frances Allen", "1", ", Niklaus Wirth", "\\206,2,a,b", " and Margaret Hamilton", "\\206,1"])
+        + &sup("F2", 8.0, 62.0, 605.0, &["", "1", "Example Lab, ", "2", "University of Somewhere, ", "3", "Another Institute"])
+        + &sup("F2", 8.0, 62.0, 585.0, &["", "*", "These authors contributed equally. ", "\\206", "These authors jointly supervised this work."])
+        + &t("F2", 8.0, 62.0, 573.0, "Corresponding author\\(s\\): ada@example.org, margaret@example.org")
+        + &text(540.0, 10, 10.0)
+        + &sup("F2", 6.5, 62.0, 48.0, &["", "a", "Cardiac Institute; ", "b", "Center for Cell Therapy and Department of Pathology; ", "c", "Department of Medicine,"])
+        + &sup("F2", 6.5, 62.0, 40.0, &["University of Somewhere. ", "\\207", "Work conducted in collaboration with the Example Lab."]);
+    let p2 = String::new() + &t("F1", 13.0, 62.0, 720.0, "1. Introduction") + &text(700.0, 30, 11.0);
+    let p3 = String::new()
+        + &t("F1", 13.0, 62.0, 720.0, "References")
+        + &t("F2", 10.0, 62.0, 700.0, "[1] A. Writer. Boxes in solution. J. Chem. 4:1-9, 2009. doi:10.1000/ref.2009.1")
+        + &t("F2", 10.0, 62.0, 686.0, "[2] B. Writer. More boxes. Nat. Boxes 2:3-4, 2010. https://doi.org/10.1000/ref.2010.2")
+        + &t("F2", 10.0, 62.0, 672.0, "[3] C. Writer. The last box. Box Lett. 1:1, 2011. doi:10.1000/ref.2011.3");
+    pdf_with_fonts(&[p1, p2, p3], "", &["Helvetica-Bold", "Times-Roman", "Times-Bold"])
+}
+
+/// [`report_pdf`] through PDFium: the authors and the full date from the first page, no DOI from
+/// the references, and the front matter on the title page, the footnote not in the abstract.
+/// `P2E_TEST_PDF_DIR` keeps the PDF there (to try it with the Swift converter).
+#[test]
+#[ignore]
+fn pdfium_report_byline_date_and_no_doi_from_the_references() {
+    let dir = tmp("report");
+    let data = report_pdf();
+    if let Some(d) = std::env::var_os("P2E_TEST_PDF_DIR") {
+        std::fs::write(PathBuf::from(d).join("report.pdf"), &data).unwrap();
+    }
+    let pdf = dir.join("report.pdf");
+    std::fs::write(&pdf, &data).unwrap();
+    assert_eq!(doi_in_pdf(&data), None);
+    let opts = Options { offline: true, ..Default::default() };
+    let r = super::super::convert_file_with(&pdf, &dir, &opts).unwrap();
+    assert_eq!(r.title, "Forecasting Responses of Model Organisms to Many Small Interventions");
+    assert_eq!(
+        r.meta.authors,
+        vec![
+            "Ada Byron", "Alan Turing", "Grace Hopper", "Edsger Dijkstra", "Barbara Liskov", "Donald E. Knuth", "Frances Allen", "Niklaus Wirth",
+            "Margaret Hamilton"
+        ]
+    );
+    assert_eq!(r.meta.date, "2026-12-01");
+    assert_eq!(r.meta.doi, "");
+    let mut z = zip::ZipArchive::new(std::fs::File::open(&r.file).unwrap()).unwrap();
+    let title = read(&mut z, "EPUB/text/title.xhtml");
+    for s in ["Example Lab", "contributed equally", "Corresponding author(s)", "Cardiac Institute"] {
+        assert!(title.contains(s), "{s} missing from {title}");
+    }
+    let abs = read(&mut z, "EPUB/text/ch01.xhtml");
+    assert!(abs.contains("Predicting how simple organisms"), "{abs}");
+    assert!(!abs.contains("Cardiac Institute"), "{abs}");
+    std::fs::remove_dir_all(dir).ok();
 }

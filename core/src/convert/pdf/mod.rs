@@ -98,13 +98,28 @@ fn quick_doi_doc(doc: &PdfDocument) -> Option<String> {
         return None;
     }
     let mut text = extract::doc_info(doc).subject + " ";
-    let mut idx: Vec<usize> = (0..n.min(2)).collect();
-    idx.push(n - 1);
-    for i in idx {
+    for i in 0..n.min(2) {
         text += &extract::page_text(doc, i);
         text.push(' ');
     }
-    super::resolver::doi_in(&text)
+    if let Some(d) = super::resolver::doi_in(&text) {
+        return Some(d);
+    }
+    // the last page's DOI ("Cite this article: …"), not one of a reference list's
+    if n > 2 { lone_doi(&extract::page_text(doc, n - 1)) } else { None }
+}
+
+/// The DOI a text gives when it gives only one (a page of references gives many).
+pub fn lone_doi(text: &str) -> Option<String> {
+    let mut found: Vec<String> = Vec::new();
+    for m in layout::re!(r"(?i)10\.\d{4,9}/\S+").find_iter(text) {
+        if let Some(d) = super::resolver::doi_in(m.as_str()) {
+            if !found.iter().any(|f| f.eq_ignore_ascii_case(&d)) {
+                found.push(d);
+            }
+        }
+    }
+    if found.len() == 1 { found.pop() } else { None }
 }
 
 /// The DOI printed in a PDF (first pages, last page, document info), if any.

@@ -2206,6 +2206,10 @@ final class PDFAnalyzer {
         for p in paras where p.page == 0 && p.kind == .text && p.boxed == nil {
             let affil = p.text.matches(#"(?i)universit|institut|department|hospital|laborator|faculty"#)
             if affil && (p.text.matches(#"(?i)e-?mail:|correspond"#) || p.text.matches(#"^\d\s?[A-Z]"#)) { p.kind = .front }
+            // the affiliations as a footnote in small type at the foot of the first page, each after its
+            // marker ("aCardiovascular Institute; bCenter for …; ‡Work conducted at …")
+            if affil && p.size <= body - 0.4 && p.bbox.y0 > 0.75 * boxes[p.page].height
+                && p.text.trimmingCharacters(in: .whitespaces).matches(#"^(\d{1,2}|[a-z]|[*∗†‡§¶#])\s?\p{Lu}"#) { p.kind = .front }
             // "A and B contributed equally to this work." at the foot of the first page
             if p.text.count < 300 && p.text.matches(#"(?i)contributed equally|equal(ly)? contribut|these authors contributed"#) { p.kind = .front }
         }
@@ -2334,13 +2338,131 @@ final class PDFAnalyzer {
                 m.authors = authors
             }
         }
+        // no authors in the document information: the byline under the title (a LaTeX report's
+        // "Ada Byron*,1, Alan Turing2,a and Grace Hopper†,1"); a book's are its title page's
+        let paper = !kind.isBookLike
+        if paper && m.authors.isEmpty { m.authors = Self.bylineAuthors(paras) }
         if let d = attrs[PDFDocumentAttribute.creationDateAttribute] as? Date {
             m.date = String(Calendar(identifier: .gregorian).component(.year, from: d))
         }
+        // a date printed on its own above the title ("2026-12-01" in a technical report's corner) is the
+        // paper's, not the year the PDF was made
+        if paper, let d = printedDate(paras) { m.date = d }
         let firstText = paras.prefix(60).filter { $0.page < 2 }.map(\.text).joined(separator: " ")
             + " " + ((attrs[PDFDocumentAttribute.subjectAttribute] as? String) ?? "")
         if let d = Resolver.doi(in: firstText) ?? Self.quickDOI(doc) { m.doi = d }
         return m
+    }
+
+    /// A date on a line of its own above the title of the first page (or in its top fifth), as YYYY-MM-DD:
+    /// "2026-12-01", "December 1, 2026", "1 December 2026".
+    func printedDate(_ paras: [Para]) -> String? {
+        guard let lines = pagesLines.first, let box = boxes.first else { return nil }
+        let top = min(paras.first { $0.page == 0 && $0.kind == .title }?.bbox.y0 ?? 0.2 * box.height, 0.25 * box.height)
+        return lines.filter { $0.bbox.y1 <= top + 2 }.lazy.compactMap { Self.isoDate($0.text) }.first
+    }
+
+    /// A date given on its own (`isDateLine`) as YYYY-MM-DD.
+    static func isoDate(_ s: String) -> String? {
+        let t = s.trimmingCharacters(in: .whitespaces)
+        guard isDateLine(t) else { return nil }
+        let months = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+        var (y, mo, d) = (0, 0, 0)
+        for w in t.split(whereSeparator: { $0.isWhitespace || $0 == "," || $0 == "-" }) {
+            if let i = months.firstIndex(of: w.lowercased()) { mo = i + 1 }
+            else if let n = Int(w) {
+                if w.count == 4 { y = n } else if t.contains("-") && mo == 0 { mo = n } else { d = n }
+            }
+        }
+        guard (1...12).contains(mo), (1...31).contains(d), y >= 1900 else { return nil }
+        return String(format: "%04d-%02d-%02d", y, mo, d)
+    }
+
+    /// The authors from the byline under the title on the first page (or the second, after a cover): the
+    /// lines of names right under it, each name's markers of affiliations and notes left off ("Ada Byron*,1,
+    /// Alan Turing2,a, … and Grace Hopper†,1"; "Ada Byron a, Alan Turing b,⁎"). Empty unless every piece of
+    /// those lines is a person's name.
+    static func bylineAuthors(_ paras: [Para]) -> [String] {
+        guard let ti = paras.firstIndex(where: { $0.kind == .title }), paras[ti].page <= 1 else { return [] }
+        let page = paras[ti].page
+        var names: [String] = []
+        var skipped = 0
+        for p in paras[(ti + 1)...].prefix(40) {
+            if p.page != page || p.kind == .abstract { break }
+            // (an ORCID link under each name)
+            if p.text.trimmingCharacters(in: .whitespaces).matches(#"(?i)^(https?://)?(orcid\.org/)?\d{4}-\d{4}-\d{4}-\d{3}[\dX]$"#) { continue }
+            if [.front, .text, .heading].contains(p.kind), let n = bylineNames(p.text, more: !names.isEmpty) {
+                names += n
+            } else if !names.isEmpty {
+                break
+            } else {
+                // (the title's second part, an article type, a subtitle)
+                skipped += 1
+                if skipped > 2 { break }
+            }
+        }
+        return names
+    }
+
+    /// The names of a byline's line (or lines): nil unless every piece is a person's name, and there are
+    /// two of them, or markers after them, or the byline goes on from lines before (`more`).
+    static func bylineNames(_ text: String, more: Bool) -> [String]? {
+        var t = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        t = t.replacingOccurrences(of: #"^(?i:by)\s+"#, with: "", options: .regularExpression)
+        if t.isEmpty || t.count > 3000 || t.matches(#"[@:()\[\]]|https?|www\.|^[\d*∗†‡§¶#⁎✉]"#)
+            || t.matches(#"(?i)universit|institut|department|\bdept\b|\bschool\b|college|hospital|laborator|faculty|\bcent(er|re)\b|\bresearch\b|\binc\b|\bltd\b|corporation|foundation|academy|ministry|clinic|\bprogram|\bgroup\b|\blab\b|\bsciences?\b|correspond|contributed|equally|e-?mail"#) {
+            return nil
+        }
+        // the markers right after a name: digits, symbols, and letters after a first of those
+        // ("Wang*,1", "Zhou2,a", "Baker†,2,a,b", "George4,‡")
+        let mk = #"(?:\d{1,2}|[¹²³⁰-⁹]+|[*∗†‡§¶#⁎✉]+)"#
+        let marks = re(#"([\p{L}.])\s?("# + mk + #"(?:\s?,\s?(?:"# + mk + #"|[a-z]\b))*)"#)
+        var marked = marks.test(t)
+        t = marks.stringByReplacingMatches(in: t, range: NSRange(location: 0, length: (t as NSString).length), withTemplate: "$1")
+        let sep = re(#"\s*(?:,|;|&|\band\b)\s*"#)
+        t = sep.stringByReplacingMatches(in: t, range: NSRange(location: 0, length: (t as NSString).length), withTemplate: "\u{1}")
+        let trimmed = CharacterSet.whitespaces.union(CharacterSet(charactersIn: "*∗†‡§¶#⁎✉"))
+        var names: [String] = []
+        for raw in t.components(separatedBy: "\u{1}") {
+            var piece = raw.trimmingCharacters(in: trimmed)
+            // markers set apart: "Ada Byron a", or a piece of nothing else ("b", "⁎", "2")
+            if piece.isEmpty || piece.matches(#"^([a-z]|\d{1,2}|[¹²³⁰-⁹]+)$"#) {
+                marked = marked || !piece.isEmpty
+                continue
+            }
+            let ns = piece as NSString
+            if let m = re(#"^(.*\p{L}{2}\.?)((?:\s+[a-z])+)$"#).firstMatch(in: piece, range: NSRange(location: 0, length: ns.length)) {
+                marked = true
+                piece = ns.substring(with: m.range(at: 1))
+            }
+            // (a full stop as a marker: PLOS's "Ada Byron1., Alan Turing2.")
+            piece = piece.replacingOccurrences(of: #"(\p{Ll}{2})\.$"#, with: "$1", options: .regularExpression)
+            if piece.matches(#"^(Jr|Sr|II|III|IV)\.?$"#) {
+                guard let last = names.popLast() else { return nil }
+                names.append("\(last) \(piece)")
+                continue
+            }
+            // degrees: "MD", "PhD"
+            if piece.matches(#"^(MD|M\.D\.|PhD|Ph\.D\.|MSc|BSc|MPH|MS|MA|BA|DPhil|DSc|RN|MBBS|MBChB|DVM|PharmD|DrPH|MBA|FACS|FRCP\w*|FRCS\w*)$"#) { continue }
+            guard bylineName(piece) else { return nil }
+            names.append(piece)
+        }
+        return !names.isEmpty && (names.count >= 2 || marked || more) ? names : nil
+    }
+
+    /// A person's name as a byline gives it: two to five words, each capitalised ("Ada", "McNulty",
+    /// "Jean-Pierre", "O’Neil"), an initial ("J.", "J.-P.", "E") or a particle ("van", "de"), one of them a
+    /// name in letters; no word of a title ("Study", "Review", "Learning").
+    static func bylineName(_ n: String) -> Bool {
+        let words = n.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard (2...5).contains(words.count) else { return false }
+        let word = #"^\p{Lu}[\p{L}'’‐-]*\p{Ll}[\p{L}'’‐-]*\.?$"#
+        let initial = #"^\p{Lu}\.?(?:[‐-]?\p{Lu}\.?)*$"#
+        let particle = #"^(van|von|de|der|den|del|della|di|da|dos|das|du|la|le|bin|ibn|al|el|ter|ten|zu|y)$"#
+        let titleWord = #"(?i)^(the|an|of|for|in|on|with|from|to|via|using|study|review|analysis|case|report|introduction|abstract|approach|methods?|towards?|new|novel|models?|learning|data|networks?|cells?|proteins?|genes?|human|deep|large|language|foundation|supplementary|information|materials?|article|letter|original|edition|volume|journal|survey|perspective|commentary|editorial)$"#
+        return words.allSatisfy { ($0.matches(word) || $0.matches(initial) || $0.matches(particle)) && !$0.matches(titleWord) }
+            && words.contains { $0.matches(word) }
+            && !words[words.count - 1].matches(particle)
     }
 
     /// A surname in the first page's text (lower case): as it is, or its runs of plain letters where
@@ -2367,8 +2489,22 @@ final class PDFAnalyzer {
     /// Quick DOI sniff from the first pages, before the full analysis.
     static func quickDOI(_ doc: PDFDocument) -> String? {
         var text = ((doc.documentAttributes?[PDFDocumentAttribute.subjectAttribute] as? String) ?? "") + " "
-        for i in Array(0..<min(2, doc.pageCount)) + [doc.pageCount - 1] { text += (doc.page(at: i)?.string ?? "") + " " }
-        return Resolver.doi(in: text)
+        for i in 0..<min(2, doc.pageCount) { text += (doc.page(at: i)?.string ?? "") + " " }
+        if let d = Resolver.doi(in: text) { return d }
+        // the last page's DOI ("Cite this article: …"), not one of a reference list's
+        return doc.pageCount > 2 ? loneDOI(doc.page(at: doc.pageCount - 1)?.string ?? "") : nil
+    }
+
+    /// The DOI a text gives when it gives only one (a page of references gives many).
+    static func loneDOI(_ text: String) -> String? {
+        var found: [String] = []
+        let ns = text as NSString
+        for m in re(#"(?i)10\.\d{4,9}/\S+"#).matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            if let d = Resolver.doi(in: ns.substring(with: m.range)), !found.contains(where: { $0.caseInsensitiveCompare(d) == .orderedSame }) {
+                found.append(d)
+            }
+        }
+        return found.count == 1 ? found[0] : nil
     }
 }
 

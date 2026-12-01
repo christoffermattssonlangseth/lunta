@@ -41,3 +41,88 @@ final class FrontMatterTests: XCTestCase {
         }
     }
 }
+
+/// A LaTeX technical report with superscript affiliation markers (made-up names): the byline under the
+/// title gives the authors, markers left off; the date above the title is the paper's; the affiliations'
+/// footnote at the foot of the first page is front matter, not the abstract's; and the references' DOIs
+/// on the last page are not the paper's.
+final class ReportBylineTests: XCTestCase {
+    typealias Piece = FootnoteTests.Piece
+
+    func testBylineNamesWithoutTheirMarkers() {
+        let names = { (t: String) in PDFAnalyzer.bylineNames(t, more: false) }
+        XCTAssertEqual(names("Ada Byron*,1, Alan Turing*,1, Grace Hopper2,a, Donald E. Knuth3,‡, Niklaus Wirth†,2,a,b and Margaret Hamilton†,1"),
+                       ["Ada Byron", "Alan Turing", "Grace Hopper", "Donald E. Knuth", "Niklaus Wirth", "Margaret Hamilton"])
+        // the next line of the same byline: one name with its markers, or none at all
+        XCTAssertEqual(PDFAnalyzer.bylineNames("Barbara Liskov1,", more: true), ["Barbara Liskov"])
+        XCTAssertEqual(names("Ada Byron a, Alan Turing b, ⁎"), ["Ada Byron", "Alan Turing"])
+        XCTAssertEqual(names("Ada Byron1., Alan Turing2., Jean-Pierre van der Berg1,3*"), ["Ada Byron", "Alan Turing", "Jean-Pierre van der Berg"])
+        XCTAssertEqual(names("Ada Byron, MD, PhD, and Martin L. King Jr."), ["Ada Byron", "Martin L. King Jr."])
+        XCTAssertEqual(names("J.-P. Sartre¹, M. Curie²"), ["J.-P. Sartre", "M. Curie"])
+        for t in ["1 Example Lab, 2 University of Somewhere, 3 Another Institute",
+                  "* These authors contributed equally. † These authors jointly supervised this work.",
+                  "Corresponding author(s): ada@example.org", "A Case Study", "Research Article", "Nature Communications",
+                  "Methods and Applications", "Ada Byron", "Deep Learning, Large Language Models and Cells"] {
+            XCTAssertNil(names(t), t)
+        }
+        XCTAssertEqual(PDFAnalyzer.isoDate("2026-12-01"), "2026-12-01")
+        XCTAssertEqual(PDFAnalyzer.isoDate("December 1, 2026"), "2026-12-01")
+        XCTAssertEqual(PDFAnalyzer.isoDate("1 December 2026"), "2026-12-01")
+        XCTAssertNil(PDFAnalyzer.isoDate("Received 1 December 2026"))
+        XCTAssertEqual(PDFAnalyzer.loneDOI("Cite this article: … https://doi.org/10.1000/own.2026.1 …"), "10.1000/own.2026.1")
+        XCTAssertNil(PDFAnalyzer.loneDOI("1. A. Author. J. Chem. 2009. doi:10.1000/ref.2009.1\n2. B. Author. 2010. doi:10.1000/ref.2010.2"))
+    }
+
+    /// A line of pieces, every other one a marker raised in small type ("Ada Byron", "*,1", ", Alan Turing", …).
+    static func sup(_ pieces: [String], y: CGFloat, size: CGFloat, font: String = "Times-Roman") -> [Piece] {
+        var out: [Piece] = []
+        var x: CGFloat = 62
+        for (i, p) in pieces.enumerated() where !p.isEmpty {
+            let s = i % 2 == 1 ? size * 0.7 : size
+            out.append(Piece(text: p, size: s, x: x, y: y, raise: i % 2 == 1 ? 3 : 0, font: font))
+            x += FootnoteTests.width(p, s) + 0.2
+        }
+        return out
+    }
+
+    static func reportPDF() -> Data {
+        let prose = "Predicting how simple organisms respond to many small interventions is central to understanding them"
+        var p1: [Piece] = [Piece(text: "2026-12-01", size: 9, x: 500, y: 32),
+                           Piece(text: "Forecasting Responses of Model Organisms", size: 20, x: 62, y: 92, font: "Times-Bold"),
+                           Piece(text: "to Many Small Interventions", size: 20, x: 62, y: 116, font: "Times-Bold")]
+        p1 += sup(["Ada Byron", "*,1", ", Alan Turing", "*,1", ", Grace Hopper", "2,a", ", Edsger Dijkstra", "2,b", ", Barbara Liskov", "1", ","],
+                  y: 152, size: 9, font: "Times-Bold")
+        p1 += sup(["Donald E. Knuth", "3,‡", ", Frances Allen", "1", ", Niklaus Wirth", "†,2,a,b", " and Margaret Hamilton", "†,1"],
+                  y: 165, size: 9, font: "Times-Bold")
+        p1 += sup(["", "1", "Example Lab, ", "2", "University of Somewhere, ", "3", "Another Institute"], y: 187, size: 8)
+        p1 += sup(["", "*", "These authors contributed equally. ", "†", "These authors jointly supervised this work."], y: 207, size: 8)
+        p1.append(Piece(text: "Corresponding author(s): ada@example.org, margaret@example.org", size: 8, x: 62, y: 219))
+        for k in 0..<10 { p1.append(Piece(text: k == 9 ? "experiments that test them." : prose, x: 62, y: 252 + 12 * CGFloat(k))) }
+        p1 += sup(["", "a", "Cardiac Institute; ", "b", "Center for Cell Therapy and Department of Pathology; ", "c", "Department of Medicine,"], y: 744, size: 6.5)
+        p1 += sup(["University of Somewhere. ", "‡", "Work conducted in collaboration with the Example Lab."], y: 752, size: 6.5)
+        var p2: [Piece] = [Piece(text: "1. Introduction", size: 13, x: 62, y: 72, font: "Times-Bold")]
+        for k in 0..<30 { p2.append(Piece(text: k == 29 ? "experiments that test them." : prose, size: 11, x: 62, y: 92 + 13 * CGFloat(k))) }
+        let p3: [Piece] = [Piece(text: "References", size: 13, x: 62, y: 72, font: "Times-Bold"),
+                           Piece(text: "[1] A. Writer. Boxes in solution. J. Chem. 4:1-9, 2009. doi:10.1000/ref.2009.1", x: 62, y: 92),
+                           Piece(text: "[2] B. Writer. More boxes. Nat. Boxes 2:3-4, 2010. https://doi.org/10.1000/ref.2010.2", x: 62, y: 106),
+                           Piece(text: "[3] C. Writer. The last box. Box Lett. 1:1, 2011. doi:10.1000/ref.2011.3", x: 62, y: 120)]
+        return FootnoteTests.pdf([p1, p2, p3])
+    }
+
+    func testAReportsBylineDateAndNoDOIFromItsReferences() async throws {
+        let pdf = Self.reportPDF()
+        XCTAssertNil(Paper2Epub.doi(inPDF: pdf))
+        let book = try await PDFBook.build(pdf, meta: PaperMeta(), log: { _ in })
+        XCTAssertEqual(book.meta.title, "Forecasting Responses of Model Organisms to Many Small Interventions")
+        XCTAssertEqual(book.meta.authors, ["Ada Byron", "Alan Turing", "Grace Hopper", "Edsger Dijkstra", "Barbara Liskov", "Donald E. Knuth",
+                                           "Frances Allen", "Niklaus Wirth", "Margaret Hamilton"])
+        XCTAssertEqual(book.meta.date, "2026-12-01")
+        XCTAssertEqual(book.meta.doi, "")
+        for s in ["Example Lab", "contributed equally", "Corresponding author(s)", "Cardiac Institute"] {
+            XCTAssertTrue(book.meta.affiliationsHTML.contains(s), "\(s) missing from \(book.meta.affiliationsHTML)")
+        }
+        let abstract = book.chapters.first?.html ?? ""
+        XCTAssertTrue(abstract.contains("Predicting how simple organisms"), abstract)
+        XCTAssertFalse(abstract.contains("Cardiac Institute"), abstract)
+    }
+}
