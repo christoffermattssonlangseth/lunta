@@ -142,6 +142,20 @@ fun InfoScreen(model: AppModel, id: String) {
                     TextButton({ pickPdf.launch(arrayOf("application/pdf")) }) { Text("Replace PDF…") }
                 }
             }
+            // Find PDF: free to read on a site that doesn't let apps download its PDFs (PubMed Central)
+            val free = model.freeToRead[p.id]
+            if (free != null && !hasPdf) {
+                Card(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Free to read on ${free.label}, but ${free.label} doesn’t let apps download its PDFs.", style = MaterialTheme.typography.bodyMedium)
+                        Button({ runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(free.url))) } }) {
+                            Icon(Icons.Outlined.OpenInBrowser, null); Spacer(Modifier.width(6.dp)); Text("Open on ${free.label}")
+                        }
+                        Text("Download the PDF there, then tap Add PDF from Files and pick it from Downloads.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
 
             if (p.meta.abstractText.isNotBlank()) {
                 Spacer(Modifier.height(20.dp))

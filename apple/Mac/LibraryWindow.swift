@@ -638,6 +638,7 @@ struct PaperDetail: View {
                 AddingStatus(paperID: paper.id)
                 actions
                 if let note { Text(note).font(.callout).foregroundStyle(.secondary) }
+                FreeToReadNote(paper: paper)
                 if !paper.meta.abstractText.isEmpty {
                     Card(title: "Abstract") {
                         Text(paper.meta.abstractText).textSelection(.enabled).lineSpacing(4)
@@ -759,6 +760,8 @@ struct PaperDetail: View {
     private func findPDF() async {
         if let source = await model.findPDF(paper.id) {
             note = "PDF found via \(source)."
+        } else if model.freeToRead[paper.id] != nil {
+            note = nil   // FreeToReadNote: the site to open, and how to bring the PDF in
         } else {
             note = "No open-access PDF found. Download it with your institution's access, then drop it here or use Add PDF…."
             if !paper.meta.doi.isEmpty, let u = URL(string: "https://doi.org/\(paper.meta.doi)") { NSWorkspace.shared.open(u) }

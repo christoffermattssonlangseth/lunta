@@ -627,11 +627,18 @@ class AppModel(val app: Application) {
         }
     }
 
+    /** Papers Find PDF found free to read on a site that doesn't let apps download the PDF
+     *  (PubMed Central): their info page says so, with the site to open. */
+    val freeToRead = mutableStateMapOf<String, uniffi.lunta_core.ReadableAt>()
+
     fun findPdf(id: String) {
         val lib = library ?: return
-        busy("Looking for an open-access PDF…", { withContext(Dispatchers.IO) { lib.findPdf(id) } }) { src ->
+        busy("Looking for an open-access PDF…", { withContext(Dispatchers.IO) { lib.findPdfOrPage(id) } }) { o ->
             reload()
-            info = if (src != null) "Found the PDF at $src." else "No open-access PDF found for this paper."
+            val src = o.source
+            o.readableAt?.let { freeToRead[id] = it }
+            if (src != null) info = "Found the PDF at $src."
+            else if (o.readableAt == null) info = "No open-access PDF found for this paper."
             if (src != null && paper(id)?.hasEpub == false) makeReadingView(id)
         }
     }

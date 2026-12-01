@@ -55,6 +55,7 @@ struct PaperInfoView: View {
                     }
                     if let busy { HStack { ProgressView(); Text(busy).font(.footnote).foregroundStyle(.secondary) } }
                     if let note { Text(note).font(.footnote).foregroundStyle(.secondary) }
+                    FreeToReadNote(paper: p)
                     if !p.meta.abstractText.isEmpty {
                         Card(title: "Abstract") { Text(p.meta.abstractText).font(.callout).lineSpacing(3).textSelection(.enabled) }
                     }
@@ -151,6 +152,7 @@ struct PaperInfoView: View {
                 Button {
                     run("Searching open-access sources…") {
                         if let s = await model.findPDF(p.id) { note = "PDF found via \(s)." }
+                        else if model.freeToRead[p.id] != nil { note = nil }   // FreeToReadNote says where
                         else { note = "No open-access PDF found. Download it from the publisher, then add it from Files (or share it to Lunta)." }
                     }
                 } label: { Label("Find PDF", systemImage: "magnifyingglass") }

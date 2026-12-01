@@ -1,6 +1,7 @@
 //! Metadata lookup: Crossref (DOI), Europe PMC (PMID / PMCID), arXiv.
 
 use crate::model::*;
+use crate::Library;
 use regex::Regex;
 use serde_json::Value;
 use std::sync::OnceLock;
@@ -1166,6 +1167,11 @@ struct Found {
     published: Vec<(String, String)>,
     accepted: Vec<(String, String)>,
     preprints: Vec<(String, String)>,
+    /// Europe PMC says the article is free to read in PMC / Europe PMC (availabilityCode F or OA).
+    free_in_pmc: bool,
+    /// Pages where the paper is free to read, best first (address, site's name): for when no PDF
+    /// downloads (see [`ReadableAt`]).
+    readable: Vec<(String, String)>,
 }
 
 /// A lookup (a test's stand-in for the network).
@@ -1176,6 +1182,11 @@ pub(crate) type Get = std::sync::Arc<dyn Fn(&str) -> Result<String> + Send + Syn
 /// the other gets 1.5 s more (both give the PMCID). One after the other, a slow source held up
 /// the rest: Europe PMC alone, when it has bad minutes, took 30 s (the whole time limit).
 pub(crate) fn pdf_candidates_with(m: &PaperMeta, get: Get) -> Vec<PdfCandidate> {
+    pdf_sources_with(m, get).0
+}
+
+/// The candidates, and where the paper is free to read (for when none of them downloads).
+pub(crate) fn pdf_sources_with(m: &PaperMeta, get: Get) -> (Vec<PdfCandidate>, Option<ReadableAt>) {
     use std::sync::mpsc::TryRecvError;
     use std::time::Instant;
     let ask = |f: fn(&PaperMeta, &dyn Fn(&str) -> Result<String>) -> Found| {
@@ -1256,7 +1267,56 @@ pub(crate) fn pdf_candidates_with(m: &PaperMeta, get: Get) -> Vec<PdfCandidate> 
     if crate::worktype::from_type(&typed.work_type).is_none() {
         typed.work_type = oa.work_type;
     }
-    preprint_or_published(&typed, out)
+    let pmcid = [&m.pmcid, &epmc.pmcid, &oa.pmcid].into_iter().find(|x| !x.is_empty()).cloned().unwrap_or_default();
+    let readable = readable_at(&pmcid, epmc.free_in_pmc, &oa.readable, &epmc.readable);
+    (preprint_or_published(&typed, out), readable)
+}
+
+/// A page where the paper is free to read, for when no PDF could be downloaded: some sites show
+/// the paper to people but refuse apps its PDF (PubMed Central's PDFs sit behind a check that
+/// only a browser passes; Europe PMC's answer apps with 403). The person opens it and saves the
+/// PDF themselves.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct ReadableAt {
+    /// e.g. https://pmc.ncbi.nlm.nih.gov/articles/PMC1937554/
+    pub url: String,
+    /// The site's name, e.g. "PubMed Central"
+    pub label: String,
+}
+
+const PMC: &str = "PubMed Central";
+
+/// A page of PubMed Central or Europe PMC.
+fn is_pmc_page(url: &str) -> bool {
+    let u = url.to_lowercase();
+    u.contains("ncbi.nlm.nih.gov/pmc/") || u.contains("pmc.ncbi.nlm.nih.gov/") || u.contains("europepmc.org/")
+}
+
+fn pmc_page(pmcid: &str) -> String {
+    format!("https://pmc.ncbi.nlm.nih.gov/articles/{pmcid}/")
+}
+
+/// Best first: PubMed Central (Europe PMC says it is free there, or OpenAlex's open copy is
+/// there), OpenAlex's open locations, the journal (Europe PMC: free at the DOI), then a PMCID
+/// alone (an article in PMC is free to read there, unless still under embargo).
+fn readable_at(pmcid: &str, free_in_pmc: bool, openalex: &[(String, String)], epmc: &[(String, String)]) -> Option<ReadableAt> {
+    let at = |url: String, label: &str| Some(ReadableAt { url, label: label.into() });
+    if free_in_pmc && !pmcid.is_empty() {
+        return at(pmc_page(pmcid), PMC);
+    }
+    if let Some((u, l)) = openalex.first() {
+        if is_pmc_page(u) {
+            return at(if pmcid.is_empty() { u.clone() } else { pmc_page(pmcid) }, PMC);
+        }
+        return at(u.clone(), l);
+    }
+    if let Some((u, l)) = epmc.first() {
+        return at(u.clone(), l);
+    }
+    if !pmcid.is_empty() {
+        return at(pmc_page(pmcid), PMC);
+    }
+    None
 }
 
 /// The PDF of a paper on a proceedings site, from the address of its page there: NeurIPS
@@ -1310,6 +1370,14 @@ fn europe_pmc_pdfs(m: &PaperMeta, get: &dyn Fn(&str) -> Result<String>) -> Found
             if open && s(&x["documentStyle"]) == "pdf" {
                 f.published.push((s(&x["url"]), "Europe PMC".into()));
             }
+            // free to read (also when the PDF won't download for an app): in PMC, or at the journal
+            let u = s(&x["url"]);
+            if open && (is_pmc_page(&u) || matches!(s(&x["site"]).as_str(), "Europe_PMC" | "PubMedCentral")) {
+                f.free_in_pmc = true;
+            } else if open && !u.is_empty() && matches!(s(&x["documentStyle"]).as_str(), "html" | "doi") {
+                let site = if m.journal.trim().is_empty() { "the journal's site".to_string() } else { m.journal.trim().to_string() };
+                f.readable.push((u, site));
+            }
         }
     }
     f
@@ -1346,6 +1414,22 @@ fn openalex_pdfs(m: &PaperMeta, get: &dyn Fn(&str) -> Result<String>) -> Found {
     let digits: String = pmc.trim_end_matches('/').rsplit('/').next().unwrap_or("").trim_start_matches("PMC").to_string();
     if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
         f.pmcid = format!("PMC{digits}");
+    }
+    // free to read: the best open location's page, then the other open ones (no PDF link needed)
+    let best = j["best_oa_location"].clone();
+    for l in std::iter::once(&best).chain(j["locations"].as_array().map(|a| a.iter()).into_iter().flatten()) {
+        let page = s(&l["landing_page_url"]);
+        if l["is_oa"].as_bool() == Some(true) && !page.is_empty() && !f.readable.iter().any(|r| r.0 == page) {
+            let src = s(&l["source"]["display_name"]);
+            let host = page.to_lowercase();
+            let preprint = !matches!(s(&l["version"]).as_str(), "publishedVersion" | "acceptedVersion" | "")
+                || ["biorxiv.org", "medrxiv.org", "arxiv.org", "researchsquare.com", "ssrn.com", "osf.io", "chemrxiv.org", "preprints.org", "authorea.com"]
+                    .iter()
+                    .any(|h| host.contains(h));
+            if !preprint || is_preprint_doi(&m.doi) {
+                f.readable.push((page, if src.is_empty() { "an open-access site".into() } else { src }));
+            }
+        }
     }
     for l in j["locations"].as_array().cloned().unwrap_or_default() {
         let mut u = s(&l["pdf_url"]);
@@ -1427,8 +1511,14 @@ fn download_pdf_racing(url: &str, sig: &RaceSignal) -> Result<Vec<u8>> {
             sig.streaming.store(true, Relaxed);
         }
     }
+    as_pdf(data)
+}
+
+/// The bytes when they are a PDF; a web page instead (a login, a landing page, a browser check)
+/// is an error.
+pub(crate) fn as_pdf(data: Vec<u8>) -> Result<Vec<u8>> {
     if !data.starts_with(b"%PDF") {
-        return Err(not_pdf());
+        return Err(CoreError::Network("not a PDF (the site may require a login)".into()));
     }
     Ok(data)
 }
@@ -1512,6 +1602,68 @@ fn race_group(group: &[PdfCandidate], stagger: Duration, fetch: &RaceFetch) -> O
 /// The paper's open-access PDF: its candidates, then the first that downloads.
 pub fn find_pdf_for(m: &PaperMeta) -> Option<(PdfCandidate, Vec<u8>)> {
     find_first_pdf(&pdf_candidates(m))
+}
+
+/// What looking for a paper's PDF found: the PDF, or else where it is free to read.
+pub struct PdfSearch {
+    pub pdf: Option<(PdfCandidate, Vec<u8>)>,
+    /// Only without a PDF.
+    pub readable: Option<ReadableAt>,
+}
+
+/// The paper's open-access PDF, or (none downloads) a page where it is free to read.
+pub fn search_pdf(m: &PaperMeta) -> PdfSearch {
+    search_pdf_with(
+        m,
+        std::sync::Arc::new(|u: &str| get_text_within(u, Some(LOOKUP_LIMIT))),
+        RACE_STAGGER,
+        std::sync::Arc::new(|c: &PdfCandidate, sig: &RaceSignal| download_pdf_racing(&c.url, sig)),
+    )
+}
+
+/// `search_pdf` with `get` for the lookups and `fetch` for the downloads (a test's network).
+pub(crate) fn search_pdf_with(m: &PaperMeta, get: Get, stagger: Duration, fetch: RaceFetch) -> PdfSearch {
+    let (cands, readable) = pdf_sources_with(m, get);
+    match race_pdfs(&cands, stagger, fetch) {
+        Some(found) => PdfSearch { pdf: Some(found), readable: None },
+        None => PdfSearch { pdf: None, readable },
+    }
+}
+
+/// What Find PDF did: the source of the PDF attached, or else where the paper is free to read.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct FindPdfOutcome {
+    /// Where the attached PDF came from (e.g. "PubMed Central"); None when none was found.
+    pub source: Option<String>,
+    /// Without a PDF: a page where the paper is free to read but whose site doesn't let apps
+    /// download the PDF (PubMed Central). The person opens it and adds the PDF themselves.
+    pub readable_at: Option<ReadableAt>,
+}
+
+impl Library {
+    /// `find_pdf_or_page` with `search` doing the looking (a test's network).
+    pub(crate) fn find_pdf_outcome(&self, id: String, search: impl FnOnce(&PaperMeta) -> PdfSearch) -> Result<FindPdfOutcome> {
+        let p = self.paper(id.clone()).ok_or(CoreError::NotFound(id.clone()))?;
+        if self.file_status(id.clone(), FileKind::Pdf) != FileStatus::Missing {
+            return Err(CoreError::Invalid("the paper already has a PDF (use Replace PDF to change it)".into()));
+        }
+        let found = search(&p.meta);
+        if let Some((c, data)) = found.pdf {
+            self.attach_file(id, FileKind::Pdf, data)?;
+            return Ok(FindPdfOutcome { source: Some(c.label), readable_at: None });
+        }
+        Ok(FindPdfOutcome { source: None, readable_at: found.readable })
+    }
+}
+
+#[uniffi::export]
+impl Library {
+    /// Find PDF, saying where the paper is free to read when no PDF can be downloaded: as
+    /// `find_pdf` (attaches the PDF found; errors if the paper already has one), and without a
+    /// PDF the page to open (e.g. PubMed Central's, which doesn't let apps download its PDFs).
+    pub fn find_pdf_or_page(&self, id: String) -> Result<FindPdfOutcome> {
+        self.find_pdf_outcome(id, search_pdf)
+    }
 }
 
 // ---------------------------------------------------------------- discovering new papers

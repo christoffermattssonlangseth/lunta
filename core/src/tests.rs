@@ -561,6 +561,118 @@ fn pdf_candidates_dont_wait_long_for_a_hanging_source() {
     assert_eq!(c[0].label, "open-access copy");
 }
 
+/// Europe PMC's answer for 10.1073/pnas.0701466104 (PNAS 2007, PMC1937554; recorded 1 Dec 2026,
+/// trimmed): free to read in Europe PMC / PMC (html and pdf "F"), not in the open-access subset.
+const EPMC_PNAS_2007: &str = r#"{"resultList":{"result":[{"pmcid":"PMC1937554","pmid":"17646651","doi":"10.1073/pnas.0701466104",
+  "isOpenAccess":"N","inEPMC":"Y","inPMC":"Y","hasPDF":"Y",
+  "fullTextUrlList":{"fullTextUrl":[
+    {"availability":"Subscription required","availabilityCode":"S","documentStyle":"doi","site":"DOI","url":"https://doi.org/10.1073/pnas.0701466104"},
+    {"availability":"Free","availabilityCode":"F","documentStyle":"html","site":"Europe_PMC","url":"https://europepmc.org/articles/PMC1937554"},
+    {"availability":"Free","availabilityCode":"F","documentStyle":"pdf","site":"Europe_PMC","url":"https://europepmc.org/articles/PMC1937554?pdf=render"},
+    {"availability":"Free","availabilityCode":"F","documentStyle":"doi","site":"DOI","url":"https://doi.org/10.1073/pnas.0701466104"}]}}]}}"#;
+
+/// OpenAlex's answer for the same paper (recorded, trimmed): open in PMC, no PDF link anywhere.
+const OPENALEX_PNAS_2007: &str = r#"{"type":"article","ids":{"pmcid":"https://www.ncbi.nlm.nih.gov/pmc/articles/1937554"},
+  "open_access":{"is_oa":true,"oa_status":"green","oa_url":"https://pmc.ncbi.nlm.nih.gov/articles/PMC1937554/"},
+  "best_oa_location":{"is_oa":true,"landing_page_url":"https://pmc.ncbi.nlm.nih.gov/articles/PMC1937554/","pdf_url":null,
+    "source":{"display_name":"PubMed Central"},"version":"publishedVersion"},
+  "locations":[
+    {"is_oa":false,"landing_page_url":"https://doi.org/10.1073/pnas.0701466104","pdf_url":null,
+     "source":{"display_name":"Proceedings of the National Academy of Sciences"},"version":"publishedVersion"},
+    {"is_oa":true,"landing_page_url":"https://pmc.ncbi.nlm.nih.gov/articles/PMC1937554/","pdf_url":null,
+     "source":{"display_name":"PubMed Central"},"version":"publishedVersion"}]}"#;
+
+/// PMC's answer to an app asking for the PDF: a browser check (proof of work), not the PDF.
+const PMC_CHALLENGE: &str = "<!DOCTYPE html><html><head><title>Preparing to download ...</title></head><body><script>/* proof of work */</script></body></html>";
+
+/// The network for the PNAS 2007 paper: the lookups, and downloads that Europe PMC refuses
+/// (403) and PMC answers with its browser check. `pdf_from`: a candidate that does download.
+fn pnas_2007_net(epmc: &'static str, oa: &'static str, pdf_from: Option<&'static str>) -> (metadata::Get, metadata::RaceFetch) {
+    let get: metadata::Get = std::sync::Arc::new(move |url: &str| -> Result<String> {
+        if url.contains("europepmc") {
+            Ok(epmc.into())
+        } else if url.contains("openalex") {
+            Ok(oa.into())
+        } else if url.contains("pmc-oa-opendata") {
+            // not in the open-access subset: the archive has nothing
+            Ok("<ListBucketResult><KeyCount>0</KeyCount></ListBucketResult>".into())
+        } else {
+            Err(CoreError::Network("unexpected".into()))
+        }
+    });
+    let fetch: metadata::RaceFetch = std::sync::Arc::new(move |c: &metadata::PdfCandidate, _sig: &metadata::RaceSignal| {
+        if pdf_from.is_some_and(|u| c.url == u) {
+            return metadata::as_pdf(b"%PDF-1.4 the paper".to_vec());
+        }
+        if c.url.contains("europepmc.org") {
+            return Err(CoreError::Network("http status: 403".into()));
+        }
+        metadata::as_pdf(PMC_CHALLENGE.as_bytes().to_vec())
+    });
+    (get, fetch)
+}
+
+#[test]
+fn find_pdf_says_where_a_paper_is_free_to_read_when_the_site_refuses_apps_its_pdf() {
+    use std::time::Duration;
+    let m = PaperMeta { doi: "10.1073/pnas.0701466104".into(), journal: "Proceedings of the National Academy of Sciences".into(), ..Default::default() };
+    let (get, fetch) = pnas_2007_net(EPMC_PNAS_2007, OPENALEX_PNAS_2007, None);
+    let (cands, _) = metadata::pdf_sources_with(&m, get.clone());
+    assert_eq!(cands.iter().map(|c| c.url.as_str()).collect::<Vec<_>>(), vec!["https://europepmc.org/articles/PMC1937554?pdf=render"]);
+    let found = metadata::search_pdf_with(&m, get.clone(), Duration::from_millis(20), fetch.clone());
+    assert!(found.pdf.is_none());
+    assert_eq!(
+        found.readable,
+        Some(metadata::ReadableAt { url: "https://pmc.ncbi.nlm.nih.gov/articles/PMC1937554/".into(), label: "PubMed Central".into() })
+    );
+    // PMC's browser check is not taken for a PDF
+    assert!(metadata::as_pdf(PMC_CHALLENGE.as_bytes().to_vec()).is_err());
+
+    // in the library: nothing attached, the page to open
+    let lib = open(&tmp().join("lib"), "mac");
+    let p = lib.add_paper(m.clone(), None, None, None).unwrap();
+    let o = lib.find_pdf_outcome(p.id.clone(), |m| metadata::search_pdf_with(m, get.clone(), Duration::from_millis(20), fetch.clone())).unwrap();
+    assert_eq!(o.source, None);
+    assert_eq!(o.readable_at.as_ref().map(|r| r.label.as_str()), Some("PubMed Central"));
+    assert_eq!(lib.file_status(p.id.clone(), FileKind::Pdf), FileStatus::Missing);
+
+    // a PDF that does download wins, and nothing is said about pages
+    let (get, fetch) = pnas_2007_net(EPMC_PNAS_2007, OPENALEX_PNAS_2007, Some("https://europepmc.org/articles/PMC1937554?pdf=render"));
+    let o = lib.find_pdf_outcome(p.id.clone(), |m| metadata::search_pdf_with(m, get.clone(), Duration::from_millis(20), fetch.clone())).unwrap();
+    assert_eq!(o, metadata::FindPdfOutcome { source: Some("Europe PMC".into()), readable_at: None });
+    assert_eq!(lib.file_status(p.id.clone(), FileKind::Pdf), FileStatus::Local);
+}
+
+#[test]
+fn find_pdf_free_to_read_from_one_source_alone() {
+    use std::time::Duration;
+    let m = PaperMeta { doi: "10.1073/pnas.0701466104".into(), ..Default::default() };
+    let run = |epmc: &'static str, oa: &'static str| {
+        let (get, fetch) = pnas_2007_net(epmc, oa, None);
+        metadata::search_pdf_with(&m, get, Duration::from_millis(20), fetch).readable
+    };
+    let pmc = Some(metadata::ReadableAt { url: "https://pmc.ncbi.nlm.nih.gov/articles/PMC1937554/".into(), label: "PubMed Central".into() });
+    // Europe PMC alone (OpenAlex had bad minutes)
+    assert_eq!(run(EPMC_PNAS_2007, "{}"), pmc);
+    // OpenAlex alone (Europe PMC knows nothing)
+    assert_eq!(run(r#"{"resultList":{"result":[]}}"#, OPENALEX_PNAS_2007), pmc);
+    // subscription only, nowhere open: nothing to point to
+    let closed = r#"{"resultList":{"result":[{"fullTextUrlList":{"fullTextUrl":[
+        {"availabilityCode":"S","documentStyle":"doi","site":"DOI","url":"https://doi.org/10.1/x"}]}}]}}"#;
+    let oa_closed = r#"{"open_access":{"is_oa":false},"best_oa_location":null,
+        "locations":[{"is_oa":false,"landing_page_url":"https://doi.org/10.1/x","source":{"display_name":"J"}}]}"#;
+    assert_eq!(run(closed, oa_closed), None);
+    // free at the journal only (Europe PMC "F" at the DOI): the journal's page, by its name
+    let at_journal = r#"{"resultList":{"result":[{"fullTextUrlList":{"fullTextUrl":[
+        {"availabilityCode":"F","documentStyle":"doi","site":"DOI","url":"https://doi.org/10.1/x"}]}}]}}"#;
+    let m2 = PaperMeta { doi: "10.1/x".into(), journal: "J Free".into(), ..Default::default() };
+    let (get, fetch) = pnas_2007_net(at_journal, oa_closed, None);
+    assert_eq!(
+        metadata::search_pdf_with(&m2, get, Duration::from_millis(20), fetch).readable,
+        Some(metadata::ReadableAt { url: "https://doi.org/10.1/x".into(), label: "J Free".into() })
+    );
+}
+
 #[test]
 fn icloud_placeholders_count_as_present() {
     let root = tmp().join("lib");

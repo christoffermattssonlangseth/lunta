@@ -422,6 +422,9 @@ h4 .mini { margin-left: auto; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .adding-problem { display: flex; align-items: center; gap: 10px; color: var(--dim); }
 .adding-problem p { margin: 0; }
+.free-to-read { margin: 8px 0; padding: 10px 12px; border-radius: 8px; background: var(--hover, rgba(127,127,127,.08)); }
+.free-to-read p { margin: 0 0 8px; }
+.free-to-read p.hint { margin: 8px 0 0; }
 /* the reading view made while the PDF is read: offered, not forced */
 .rv-ready { position: absolute; left: 50%; bottom: 70px; transform: translateX(-50%); z-index: 20; display: flex; align-items: center; gap: 10px;
   padding: 8px 14px; border-radius: 999px; background: var(--bg, #fff); box-shadow: 0 4px 18px rgba(0,0,0,.18); }

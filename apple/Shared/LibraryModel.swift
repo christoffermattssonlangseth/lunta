@@ -42,6 +42,9 @@ final class LibraryModel: ObservableObject {
     /// Papers just added whose PDF or reading view is still on its way: what is being done
     /// ("Finding the PDF…"), shown in the list next to the paper.
     @Published var preparing: [String: String] = [:]
+    /// Papers Find PDF found free to read on a site that doesn't let apps download the PDF
+    /// (PubMed Central): their page says so, with the site to open (`FreeToReadNote`).
+    @Published var freeToRead: [String: ReadableAt] = [:]
     /// What Safari sent: its background step (details, PDF, reading view), in turn (SafariInboxImport).
     var safariFollowUp: Task<Void, Never>?
     /// A .bib imported with its citation keys: its report (BibImport.swift).
@@ -1305,17 +1308,20 @@ final class LibraryModel: ObservableObject {
         let had = preparing[id]
         preparing[id] = "Finding the PDF…"
         defer { preparing[id] = had }
-        var source = await Task.detached(priority: .userInitiated) { () -> String? in
+        let found = await Task.detached(priority: .userInitiated) { () -> FindPdfOutcome? in
             #if DEBUG
             if let stub = LibraryModel.addStub {
                 guard let data = await stub.pdf(id) else { return nil }
                 try? lib.attachFile(id: id, kind: .pdf, data: data)
-                return "the UI test"
+                return FindPdfOutcome(source: "the UI test", readableAt: nil)
             }
             #endif
-            return (try? lib.findPdf(id: id)) ?? nil
+            return try? lib.findPdfOrPage(id: id)
         }.value
+        var source = found?.source
         if source != nil, lib.paper(id: id)?.hasPdf != true { source = nil }
+        // no PDF for apps, but free to read on a site (PubMed Central): the paper's page says where
+        if source == nil, let at = found?.readableAt { freeToRead[id] = at }
         // the paper can be opened (as its PDF) now: the reading view is made after
         reload()
         if source != nil { NotificationCenter.default.post(name: .luntaPDFArrived, object: id) }

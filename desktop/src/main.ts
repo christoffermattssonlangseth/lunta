@@ -440,6 +440,7 @@ function renderDetail() {
     h('h2', { text: m.title || '(untitled)' }),
     h('p.authors', { text: m.authors.join(', ') }),
     addingStatus(p),
+    freeToReadNote(p),
     h('p.venue', { text: [m.journal, [m.volume, m.issue && `(${m.issue})`].filter(Boolean).join(''), m.pages, m.date || p.year].filter(Boolean).join(' · ') }),
     ids.length ? h('p.ids', {}, link ? h('a', { href: '#', text: ids.join(' · '), onclick: (e: Event) => { e.preventDefault(); openUrl(link); } }) : ids.join(' · ')) : null,
     citeKeyField(p),
@@ -551,11 +552,26 @@ async function attachPdf(p: Paper, path: string) {
   else status('Added the PDF');
 }
 
+/** Papers whose PDF Find PDF couldn't download but that are free to read on a site (PubMed Central):
+ *  the paper's page says so, with the site to open, until it has a PDF. */
+const freeToRead = new Map<string, { url: string; label: string }>();
+
 async function findPdf(p: Paper) {
-  const r = await work('Looking for an open-access PDF…', () => api.findPdf(p.id));
+  const r = await work('Looking for an open-access PDF…', () => api.findPdfOrPage(p.id));
   if (r === undefined) return;
-  status(r ? `Found the PDF (${r})` : 'No open-access PDF found');
+  if (r.readable_at) freeToRead.set(p.id, r.readable_at);
+  status(r.source ? `Found the PDF (${r.source})` : r.readable_at ? `Free to read on ${r.readable_at.label}` : 'No open-access PDF found');
   reload();
+}
+
+/** "Free to read on PubMed Central, but …": the site to open, and how to bring the PDF in. */
+function freeToReadNote(p: Paper): HTMLElement | null {
+  const r = freeToRead.get(p.id);
+  if (!r || p.has_pdf) return null;
+  return h('div.free-to-read', {},
+    h('p', { text: `Free to read on ${r.label}, but ${r.label} doesn’t let apps download its PDFs.` }),
+    h('button', { text: `Open on ${r.label}`, onclick: () => openUrl(r.url) }),
+    h('p.hint', { text: 'Download the PDF there, then drop it onto this paper (or use Add PDF…).' }));
 }
 
 /** Make Reading View, or Remake Reading View… (asks first: it replaces the one there is; a

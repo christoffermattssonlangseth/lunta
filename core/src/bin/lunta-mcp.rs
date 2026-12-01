@@ -133,6 +133,11 @@ fn add_web_page(lib: &Library, url: &str) -> Result<(Paper, Option<String>), Str
     }
 }
 
+/// Find PDF's answer when the paper is free to read on a site that refuses apps its PDF.
+fn free_to_read(r: &lunta_core::metadata::ReadableAt) -> String {
+    format!("Free to read at {}, but the site doesn't let apps download the PDF; open it and save the PDF into Lunta", r.url)
+}
+
 fn summary(p: &Paper) -> Value {
     json!({
         "id": p.id,
@@ -378,7 +383,7 @@ fn tools() -> Value {
           json!({"query": {"type": "string"}, "limit": {"type": "integer", "default": 10}}), &["query"], true),
         t("add_paper", "Add a paper to the library by DOI, PubMed ID, PMCID, arXiv id or URL. Fetches its metadata and, when legally available, its open-access PDF. The Lunta app makes the reading view. A link to a web page or blog post without a DOI (e.g. https://karpathy.github.io/2019/04/25/recipe/) is added as a web page (type webpage or post-weblog) with the page's title, authors, date, site, address and today's date as the access date, and a reading view of its text; cite it like any paper.",
           json!({"identifier": {"type": "string"}, "fetch_pdf": {"type": "boolean", "default": true}}), &["identifier"], false),
-        t("find_pdf", "Find and attach a legal open-access PDF for a paper in the library.", json!({"id": {"type": "string"}}), &["id"], false),
+        t("find_pdf", "Find and attach a legal open-access PDF for a paper in the library. When the paper is free to read on a site that doesn't let apps download its PDF (PubMed Central), says where (free_to_read_at): tell the user to open it there and save the PDF into Lunta.", json!({"id": {"type": "string"}}), &["id"], false),
         t("tag_papers", "Add (or remove) a tag on papers.",
           json!({"ids": ids, "tag": {"type": "string"}, "remove": {"type": "boolean", "default": false}}), &["ids", "tag"], false),
         t("add_to_collection", "Put papers into a collection (created if missing), or take them out.",
@@ -590,16 +595,25 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
             let p = lib.add_paper(meta, None, None, None).map_err(|e| e.to_string())?;
             let mut pdf = Value::Null;
             if arg_bool(a, "fetch_pdf").unwrap_or(true) {
-                pdf = match lib.find_pdf(p.id.clone()) { Ok(Some(src)) => json!(src), _ => json!("no open-access PDF found") };
+                pdf = match lib.find_pdf_or_page(p.id.clone()) {
+                    Ok(o) => match (o.source, o.readable_at) {
+                        (Some(src), _) => json!(src),
+                        (None, Some(r)) => json!(free_to_read(&r)),
+                        _ => json!("no open-access PDF found"),
+                    },
+                    _ => json!("no open-access PDF found"),
+                };
             }
             Ok(json!({"added": summary(&lib.paper(p.id.clone()).unwrap_or(p)), "pdf": pdf}))
         }
         "find_pdf" => {
             let id = arg_str(a, "id").ok_or("id is required")?;
             need(&id)?;
-            Ok(match lib.find_pdf(id).map_err(|e| e.to_string())? {
-                Some(src) => json!({"attached": true, "source": src}),
-                None => json!({"attached": false, "note": "no legal open-access PDF found"}),
+            let o = lib.find_pdf_or_page(id).map_err(|e| e.to_string())?;
+            Ok(match (o.source, o.readable_at) {
+                (Some(src), _) => json!({"attached": true, "source": src}),
+                (None, Some(r)) => json!({"attached": false, "free_to_read_at": r.url, "site": r.label, "note": free_to_read(&r)}),
+                _ => json!({"attached": false, "note": "no legal open-access PDF found"}),
             })
         }
         "tag_papers" => {

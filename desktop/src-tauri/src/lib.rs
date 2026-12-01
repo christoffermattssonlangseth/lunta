@@ -610,6 +610,18 @@ async fn find_pdf(state: State<'_, AppState>, id: String) -> R<Option<String>> {
     tauri::async_runtime::spawn_blocking(move || lib.find_pdf(id).map_err(err)).await.map_err(err)?
 }
 
+/// Find PDF on the paper's page: where the PDF came from, or else where the paper is free to
+/// read when its site doesn't let apps download the PDF (PubMed Central).
+#[tauri::command]
+async fn find_pdf_or_page(state: State<'_, AppState>, id: String) -> R<serde_json::Value> {
+    let lib = state.lib()?;
+    let o = tauri::async_runtime::spawn_blocking(move || lib.find_pdf_or_page(id).map_err(err)).await.map_err(err)??;
+    Ok(serde_json::json!({
+        "source": o.source,
+        "readable_at": o.readable_at.map(|r| serde_json::json!({"url": r.url, "label": r.label})),
+    }))
+}
+
 /// The PDF's bytes, for PDF.js.
 #[tauri::command]
 async fn pdf_bytes(app: AppHandle, state: State<'_, AppState>, id: String) -> R<tauri::ipc::Response> {
@@ -1001,6 +1013,7 @@ pub fn run() {
             claims::check_claim,
             claims::claims_model,
             find_pdf,
+            find_pdf_or_page,
             pdf_bytes,
             pdfcite::pdf_prepare_citations,
             pdfcite::pdf_reference_at,

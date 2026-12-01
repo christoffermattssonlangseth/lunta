@@ -447,6 +447,23 @@ impl Library {
             Ok((e, t, _)) => (Some(e), Some(t), None),
             Err(e) => (None, None, Some(e)),
         };
+        // a paper already in the library (the PDF downloaded after Find PDF pointed to PubMed
+        // Central, shared to Lunta): it gets the PDF, and the reading view only if it has none, so
+        // a reading view made from the publisher's text (and its highlights) stays
+        if !m.doi.is_empty() {
+            if let Some(p) = self.find_by_doi(m.doi.clone()) {
+                self.attach_file(p.id.clone(), FileKind::Pdf, data)?;
+                if !p.has_epub {
+                    if let (Some(e), Some(t)) = (epub, text) {
+                        self.attach_file(p.id.clone(), FileKind::Epub, e)?;
+                        self.attach_file(p.id.clone(), FileKind::Fulltext, t.into_bytes())?;
+                    }
+                }
+                let note = if p.has_epub { None } else { note };
+                let paper = self.paper(p.id.clone()).ok_or(CoreError::NotFound(p.id))?;
+                return Ok(AddOutcome { paper, note });
+            }
+        }
         let paper = self.add_paper(m, Some(data), epub, text)?;
         Ok(AddOutcome { paper, note })
     }
