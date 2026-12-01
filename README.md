@@ -235,9 +235,13 @@ old copy where it was.
 New for You, Discover and Find PDF look up papers in [OpenAlex](https://openalex.org). Without a key, OpenAlex
 gives each **network** a small daily allowance shared by everyone on it; on a university or hospital network
 it can run out, and New for You may then miss papers until it renews at midnight UTC. A free personal key
-gives you ten times the allowance, your own:
+gives you ten times the allowance, your own. **Use your university or work email**: OpenAlex limits new accounts
+from Gmail, iCloud, Outlook and the like, and may turn them away.
 
-1. Sign up at [openalex.org/signup](https://openalex.org/signup) and confirm your email.
+In Lunta: **New for You** › settings (the sliders button) › **OpenAlex** › **Get a Free Key…**, enter your
+university email and click the link OpenAlex sends you; Lunta keeps the key for all your devices. Or by hand:
+
+1. Sign up at [openalex.org/signup](https://openalex.org/signup) with your university email and confirm it.
 2. Copy your key from [openalex.org/settings/api-key](https://openalex.org/settings/api-key).
 3. In Lunta: **New for You** › settings (the sliders button) › **OpenAlex**, and paste it.
 
