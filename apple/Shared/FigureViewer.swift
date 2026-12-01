@@ -463,8 +463,11 @@ extension ReaderAssets {
 
       // the cards
       document.documentElement.classList.toggle('m-cards', window.__luntaFigureCards !== false);
+      // (each figure's data once: the cards and the list sent below are made from the same, as a paper
+      // with 25 long legends took a tenth of a second for each pass on a Mac while its page stayed black)
+      var initial = [];
       figs.forEach(function(f, i){
-        var d = data(i), card = document.createElement('div');
+        var d = initial[i] = data(i), card = document.createElement('div');
         card.className = 'm-figcard'; card.setAttribute('data-fig-card', i);
         var th = document.createElement('div');
         th.className = 'm-fc-thumb' + (d.srcs.length ? '' : ' m-fc-none');
@@ -506,7 +509,7 @@ extension ReaderAssets {
           return prev.call(card && card !== this ? card : this, o);
         };
       }, 0);
-      if (figs.length) send({ list: all() });
+      if (figs.length) send({ list: initial });   // (as all() gives it: the cards add no text or images)
 
       // taps on a mention, a card or an image open the figure (not a page turn, highlight or link)
       document.addEventListener('click', function(e){

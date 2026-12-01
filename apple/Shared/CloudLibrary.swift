@@ -233,28 +233,53 @@ enum ReaderAssets {
 
     /// Finds anything wider than the page (tables, equations, code, fixed-width boxes) and contains it,
     /// so the page itself never becomes wider than the screen. Runs again as images load.
+    ///
+    /// It measures everything first and changes the page after: a change between two measurements
+    /// has the whole page laid out again for the next one, and in pages (columns) that is the whole
+    /// book. A technical report with 25 figures and 10 wide tables, in pages, laid itself out 260
+    /// times as it loaded: 8 seconds of black page on an iPhone, before its first page showed.
+    /// In pages a paragraph that runs on onto the next page is as wide as both together
+    /// (getBoundingClientRect), so its widest piece (getClientRects) is what is measured. Words set
+    /// in italics, sub- and superscripts and the like are not measured at all: their line's block is.
     static let overflowJS = """
     (function(){
+      var PHRASE = /^(em|i|b|strong|sub|sup|a|small|u|s|cite|abbr|var|mark|q|dfn|br|wbr|bdi|bdo|time|data|kbd|samp|ins|del)$/i;
+      // the widest piece of an element (in pages, one piece per page it is on)
+      function widest(el){
+        var rs = el.getClientRects(), w = 0;
+        for (var k = 0; k < rs.length; k++) w = Math.max(w, rs[k].width);
+        return w;
+      }
       function fix(){
+        if (!document.body) return;
         // in page-turning mode the limit is one column, wherever on the page it sits
         var paged = window.luntaPaged && window.luntaPaged();
         var W = paged ? document.body.getBoundingClientRect().width : document.documentElement.clientWidth;
         if (paged) { var cs = getComputedStyle(document.body); W = parseFloat(cs.columnWidth) || W; }
-        var all = document.body ? document.body.getElementsByTagName('*') : [];
+        var all = document.body.getElementsByTagName('*'), boxes = [], narrow = [];
+        // measure (the page laid out once)
         for (var i = 0; i < all.length; i++) {
           var el = all[i];
-          if (el.closest('.m-scroll')) continue;
-          var r = el.getBoundingClientRect();
-          if ((paged ? r.width <= W + 1 : r.right <= W + 1) && el.scrollWidth <= el.clientWidth + 1) continue;
+          if (PHRASE.test(el.nodeName) || el.closest('.m-scroll')) continue;
+          if (boxes.length && boxes[boxes.length - 1].contains(el)) continue;   // in a table about to scroll
+          var r = el.getBoundingClientRect(), w = paged ? widest(el) : r.width;
+          if ((paged ? w <= W + 1 : r.right <= W + 1) && el.scrollWidth <= el.clientWidth + 1) continue;
           var tag = el.tagName.toLowerCase();
           if (tag === 'table' || tag === 'pre' || tag === 'math' || el.classList.contains('table-wrap') || el.classList.contains('disp-formula')) {
-            var box = document.createElement('div'); box.className = 'm-scroll';
-            el.parentNode.insertBefore(box, el); box.appendChild(el);
-          } else if (r.width > W) {
-            el.style.maxWidth = '100%'; el.style.boxSizing = 'border-box';
-            if (el.scrollWidth > el.clientWidth + 1) el.style.overflowX = 'auto';
+            boxes.push(el);
+          } else if (w > W && el.style.maxWidth !== '100%') {
+            narrow.push(el);
           }
         }
+        // then change it, all at once
+        boxes.forEach(function(el){
+          var box = document.createElement('div'); box.className = 'm-scroll';
+          el.parentNode.insertBefore(box, el); box.appendChild(el);
+        });
+        narrow.forEach(function(el){ el.style.maxWidth = '100%'; el.style.boxSizing = 'border-box'; });
+        // what still doesn't fit scrolls sideways (measured in the new layout, then changed)
+        narrow.filter(function(el){ return el.scrollWidth > el.clientWidth + 1; })
+              .forEach(function(el){ el.style.overflowX = 'auto'; });
       }
       window.luntaFixOverflow = fix;
       fix();

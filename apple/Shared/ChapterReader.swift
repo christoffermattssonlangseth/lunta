@@ -500,16 +500,20 @@ final class ReaderNavigation: NSObject, WKNavigationDelegate {
             if ended.count >= 2 {
                 controller?.pageGone = true
             } else {
+                controller?.pageLoading()   // ("Opening…" again, not the empty page, until it has drawn)
                 webView.reload()
             }
         }
     }
 }
 
-/// The reading view's web process ended twice in a short time (ReaderNavigation): instead of an
-/// empty page, why, with Try Again and the PDF.
+/// The reading view's web process ended twice in a short time (ReaderNavigation), or its page
+/// didn't draw itself in time (ReaderController.pageStuck): instead of an empty page, why, with Try
+/// Again and the PDF.
 struct PageGoneView: View {
     let hasPDF: Bool
+    /// The page didn't draw itself in time (rather than running out of memory).
+    var stuck = false
     let retry: () -> Void
     let showPDF: () -> Void
 
@@ -517,11 +521,37 @@ struct PageGoneView: View {
         ContentUnavailableView {
             Label("Couldn’t Show the Reading View", systemImage: "exclamationmark.triangle")
         } description: {
-            Text("This reading view is too large to show at once on this device: the page ran out of memory and was closed."
+            Text((stuck ? "The reading view is taking too long to open on this device."
+                        : "This reading view is too large to show at once on this device: the page ran out of memory and was closed.")
                  + (hasPDF ? " The PDF can be read instead." : ""))
         } actions: {
             if hasPDF { Button("Show PDF", action: showPDF).buttonStyle(.borderedProminent).tint(.luntaTealFill) }
             Button("Try Again", action: retry)
+        }
+    }
+}
+
+/// Over the reading view until its page has drawn itself (ReaderController.pageDrawn): "Opening…"
+/// as while the reading view was got ready, in the page's colours, instead of an empty, black page;
+/// if it doesn't draw in time, why, with the PDF and Try Again (PageGoneView).
+struct PageOpeningView: View {
+    @ObservedObject var controller: ReaderController
+    var background: Color
+    let hasPDF: Bool
+    let showPDF: () -> Void
+
+    var body: some View {
+        if !controller.pageDrawn {
+            ZStack {
+                background
+                if controller.pageStuck {
+                    PageGoneView(hasPDF: hasPDF, stuck: true, retry: { controller.retryPage() }, showPDF: showPDF)
+                } else {
+                    ProgressView("Opening…")
+                }
+            }
+            .accessibilityIdentifier("reader.opening")
+            .transition(.opacity)
         }
     }
 }

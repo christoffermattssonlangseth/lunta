@@ -50,9 +50,46 @@ final class ReaderController: ObservableObject {
     /// Pages of a book read chapter by chapter loaded so far (the Mac's References list is read again for each).
     @Published var partLoads = 0
 
-    /// Try Again after `pageGone`: the page loads again.
+    /// The page has drawn itself since it was last (re)loaded. Until then the readers show "Opening…"
+    /// over it (PageOpeningView), never an empty, black page: a web view shows nothing until its
+    /// first frame, which a big page (or its web process starting) can keep waiting for seconds.
+    @Published private(set) var pageDrawn = false
+    /// The page hasn't drawn itself in `drawnTimeout`: the readers say so, with the PDF and Try Again
+    /// (still replaced by the page if it draws after all).
+    @Published private(set) var pageStuck = false
+    static let drawnTimeout: Duration = .seconds(20)
+    private var drawnWatch: Task<Void, Never>?
+
+    /// Loads a page into the reading view (a paper, or a part of a book): "Opening…" until it has drawn.
+    /// (Called while SwiftUI updates the view: the state changes just after.)
+    func load(_ url: URL, into v: WKWebView, readAccess: URL) {
+        DispatchQueue.main.async { self.pageLoading() }
+        v.loadFileURL(url, allowingReadAccessTo: readAccess)
+    }
+
+    /// A page is loading (or loading again): not drawn yet.
+    func pageLoading() {
+        if pageDrawn { pageDrawn = false }
+        if pageStuck { pageStuck = false }
+        drawnWatch?.cancel()
+        drawnWatch = Task { [weak self] in
+            try? await Task.sleep(for: Self.drawnTimeout)
+            guard !Task.isCancelled, let self, !self.pageDrawn else { return }
+            self.pageStuck = true
+        }
+    }
+
+    /// The page drew its first frame (`DrawnMessageHandler`).
+    func pageWasDrawn() {
+        drawnWatch?.cancel()
+        if pageStuck { pageStuck = false }
+        if !pageDrawn { pageDrawn = true }
+    }
+
+    /// Try Again after `pageGone` or `pageStuck`: the page loads again.
     func retryPage() {
         pageGone = false
+        pageLoading()
         webView?.reload()
     }
 
@@ -94,5 +131,33 @@ final class NarrationMessageHandler: NSObject, WKScriptMessageHandler {
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
         guard let id = m.body as? String else { return }
         Task { @MainActor in self.controller?.onTapParagraph?(id) }
+    }
+}
+
+/// The page's first frame after it loads: the last script of the reading view, so it runs after the
+/// others have laid the page out (figures, overflow, pages), then waits for two frames (the first is
+/// drawn by then). A timer stands in where frames don't come (a window that isn't on screen).
+final class DrawnMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var controller: ReaderController?
+    static let script = """
+    (function(){
+      var sent = false;
+      function drawn(){ if (sent) return; sent = true; try { window.webkit.messageHandlers.drawn.postMessage(1); } catch (x) {} }
+      requestAnimationFrame(function(){ requestAnimationFrame(drawn); });
+      setTimeout(drawn, 3000);
+    })();
+    """
+    func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+        Task { @MainActor in self.controller?.pageWasDrawn() }
+    }
+}
+
+extension WKWebViewConfiguration {
+    /// Tells `controller` when the page has drawn itself (add it after the reading view's other scripts).
+    func addDrawnSignal(_ controller: ReaderController) {
+        let h = DrawnMessageHandler()
+        h.controller = controller
+        userContentController.add(h, name: "drawn")
+        userContentController.addUserScript(WKUserScript(source: DrawnMessageHandler.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
     }
 }

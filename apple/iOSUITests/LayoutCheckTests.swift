@@ -145,6 +145,11 @@ final class LayoutCheckTests: XCTestCase {
             if button("Figures").waitForExistence(timeout: 30) { break }
             if attempt == 0 { app.terminate(); launch(lastExtra, waitFor: nil) }
         }
+        // the page has drawn itself: "Opening…" (PageOpeningView) is gone, and no empty page was left
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element("reader.opening"))
+        if XCTWaiter().wait(for: [gone], timeout: 25) != .completed {
+            XCTFail("[\(config)] the reading view's page didn't draw itself: \"Opening…\" stayed")
+        }
         Thread.sleep(forTimeInterval: 2)   // the summary card, figures' images
     }
 

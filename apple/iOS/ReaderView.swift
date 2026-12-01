@@ -110,6 +110,12 @@ struct ReaderView: View {
                                }) { current = $0 }
                     // pages stay put when the bars come and go: the view always fills the screen
                     .ignoresSafeArea(edges: paged ? (bottomBar ? .top : .all) : (bottomBar ? [] : .bottom))
+                    // "Opening…" until the page has drawn itself (not an empty, black page meanwhile)
+                    .overlay {
+                        PageOpeningView(controller: controller, background: theme.page ?? Color(uiColor: .systemBackground),
+                                        hasPDF: model.paper(paperID)?.hasPdf == true, showPDF: { mode = .pdf })
+                            .ignoresSafeArea()
+                    }
                     .safeAreaInset(edge: .bottom) {
                         if listening { NarrationBar(narrator: narrator) { stopListening() } }
                         else { NowPlayingBar() }   // another paper being read aloud
@@ -891,6 +897,7 @@ struct EpubWebViewIOS: UIViewRepresentable {
         let state = pagedState()
         context.coordinator.paging = cfg.addPaging(state)
         context.coordinator.applied = state
+        cfg.addDrawnSignal(controller)   // (last: after the other scripts)
         let v = ReaderWebView(frame: .zero, configuration: cfg)
         v.controller = controller
         controller.webView = v
@@ -906,7 +913,7 @@ struct EpubWebViewIOS: UIViewRepresentable {
         v.backgroundColor = .clear
         v.scrollView.alwaysBounceHorizontal = false
         v.scrollView.showsHorizontalScrollIndicator = false
-        v.loadFileURL(url, allowingReadAccessTo: readAccess)
+        controller.load(url, into: v, readAccess: readAccess)
         context.coordinator.loaded = url
         context.coordinator.onChrome = onChrome
         context.coordinator.watch(v.scrollView)
@@ -969,7 +976,7 @@ struct EpubWebViewIOS: UIViewRepresentable {
         }
         if context.coordinator.loaded != url {
             context.coordinator.loaded = url
-            v.loadFileURL(url, allowingReadAccessTo: readAccess)
+            controller.load(url, into: v, readAccess: readAccess)
         }
         if scrollRequest != context.coordinator.lastScroll, let a = scrollRequest.anchor {
             context.coordinator.lastScroll = scrollRequest

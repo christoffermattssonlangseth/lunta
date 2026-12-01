@@ -314,8 +314,11 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
 
   // the cards
   document.documentElement.classList.toggle('m-cards', window.__luntaFigureCards !== false);
+  // (each figure's data once: the cards and the list sent below are made from the same, as a paper
+  // with 25 long legends took a tenth of a second for each pass on a Mac while its page stayed black)
+  var initial = [];
   figs.forEach(function(f, i){
-    var d = data(i), card = document.createElement('div');
+    var d = initial[i] = data(i), card = document.createElement('div');
     card.className = 'm-figcard'; card.setAttribute('data-fig-card', i);
     var th = document.createElement('div');
     th.className = 'm-fc-thumb' + (d.srcs.length ? '' : ' m-fc-none');
@@ -357,7 +360,7 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
       return prev.call(card && card !== this ? card : this, o);
     };
   }, 0);
-  if (figs.length) send({ list: all() });
+  if (figs.length) send({ list: initial });   // (as all() gives it: the cards add no text or images)
 
   // taps on a mention, a card or an image open the figure (not a page turn, highlight or link)
   document.addEventListener('click', function(e){
@@ -381,26 +384,43 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
     e.preventDefault(); e.stopImmediatePropagation();
   }, true);
 })();(function(){
+  var PHRASE = /^(em|i|b|strong|sub|sup|a|small|u|s|cite|abbr|var|mark|q|dfn|br|wbr|bdi|bdo|time|data|kbd|samp|ins|del)$/i;
+  // the widest piece of an element (in pages, one piece per page it is on)
+  function widest(el){
+    var rs = el.getClientRects(), w = 0;
+    for (var k = 0; k < rs.length; k++) w = Math.max(w, rs[k].width);
+    return w;
+  }
   function fix(){
+    if (!document.body) return;
     // in page-turning mode the limit is one column, wherever on the page it sits
     var paged = window.luntaPaged && window.luntaPaged();
     var W = paged ? document.body.getBoundingClientRect().width : document.documentElement.clientWidth;
     if (paged) { var cs = getComputedStyle(document.body); W = parseFloat(cs.columnWidth) || W; }
-    var all = document.body ? document.body.getElementsByTagName('*') : [];
+    var all = document.body.getElementsByTagName('*'), boxes = [], narrow = [];
+    // measure (the page laid out once)
     for (var i = 0; i < all.length; i++) {
       var el = all[i];
-      if (el.closest('.m-scroll')) continue;
-      var r = el.getBoundingClientRect();
-      if ((paged ? r.width <= W + 1 : r.right <= W + 1) && el.scrollWidth <= el.clientWidth + 1) continue;
+      if (PHRASE.test(el.nodeName) || el.closest('.m-scroll')) continue;
+      if (boxes.length && boxes[boxes.length - 1].contains(el)) continue;   // in a table about to scroll
+      var r = el.getBoundingClientRect(), w = paged ? widest(el) : r.width;
+      if ((paged ? w <= W + 1 : r.right <= W + 1) && el.scrollWidth <= el.clientWidth + 1) continue;
       var tag = el.tagName.toLowerCase();
       if (tag === 'table' || tag === 'pre' || tag === 'math' || el.classList.contains('table-wrap') || el.classList.contains('disp-formula')) {
-        var box = document.createElement('div'); box.className = 'm-scroll';
-        el.parentNode.insertBefore(box, el); box.appendChild(el);
-      } else if (r.width > W) {
-        el.style.maxWidth = '100%'; el.style.boxSizing = 'border-box';
-        if (el.scrollWidth > el.clientWidth + 1) el.style.overflowX = 'auto';
+        boxes.push(el);
+      } else if (w > W && el.style.maxWidth !== '100%') {
+        narrow.push(el);
       }
     }
+    // then change it, all at once
+    boxes.forEach(function(el){
+      var box = document.createElement('div'); box.className = 'm-scroll';
+      el.parentNode.insertBefore(box, el); box.appendChild(el);
+    });
+    narrow.forEach(function(el){ el.style.maxWidth = '100%'; el.style.boxSizing = 'border-box'; });
+    // what still doesn't fit scrolls sideways (measured in the new layout, then changed)
+    narrow.filter(function(el){ return el.scrollWidth > el.clientWidth + 1; })
+          .forEach(function(el){ el.style.overflowX = 'auto'; });
   }
   window.luntaFixOverflow = fix;
   fix();
