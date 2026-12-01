@@ -84,15 +84,21 @@ fun ForYouScreen(model: AppModel) {
                 return@LazyColumn
             }
             if (!feed.hasInterests) item { Intro { settingsOpen = true } } else item { Status(fy, feed.lastRun, feed.nextMorning, feed.interests) }
-            val problem = feed.problem
-            if (problem != null && !fy.running) item { Problem(problem, feed.fetchFailed, { fy.runNow() }) { settingsOpen = true } }
+            // never an alarm above papers: a grey line; with nothing to show, a calm word on
+            // OpenAlex's daily limit, or the red card when nothing could be reached
+            val style = if (fy.running) "none" else feed.problemStyle
+            when (style) {
+                "note" -> item { Note(feed.notice, feed.allowance, feed.hasOpenalexKey, { fy.runNow() }) { settingsOpen = true } }
+                "limit" -> item { LimitReached(feed.noticeTitle, feed.notice, feed.hasOpenalexKey) { settingsOpen = true } }
+                "error" -> item { Problem(feed.notice.ifEmpty { feed.problem ?: "" }) { fy.runNow() } }
+            }
             if (feed.hasInterests && feed.latest.isNotEmpty() && (feed.digest.isNotEmpty() || fy.summarizing)) {
                 item { Digest(model, feed.digest, feed.digestShare, fy.summarizing) }
             }
             if (feed.latest.isNotEmpty()) {
                 // numbered, as the digest cites them ("(1)", "(3, 4)")
                 itemsIndexed(feed.latest, key = { _, it -> "l" + it.key }) { i, f -> FindCard(model, f, i + 1) }
-            } else if (feed.hasSetup && !fy.running && feed.problem == null) {
+            } else if (feed.hasSetup && !fy.running && style != "limit" && style != "error") {
                 item {
                     Text(
                         if (feed.earlier.isEmpty()) "Nothing yet. New papers are picked once a day; refresh to look now."
@@ -136,21 +142,42 @@ private fun notificationAsker(ctx: Context): (Boolean) -> Unit {
     }
 }
 
-/** Fetching failed (or partly): said, with Retry, instead of "Nothing new today". */
+/** Some papers may be missing (OpenAlex's daily limit, a source down): a small grey line, with the
+ *  API key offered for the limit (Retry can't help before it renews) and Retry otherwise. */
 @Composable
-private fun Problem(text: String, failed: Boolean, onRetry: () -> Unit, onSettings: () -> Unit) {
+private fun Note(text: String, allowance: Boolean, hasKey: Boolean, onRetry: () -> Unit, onSettings: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp)) {
+        Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (!allowance) TextButton(onRetry, contentPadding = PaddingValues(0.dp)) { Text("Retry", style = MaterialTheme.typography.bodySmall) }
+        else if (!hasKey) TextButton(onSettings, contentPadding = PaddingValues(0.dp)) { Text("Use an API key…", style = MaterialTheme.typography.bodySmall) }
+    }
+}
+
+/** OpenAlex's daily limit reached and nothing to show: when Lunta looks again, calmly. */
+@Composable
+private fun LimitReached(title: String, text: String, hasKey: Boolean, onSettings: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(8.dp)) {
+        Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(4.dp))
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (!hasKey) TextButton(onSettings, contentPadding = PaddingValues(0.dp)) { Text("Use an API Key…") }
+    }
+}
+
+/** Nothing could be fetched (offline, all sources down): said, with Retry, instead of "Nothing new today". */
+@Composable
+private fun Problem(text: String, onRetry: () -> Unit) {
     Card(Modifier.fillMaxWidth().padding(vertical = 6.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.WarningAmber, null, tint = MaterialTheme.colorScheme.onErrorContainer)
                 Spacer(Modifier.width(8.dp))
-                Text(if (failed) "Couldn’t reach OpenAlex" else "Some sources couldn’t be reached", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onErrorContainer)
+                Text("Couldn’t reach OpenAlex", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onErrorContainer)
             }
             Spacer(Modifier.height(6.dp))
             Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onErrorContainer)
             Row {
                 TextButton(onRetry) { Icon(Icons.Filled.Refresh, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Retry") }
-                if (text.contains("API key")) TextButton(onSettings) { Text("Add an API Key…") }
             }
         }
     }
@@ -522,7 +549,7 @@ fun ForYouSettingsSheet(model: AppModel, onDismiss: () -> Unit, onSaved: () -> U
             OutlinedTextField(openalexKey, { openalexKey = it }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("API key (optional)") })
             val ctx = LocalContext.current
             TextButton({ ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://openalex.org/settings/api"))) }) { Text("Get a Free Key") }
-            Hint("New for You searches OpenAlex. Without a key, OpenAlex gives everyone on your network one small daily allowance, which a university or mobile network can use up by morning. A free key gives Lunta its own.")
+            Hint("New for You searches OpenAlex. Without a key, everyone on your network shares one small daily allowance, which a university or mobile network can use up by morning. A key is free (sign up at openalex.org) and gives Lunta its own. It is kept with your library, so your other devices use it too.")
         }
     }
 

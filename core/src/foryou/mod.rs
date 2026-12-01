@@ -15,6 +15,7 @@
 //! `NewForYou` on Android, see `ffi.rs`).
 
 pub mod across;
+pub mod gather;
 pub mod impact;
 pub mod journals;
 pub mod rank;
@@ -203,7 +204,7 @@ impl ForYou {
     // ---- the daily run ----
 
     pub fn is_due(&self, now: i64, tz_min: i32, phone: bool) -> bool {
-        run::is_due(&self.state(), &self.watches(), now, tz_min, phone)
+        run::is_due_here(&self.state(), &self.watches(), &self.files.local(), now, tz_min, phone)
     }
 
     /// Makes the day's feed now (blocking: a minute or more, many minutes when the model screens).

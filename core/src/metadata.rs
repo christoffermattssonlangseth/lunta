@@ -50,6 +50,11 @@ pub(crate) fn get_text_within(url: &str, limit: Option<Duration>) -> Result<Stri
     // unless the service says it won't answer for hours (OpenAlex's daily allowance is used up)
     let url = openalex_url(url);
     let host = url.split('/').nth(2).unwrap_or("the server").to_string();
+    // OpenAlex said not to ask until later (its daily allowance): not asked again before then
+    openalex_gate(&url)?;
+    if host == "api.openalex.org" {
+        count_openalex_request();
+    }
     let waits = [Duration::from_millis(1500), Duration::from_secs(4)];
     let mut attempt = 0;
     let t0 = std::time::Instant::now();
@@ -74,11 +79,17 @@ pub(crate) fn get_text_within(url: &str, limit: Option<Duration>) -> Result<Stri
             let retry_after = r.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
             let body = r.body_mut().with_config().limit(64 * 1024).read_to_string().unwrap_or_default();
             if let Some(why) = refusal(&host, code, retry_after, &body) {
+                note_refusal(&host, retry_after, &why);
                 return Err(CoreError::Network(why));
             }
-            if let Some(w) = waits.get(attempt).filter(|w| limit.is_none_or(|l| t0.elapsed() + **w < l)) {
-                std::thread::sleep(*w);
+            // the wait the service asks for, when it is short; else a little more each time
+            let wait = waits.get(attempt).map(|w| retry_after.filter(|s| (1..=10).contains(s)).map(Duration::from_secs).unwrap_or(*w));
+            if let Some(w) = wait.filter(|w| limit.is_none_or(|l| t0.elapsed() + *w < l)) {
+                std::thread::sleep(w);
                 attempt += 1;
+                if host == "api.openalex.org" {
+                    count_openalex_request();
+                }
                 continue;
             }
             return Err(CoreError::Network(if code == 429 {
@@ -122,6 +133,74 @@ pub(crate) fn with_key(url: &str, key: &str) -> String {
         return url.to_string();
     }
     format!("{url}{}api_key={key}", if url.contains('?') { '&' } else { '?' })
+}
+
+/// OpenAlex refused until later (its daily allowance used up, or a long Retry-After): (the key it
+/// was for, until when in seconds since 1970, what it said). Nothing more is asked of OpenAlex
+/// with that key until then (Find PDF, New for You, the checks): each request would only be
+/// refused again, and some of them count against the next day's allowance on some networks.
+static OPENALEX_BLOCK: std::sync::Mutex<Option<(String, u64, String)>> = std::sync::Mutex::new(None);
+
+/// OpenAlex requests made by this process (a test's and the run report's count).
+static OPENALEX_REQUESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn count_openalex_request() {
+    OPENALEX_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// How many requests this process has made to OpenAlex.
+pub fn openalex_requests() -> u64 {
+    OPENALEX_REQUESTS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+pub(crate) fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// The next midnight UTC after `secs` (seconds since 1970): when OpenAlex's allowance renews.
+pub fn next_utc_midnight(secs: u64) -> u64 {
+    (secs / 86_400 + 1) * 86_400
+}
+
+/// Err with what OpenAlex said, when it said not to ask before now (an address of OpenAlex's only).
+pub(crate) fn openalex_gate(url: &str) -> Result<()> {
+    if !url.starts_with("https://api.openalex.org/") {
+        return Ok(());
+    }
+    // `cargo test` never asks OpenAlex: on a shared network every request counts against the
+    // allowance of everyone on it (the live tests are #[ignore]d and run with the variable set)
+    #[cfg(test)]
+    if std::env::var_os("LUNTA_LIVE_OPENALEX").is_none() {
+        return Err(CoreError::Network("OpenAlex isn't asked from tests (LUNTA_LIVE_OPENALEX=1 cargo test -- --ignored asks it)".into()));
+    }
+    let mut b = OPENALEX_BLOCK.lock().unwrap();
+    match b.as_ref() {
+        Some((key, until, why)) if *key == openalex_key() && unix_now() < *until => Err(CoreError::Network(why.clone())),
+        Some(_) => {
+            *b = None;
+            Ok(())
+        }
+        None => Ok(()),
+    }
+}
+
+/// Remembers a refusal from OpenAlex that lasts (see `refusal`): until the Retry-After, else until
+/// the allowance renews at midnight UTC.
+pub(crate) fn note_refusal(host: &str, retry_after: Option<u64>, why: &str) {
+    if host != "api.openalex.org" {
+        return;
+    }
+    let now = unix_now();
+    let until = match retry_after {
+        Some(s) if s > 0 => now + s.min(86_400),
+        _ => next_utc_midnight(now),
+    };
+    *OPENALEX_BLOCK.lock().unwrap() = Some((openalex_key(), until, why.to_string()));
+}
+
+/// Forgets a refusal (a test's, or a new key's).
+pub fn clear_openalex_block() {
+    *OPENALEX_BLOCK.lock().unwrap() = None;
 }
 
 /// Why a service refuses for longer than is worth waiting (OpenAlex's daily allowance used up),
@@ -1371,7 +1450,7 @@ pub fn discover(query: &str, limit: u32) -> Result<Vec<DiscoverHit>> {
     works(&url)
 }
 
-const WORK_FIELDS: &str = "title,authorships,publication_date,primary_location,doi,ids,cited_by_count,open_access,abstract_inverted_index,biblio,type,type_crossref";
+pub(crate) const WORK_FIELDS: &str = "title,authorships,publication_date,primary_location,doi,ids,cited_by_count,open_access,abstract_inverted_index,biblio,type,type_crossref";
 
 /// What a watch follows.
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]

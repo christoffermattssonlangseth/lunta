@@ -359,6 +359,15 @@ pub fn run(lib: &Library, files: &Files, finder: &dyn Finder, now: i64, tz_min: 
                     }
                     (pool.works, since)
                 }
+                // OpenAlex's daily allowance used up: no alarm (the feed above says it quietly);
+                // the section stays due and is asked again once OpenAlex answers
+                Err(e) if e.contains(metadata::OPENALEX_ALLOWANCE) => {
+                    note_problem(files, "")?;
+                    report.requests = 1;
+                    report.problem = Some(e);
+                    report.failed = true;
+                    return Ok(report);
+                }
                 Err(e) => {
                     let why = format!("Couldn't reach OpenAlex. {e}");
                     note_problem(files, &why)?;

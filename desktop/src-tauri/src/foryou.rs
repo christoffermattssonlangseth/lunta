@@ -505,7 +505,8 @@ fn start_across(app: &AppHandle, tz: i32) {
     std::thread::spawn(move || {
         let r = a.run(now(), tz);
         let error = match &r {
-            Ok(r) if r.failed => r.problem.clone(),
+            // (OpenAlex's daily limit isn't an error to flash: the feed says it quietly)
+            Ok(r) if r.failed && !r.problem.as_deref().unwrap_or("").contains(lunta_core::metadata::OPENALEX_ALLOWANCE) => r.problem.clone(),
             Err(e) => Some(e.to_string()),
             _ => None,
         };
@@ -607,7 +608,8 @@ fn start_run(app: &AppHandle, tz: i32) {
             *app.state::<Feed>().summarized.lock().unwrap() = Some(f.state().digest_key(tz));
         }
         let (found, error) = match r {
-            Ok(Some(r)) => (r.found, r.failed.then_some(r.problem).flatten()),
+            // (OpenAlex's daily limit isn't an error to flash: the feed says it quietly)
+            Ok(Some(r)) => (r.found, (r.failed && !r.allowance).then_some(r.problem).flatten()),
             Ok(None) => return, // another run is going on
             Err(e) => (0, Some(e.to_string())),
         };

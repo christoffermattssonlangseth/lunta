@@ -114,6 +114,8 @@ impl Library {
         let mut store = Store::open(&PathBuf::from(&root), &device_id)?;
         let state = store.replay()?;
         let index = index::Index::open(&PathBuf::from(&cache_dir).join("index.sqlite"))?;
+        // what names and DOIs are on OpenAlex, kept on this device (New for You asks once)
+        foryou::gather::use_cache_dir(&PathBuf::from(&cache_dir));
         let lib = Library { inner: Mutex::new(Inner { store, state, index, cache: PathBuf::from(&cache_dir), files: Default::default() }), finishing: Default::default() };
         lib.reindex_quick()?;
         Ok(Arc::new(lib))
@@ -962,6 +964,18 @@ impl Library {
             h.in_library = self.find_by_doi(h.meta.doi.clone()).or_else(|| self.find_by_title(&h.meta.title)).map(|p| p.id);
         }
         Ok(hits)
+    }
+
+    /// New for You's wide net in a few OpenAlex requests (searches, follows, papers cited; see
+    /// foryou/gather.rs), papers already in the library marked (blocking). `since`: YYYY-MM-DD.
+    pub fn foryou_gather(&self, jobs: Vec<foryou::gather::GatherJob>, since: String) -> foryou::gather::Gathered {
+        let mut g = foryou::gather::gather_net(&jobs, &since);
+        for j in g.jobs.iter_mut() {
+            for h in j.hits.iter_mut() {
+                h.in_library = self.find_by_doi(h.meta.doi.clone()).or_else(|| self.find_by_title(&h.meta.title)).map(|p| p.id);
+            }
+        }
+        g
     }
 
     /// A researcher's own papers and co-authors, by their ORCID iD (OpenAlex; blocking). Papers

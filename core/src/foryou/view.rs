@@ -76,6 +76,21 @@ pub struct FeedView {
     pub problem: Option<String>,
     /// nothing could be fetched: "Couldn't reach OpenAlex" (else some sources failed)
     pub fetch_failed: bool,
+    /// how to show the problem: "none"; "note", a small grey line under the header (the feed has
+    /// papers: no alarm above them); "limit", a calm empty state (OpenAlex's daily allowance used up
+    /// and nothing to show); "error", the orange box with Retry (nothing could be fetched at all)
+    pub problem_style: String,
+    /// the empty state's title ("limit"; else "")
+    pub notice_title: String,
+    /// the line or the empty state's text
+    pub notice: String,
+    /// the problem is OpenAlex's daily allowance: no Retry (it can't help before it renews), the
+    /// API key offered instead (when there is none)
+    pub allowance: bool,
+    /// when the run is tried again by itself (ms), if it is
+    pub retry_at: Option<i64>,
+    /// an OpenAlex API key is set
+    pub has_openalex_key: bool,
 }
 
 /// A watch, as the settings list it.
@@ -183,7 +198,75 @@ pub fn feed_view(s: &ForYouState, watches: &[Watch], local: &LocalState, now: i6
         new_count: new_count(s, local),
         problem: local.problem_for(s).map(|p| p.0.to_string()),
         fetch_failed: local.problem_for(s).is_some_and(|p| p.1),
+        ..notice(s, local, tz_min)
     }
+}
+
+/// How a run's problem is shown (FeedView's problem_style, notice_title, notice, allowance,
+/// retry_at, has_openalex_key; the rest left empty). The rule: never an alarm above papers.
+pub fn notice(s: &ForYouState, local: &LocalState, tz_min: i32) -> FeedView {
+    let has_key = s.openalex_key.as_deref().is_some_and(|k| !k.trim().is_empty());
+    let mut v = FeedView {
+        has_interests: false,
+        has_setup: false,
+        interests: String::new(),
+        latest: vec![],
+        earlier: vec![],
+        digest: vec![],
+        digest_share: String::new(),
+        last_run: None,
+        next_morning: 0,
+        new_count: 0,
+        problem: None,
+        fetch_failed: false,
+        problem_style: "none".into(),
+        notice_title: String::new(),
+        notice: String::new(),
+        allowance: false,
+        retry_at: None,
+        has_openalex_key: has_key,
+    };
+    let Some((problem, failed)) = local.problem_for(s) else { return v };
+    let has_papers = !s.items.is_empty();
+    v.allowance = local.allowance;
+    v.retry_at = (local.retry_at > 0).then_some(local.retry_at);
+    if local.allowance {
+        if has_papers {
+            v.problem_style = "note".into();
+            v.notice = LIMIT_NOTE.into();
+        } else {
+            let at = if local.retry_at > 0 { local.retry_at - 5 * 60_000 } else { super::run::retry_after_reset(local.problem_at) - 5 * 60_000 };
+            v.problem_style = "limit".into();
+            v.notice_title = "OpenAlex’s daily limit was reached".into();
+            v.notice = limit_text(&clock(at, tz_min), has_key);
+        }
+    } else if failed && !has_papers {
+        v.problem_style = "error".into();
+        v.notice = problem.to_string();
+    } else {
+        v.problem_style = "note".into();
+        v.notice = if failed { format!("Couldn’t look for new papers: {problem}") } else { format!("Some papers may be missing today: {problem}") };
+    }
+    v
+}
+
+/// The grey line over a feed with papers when OpenAlex's allowance was used up.
+pub const LIMIT_NOTE: &str = "Some papers may be missing today: OpenAlex’s daily limit was reached. Lunta tries again after midnight UTC.";
+
+/// The empty state's text when OpenAlex's allowance was used up and nothing was found.
+pub fn limit_text(at: &str, has_key: bool) -> String {
+    let why = if has_key {
+        "Your API key’s allowance renews then too."
+    } else {
+        "Without an API key, everyone on your network shares one small daily allowance. A free key gives Lunta its own."
+    };
+    format!("Lunta looks for today’s papers again after {at}, when it renews. {why}")
+}
+
+/// "01:00": the local time of an instant.
+pub fn clock(ms: i64, tz_min: i32) -> String {
+    let m = (ms + tz_min as i64 * 60_000).div_euclid(60_000).rem_euclid(24 * 60);
+    format!("{:02}:{:02}", m / 60, m % 60)
 }
 
 /// Whether you already follow this person (by ORCID iD, OpenAlex id or name).

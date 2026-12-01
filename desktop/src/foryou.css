@@ -42,6 +42,11 @@ button.icon.fy-on { background: var(--sel); }
 .fy-problem { margin: 10px 12px; padding: 10px 12px; border-radius: 10px; background: var(--paper); border: 1px solid #e0a040; }
 .fy-problem-head { font-weight: 600; color: #b86e00; }
 .fy-problem p { margin: 4px 0 8px; }
+.fy-note { color: var(--dim); font-size: 12px; margin: 2px 14px 6px; }
+.fy-note button.link { all: unset; cursor: pointer; color: var(--accent-text, #2a7a8c); text-decoration: underline; font-size: 12px; }
+.fy-limit { margin: 10px 12px; padding: 10px 12px; }
+.fy-limit-head { font-weight: 600; color: var(--dim); }
+.fy-limit p { margin: 4px 0 8px; color: var(--dim); }
 .fy-hl-intro, .fy-hl-title { margin: 14px 12px 4px; }
 .fy-hl-intro { padding: 10px 12px; border-radius: 10px; border: 1px dashed var(--line); }
 .fy-hl-intro p { margin: 4px 0 8px; }

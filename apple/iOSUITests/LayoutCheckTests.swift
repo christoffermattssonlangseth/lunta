@@ -370,6 +370,20 @@ final class LayoutCheckTests: XCTestCase {
                 "Couldn’t reach OpenAlex: api.openalex.org answered HTTP 429 (Too Many Requests) after 3 tries. Add your own OpenAlex API key in New for You’s settings, or try again later."],
                waitFor: "Your papers")
         shot("foryou-problem")
+        XCTAssertFalse(app.staticTexts["Couldn’t reach OpenAlex"].exists, "[\(config)] no alarm above papers")
+        app.terminate()
+        // OpenAlex's daily allowance used up, papers found: a grey line under the header, no Retry
+        launch(["-openForYou", "-uiTestForYouAllowance"], waitFor: "Your papers")
+        shot("foryou-allowance")
+        let line = labels().first { $0.hasPrefix("Some papers may be missing today: OpenAlex’s daily limit was reached.") }
+        XCTAssertNotNil(line, "[\(config)] the allowance's grey line")
+        XCTAssertFalse(app.buttons["Retry"].exists, "[\(config)] no Retry before the allowance renews")
+        XCTAssertFalse(app.staticTexts["Some sources couldn’t be reached"].exists, "[\(config)] no orange box above papers")
+        app.terminate()
+        // and with nothing to show: a calm word on when Lunta looks again
+        launch(["-openForYou", "-uiTestVariant", "empty", "-uiTestForYouAllowance"], waitFor: "OpenAlex’s daily limit was reached")
+        shot("foryou-allowance-empty", settle: 1)
+        XCTAssertFalse(app.buttons["Retry"].exists, "[\(config)] no Retry before the allowance renews")
         app.terminate()
         launch(["-openForYou", "-uiTestVariant", "empty"], waitFor: nil)
         shot("foryou-empty", settle: 2.5)

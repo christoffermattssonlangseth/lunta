@@ -580,7 +580,7 @@ fn icloud_placeholders_count_as_present() {
 }
 
 #[test]
-#[ignore] // network
+#[ignore] // network (OpenAlex): LUNTA_LIVE_OPENALEX=1 cargo test -- --ignored
 fn discovers_papers_on_openalex() {
     let hits = metadata::discover("spatial transcriptomics multiple sclerosis lesions", 10).unwrap();
     assert!(!hits.is_empty());
@@ -604,7 +604,7 @@ fn folders_nest_and_refuse_cycles() {
 }
 
 #[test]
-#[ignore] // online
+#[ignore] // online (OpenAlex): LUNTA_LIVE_OPENALEX=1 cargo test -- --ignored
 fn watches_find_recent_papers() {
     use crate::metadata::{journal_name, watch_new, WatchKind};
     let since = "2024-01-01";
@@ -857,7 +857,7 @@ fn coauthors_from_works() {
 }
 
 #[test]
-#[ignore] // network: cargo test orcid_profile_online -- --ignored --nocapture
+#[ignore] // network: LUNTA_LIVE_OPENALEX=1 cargo test orcid_profile_online -- --ignored --nocapture
 fn orcid_profile_online() {
     let p = metadata::orcid_profile("0000-0002-1825-0097").unwrap();
     println!("{} {} works={} cited={} recent={} top={} coauthors={:?}", p.name, p.openalex_id, p.works_count, p.cited_by_count,

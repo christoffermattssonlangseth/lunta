@@ -14,6 +14,7 @@
 //! The network and the model come in through traits ([`Finder`], [`Writer`]), so the tests run
 //! on recorded answers.
 
+use super::gather::{self, GatherJob, Gathered, JobResult};
 use super::impact;
 use super::rank;
 use super::state::*;
@@ -39,6 +40,32 @@ pub trait Finder: Sync {
     fn get_json_within(&self, url: &str, _limit: std::time::Duration) -> Result<Value> {
         self.get_json(url)
     }
+    /// The wide net's jobs (gather.rs asks OpenAlex for them together). This default asks for one
+    /// job at a time with `watch_new` and `citing_new` (the tests' recorded answers), and stops
+    /// once OpenAlex refuses, as gather.rs does.
+    fn gather(&self, jobs: &[GatherJob], since: &str) -> Gathered {
+        let mut out = Gathered::default();
+        let mut stopped: Option<String> = None;
+        for j in jobs {
+            if let Some(why) = &stopped {
+                out.jobs.push(JobResult { hits: vec![], error: why.clone() });
+                continue;
+            }
+            out.requests += 1;
+            let r = if j.not_by.is_empty() { self.watch_new(j.kind, &j.value, since, j.limit) } else { self.citing_new(&j.value, &j.not_by, since, j.limit) };
+            match r {
+                Ok(hits) => out.jobs.push(JobResult { hits, error: String::new() }),
+                Err(e) => {
+                    let m = said(e);
+                    if gather::stops(&m) {
+                        stopped = Some(m.clone());
+                    }
+                    out.jobs.push(JobResult { hits: vec![], error: m });
+                }
+            }
+        }
+        out
+    }
 }
 
 /// The real thing: the core's OpenAlex calls (metadata.rs).
@@ -59,6 +86,9 @@ impl Finder for NetFinder {
     }
     fn get_json_within(&self, url: &str, limit: std::time::Duration) -> Result<Value> {
         metadata::get_json_within(url, Some(limit))
+    }
+    fn gather(&self, jobs: &[GatherJob], since: &str) -> Gathered {
+        gather::gather_net(jobs, since)
     }
 }
 
@@ -81,6 +111,10 @@ pub struct RunReport {
     pub problem: Option<String>,
     /// nothing could be fetched from OpenAlex: no feed was made, the run is still due
     pub failed: bool,
+    /// OpenAlex's daily allowance was used up (the problem; the run is tried again after it renews)
+    pub allowance: bool,
+    /// requests asked of OpenAlex for the wide net
+    pub requests: u32,
 }
 
 /// Everything a run needs.
@@ -203,11 +237,15 @@ pub fn connect_orcid(files: &Files, finder: &dyn Finder, input: &str, now: i64) 
     files.change(|s| s.orcid = Some(OrcidLink::from_profile(&p, now))).map_err(|e| e.to_string())
 }
 
-/// Your papers as OpenAlex has them today (once a day; kept as they were on failure).
+/// How often your papers are looked up again (three OpenAlex requests; a new paper of yours shows
+/// within the week).
+pub const ORCID_REFRESH_MS: i64 = 7 * time::DAY_MS - 4 * time::HOUR_MS;
+
+/// Your papers as OpenAlex has them now (once a week; kept as they were on failure).
 fn refresh_orcid(r: &Run) {
     let s = r.files.state();
     let Some(link) = s.orcid else { return };
-    if link.updated >= r.now - 20 * time::HOUR_MS {
+    if link.updated >= r.now - ORCID_REFRESH_MS {
         return;
     }
     if let Ok(p) = r.finder.orcid_profile(&link.orcid) {
@@ -294,8 +332,17 @@ fn keep_last<T>(v: &mut Vec<T>, n: usize) {
 /// morning's time. A phone leaves the first two hours to a computer, which usually makes the
 /// day's feed (as the iPhone app does), unless it never ran.
 pub fn is_due(s: &ForYouState, watches: &[Watch], now: i64, tz_min: i32, phone: bool) -> bool {
+    is_due_here(s, watches, &LocalState::default(), now, tz_min, phone)
+}
+
+/// `is_due` on this device: after OpenAlex's allowance was used up, not before it renews (each
+/// run would only be refused), and then once more (the papers then found join the day's).
+pub fn is_due_here(s: &ForYouState, watches: &[Watch], local: &LocalState, now: i64, tz_min: i32, phone: bool) -> bool {
     if !s.has_setup(watches) {
         return false;
+    }
+    if local.retry_at > 0 && local.problem_for(s).is_some() {
+        return now >= local.retry_at;
     }
     let morning = s.last_morning(now, tz_min);
     if s.last_run.unwrap_or(i64::MIN) >= morning {
@@ -471,7 +518,8 @@ pub fn run(r: &Run) -> Result<RunReport> {
         jobs.push(match w.kind {
             WatchType::Topic => job(WatchKind::Topic, &w.value, format!("your topic “{}”", w.label), false, 25),
             WatchType::Author => job(WatchKind::Author, &w.value, format!("New paper by {}, whom you follow.", w.label), true, 15),
-            WatchType::Citing => job(WatchKind::Citing, &w.value, format!("Cites “{}”, which you watch.", w.label), true, 15),
+            // (your own papers are left out anyway: asked in one request with those citing yours)
+            WatchType::Citing => Job { not_by: me.as_ref().map(|m| m.author.clone()), ..job(WatchKind::Citing, &w.value, format!("Cites “{}”, which you watch.", w.label), true, 15) },
             WatchType::Journal => job(WatchKind::Journal, &w.value, text::journal_source(&w.label), false, 30),
         });
     }
@@ -485,29 +533,40 @@ pub fn run(r: &Run) -> Result<RunReport> {
     let every = r.lib.papers(PaperFilter::default(), SortKey::Added);
     for p in every.iter().filter(|p| !p.meta.doi.is_empty() && !own_keys.contains(&text::doi_key(&p.meta.doi))).take(8) {
         let title: String = p.meta.title.chars().take(80).collect();
-        jobs.push(job(WatchKind::Citing, &p.meta.doi, format!("Cites “{title}” in your library."), false, 10));
+        jobs.push(Job { not_by: me.as_ref().map(|m| m.author.clone()), ..job(WatchKind::Citing, &p.meta.doi, format!("Cites “{title}” in your library."), false, 10) });
     }
-    let fetched: Vec<std::result::Result<Vec<Found>, String>> = parallel(&jobs, 4, |j| {
-        let hits = match &j.not_by {
-            Some(a) => r.finder.citing_new(&j.value, a, &since, j.limit),
-            None => r.finder.watch_new(j.kind, &j.value, &since, j.limit),
-        };
-        hits.map(|h| h.into_iter().map(|hit| Found { hit, source: j.source.clone(), explicit: j.explicit }).collect::<Vec<_>>()).map_err(said)
-    });
+    let asked: Vec<GatherJob> = jobs.iter().map(|j| GatherJob { kind: j.kind, value: j.value.clone(), limit: j.limit, not_by: j.not_by.clone().unwrap_or_default() }).collect();
+    let got = r.finder.gather(&asked, &since);
+    report.requests = got.requests;
+    let fetched: Vec<std::result::Result<Vec<Found>, String>> = jobs
+        .iter()
+        .zip(got.jobs)
+        .map(|(j, g)| {
+            if g.error.is_empty() {
+                Ok(g.hits.into_iter().map(|hit| Found { hit, source: j.source.clone(), explicit: j.explicit }).collect())
+            } else {
+                Err(g.error)
+            }
+        })
+        .collect();
     // a source that can't be reached is said, not taken for a day without new papers
     let errors: Vec<String> = fetched.iter().filter_map(|f| f.as_ref().err().cloned()).collect();
+    let allowance = errors.iter().find(|e| e.contains(metadata::OPENALEX_ALLOWANCE)).cloned();
+    report.allowance = allowance.is_some();
     if !jobs.is_empty() && errors.len() == jobs.len() {
-        let why = errors[0].clone();
-        note_problem(r.files, &why, true, r.now)?;
+        let why = allowance.clone().unwrap_or_else(|| errors[0].clone());
+        note_problem(r.files, &Problem { text: why.clone(), failed: true, allowance: allowance.is_some() }, r.now)?;
         report.problem = Some(why);
         report.failed = true;
         return Ok(report);
     }
     let mut problems: Vec<String> = vec![];
+    // OpenAlex's allowance used up: said quietly with the feed, and asked again once it renews;
     // a few requests of many not answered (a search that timed out) is no problem to show: the
-    // feed is made from the rest, and tomorrow's run looks back over these days too (the daily
-    // allowance used up is, with what to do about it)
-    if let Some(e) = errors.first().filter(|e| errors.len() * 2 >= jobs.len() || e.contains(metadata::OPENALEX_ALLOWANCE)) {
+    // feed is made from the rest, and tomorrow's run looks back over these days too
+    if let Some(a) = &allowance {
+        problems.push(a.clone());
+    } else if let Some(e) = errors.first().filter(|_| errors.len() * 2 >= jobs.len()) {
         problems.push(format!("{} of {} OpenAlex requests failed: {e}", errors.len(), jobs.len()));
     }
     let mut pool: Vec<Found> = fetched.into_iter().filter_map(std::result::Result::ok).flatten().collect();
@@ -522,7 +581,7 @@ pub fn run(r: &Run) -> Result<RunReport> {
         }
     }
     let problem = problems.join(" ");
-    note_problem(r.files, &problem, false, r.now)?;
+    note_problem(r.files, &Problem { text: problem.clone(), failed: false, allowance: allowance.is_some() }, r.now)?;
     report.problem = (!problem.is_empty()).then_some(problem);
     // jobs finish in any order: keep the order they were asked in, as the Swift does
     let job_order: HashMap<&str, usize> = jobs.iter().enumerate().map(|(i, j)| (j.source.as_str(), i)).collect();
@@ -613,17 +672,32 @@ fn said(e: crate::model::CoreError) -> String {
     }
 }
 
+/// What went wrong in a run.
+struct Problem {
+    text: String,
+    failed: bool,
+    allowance: bool,
+}
+
 /// What went wrong in this device's latest run ("" when nothing did), kept on this device: another
-/// device may well reach the sources.
-fn note_problem(files: &Files, problem: &str, failed: bool, now: i64) -> Result<()> {
+/// device may well reach the sources. OpenAlex's allowance used up: the run is tried again a few
+/// minutes after it renews (midnight UTC), the papers it then finds added to the day's.
+fn note_problem(files: &Files, p: &Problem, now: i64) -> Result<()> {
     let mut l = files.local();
-    if l.problem.is_empty() && problem.is_empty() {
+    if l.problem.is_empty() && p.text.is_empty() && l.retry_at == 0 {
         return Ok(());
     }
-    l.problem = problem.to_string();
-    l.failed = failed && !problem.is_empty();
+    l.problem = p.text.clone();
+    l.failed = p.failed && !p.text.is_empty();
+    l.allowance = p.allowance && !p.text.is_empty();
+    l.retry_at = if l.allowance { retry_after_reset(now) } else { 0 };
     l.problem_at = now;
     files.save_local(&l)
+}
+
+/// When to ask OpenAlex again after its allowance was used up: five minutes after it renews.
+pub fn retry_after_reset(now: i64) -> i64 {
+    (metadata::next_utc_midnight((now / 1000).max(0) as u64) as i64) * 1000 + 5 * 60_000
 }
 
 /// Step 3: the papers new to you, a paper found twice keeping its strongest reason (citing your

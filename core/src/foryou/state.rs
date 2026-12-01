@@ -436,6 +436,10 @@ pub struct LocalState {
     pub failed: bool,
     /// when (ms)
     pub problem_at: i64,
+    /// the problem is OpenAlex's daily allowance used up (said quietly; no use retrying before it renews)
+    pub allowance: bool,
+    /// when the run is tried again by itself (ms; 0 for not): a few minutes after the allowance renews
+    pub retry_at: i64,
     /// what went wrong in this device's latest journal highlights run, "" if nothing
     pub highlights_problem: String,
     /// what went wrong in this device's latest Across science run, "" if nothing

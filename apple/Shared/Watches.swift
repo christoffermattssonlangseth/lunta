@@ -277,6 +277,19 @@ final class WatchCenter: ObservableObject {
         var text: String
         var failed: Bool
         var at: Date
+        /// OpenAlex's daily allowance was used up: said quietly, no Retry (it can't help before it
+        /// renews at midnight UTC); the run is tried again by itself after that (`retryAt`)
+        var allowance = false
+    }
+    /// When the run is tried again by itself: five minutes after OpenAlex's allowance renews
+    /// (midnight UTC), the papers it then finds added to the day's (core: run::retry_after_reset).
+    private(set) var retryAt: Date? {
+        get { UserDefaults.standard.object(forKey: "forYouRetryAt") as? Date }
+        set { UserDefaults.standard.set(newValue, forKey: "forYouRetryAt") }
+    }
+    static func retryAfterReset(_ now: Date = Date()) -> Date {
+        let day = (now.timeIntervalSince1970 / 86400).rounded(.down)
+        return Date(timeIntervalSince1970: (day + 1) * 86400 + 5 * 60)
     }
     @Published private(set) var problem: RunProblem?
     /// The problem to show with the feed, unless a run since (here or on another device) made it.
@@ -307,6 +320,11 @@ final class WatchCenter: ObservableObject {
         if LibraryModel.uiTesting {
             if let i = ProcessInfo.processInfo.arguments.firstIndex(of: "-uiTestForYouProblem"), i + 1 < ProcessInfo.processInfo.arguments.count {
                 problem = RunProblem(text: ProcessInfo.processInfo.arguments[i + 1], failed: true, at: Date())
+            }
+            // OpenAlex's allowance used up, with the fixture's papers (or none: an empty fixture)
+            if ProcessInfo.processInfo.arguments.contains("-uiTestForYouAllowance") {
+                problem = RunProblem(text: "OpenAlex's free daily allowance for your network is used up (it renews at midnight UTC).",
+                                     failed: finds.isEmpty, at: Date(), allowance: true)
             }
             return
         }
@@ -459,7 +477,8 @@ final class WatchCenter: ObservableObject {
 
     /// Your papers as OpenAlex has them today (once a day, in the run; kept as they were on failure).
     private func refreshOrcid() async {
-        guard let link = state.orcid, link.updated < Date().addingTimeInterval(-20 * 3600), let lib = model?.lib else { return }
+        // once a week (three OpenAlex requests; a new paper of yours shows within the week)
+        guard let link = state.orcid, link.updated < Date().addingTimeInterval(-(7 * 24 - 4) * 3600), let lib = model?.lib else { return }
         let orcid = link.orcid
         guard let p = try? await Task.detached(operation: { try lib.orcidProfile(orcid: orcid) }).value else { return }
         change { if $0.orcid?.orcid == orcid { $0.orcid = OrcidLink(p) } }
@@ -587,6 +606,12 @@ final class WatchCenter: ObservableObject {
     func runIfDue() async {
         load()
         guard !state.interests.isEmpty || !watches.isEmpty || state.orcid != nil else { return }
+        // OpenAlex's allowance was used up: not asked again before it renews (each run would only be
+        // refused), and then once more, for what was missed
+        if let r = retryAt {
+            if Date() >= r { await run() }
+            return
+        }
         // every morning at the chosen time (or as soon as Lunta runs after it). The Mac usually makes
         // the day's feed; the iPhone steps in when no Mac has two hours after the morning time.
         let morning = state.lastMorning()
@@ -633,7 +658,8 @@ final class WatchCenter: ObservableObject {
             switch w.kind {
             case .topic: jobs.append(Job(kind: .topic, value: w.value, source: "your topic “\(w.label)”", explicit: false, limit: 25))
             case .author: jobs.append(Job(kind: .author, value: w.value, source: "New paper by \(w.label), whom you follow.", explicit: true, limit: 15))
-            case .citing: jobs.append(Job(kind: .citing, value: w.value, source: "Cites “\(w.label)”, which you watch.", explicit: true, limit: 15))
+            // (your own papers are left out anyway: asked in one request with those citing yours)
+            case .citing: jobs.append(Job(kind: .citing, value: w.value, source: "Cites “\(w.label)”, which you watch.", explicit: true, limit: 15, notBy: me?.author))
             case .journal: jobs.append(Job(kind: .journal, value: w.value, source: Self.journalSource(w.label), explicit: false, limit: 30))
             }
         }
@@ -646,54 +672,58 @@ final class WatchCenter: ObservableObject {
         let ownKeys = Set(me?.papers.map(\.key) ?? [])
         let every = lib.papers(filter: PaperFilter(collection: nil, tag: nil, starredOnly: false, unreadOnly: false), sort: .added)
         for p in every.filter({ !$0.meta.doi.isEmpty && !ownKeys.contains(LibraryModel.doiKey($0.meta.doi)) }).prefix(8) {
-            jobs.append(Job(kind: .citing, value: p.meta.doi, source: "Cites “\(p.meta.title.prefix(80))” in your library.", explicit: false, limit: 10))
+            jobs.append(Job(kind: .citing, value: p.meta.doi, source: "Cites “\(p.meta.title.prefix(80))” in your library.", explicit: false, limit: 10, notBy: me?.author))
         }
         let keywords = state.keywords
         var pool: [(hit: DiscoverHit, source: String, explicit: Bool)] = []
         // a source that can't be reached is said, not taken for a day without new papers
         var openAlexErrors: [String] = []
         var otherErrors: [String] = []
-        await withTaskGroup(of: (hits: [(DiscoverHit, String, Bool)], openAlexError: String?, otherError: String?).self) { group in
-            for j in jobs {
-                group.addTask {
-                    do {
-                        let hits = try j.notBy.map { try lib.citingNew(doi: j.value, excludeAuthor: $0, since: since, limit: j.limit) }
-                            ?? lib.watchNew(kind: j.kind, value: j.value, since: since, limit: j.limit)
-                        return (hits.map { ($0, j.source, j.explicit) }, nil, nil)
-                    } catch {
-                        return ([], error.readable, nil)
-                    }
-                }
-            }
-            if !keywords.isEmpty, state.preprints != .none {
-                let from = fmt.string(from: Date().addingTimeInterval((first ? -4 : -2) * 86400))
-                let to = fmt.string(from: Date())
+        // OpenAlex in a few requests (the core's gather: searches together, one list each for
+        // authors, journals and papers cited; nothing more asked once it refuses), bioRxiv and
+        // medRxiv at the same time
+        let asked = jobs.map { GatherJob(kind: $0.kind, value: $0.value, limit: $0.limit, notBy: $0.notBy ?? "") }
+        async let gathered = Task.detached(priority: .utility) { lib.foryouGather(jobs: asked, since: since) }.value
+        if !keywords.isEmpty, state.preprints != .none {
+            let from = fmt.string(from: Date().addingTimeInterval((first ? -4 : -2) * 86400))
+            let to = fmt.string(from: Date())
+            await withTaskGroup(of: (hits: [(DiscoverHit, String, Bool)], error: String?).self) { group in
                 for server in ["biorxiv", "medrxiv"] {
                     group.addTask {
                         let label = server == "biorxiv" ? "bioRxiv" : "medRxiv"
                         let (hits, error) = await Self.preprints(server, from: from, to: to, keywords: keywords)
-                        return (hits.map { ($0, label, false) }, nil, error.map { "Couldn't reach \(label): \($0)" })
+                        return (hits.map { ($0, label, false) }, error.map { "Couldn't reach \(label): \($0)" })
                     }
                 }
-            }
-            for await r in group {
-                pool.append(contentsOf: r.hits.map { (hit: $0.0, source: $0.1, explicit: $0.2) })
-                if let e = r.openAlexError { openAlexErrors.append(e) }
-                if let e = r.otherError { otherErrors.append(e) }
+                for await r in group {
+                    pool.append(contentsOf: r.hits.map { (hit: $0.0, source: $0.1, explicit: $0.2) })
+                    if let e = r.error { otherErrors.append(e) }
+                }
             }
         }
+        let got = await gathered
+        for (j, r) in zip(jobs, got.jobs) {
+            if r.error.isEmpty { pool.append(contentsOf: r.hits.map { (hit: $0, source: j.source, explicit: j.explicit) }) }
+            else { openAlexErrors.append(r.error) }
+        }
+        // jobs first, in the order asked, then the preprints (as before)
+        pool = pool.filter { $0.source != "bioRxiv" && $0.source != "medRxiv" } + pool.filter { $0.source == "bioRxiv" || $0.source == "medRxiv" }
+        let allowance = openAlexErrors.first { $0.contains("OpenAlex's free daily allowance") }
+        retryAt = allowance == nil ? nil : Self.retryAfterReset()
         if !jobs.isEmpty, openAlexErrors.count == jobs.count {
-            // nothing from OpenAlex: no feed today yet (the run stays due), and the feed says why
-            problem = RunProblem(text: openAlexErrors[0], failed: true, at: Date())
-            lastStats = "OpenAlex failed for all \(jobs.count) requests: \(openAlexErrors[0])"
+            // nothing from OpenAlex: no feed today yet, and the feed says why (calmly when it is
+            // only the allowance: the run is tried again after it renews)
+            problem = RunProblem(text: allowance ?? openAlexErrors[0], failed: true, at: Date(), allowance: allowance != nil)
+            lastStats = "OpenAlex failed for all \(jobs.count) jobs (\(got.requests) requests): \(openAlexErrors[0])"
             return
         }
-        // a few requests of many not answered (a search that timed out) is no problem to show: the
-        // feed is made from the rest, and tomorrow's run looks back over these days too (the daily
-        // allowance used up is, with what to do about it)
-        let manyFailed = openAlexErrors.count * 2 >= jobs.count || openAlexErrors.contains { $0.contains("OpenAlex's free daily allowance") }
-        let problems = ((manyFailed ? openAlexErrors.first : nil).map { ["\(openAlexErrors.count) of \(jobs.count) OpenAlex requests failed: \($0)"] } ?? []) + otherErrors
-        problem = problems.isEmpty ? nil : RunProblem(text: problems.joined(separator: " "), failed: false, at: Date())
+        // OpenAlex's allowance used up: said quietly with the feed; a few requests of many not
+        // answered (a search that timed out) is no problem to show: the feed is made from the rest,
+        // and tomorrow's run looks back over these days too
+        let manyFailed = openAlexErrors.count * 2 >= jobs.count
+        let openAlexProblem = allowance ?? (manyFailed ? openAlexErrors.first.map { "\(openAlexErrors.count) of \(jobs.count) OpenAlex requests failed: \($0)" } : nil)
+        let problems = (openAlexProblem.map { [$0] } ?? []) + otherErrors
+        problem = problems.isEmpty ? nil : RunProblem(text: problems.joined(separator: " "), failed: false, at: Date(), allowance: allowance != nil)
 
         // 3. new to you: not in the library, never offered before, not your own
         let offered = Set(state.shown).union(state.items.map(\.key))
@@ -1376,8 +1406,16 @@ struct WatchInbox: View {
             } else {
                 Section { status }
             }
+            // never an alarm above papers: with papers (today's or earlier), a grey line; with none,
+            // a calm word on OpenAlex's daily limit, or the orange box when nothing could be reached
             if let p = center.shownProblem, !center.checking {
-                Section { problem(p) }
+                if !problemInPlaceOfFeed {
+                    Section { note(p) }
+                } else if p.allowance {
+                    Section { limitReached }
+                } else {
+                    Section { problem(p) }
+                }
             }
             let hasDigest = !center.interests.isEmpty && !center.latestFinds.isEmpty
                 && (center.summarizing || !center.state.digest.isEmpty)
@@ -1393,7 +1431,7 @@ struct WatchInbox: View {
                 } header: {
                     if !hasDigest { ForYouHeader(title: "Your papers", systemImage: "sparkles") }
                 }
-            } else if !center.interests.isEmpty && !center.checking && center.shownProblem == nil {
+            } else if !center.interests.isEmpty && !center.checking && !problemInPlaceOfFeed {
                 Text(center.finds.isEmpty ? "Nothing yet. New papers are picked once a day; refresh to look now."
                                           : "Nothing new today. New papers are picked once a day; refresh to look now.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -1494,7 +1532,57 @@ struct WatchInbox: View {
         .padding(.vertical, 4)
     }
 
-    /// Fetching failed (or partly): said, with Retry, instead of "Nothing new today".
+    /// The limit's or the orange box stands in for the feed (nothing to show at all).
+    private var problemInPlaceOfFeed: Bool {
+        guard let p = center.shownProblem, !center.checking else { return false }
+        return center.finds.isEmpty && (p.failed || p.allowance)
+    }
+
+    /// Some papers may be missing (OpenAlex's daily limit, a source down): a small grey line over
+    /// the feed, with the API key offered for the limit (Retry can't help before it renews) and
+    /// Retry otherwise.
+    private func note(_ p: WatchCenter.RunProblem) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(p.allowance ? "Some papers may be missing today: OpenAlex’s daily limit was reached. Lunta tries again after midnight UTC."
+                             : p.failed ? "Couldn’t look for new papers: \(p.text)" : "Some papers may be missing today: \(p.text)")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if p.allowance {
+                if (center.state.openalexKey ?? "").isEmpty {
+                    Button("Use an API key…") { settings = true }
+                        .font(.caption).buttonStyle(.borderless).tint(.luntaTeal)
+                }
+            } else {
+                Button("Retry") { Task { await center.run() } }
+                    .font(.caption).buttonStyle(.borderless).tint(.luntaTeal)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("foryou.note")
+    }
+
+    /// OpenAlex's daily limit reached and nothing to show: when Lunta looks again, calmly.
+    private var limitReached: some View {
+        let reset = (center.retryAt ?? WatchCenter.retryAfterReset()).addingTimeInterval(-5 * 60)
+        let hasKey = !(center.state.openalexKey ?? "").isEmpty
+        return VStack(alignment: .leading, spacing: 6) {
+            Label("OpenAlex’s daily limit was reached", systemImage: "moon.zzz")
+                .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            Text("Lunta looks for today’s papers again after \(reset.formatted(date: .omitted, time: .shortened)), when it renews. "
+                 + (hasKey ? "Your API key’s allowance renews then too."
+                           : "Without an API key, everyone on your network shares one small daily allowance. A free key gives Lunta its own."))
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if !hasKey {
+                Button("Use an API Key…") { settings = true }.buttonStyle(.bordered).tint(.luntaTeal)
+            }
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("foryou.limit")
+    }
+
+    /// Nothing could be fetched (offline, all sources down): said, with Retry, instead of "Nothing new today".
     private func problem(_ p: WatchCenter.RunProblem) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Label(p.failed ? "Couldn’t reach OpenAlex" : "Some sources couldn’t be reached", systemImage: "exclamationmark.triangle")
@@ -1740,7 +1828,7 @@ struct ForYouSettings: View {
                         #endif
                     Link("Get a Free Key", destination: URL(string: "https://openalex.org/settings/api")!).tint(.luntaTeal)
                 } header: { Text("OpenAlex") } footer: {
-                    Text("New for You searches OpenAlex. Without a key, OpenAlex gives everyone on your network one small daily allowance, which a university or mobile network can use up by morning. A free key gives Lunta its own.")
+                    Text("New for You searches OpenAlex. Without a key, everyone on your network shares one small daily allowance, which a university or mobile network can use up by morning. A key is free (sign up at openalex.org) and gives Lunta its own. It is kept with your library, so your other devices use it too.")
                 }
             }
             .formStyle(.grouped)

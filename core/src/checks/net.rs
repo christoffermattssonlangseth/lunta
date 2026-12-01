@@ -88,6 +88,8 @@ pub struct LiveNet;
 impl Net for LiveNet {
     fn get(&self, url: &str) -> Result<Option<String>> {
         let mut waited = 0;
+        // OpenAlex said not to ask until later (its daily allowance used up): not asked again
+        crate::metadata::openalex_gate(url)?;
         loop {
             pacer().wait(url);
             let with_key = crate::metadata::openalex_url(url);
@@ -108,6 +110,7 @@ impl Net for LiveNet {
                     if code == 429 || code == 503 {
                         let body = r.body_mut().with_config().limit(64 * 1024).read_to_string().unwrap_or_default();
                         if let Some(why) = crate::metadata::refusal(host(url), code, asked, &body) {
+                            crate::metadata::note_refusal(host(url), asked, &why);
                             return Err(CoreError::Network(why));
                         }
                     }

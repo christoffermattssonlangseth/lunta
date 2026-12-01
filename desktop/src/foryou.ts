@@ -22,6 +22,9 @@ interface Feed {
   digest: DigestPart[]; digest_share: string; last_run: number | null; next_morning: number;
   new_count: number; running: boolean; stage: string | null; ai: boolean;
   problem: string | null; fetch_failed: boolean;
+  /** "none" | "note" (a grey line: the feed has papers) | "limit" (OpenAlex's daily limit, nothing to show) | "error" */
+  problem_style: string; notice_title: string; notice: string; allowance: boolean;
+  retry_at: number | null; has_openalex_key: boolean;
 }
 interface HPaper {
   key: string; number: number; title: string; authors: string[]; byline: string; journal: string; date: string;
@@ -222,11 +225,16 @@ function paintList() {
   } else {
     kids.push(statusBar(f));
   }
-  if (f.problem && !running) kids.push(problemBox(f));
+  // never an alarm above papers: a grey line; with nothing to show, a calm word on OpenAlex's
+  // daily limit, or the orange box when nothing could be reached
+  const style = running ? 'none' : f.problem_style;
+  if (style === 'note') kids.push(noteLine(f));
+  else if (style === 'limit') kids.push(limitBox(f));
+  else if (style === 'error') kids.push(problemBox(f));
   if (f.has_interests && f.latest.length && f.digest.length) kids.push(digestBox(f));
   // numbered, as the digest cites them ("(1)", "(3, 4)")
   if (f.latest.length) kids.push(...f.latest.map((x, i) => row(x, i + 1)));
-  else if (f.has_interests && !running && !f.problem) {
+  else if (f.has_interests && !running && style !== 'limit' && style !== 'error') {
     kids.push(h('p.fy-empty', { text: (f.earlier.length ? 'Nothing new today.' : 'Nothing yet.') + ' New papers are picked once a day; ↻ looks now.' }));
   }
   if (f.has_setup) kids.push(...highlightsSection(), ...acrossSection());
@@ -238,14 +246,30 @@ function paintList() {
   fill(list, ...kids);
 }
 
-/** Fetching failed (or partly): said, with Retry, instead of "Nothing new today". */
+/** Some papers may be missing (OpenAlex's daily limit, a source down): a small grey line, with the
+ *  API key offered for the limit (Retry can't help before it renews) and Retry otherwise. */
+function noteLine(f: Feed): HTMLElement {
+  const link = f.allowance
+    ? (f.has_openalex_key ? null : h('button.link', { text: 'Use an API key…', onclick: settingsDialog }))
+    : h('button.link', { text: 'Retry', onclick: () => startRun(paintList) });
+  return h('p.fy-note', {}, h('span', { text: f.notice + ' ' }), link);
+}
+
+/** OpenAlex's daily limit reached and nothing to show: when Lunta looks again, calmly. */
+function limitBox(f: Feed): HTMLElement {
+  return h('div.fy-limit', {},
+    h('div.fy-limit-head', { text: f.notice_title }),
+    h('p', { text: f.notice }),
+    f.has_openalex_key ? null : h('button', { text: 'Use an API Key…', onclick: settingsDialog }));
+}
+
+/** Nothing could be fetched (offline, all sources down): said, with Retry, instead of "Nothing new today". */
 function problemBox(f: Feed): HTMLElement {
   const retry = () => startRun(paintList);
   return h('div.fy-problem', {},
-    h('div.fy-problem-head', { text: f.fetch_failed ? '⚠ Couldn’t reach OpenAlex' : '⚠ Some sources couldn’t be reached' }),
-    h('p', { text: f.problem! }),
-    h('div.row', {}, h('button', { text: '↻ Retry', onclick: retry }),
-      f.problem!.includes('API key') ? h('button', { text: 'Add an API Key…', onclick: settingsDialog }) : null));
+    h('div.fy-problem-head', { text: '⚠ Couldn’t reach OpenAlex' }),
+    h('p', { text: f.notice || f.problem! }),
+    h('div.row', {}, h('button', { text: '↻ Retry', onclick: retry })));
 }
 
 function digestBox(f: Feed): HTMLElement {
@@ -751,7 +775,7 @@ export async function settingsDialog() {
       h('h4', { text: 'Across science' }), asBox,
       h('h4', { text: 'OpenAlex' }),
       h('div.row', {}, key, h('button', { text: 'Get a Free Key', onclick: () => openUrl('https://openalex.org/settings/api') })),
-      h('p.hint', { text: 'New for You searches OpenAlex. Without a key, OpenAlex gives everyone on your network one small daily allowance, which a university network can use up by morning. A free key gives Lunta its own.' }),
+      h('p.hint', { text: 'New for You searches OpenAlex. Without a key, everyone on your network shares one small daily allowance, which a university or mobile network can use up by morning. A key is free (sign up at openalex.org) and gives Lunta its own. It is kept with your library, so your other devices use it too.' }),
       h('div.buttons', {}, h('button', { text: 'Cancel', onclick: done }), h('button.primary', { text: 'Save', onclick: save }))));
   back.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Escape') done(); });
   document.body.append(back);

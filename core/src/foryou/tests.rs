@@ -557,6 +557,19 @@ fn a_source_that_cant_be_reached_is_said_not_taken_for_a_quiet_day() {
     let view = view::feed_view(&s, &files.watches(), &files.local(), D0, CET);
     assert_eq!(view.problem.as_deref(), Some(USED_UP));
     assert!(view.fetch_failed);
+    // nothing to show and only the allowance in the way: a calm empty state, no orange box, no
+    // Retry (it can't help before midnight UTC, 01:00 here), and the run tried again by itself
+    assert_eq!(view.problem_style, "limit");
+    assert!(view.allowance && !view.has_openalex_key);
+    assert_eq!(view.notice_title, "OpenAlex’s daily limit was reached");
+    assert!(view.notice.starts_with("Lunta looks for today’s papers again after 01:00, when it renews."), "{}", view.notice);
+    assert!(view.notice.contains("A free key gives Lunta its own."));
+    let reset = 1_795_478_400_000; // 2026-11-24T00:00:00Z
+    assert_eq!(view.retry_at, Some(reset + 5 * 60_000));
+    let local = files.local();
+    assert!(!run::is_due_here(&s, &files.watches(), &local, D0 + 10 * 60_000, CET, false), "not asked again before the allowance renews");
+    assert!(!run::is_due_here(&s, &files.watches(), &local, reset, CET, true));
+    assert!(run::is_due_here(&s, &files.watches(), &local, reset + 5 * 60_000, CET, true), "then once more, also on a phone");
 
     // only the author searches fail, and bioRxiv is down: the feed is made, and what failed is said
     let some = Refusing { fake: Fake::new(), all: false, biorxiv_down: true };
@@ -564,19 +577,39 @@ fn a_source_that_cant_be_reached_is_said_not_taken_for_a_quiet_day() {
     assert!(!report.failed);
     assert!(report.found > 0);
     let p = report.problem.clone().unwrap();
-    assert!(p.starts_with("1 of ") && p.contains("OpenAlex requests failed: OpenAlex's free daily allowance"), "{p}");
+    assert!(report.allowance);
+    assert!(p.starts_with(USED_UP), "{p}");
     assert!(p.contains("Couldn't reach bioRxiv: api.biorxiv.org answered HTTP 502"), "{p}");
     let s = files.state();
     assert_eq!(s.last_run, Some(D0 + 60_000));
     let view = view::feed_view(&s, &files.watches(), &files.local(), D0 + 60_000, CET);
     assert_eq!(view.problem, Some(p));
     assert!(!view.fetch_failed);
+    // papers found: no alarm above them, a grey line, and no Retry before the allowance renews
+    assert_eq!(view.problem_style, "note");
+    assert_eq!(view.notice, view::LIMIT_NOTE);
+    assert!(view.allowance);
+    assert_eq!(view.retry_at, Some(1_795_478_400_000 + 5 * 60_000));
+    // the day's run is done, but tried again after the reset for what was missed
+    assert!(!run::is_due_here(&s, &files.watches(), &files.local(), D0 + 2 * HOUR_MS, CET, false));
+    assert!(run::is_due_here(&s, &files.watches(), &files.local(), 1_795_478_400_000 + 6 * 60_000, CET, false));
 
-    // everything answers again: the problem is gone
+    // everything answers again: the problem is gone, and so is the retry
     let report = run_with(&lib, &files, &Fake::new(), None, D0 + 120_000);
     assert_eq!(report.problem, None);
     let view = view::feed_view(&files.state(), &files.watches(), &files.local(), D0 + 120_000, CET);
     assert_eq!(view.problem, None);
+    assert_eq!(view.problem_style, "none");
+    assert_eq!(files.local().retry_at, 0);
+
+    // offline with papers from before: a grey line with Retry, not the orange box; with no
+    // papers at all, the orange box
+    let local = LocalState { problem: "Couldn't reach api.openalex.org".into(), failed: true, problem_at: D0 + 200_000, ..Default::default() };
+    let v = view::notice(&files.state(), &local, CET);
+    assert_eq!(v.problem_style, "note");
+    assert!(!v.allowance && v.notice.starts_with("Couldn’t look for new papers"), "{}", v.notice);
+    let v = view::notice(&ForYouState::default(), &local, CET);
+    assert_eq!(v.problem_style, "error");
 
     // a failure here hides once another device has made a feed since
     let local = LocalState { problem: "x".into(), failed: true, problem_at: D0, ..Default::default() };
@@ -769,9 +802,11 @@ fn your_orcid_id() {
     }
     let calls = fake.calls();
     assert!(calls.iter().any(|c| c.starts_with("citing ") && c.contains("not by A5000000001")), "{calls:?}");
-    // looked up again only after 20 hours
+    // looked up again only after a week (less a few hours)
     assert_eq!(calls.iter().filter(|c| c.starts_with("orcid")).count(), 1);
-    fy.run(&fake, None, D0 + 21 * HOUR_MS, CET, &quiet).unwrap();
+    fy.run(&fake, None, D0 + 2 * DAY_MS, CET, &quiet).unwrap();
+    assert_eq!(fake.calls().iter().filter(|c| c.starts_with("orcid")).count(), 1);
+    fy.run(&fake, None, D0 + 7 * DAY_MS, CET, &quiet).unwrap();
     assert_eq!(fake.calls().iter().filter(|c| c.starts_with("orcid")).count(), 2);
     fy.disconnect_orcid().unwrap();
     assert!(fy.state().orcid.is_none());
@@ -926,7 +961,7 @@ fn dump_for_swift() {
 }
 
 /// A real run on OpenAlex and bioRxiv (network), without a model, on a throwaway library:
-/// LUNTA_FORYOU_LIVE=1 cargo test foryou::tests::live_run -- --ignored --nocapture
+/// LUNTA_FORYOU_LIVE=1 LUNTA_LIVE_OPENALEX=1 cargo test foryou::tests::live_run -- --ignored --nocapture
 #[test]
 #[ignore]
 fn live_run() {
@@ -1651,11 +1686,12 @@ mod across_science {
         let down = Recorded { calls: Mutex::new(vec![]), down: true, pages: None };
         let r = a.run_with(&down, NOW, CET).unwrap();
         assert!(r.failed && r.ran);
-        assert_eq!(r.problem.as_deref(), Some("Couldn't reach OpenAlex. OpenAlex's free daily allowance for your network is used up (it renews in about 17 hours, at midnight UTC)."));
+        assert_eq!(r.problem.as_deref(), Some("OpenAlex's free daily allowance for your network is used up (it renews in about 17 hours, at midnight UTC)."));
         assert_eq!(down.calls().len(), 1, "not asked again and again");
         assert_eq!(a.state().last_run, None);
         assert!(a.is_due(NOW, CET, false));
-        assert_eq!(a.view(NOW, CET).problem, r.problem);
+        // only the daily allowance: no alarm in the section (the feed says it quietly)
+        assert_eq!(a.view(NOW, CET).problem, None);
         // and gone once it answers
         a.run_with(&Recorded::new(), NOW, CET).unwrap();
         assert_eq!(a.view(NOW, CET).problem, None);
@@ -1773,5 +1809,277 @@ mod across_science {
                 }
             }
         }
+    }
+}
+
+// ---- asking OpenAlex little ----
+
+mod asking_little {
+    use super::*;
+    use crate::foryou::gather::{self, GatherJob, Gathered, Ids};
+
+    const LONG: &str = "We map cell types in tissue sections with imaging-based spatial transcriptomics, segment cells from transcripts and morphology, and compare the maps across brain regions, ages and disease states in mouse and human samples.";
+
+    fn work(wid: &str, title: &str, authors: &[&str], source: &str, refs: &[&str]) -> Value {
+        let mut inv = serde_json::Map::new();
+        for (i, w) in format!("{LONG} {LONG}").split(' ').enumerate() {
+            inv.entry(w.to_string()).or_insert_with(|| Value::Array(vec![])).as_array_mut().unwrap().push(Value::from(i));
+        }
+        serde_json::json!({
+            "id": format!("https://openalex.org/{wid}"),
+            "title": title,
+            "doi": format!("https://doi.org/10.555/{}", wid.to_lowercase()),
+            "publication_date": "2026-11-20",
+            "authorships": authors.iter().map(|a| serde_json::json!({"author": {"id": format!("https://openalex.org/{a}"), "display_name": format!("Author {a}")}})).collect::<Vec<_>>(),
+            "primary_location": {"source": {"id": format!("https://openalex.org/{source}"), "display_name": format!("Journal {source}")}},
+            "abstract_inverted_index": inv,
+            "cited_by_count": 0,
+            "open_access": {"is_oa": true},
+            "referenced_works": refs.iter().map(|r| format!("https://openalex.org/{r}")).collect::<Vec<_>>(),
+        })
+    }
+
+    fn list(results: Vec<Value>) -> Value {
+        serde_json::json!({"meta": {"count": results.len()}, "results": results})
+    }
+
+    /// The values of a filter in an address ("cites:W1|W2," → ["W1", "W2"]).
+    fn values(url: &str, filter: &str) -> Vec<String> {
+        let at = url.find(filter).unwrap() + filter.len();
+        url[at..].split([',', '&']).next().unwrap().split('|').map(str::to_string).collect()
+    }
+
+    /// OpenAlex as recorded, for every kind of request the wide net makes; a refusal after `limit`
+    /// requests (OpenAlex's allowance used up).
+    pub struct Recorded {
+        pub calls: Mutex<Vec<String>>,
+        pub ids: Mutex<Ids>,
+        pub refuse_from: Option<usize>,
+    }
+
+    impl Recorded {
+        pub fn new() -> Recorded {
+            Recorded { calls: Mutex::new(vec![]), ids: Mutex::new(Ids::new()), refuse_from: None }
+        }
+        pub fn answer(&self, url: &str) -> crate::model::Result<Value> {
+            let n = {
+                let mut c = self.calls.lock().unwrap();
+                c.push(url.to_string());
+                c.len()
+            };
+            if self.refuse_from.is_some_and(|k| n > k) {
+                return Err(CoreError::Network(super::USED_UP.into()));
+            }
+            assert!(url.starts_with("https://api.openalex.org/"), "{url}");
+            let u = crate::metadata::percent_decoded(url);
+            Ok(if u.contains("search=") && u.contains("/works?") {
+                let mut r: Vec<Value> = vec![];
+                for f in [OA_SPATIAL, OA_SOIL] {
+                    let j: Value = serde_json::from_str(f).unwrap();
+                    let words = if f == OA_SPATIAL { "spatial" } else { "soil" };
+                    if u.contains(words) {
+                        r.extend(j["results"].as_array().unwrap().iter().cloned());
+                    }
+                }
+                list(r)
+            } else if u.contains("filter=doi:") {
+                list(values(&u, "filter=doi:").iter().map(|d| serde_json::json!({"id": format!("https://openalex.org/W{}", d.len() * 7 + d.bytes().map(|b| b as usize).sum::<usize>()), "doi": format!("https://doi.org/{d}")})).collect())
+            } else if u.contains("cites:") {
+                list(values(&u, "cites:").iter().map(|w| work(&format!("C{w}"), &format!("A new paper building on {w} with spatial maps"), &["A1"], "S1", &[w.as_str()])).collect())
+            } else if u.contains("/authors/orcid:") {
+                serde_json::json!({"id": "https://openalex.org/A200"})
+            } else if u.contains("/authors?search=") {
+                list(vec![serde_json::json!({"id": "https://openalex.org/A300"})])
+            } else if u.contains("/sources/issn:") {
+                serde_json::json!({"id": "https://openalex.org/S10"})
+            } else if u.contains("/sources?search=") {
+                list(vec![serde_json::json!({"id": "https://openalex.org/S20", "display_name": "Cell Systems"})])
+            } else if u.contains("authorships.author.id:") {
+                list(values(&u, "authorships.author.id:").iter().map(|a| work(&format!("P{a}"), &format!("A paper by {a} on spatial transcriptomics"), &[a.as_str(), "A1"], "S1", &[])).collect())
+            } else if u.contains("primary_location.source.id:") {
+                list(values(&u, "primary_location.source.id:").iter().map(|s| work(&format!("J{s}"), &format!("An article in {s} about cell maps"), &["A1"], s, &[])).collect())
+            } else {
+                panic!("not recorded: {u}")
+            })
+        }
+    }
+
+    impl Finder for Recorded {
+        fn watch_new(&self, _: WatchKind, _: &str, _: &str, _: u32) -> crate::model::Result<Vec<DiscoverHit>> {
+            unreachable!("asked through gather")
+        }
+        fn citing_new(&self, _: &str, _: &str, _: &str, _: u32) -> crate::model::Result<Vec<DiscoverHit>> {
+            unreachable!("asked through gather")
+        }
+        fn orcid_profile(&self, o: &str) -> crate::model::Result<OrcidProfile> {
+            Err(CoreError::NotFound(o.into()))
+        }
+        fn get_json(&self, url: &str) -> crate::model::Result<Value> {
+            // bioRxiv and medRxiv: nothing today
+            assert!(url.starts_with("https://api.biorxiv.org/"), "{url}");
+            Ok(serde_json::json!({"messages": [{"total": 0}], "collection": []}))
+        }
+        fn gather(&self, jobs: &[GatherJob], since: &str) -> Gathered {
+            let mut ids = self.ids.lock().unwrap().clone();
+            let g = gather::gather(jobs, since, "2026-11-23", &|u| self.answer(u), &mut ids);
+            *self.ids.lock().unwrap() = ids;
+            g
+        }
+    }
+
+    fn job(kind: WatchKind, value: &str, limit: u32) -> GatherJob {
+        GatherJob { kind, value: value.into(), limit, not_by: String::new() }
+    }
+
+    #[test]
+    fn many_jobs_few_requests_each_paper_to_its_job() {
+        let r = Recorded::new();
+        let mut jobs = vec![
+            job(WatchKind::Topic, "spatial transcriptomics cell segmentation", 40),
+            job(WatchKind::Topic, "soil microbiome nitrogen", 40),
+            job(WatchKind::Author, "A111", 15),
+            job(WatchKind::Author, "0000-0002-1825-0097", 15),
+            job(WatchKind::Journal, "0092-8674", 30),
+            job(WatchKind::Journal, "Cell Systems", 30),
+        ];
+        for k in 0..20 {
+            jobs.push(GatherJob { not_by: "A999".into(), ..job(WatchKind::Citing, &format!("10.1/paper-{k}"), 10) });
+        }
+        let mut ids = Ids::new();
+        let g = gather::gather(&jobs, "2026-11-14", "2026-11-23", &|u| r.answer(u), &mut ids);
+        assert!(g.errors().is_empty(), "{:?}", g.errors());
+        // 26 things to look for: one search request (2 searches), the DOIs in one list, the ORCID
+        // iD and the two journals looked up, then one list each for those citing, authors, journals
+        let calls = r.calls.lock().unwrap().clone();
+        assert_eq!(g.requests as usize, calls.len());
+        assert_eq!(calls.len(), 8, "{calls:#?}");
+        assert!(calls[0].contains("%20OR%20"), "{}", calls[0]);
+        // each search gets its papers
+        assert!(g.jobs[0].hits.iter().all(|h| h.meta.title.to_lowercase().contains("segment") || h.meta.abstract_text.to_lowercase().contains("spatial")));
+        assert!(!g.jobs[0].hits.is_empty() && !g.jobs[1].hits.is_empty());
+        assert!(g.jobs[1].hits.iter().all(|h| h.meta.title.to_lowercase().contains("soil") || h.meta.abstract_text.to_lowercase().contains("soil")), "{:?}", g.jobs[1].hits.iter().map(|h| &h.meta.title).collect::<Vec<_>>());
+        // authors, journals and papers cited: each its own
+        assert_eq!(g.jobs[2].hits.len(), 1);
+        assert_eq!(g.jobs[2].hits[0].meta.title, "A paper by A111 on spatial transcriptomics");
+        assert_eq!(g.jobs[3].hits[0].meta.title, "A paper by A200 on spatial transcriptomics");
+        assert_eq!(g.jobs[4].hits[0].meta.title, "An article in S10 about cell maps");
+        assert_eq!(g.jobs[5].hits[0].meta.title, "An article in S20 about cell maps");
+        for k in 0..20 {
+            assert_eq!(g.jobs[6 + k].hits.len(), 1, "job {k}");
+            let wid = &ids[&format!("doi:10.1/paper-{k}")];
+            assert!(g.jobs[6 + k].hits[0].meta.title.contains(wid.as_str()));
+        }
+        assert!(calls.iter().any(|c| c.contains("authorships.author.id:!A999")), "your own papers left out");
+
+        // the next day: what the names and DOIs are is known, so four requests
+        r.calls.lock().unwrap().clear();
+        let g = gather::gather(&jobs, "2026-11-15", "2026-11-24", &|u| r.answer(u), &mut ids);
+        assert!(g.errors().is_empty());
+        assert_eq!(g.requests, 4, "{:#?}", r.calls.lock().unwrap());
+    }
+
+    #[test]
+    fn stops_at_the_first_refusal() {
+        let r = Recorded { refuse_from: Some(0), ..Recorded::new() };
+        let mut jobs = vec![job(WatchKind::Topic, "spatial transcriptomics", 40), job(WatchKind::Topic, "a", 40), job(WatchKind::Topic, "b", 40), job(WatchKind::Topic, "c", 40), job(WatchKind::Topic, "soil", 40)];
+        jobs.extend((0..10).map(|k| job(WatchKind::Citing, &format!("10.1/x{k}"), 10)));
+        jobs.push(job(WatchKind::Author, "A1", 15));
+        jobs.push(job(WatchKind::Journal, "Nature", 30));
+        let mut ids = Ids::new();
+        let g = gather::gather(&jobs, "2026-11-14", "2026-11-23", &|u| r.answer(u), &mut ids);
+        assert_eq!(g.requests, 1, "nothing more is asked once OpenAlex refuses: {:#?}", r.calls.lock().unwrap());
+        assert_eq!(r.calls.lock().unwrap().len(), 1);
+        assert!(g.jobs.iter().all(|j| j.error == super::USED_UP));
+        // what wasn't found isn't remembered as not on OpenAlex
+        assert!(ids.is_empty());
+
+        // the default (one job at a time) stops too
+        let fake = Refusing { fake: Fake::new(), all: true, biorxiv_down: false };
+        let g = fake.gather(&jobs, "2026-11-14");
+        assert_eq!(g.requests, 1);
+        assert!(g.jobs.iter().all(|j| j.error == super::USED_UP));
+    }
+
+    #[test]
+    fn a_days_run_asks_openalex_at_most_ten_times() {
+        let (_root, lib, files) = setup();
+        // a library of 8 papers with DOIs, your ORCID iD with 15 papers to watch, 6 searches, 2
+        // topics, 3 people, 2 journals and a paper followed: 37 things to look for (the report's
+        // 35 OpenAlex requests, and with a citation watch's DOI lookups over 60)
+        for k in 0..8 {
+            lib.add_paper(PaperMeta { title: format!("A library paper number {k} on cell maps"), doi: format!("10.2/lib-{k}"), ..Default::default() }, None, None, None).unwrap();
+        }
+        files
+            .change(|s| {
+                s.interests = "I work on spatial transcriptomics: imaging-based cell segmentation and cell-type maps of tissue.".into();
+                s.queries = ["spatial transcriptomics", "cell segmentation spatial", "spatial cell-type maps", "in situ sequencing spatial", "soil microbiome nitrogen", "soil carbon"].map(String::from).to_vec();
+                s.keywords = vec!["transcriptom".into()];
+                s.queries_for = s.interests.clone();
+                s.per_day = 50;
+                s.last_run = Some(D0 - DAY_MS);
+                s.orcid = Some(OrcidLink {
+                    orcid: "0000-0002-1825-0097".into(),
+                    name: "Josiah Carberry".into(),
+                    author: "A999".into(),
+                    works: 15,
+                    papers: (0..15).map(|k| OwnPaper { title: format!("My paper {k}"), authors: vec!["Josiah Carberry".into()], date: "2024-01-01".into(), journal: "J".into(), doi: format!("10.3/mine-{k}"), r#abstract: String::new(), cited_by: k }).collect(),
+                    coauthors: vec![],
+                    updated: D0 - DAY_MS,
+                    extra: Default::default(),
+                });
+            })
+            .unwrap();
+        files
+            .save_watches(&[
+                Watch::new(WatchType::Topic, "spatial proteomics", "spatial proteomics", D0),
+                Watch::new(WatchType::Topic, "soil fungi", "soil fungi", D0),
+                Watch::new(WatchType::Author, "A111", "Jane Doe", D0),
+                Watch::new(WatchType::Author, "0000-0001-5109-3700", "John Roe", D0),
+                Watch::new(WatchType::Author, "Ada Lovelace", "Ada Lovelace", D0),
+                Watch::new(WatchType::Journal, "0092-8674", "Cell", D0),
+                Watch::new(WatchType::Journal, "Cell Systems", "Cell Systems", D0),
+                Watch::new(WatchType::Citing, "10.4/followed", "A paper you follow", D0),
+            ])
+            .unwrap();
+        let r = Recorded::new();
+        let report = run_with(&lib, &files, &r, None, D0);
+        let calls = r.calls.lock().unwrap().clone();
+        assert!(report.requests <= 10 && calls.len() <= 10, "{} requests: {calls:#?}", calls.len());
+        assert_eq!(report.problem, None);
+        assert!(report.found > 0);
+        let s = files.state();
+        let sources: Vec<&str> = s.items.iter().map(|i| i.source.as_str()).collect();
+        assert!(sources.iter().any(|x| text::cites_yours(x)), "{sources:?}");
+        assert!(report.stats.contains("New paper by Jane Doe, whom you follow.") && report.stats.contains("New paper by Ada Lovelace"), "{}", report.stats);
+        assert!(sources.iter().any(|x| x.starts_with("New in Cell Systems")), "{sources:?}");
+        assert!(sources.iter().any(|x| x.starts_with("Cites “A library paper")), "{sources:?}");
+        assert!(sources.iter().any(|x| x.starts_with("search “")), "{sources:?}");
+        eprintln!("first day: {} OpenAlex requests for 37 things to look for", calls.len());
+
+        // the next day: the ids are known; five requests or fewer
+        r.calls.lock().unwrap().clear();
+        let report = run_with(&lib, &files, &r, None, D0 + DAY_MS);
+        let n = r.calls.lock().unwrap().len();
+        assert!(n <= 5 && report.requests as usize == n, "{n}: {:#?}", r.calls.lock().unwrap());
+        eprintln!("next day: {n} OpenAlex requests");
+    }
+
+    #[test]
+    fn retry_after_the_allowance_renews() {
+        // 2026-11-23T08:00Z: midnight UTC is in 16 hours; tried at 00:05 UTC
+        assert_eq!(run::retry_after_reset(D0), 1_795_478_400_000 + 5 * 60_000);
+        assert_eq!(view::clock(1_795_478_400_000, CET), "01:00");
+        assert_eq!(view::clock(1_795_478_400_000, -300), "19:00");
+        assert_eq!(crate::metadata::next_utc_midnight(86_399), 86_400);
+        assert_eq!(crate::metadata::next_utc_midnight(86_400), 172_800);
+    }
+
+    #[test]
+    fn tests_never_ask_openalex() {
+        if std::env::var_os("LUNTA_LIVE_OPENALEX").is_some() {
+            return;
+        }
+        let e = crate::metadata::get_json("https://api.openalex.org/works?search=x").unwrap_err().to_string();
+        assert!(e.contains("OpenAlex isn't asked from tests"), "{e}");
     }
 }
