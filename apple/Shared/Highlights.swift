@@ -462,6 +462,11 @@ extension ReaderController {
         // are missing (ChapterReader.split)
         var list = all.filter { !$0.isFigureMark }, unplaced = Set<String>()
         if let ch = chapters { (list, unplaced) = ch.split(all) }
+        // a note on the whole paper (no passage quoted, e.g. one an agent added) has nothing to find in the text:
+        // it's not "missing"
+        let paperNotes = Set(all.filter(\.isPaperNote).map(\.id))
+        list.removeAll { paperNotes.contains($0.id) }
+        unplaced.subtract(paperNotes)
         let items: [[String: Any]] = list.map { a in
             ["id": a.id, "quote": a.quote, "prefix": a.prefix, "suffix": a.suffix, "color": a.color, "note": a.note,
              "start": a.location == "epub" ? Int(a.position) ?? 0 : 0]
@@ -476,6 +481,7 @@ extension ReaderController {
             if let s = result as? String, let d = s.data(using: .utf8), let ids = try? JSONDecoder().decode([String].self, from: d) {
                 missing.formUnion(ids)
             }
+            missing.subtract(paperNotes)
             if missing != self.missingAnnotations { self.missingAnnotations = missing }
             self.annotationsShown += 1
         }
@@ -744,6 +750,11 @@ struct AnnotationEditor: View {
 
 extension Annotation: @retroactive Identifiable {}
 
+extension Annotation {
+    /// A note on the whole paper: no passage quoted (Lunta's add_note without a quote, an agent's summary).
+    var isPaperNote: Bool { !isFigureMark && quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+}
+
 // MARK: - All highlights and notes of a paper
 
 struct AnnotationsList: View {
@@ -773,12 +784,16 @@ struct AnnotationsList: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
             ForEach(list) { a in
-                Button { onShow(a) } label: {
+                Button { if a.isPaperNote { onEdit(a) } else { onShow(a) } } label: {
                     if a.isFigureMark { markRow(a) } else {
                     HStack(alignment: .top, spacing: 10) {
                         RoundedRectangle(cornerRadius: 2).fill((HighlightColor(rawValue: a.color) ?? .yellow).color).frame(width: 4)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(a.quote.trimmingCharacters(in: .whitespacesAndNewlines)).font(.callout).lineLimit(4)
+                            if a.isPaperNote {
+                                Text("Note on the paper").font(.callout.weight(.semibold))
+                            } else {
+                                Text(a.quote.trimmingCharacters(in: .whitespacesAndNewlines)).font(.callout).lineLimit(4)
+                            }
                             if !a.note.isEmpty {
                                 Label(a.note, systemImage: "note.text").font(.footnote).foregroundStyle(.secondary)
                             }
@@ -827,6 +842,7 @@ struct AnnotationsList: View {
 
     /// Where a highlight is in the paper (a mark: where its figure is), to list them in the paper's order.
     static func order(_ a: Annotation) -> Int {
+        if a.isPaperNote { return -1 }   // notes on the whole paper first
         if a.isFigureMark { return Int(figureRegion(annotation: a)?.start ?? 0) }
         return Int(a.position) ?? 0
     }
