@@ -32,7 +32,7 @@ struct ExportCommentsSheet: View {
                     Toggle("Leave out the paper's title and authors", isOn: $leaveOutTitle)
                         .accessibilityIdentifier("comments-leave-out-title")
                     Toggle("Include highlights without a note", isOn: $includeBare)
-                    Toggle("Group by colour", isOn: $groupByColour)
+                    Toggle("Group by color", isOn: $groupByColour)
                 } footer: {
                     Text("Each highlight with its page and line in the PDF (the manuscript's line numbers when it has them), its section or figure, and your note. Made on this device.")
                 }

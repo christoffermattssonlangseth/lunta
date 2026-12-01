@@ -55,7 +55,7 @@ export function exportComments(paper: Paper) {
       h('h3', { text: 'Export Comments' }),
       toggle("Leave out the paper's title and authors", () => leaveOut, (v) => { leaveOut = v; }),
       toggle('Include highlights without a note', () => includeBare, (v) => { includeBare = v; localStorage.setItem('commentsIncludeBare', v ? '1' : '0'); }),
-      toggle('Group by colour', () => group, (v) => { group = v; localStorage.setItem('commentsGroupByColour', v ? '1' : '0'); }),
+      toggle('Group by color', () => group, (v) => { group = v; localStorage.setItem('commentsGroupByColour', v ? '1' : '0'); }),
       h('p.hint', { text: 'Each highlight with its page and line in the PDF (the manuscript’s line numbers when it has them), its section or figure, and your note. Made on this computer.' }),
       info,
       preview,

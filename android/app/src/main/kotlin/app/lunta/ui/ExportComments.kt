@@ -87,7 +87,7 @@ fun ExportCommentsSheet(model: AppModel, paperId: String, onDismiss: () -> Unit)
             }
             option("Leave out the paper's title and authors", leaveOut) { leaveOut = it }
             option("Include highlights without a note", includeBare) { includeBare = it; prefs.edit().putBoolean("includeBare", it).apply() }
-            option("Group by colour", group) { group = it; prefs.edit().putBoolean("groupByColour", it).apply() }
+            option("Group by color", group) { group = it; prefs.edit().putBoolean("groupByColour", it).apply() }
             Text(
                 "Each highlight with its page and line in the PDF (the manuscript's line numbers when it has them), its section or figure, and your note. Made on this phone.",
                 Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
