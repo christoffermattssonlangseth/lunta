@@ -106,6 +106,44 @@ fn run(input: Conv, say: &Say) -> std::result::Result<Converted, String> {
     out
 }
 
+/// Fills the details `m` lacks from `got` (authors; a fuller date that agrees with it; an
+/// abstract), never replacing any it has. Whether anything changed.
+pub(crate) fn fill_missing(m: &mut PaperMeta, got: &PaperMeta) -> bool {
+    let mut changed = false;
+    if m.authors.is_empty() && !got.authors.is_empty() {
+        m.authors = got.authors.clone();
+        changed = true;
+    }
+    if m.date.len() < got.date.len() && got.date.starts_with(&m.date) {
+        m.date = got.date.clone();
+        changed = true;
+    }
+    if m.abstract_text.trim().is_empty() && !got.abstract_text.trim().is_empty() {
+        m.abstract_text = got.abstract_text.clone();
+        changed = true;
+    }
+    changed
+}
+
+#[cfg(test)]
+mod fill_missing_tests {
+    use super::*;
+    #[test]
+    fn a_remade_reading_view_fills_only_missing_details() {
+        let got = PaperMeta { authors: vec!["Ada Lovelace".into()], date: "2026-12-01".into(), abstract_text: "A.".into(), ..Default::default() };
+        let mut m = PaperMeta { date: "2026".into(), ..Default::default() };
+        assert!(fill_missing(&mut m, &got));
+        assert_eq!((m.authors.clone(), m.date.as_str(), m.abstract_text.as_str()), (vec!["Ada Lovelace".to_string()], "2026-12-01", "A."));
+        // what the paper has stays
+        let mut mine = PaperMeta { authors: vec!["Me".into()], date: "2025-01-02".into(), abstract_text: "Mine.".into(), ..Default::default() };
+        assert!(!fill_missing(&mut mine, &got));
+        assert_eq!((mine.authors[0].as_str(), mine.date.as_str(), mine.abstract_text.as_str()), ("Me", "2025-01-02", "Mine."));
+        // a different year is not a fuller date
+        let mut other = PaperMeta { date: "2025".into(), authors: vec!["X".into()], abstract_text: "x".into(), ..Default::default() };
+        assert!(!fill_missing(&mut other, &got));
+    }
+}
+
 fn meta_from(c: &ConversionResult) -> PaperMeta {
     PaperMeta {
         title: c.meta.title.clone(),
@@ -528,12 +566,21 @@ impl Library {
                 }
             }
         }
-        let Some((epub, text, _)) = result else {
+        let Some((epub, text, report)) = result else {
             errors.dedup();
             return Err(inv(if errors.is_empty() { "No open full text found for this paper.".to_string() } else { errors.join("\n") }));
         };
         self.attach_file(id.clone(), FileKind::Epub, epub)?;
-        self.attach_file(id, FileKind::Fulltext, text.into_bytes())?;
+        self.attach_file(id.clone(), FileKind::Fulltext, text.into_bytes())?;
+        // details the paper lacks (a PDF added before the converter could read its byline): filled
+        // from the new conversion, never replacing what the paper has
+        if let Some(p) = self.paper(id.clone()) {
+            let got = meta_from(&report);
+            let mut m = p.meta.clone();
+            if fill_missing(&mut m, &got) {
+                self.update_meta(id, m)?;
+            }
+        }
         Ok(())
     }
 

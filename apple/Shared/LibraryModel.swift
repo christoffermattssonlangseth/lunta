@@ -1431,6 +1431,16 @@ final class LibraryModel: ObservableObject {
             try lib.attachFile(id: id, kind: .epub, data: epub)
             try lib.attachFile(id: id, kind: .fulltext, data: text)
         }.value
+        // details the paper lacks (a PDF added before the converter could read its byline): filled from
+        // the new conversion, never replacing what the paper has
+        if let fresh = lib.paper(id: id)?.meta {
+            let got = Self.meta(from: r)
+            var m = fresh, changed = false
+            if m.authors.isEmpty, !got.authors.isEmpty { m.authors = got.authors; changed = true }
+            if m.date.count < got.date.count, got.date.hasPrefix(m.date) { m.date = got.date; changed = true }
+            if m.abstractText.isEmpty, !got.abstractText.isEmpty { m.abstractText = got.abstractText; changed = true }
+            if changed { try? lib.updateMeta(id: id, meta: m) }
+        }
         // a reader that has the paper open shows the new reading view
         NotificationCenter.default.post(name: .luntaReadingViewMade, object: id)
         return true
