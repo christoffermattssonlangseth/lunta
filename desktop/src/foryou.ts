@@ -778,7 +778,7 @@ export async function settingsDialog() {
     }
   };
   const keyBox = h('div.fy-keybox', { hidden: true },
-    h('p.hint', { text: 'OpenAlex gives you a free personal key (10× the shared allowance). Enter your email; OpenAlex will send a link to confirm it. Your email goes only to OpenAlex.' }),
+    h('p.hint', { text: 'OpenAlex gives you a free personal key (10× the shared allowance). Enter your email; OpenAlex will send a link to confirm it. Use your university or work address: OpenAlex limits new accounts from Gmail, iCloud and the like. Your email goes only to OpenAlex.' }),
     h('div.row', {}, email, send), keySaid);
   const getKey = h('button', { text: 'Get a Free Key…', onclick: () => { keyBox.hidden = false; email.focus(); } });
   const back = h('div.modal-back', { onmousedown: (e: MouseEvent) => { if (e.target === back) done(); } },

@@ -206,10 +206,12 @@ pub fn request_openalex_key_with(email: &str, post: &dyn Fn(&str, &str) -> Resul
         .map(|k| k.trim().to_string())
         .filter(|k| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
     if (200..300).contains(&code) {
-        return key.ok_or_else(|| CoreError::Network("OpenAlex didn’t send a key back. Sign up on openalex.org instead.".into()));
+        return key.ok_or_else(|| CoreError::Invalid("OpenAlex didn’t send a key back. Sign up on openalex.org instead.".into()));
     }
     let said = ["message", "error", "detail"].iter().find_map(|k| j[*k].as_str().map(str::to_string).or_else(|| j[*k]["message"].as_str().map(str::to_string)));
-    Err(CoreError::Network(match said {
+    // OpenAlex answered: its own words, not "network error: …" (e.g. "Too many new accounts from this email
+    // provider…", which asks for a university or work address).
+    Err(CoreError::Invalid(match said {
         Some(m) if !m.trim().is_empty() => format!("OpenAlex: {}", m.trim()),
         _ if code == 429 => "OpenAlex is busy; try again in a minute, or sign up on openalex.org.".into(),
         _ => format!("OpenAlex answered HTTP {code}. Sign up on openalex.org instead."),

@@ -2094,6 +2094,9 @@ mod asking_little {
         assert!(request_openalex_key_with("ada@example.org", &answer(200, r#"{"ok":true}"#)).unwrap_err().to_string().contains("Sign up on openalex.org"));
         let e = request_openalex_key_with("ada@example.org", &answer(409, r#"{"error":"An API key already exists for this email"}"#)).unwrap_err().to_string();
         assert!(e.contains("OpenAlex: An API key already exists for this email"), "{e}");
+        // OpenAlex's refusal of a provider (as it answered a real request, 1 Dec 2026): its words, not "network error"
+        let e = request_openalex_key_with("ada@example.org", &answer(429, r#"{"error":"Too many new accounts from this email provider in the last 24 hours. Please sign up with your university or work email address, or try again tomorrow."}"#)).unwrap_err().to_string();
+        assert!(e.starts_with("OpenAlex: Too many new accounts"), "{e}");
         assert!(request_openalex_key_with("ada@example.org", &answer(500, "<html>")).unwrap_err().to_string().contains("HTTP 500"));
         // not an email: nothing sent
         let n = sent.lock().unwrap().len();

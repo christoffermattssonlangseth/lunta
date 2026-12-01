@@ -648,7 +648,7 @@ private fun FreeKeyDialog(fy: ForYouModel, onDismiss: () -> Unit, onKey: (String
                 if (done) {
                     Text("Check your inbox and click OpenAlex’s link; the key works once confirmed.")
                 } else {
-                    Text("OpenAlex gives you a free personal key (10× the shared allowance). Enter your email; OpenAlex will send a link to confirm it. Your email goes only to OpenAlex.", style = MaterialTheme.typography.bodyMedium)
+                    Text("OpenAlex gives you a free personal key (10× the shared allowance). Enter your email; OpenAlex will send a link to confirm it. Use your university or work address: OpenAlex limits new accounts from Gmail, iCloud and the like. Your email goes only to OpenAlex.", style = MaterialTheme.typography.bodyMedium)
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(email, { email = it }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Your email") },
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Email))

@@ -2038,7 +2038,7 @@ struct FreeKeySheet: View {
                     }
                 } footer: {
                     if !done {
-                        Text("OpenAlex gives you a free personal key (10× the shared allowance). Enter your email; OpenAlex will send a link to confirm it. Your email goes only to OpenAlex.")
+                        Text("OpenAlex gives you a free personal key (10× the shared allowance). Enter your email; OpenAlex will send a link to confirm it. Use your university or work address: OpenAlex limits new accounts from Gmail, iCloud and the like. Your email goes only to OpenAlex.")
                     }
                 }
                 if problem != nil, !done {
