@@ -18,6 +18,8 @@ pub mod checks;
 /// Check Citations: does the cited paper plausibly say what the citing sentence says?
 pub mod claims;
 pub mod citeimport;
+/// Export Comments…: a paper's highlights and notes as a document (Markdown, PDF) with their pages and lines.
+pub mod comments;
 pub mod csl;
 #[cfg(feature = "convert")]
 pub mod convert;

@@ -285,7 +285,7 @@ final class LayoutCheckTests: XCTestCase {
     // MARK: - the reader
 
     func test08ReaderScroll() {
-        guard ["reader-scroll", "citation-card", "figures", "figure-viewer", "highlights", "reader-contents", "reader-info"].contains(where: wants) else { return }
+        guard ["reader-scroll", "citation-card", "figures", "figure-viewer", "highlights", "export-comments", "reader-contents", "reader-info"].contains(where: wants) else { return }
         launch(["-openPaper", "fx:reading"], waitFor: nil)
         waitForReader()
         if wants("reader-scroll") {
@@ -306,6 +306,23 @@ final class LayoutCheckTests: XCTestCase {
         if wants("highlights") {
             if readerMenu("Highlights & Notes") {
                 shot("highlights", settle: 2)
+                dismissSheet()
+            } else { XCTFail("no Highlights & Notes") }
+        }
+        // Export Comments… (from Highlights & Notes): the options, the preview and the share buttons
+        if wants("export-comments") {
+            if readerMenu("Highlights & Notes") {
+                let export = app.buttons["export-comments"].firstMatch
+                // at the largest text sizes the button is below the highlights: scroll the list to it
+                for _ in 0..<6 where !(export.exists && export.isHittable) {
+                    app.swipeUp(velocity: .slow)
+                    _ = export.waitForExistence(timeout: 1)
+                }
+                if tap(export) {
+                    _ = app.descendants(matching: .any)["comments-preview"].firstMatch.waitForExistence(timeout: 8)
+                    shot("export-comments", settle: 2)
+                    dismissSheet()
+                } else { XCTFail("no Export Comments…") }
                 dismissSheet()
             } else { XCTFail("no Highlights & Notes") }
         }

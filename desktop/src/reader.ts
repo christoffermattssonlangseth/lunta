@@ -15,6 +15,7 @@ import { closeFigureOverlay, figMarks, figureList, figureOpen, refreshFigureMark
 import { cropStyle, fileName, hashBytes, markTitle, placeMarks, regionOf, type FigureRegion, type Mark } from './figure-marks';
 import { openFind, closeFind, findOpen, findStep, findUpdate, type FindResult, type FindTarget } from './find';
 import { summaryPageReady, summaryAction, summaryClosed, openAsk, askPaperClosed } from './ai';
+import { exportComments } from './comments';
 import { startNarration, attachReader, detachReader, narrationPaper, playFromId, playerBar, type NarrationItem, type ReaderLink } from './listen';
 
 const COLORS = ['yellow', 'green', 'blue', 'pink'] as const;
@@ -793,6 +794,7 @@ function renderList(all: Annotation[]) {
       h('div', {}, h('div.quote', { text: a.quote.trim() }), a.note ? h('div.note', { text: `✎ ${a.note}` }) : null,
         a.location === 'pdf' ? h('div.where', { text: 'in the PDF' }) : null),
       h('button.icon.edit', { text: '…', title: 'Edit', onclick: (e: Event) => { e.stopPropagation(); openEditor(a); } }))),
+    list.length && paper ? h('button', { text: 'Export Comments…', onclick: () => { if (paper) exportComments(paper); } }) : null,
     list.length ? h('button', { text: 'Copy All as Markdown', onclick: () => copy(md(), 'highlights as Markdown') }) : null,
   );
 }

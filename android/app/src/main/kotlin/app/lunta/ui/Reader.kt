@@ -108,6 +108,7 @@ private fun EpubReader(model: AppModel, paper: Paper) {
     var hasSelection by remember { mutableStateOf(false) }
     var showToc by remember { mutableStateOf(false) }
     var showList by remember { mutableStateOf(false) }
+    var exportingComments by remember { mutableStateOf(false) }
     var showRefs by remember { mutableStateOf(false) }
     var showAppearance by remember { mutableStateOf(false) }
     var overflow by remember { mutableStateOf(false) }
@@ -666,7 +667,8 @@ private fun EpubReader(model: AppModel, paper: Paper) {
                     IconButton({ editing = a }) { Icon(Icons.Outlined.Edit, "Edit") }
                 }
             }
-            if (annotations.isNotEmpty()) item {
+            if (annotations.isNotEmpty()) item { Column {
+                TextButton({ showList = false; exportingComments = true }, Modifier.padding(horizontal = 16.dp)) { Text("Export Comments…") }
                 TextButton({
                     val md = "## ${paper.meta.title}\n\n" + sorted.joinToString("") {
                         val head = if (it.isFigureMark()) "**${figureMarkTitle(it)}**" + (if (it.suffix.isNotBlank()) " — ${it.suffix}" else "") else it.quote.trim()
@@ -674,9 +676,11 @@ private fun EpubReader(model: AppModel, paper: Paper) {
                     }
                     copyText(ctx, "highlights as Markdown", md)
                 }, Modifier.padding(horizontal = 16.dp)) { Text("Copy all as Markdown") }
-            }
+            } }
         }
     }
+
+    if (exportingComments) ExportCommentsSheet(model, paper.id) { exportingComments = false }
 
     // Text & Theme (ReaderAppearanceSheet on the iPhone): how the paper looks, in one sheet, live
     if (showAppearance) ModalBottomSheet({ showAppearance = false }) {

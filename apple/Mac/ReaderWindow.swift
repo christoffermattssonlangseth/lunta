@@ -39,6 +39,7 @@ struct ReaderWindow: View {
     @StateObject private var pdfHighlights = PDFHighlighter()
     @StateObject private var find = PaperFind()
     @State private var goToPage = 0
+    @State private var exportingComments = false
     @State private var pdfFinder = PDFFinder()
     @State private var showHighlights = false
     @State private var sideTab: SideTab = .contents
@@ -215,7 +216,8 @@ struct ReaderWindow: View {
                         .popover(isPresented: $showHighlights, arrowEdge: .bottom) {
                             AnnotationsList(paperID: paperID, missing: mode == .reading ? controller.missingAnnotations : [], inPDF: mode == .pdf, onShow: { a in
                                                 if mode == .pdf { pdfHighlights.show(a) } else { controller.showAnnotation(a.id) } },
-                                            onEdit: { a in showHighlights = false; editingAnnotation = a })
+                                            onEdit: { a in showHighlights = false; editingAnnotation = a },
+                                            onExport: { showHighlights = false; exportingComments = true })
                                 .frame(width: 380, height: 460)
                                 .environmentObject(model)
                         }
@@ -263,6 +265,7 @@ struct ReaderWindow: View {
         .figureOverlay($figure, controller: controller)
         .readerFigures(controller, browsing: $showFigures)
         .sheet(item: $editingAnnotation) { a in AnnotationEditor(annotation: a) { refreshHighlights() } }
+        .sheet(isPresented: $exportingComments) { ExportCommentsSheet(paperID: paperID).environmentObject(model) }
         .onChange(of: paper?.annotationCount) { refreshHighlights() }
         .onChange(of: highlightMode) { _, on in controller.setHighlightMode(on, color: hlColor) }
         .onChange(of: highlightModeColor) { controller.setHighlightMode(highlightMode, color: hlColor) }

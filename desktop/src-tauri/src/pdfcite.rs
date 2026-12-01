@@ -17,7 +17,7 @@ type Lines = Arc<(Vec<TextLine>, Vec<(f64, f64)>)>;
 static CACHE: Mutex<Option<(String, Lines)>> = Mutex::new(None);
 
 /// Reads the PDF (blocking: call from spawn_blocking).
-fn lines(lib: &Library, id: &str) -> R<Lines> {
+pub(crate) fn lines(lib: &Library, id: &str) -> R<Lines> {
     if let Some((cid, l)) = CACHE.lock().unwrap().as_ref() {
         if cid == id {
             return Ok(l.clone());

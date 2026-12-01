@@ -16,6 +16,7 @@ mod citecerts;
 mod citeserver;
 mod citesetup;
 mod claims;
+mod comments;
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod devsnap;
 mod drivesync;
@@ -1015,6 +1016,8 @@ pub fn run() {
             find_pdf,
             find_pdf_or_page,
             pdf_bytes,
+            comments::comments_preview,
+            comments::comments_save,
             pdfcite::pdf_prepare_citations,
             pdfcite::pdf_reference_at,
             pdfcite::pdf_reference_for_citation,

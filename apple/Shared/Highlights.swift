@@ -767,6 +767,9 @@ struct AnnotationsList: View {
     var inPDF = false
     var onShow: (Annotation) -> Void
     var onEdit: (Annotation) -> Void
+    /// Export Comments… shown by the caller (the Mac's popover closes first); nil: shown here.
+    var onExport: (() -> Void)? = nil
+    @State private var exportingComments = false
 
     var body: some View {
         let list = model.annotations(paperID).sorted { Self.order($0) < Self.order($1) }
@@ -818,8 +821,15 @@ struct AnnotationsList: View {
                 }
             }
             if !list.isEmpty {
+                Button("Export Comments…", systemImage: "square.and.arrow.up") {
+                    if let onExport { onExport() } else { exportingComments = true }
+                }
+                .accessibilityIdentifier("export-comments")
                 Button("Copy All as Markdown") { copyText(Self.markdown(list, model.paper(paperID))) }
             }
+        }
+        .sheet(isPresented: $exportingComments) {
+            ExportCommentsSheet(paperID: paperID).environmentObject(model)
         }
     }
 
