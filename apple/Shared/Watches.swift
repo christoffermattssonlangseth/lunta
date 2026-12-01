@@ -1747,6 +1747,7 @@ struct ForYouSettings: View {
     @State private var connecting = false
     @State private var orcidProblem: String?
     @State private var openalexKey = ""
+    @State private var gettingKey = false
     @ObservedObject private var highlights = HighlightsCenter.shared
 
     var body: some View {
@@ -1826,7 +1827,12 @@ struct ForYouSettings: View {
                         .textInputAutocapitalization(.never)
                         .keyboardType(.asciiCapable)
                         #endif
-                    Link("Get a Free Key", destination: URL(string: "https://openalex.org/settings/api")!).tint(.luntaTeal)
+                    if !openalexKey.isEmpty, openalexKey == (center.state.openalexKey ?? ""), LuntaCore.openalexKeyPending() {
+                        Label("Waiting for you to confirm the key in your email", systemImage: "envelope.badge")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Button("Get a Free Key…") { gettingKey = true }.tint(.luntaTeal)
+                    Link("Or sign up on openalex.org", destination: URL(string: "https://openalex.org/signup")!).font(.callout).tint(.luntaTeal)
                 } header: { Text("OpenAlex") } footer: {
                     Text("New for You searches OpenAlex. Without a key, everyone on your network shares one small daily allowance, which a university or mobile network can use up by morning. A key is free (sign up at openalex.org) and gives Lunta its own. It is kept with your library, so your other devices use it too.")
                 }
@@ -1845,6 +1851,12 @@ struct ForYouSettings: View {
                 }
             }
             .sheet(isPresented: $addingWatch) { NewWatchView().environmentObject(model) }
+            .sheet(isPresented: $gettingKey) {
+                FreeKeySheet { key in
+                    openalexKey = key
+                    center.setOpenalexKey(key)
+                }
+            }
             .onDisappear { center.runIfPending() }
             .onAppear {
                 text = center.interests; perDay = center.perDay; preprints = center.state.preprints
@@ -1992,6 +2004,77 @@ struct WatchMenu: View {
         }
         if let last = paper.meta.authors.last, paper.meta.authors.count > 1 {
             Button("Follow \(last)") { WatchCenter.shared.add(Watch(kind: .author, value: last, label: last)) }
+        }
+    }
+}
+
+
+/// "Get a Free Key…": OpenAlex gives each person one free key by email (POST /api-keys); it works
+/// once the link OpenAlex emails is clicked. The email goes only to OpenAlex, only on Send.
+struct FreeKeySheet: View {
+    var onKey: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var email = ""
+    @State private var sending = false
+    @State private var problem: String?
+    @State private var done = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if done {
+                        Label("Check your inbox and click OpenAlex’s link; the key works once confirmed.", systemImage: "envelope.open")
+                            .accessibilityIdentifier("freekey.sent")
+                    } else {
+                        TextField("Your email", text: $email)
+                            .autocorrectionDisabled()
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            .keyboardType(.emailAddress)
+                            .textContentType(.emailAddress)
+                            #endif
+                        if let problem { Text(problem).font(.caption).foregroundStyle(.red) }
+                    }
+                } footer: {
+                    if !done {
+                        Text("OpenAlex gives you a free personal key (10× the shared allowance). Enter your email; OpenAlex will send a link to confirm it. Your email goes only to OpenAlex.")
+                    }
+                }
+                if problem != nil, !done {
+                    Section { Link("Sign up on openalex.org instead", destination: URL(string: "https://openalex.org/signup")!).tint(.luntaTeal) }
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("Free OpenAlex Key")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(done ? "Done" : "Cancel") { dismiss() } }
+                if !done {
+                    ToolbarItem(placement: .confirmationAction) {
+                        if sending { ProgressView().controlSize(.small) }
+                        else { Button("Send") { send() }.disabled(email.trimmingCharacters(in: .whitespaces).isEmpty) }
+                    }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 380, minHeight: 220)
+        #endif
+    }
+
+    private func send() {
+        let e = email
+        sending = true
+        problem = nil
+        Task {
+            do {
+                let key = try await Task.detached { try requestOpenalexKey(email: e) }.value
+                onKey(key)
+                done = true
+            } catch {
+                problem = error.readable
+            }
+            sending = false
         }
     }
 }

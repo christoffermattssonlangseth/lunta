@@ -103,6 +103,14 @@ impl Net for LiveNet {
             match code {
                 200..=299 => return r.body_mut().with_config().limit(20 * 1024 * 1024).read_to_string().map(Some).map_err(|e| CoreError::Network(e.to_string())),
                 404 | 410 => return Ok(None),
+                401 | 403 if host(url) == "api.openalex.org" && with_key.contains("api_key=") && !crate::metadata::openalex_key_pending() => {
+                    // a new key not confirmed yet: without it meanwhile
+                    let body = r.body_mut().with_config().limit(64 * 1024).read_to_string().unwrap_or_default();
+                    if !crate::metadata::unverified_key(code, &body) {
+                        return Err(CoreError::Network(format!("{} answered {code}", host(url))));
+                    }
+                    crate::metadata::note_key_pending();
+                }
                 429 | 502 | 503 | 504 if waited < 3 => {
                     // as long as the service asks (at most a minute), else 2, 5, 10 seconds; not when
                     // it won't answer for hours (OpenAlex's daily allowance used up)

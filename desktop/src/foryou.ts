@@ -70,6 +70,8 @@ const fy = {
   draft: () => invoke<string | null>('foryou_draft'),
   run: () => invoke<void>('foryou_run', { tz: tz() }),
   setKey: (key: string) => invoke<void>('foryou_set_openalex_key', { key }),
+  requestKey: (email: string) => invoke<string>('foryou_request_openalex_key', { email }),
+  keyPending: () => invoke<boolean>('foryou_openalex_key_pending'),
   tick: () => invoke<[string, string] | null>('foryou_tick', { tz: tz() }),
   highlights: () => invoke<Highlights>('foryou_highlights', { tz: tz() }),
   choices: () => invoke<JournalChoice[]>('foryou_highlight_choices'),
@@ -757,6 +759,28 @@ export async function settingsDialog() {
     done();
     if (showing) reloadFeed();
   };
+  // "Get a Free Key…": OpenAlex gives each person one free key by email; it works once the link
+  // OpenAlex emails is clicked. The email goes only to OpenAlex, only on Send.
+  const pendingLine = h('p.hint', { hidden: true, text: 'Waiting for you to confirm the key in your email.' });
+  if (s.openalex_key) fy.keyPending().then((p) => { pendingLine.hidden = !p; }).catch(() => {});
+  const email = h('input', { type: 'email', spellcheck: 'false', placeholder: 'Your email' }) as HTMLInputElement;
+  const keySaid = h('p.hint');
+  const send = h('button', { text: 'Send' }) as HTMLButtonElement;
+  send.onclick = async () => {
+    send.disabled = true; send.textContent = 'Sending…'; keySaid.textContent = ''; keySaid.classList.remove('error');
+    try {
+      const k = await fy.requestKey(email.value);
+      key.value = k; s.openalex_key = k;
+      fill(keyBox, h('p.hint', { text: 'Check your inbox and click OpenAlex’s link; the key works once confirmed.' }));
+    } catch (e) {
+      keySaid.textContent = String(e); keySaid.classList.add('error');
+      send.disabled = false; send.textContent = 'Send';
+    }
+  };
+  const keyBox = h('div.fy-keybox', { hidden: true },
+    h('p.hint', { text: 'OpenAlex gives you a free personal key (10× the shared allowance). Enter your email; OpenAlex will send a link to confirm it. Your email goes only to OpenAlex.' }),
+    h('div.row', {}, email, send), keySaid);
+  const getKey = h('button', { text: 'Get a Free Key…', onclick: () => { keyBox.hidden = false; email.focus(); } });
   const back = h('div.modal-back', { onmousedown: (e: MouseEvent) => { if (e.target === back) done(); } },
     h('div.modal.wide.fy-settings', {},
       h('h3', { text: 'New for You' }),
@@ -774,7 +798,9 @@ export async function settingsDialog() {
       h('h4', { text: 'From the journals you follow' }), hlBox,
       h('h4', { text: 'Across science' }), asBox,
       h('h4', { text: 'OpenAlex' }),
-      h('div.row', {}, key, h('button', { text: 'Get a Free Key', onclick: () => openUrl('https://openalex.org/settings/api') })),
+      h('div.row', {}, key), pendingLine,
+      h('div.row', {}, getKey, h('button.link', { text: 'Or sign up on openalex.org', onclick: () => openUrl('https://openalex.org/signup') })),
+      keyBox,
       h('p.hint', { text: 'New for You searches OpenAlex. Without a key, everyone on your network shares one small daily allowance, which a university or mobile network can use up by morning. A key is free (sign up at openalex.org) and gives Lunta its own. It is kept with your library, so your other devices use it too.' }),
       h('div.buttons', {}, h('button', { text: 'Cancel', onclick: done }), h('button.primary', { text: 'Save', onclick: save }))));
   back.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Escape') done(); });

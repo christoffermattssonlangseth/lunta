@@ -1378,6 +1378,19 @@ pub fn set_openalex_key(key: String) {
     metadata::set_openalex_key(&key)
 }
 
+/// Asks OpenAlex for a free API key for this email address (the user's own; blocking). OpenAlex
+/// emails a link to confirm it; the key works once confirmed (until then requests go without it).
+#[uniffi::export]
+pub fn request_openalex_key(email: String) -> Result<String> {
+    metadata::request_openalex_key(&email)
+}
+
+/// The API key is waiting to be confirmed (its email's link not clicked yet).
+#[uniffi::export]
+pub fn openalex_key_pending() -> bool {
+    metadata::openalex_key_pending()
+}
+
 /// "0000-0002-1825-0097" from an ORCID iD as typed or pasted, or "" when it isn't a valid one
 /// (format and check digit).
 #[uniffi::export]

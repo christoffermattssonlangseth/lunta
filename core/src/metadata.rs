@@ -98,6 +98,14 @@ pub(crate) fn get_text_within(url: &str, limit: Option<Duration>) -> Result<Stri
                 format!("{host} is unavailable right now; try again in a minute")
             }));
         }
+        if host == "api.openalex.org" && (code == 401 || code == 403) && url.contains("api_key=") {
+            let body = r.body_mut().with_config().limit(64 * 1024).read_to_string().unwrap_or_default();
+            if unverified_key(code, &body) && !openalex_key_pending() {
+                // the key isn't confirmed yet: without it meanwhile (this request too)
+                note_key_pending();
+                return get_text_within(&url.split("api_key=").next().unwrap_or(&url).trim_end_matches(['&', '?']).to_string(), limit);
+            }
+        }
         return Err(CoreError::Network(format!("{host} answered HTTP {code}")));
     }
 }
@@ -125,7 +133,87 @@ pub fn openalex_key() -> String {
 
 /// The address with the API key, when it is OpenAlex's and a key is set.
 pub(crate) fn openalex_url(url: &str) -> String {
+    // a key not yet confirmed (its email's link not clicked) is refused: without it meanwhile
+    if openalex_key_pending() {
+        return url.to_string();
+    }
     with_key(url, &openalex_key())
+}
+
+/// A new key OpenAlex refused as not yet confirmed: (the key, until when it isn't tried again,
+/// seconds since 1970).
+static KEY_PENDING: std::sync::Mutex<Option<(String, u64)>> = std::sync::Mutex::new(None);
+
+/// The API key is waiting to be confirmed (OpenAlex sends a link to its email address): requests
+/// go without it meanwhile, and it is tried again every ten minutes.
+pub fn openalex_key_pending() -> bool {
+    let key = openalex_key();
+    let p = KEY_PENDING.lock().unwrap();
+    !key.is_empty() && p.as_ref().is_some_and(|(k, until)| *k == key && unix_now() < *until)
+}
+
+/// Whether OpenAlex refused a request because its key isn't confirmed yet (401 or 403 that says so).
+pub(crate) fn unverified_key(code: u16, body: &str) -> bool {
+    let b = body.to_lowercase();
+    (code == 401 || code == 403) && ["verif", "confirm", "activat", "not active", "inactive", "pending"].iter().any(|w| b.contains(w))
+}
+
+pub(crate) fn note_key_pending() {
+    *KEY_PENDING.lock().unwrap() = Some((openalex_key(), unix_now() + 600));
+}
+
+// ---------------------------------------------------------------- a free API key
+
+/// Where to sign up for a key on OpenAlex's website, and where the key is then shown.
+pub const OPENALEX_SIGNUP: &str = "https://openalex.org/signup";
+pub const OPENALEX_KEY_PAGE: &str = "https://openalex.org/settings/api-key";
+
+/// Asks OpenAlex for a free API key for this email address (the user's own, typed by them; sent
+/// only to OpenAlex, only then). OpenAlex emails a link to confirm it; the key works once that is
+/// clicked (help.openalex.org, rate limits and authentication). The key, or what OpenAlex said.
+pub fn request_openalex_key(email: &str) -> Result<String> {
+    request_openalex_key_with(email, &|url, body| {
+        let mut r = agent()
+            .post(url)
+            .header("User-Agent", UA)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .send(body)
+            .map_err(|e| CoreError::Network(format!("Couldn't reach OpenAlex: {e}")))?;
+        let code = r.status().as_u16();
+        let text = r.body_mut().with_config().limit(64 * 1024).read_to_string().unwrap_or_default();
+        Ok((code, text))
+    })
+}
+
+/// `request_openalex_key` with `post` (url, JSON body) → (status, body): the network, or a test's.
+pub fn request_openalex_key_with(email: &str, post: &dyn Fn(&str, &str) -> Result<(u16, String)>) -> Result<String> {
+    let e = email.trim();
+    let plausible = e.len() <= 254 && e.split_once('@').is_some_and(|(a, d)| !a.is_empty() && d.contains('.') && !d.starts_with('.') && !d.ends_with('.')) && !e.contains(char::is_whitespace);
+    if !plausible {
+        return Err(CoreError::Invalid("That doesn’t look like an email address.".into()));
+    }
+    let body = serde_json::json!({ "email": e }).to_string();
+    let (code, text) = post("https://api.openalex.org/api-keys", &body)?;
+    let j: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    // the key, wherever the answer puts it
+    let key = ["api_key", "key", "apiKey"]
+        .iter()
+        .find_map(|k| j[*k].as_str().or_else(|| j["data"][*k].as_str()).or_else(|| j["result"][*k].as_str()))
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+    if (200..300).contains(&code) {
+        return key.ok_or_else(|| CoreError::Network("OpenAlex didn’t send a key back. Sign up on openalex.org instead.".into()));
+    }
+    let said = ["message", "error", "detail"].iter().find_map(|k| j[*k].as_str().map(str::to_string).or_else(|| j[*k]["message"].as_str().map(str::to_string)));
+    Err(CoreError::Network(match said {
+        Some(m) if !m.trim().is_empty() => format!("OpenAlex: {}", m.trim()),
+        _ if code == 429 => "OpenAlex is busy; try again in a minute, or sign up on openalex.org.".into(),
+        _ => format!("OpenAlex answered HTTP {code}. Sign up on openalex.org instead."),
+    }))
 }
 
 pub(crate) fn with_key(url: &str, key: &str) -> String {

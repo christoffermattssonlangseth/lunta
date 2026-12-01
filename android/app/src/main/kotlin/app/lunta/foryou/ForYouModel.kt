@@ -453,6 +453,28 @@ class ForYouModel(private val model: AppModel) {
     }
 
     /** Looks you up on OpenAlex; the problem to show, or null. */
+    /**
+     * "Get a Free Key…": asks OpenAlex for a key for the user's email (only on Send; it goes only to
+     * OpenAlex) and keeps it. The key, or the problem to show.
+     */
+    suspend fun requestOpenalexKey(email: String): Result<String> {
+        val fy = core() ?: return Result.failure(IllegalStateException("The library isn't open yet."))
+        return try {
+            val key = withContext(Dispatchers.IO) {
+                val k = uniffi.lunta_core.requestOpenalexKey(email)
+                fy.setOpenalexKey(k)
+                k
+            }
+            reload()
+            Result.success(key)
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException((e.message ?: e.toString()).removePrefix("Invalid: ").removePrefix("invalid: ").removePrefix("Network: ")))
+        }
+    }
+
+    /** The key waits for its email's link to be clicked (requests go without it meanwhile). */
+    fun openalexKeyPending(): Boolean = try { uniffi.lunta_core.openalexKeyPending() } catch (e: Exception) { false }
+
     suspend fun connectOrcid(input: String): String? {
         val fy = core() ?: return "The library isn't open yet."
         return try {

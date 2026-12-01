@@ -2075,6 +2075,40 @@ mod asking_little {
     }
 
     #[test]
+    fn a_free_key_by_email() {
+        use crate::metadata::{request_openalex_key_with, unverified_key};
+        let sent: Mutex<Vec<(String, String)>> = Mutex::new(vec![]);
+        let sent = &sent;
+        let answer = |code: u16, body: &'static str| {
+            move |url: &str, b: &str| -> crate::model::Result<(u16, String)> {
+                sent.lock().unwrap().push((url.to_string(), b.to_string()));
+                Ok((code, body.to_string()))
+            }
+        };
+        // the key, wherever the answer has it
+        assert_eq!(request_openalex_key_with(" ada@example.org ", &answer(201, r#"{"api_key":"k-123","message":"Check your email"}"#)).unwrap(), "k-123");
+        assert_eq!(sent.lock().unwrap()[0], ("https://api.openalex.org/api-keys".to_string(), r#"{"email":"ada@example.org"}"#.to_string()));
+        assert_eq!(request_openalex_key_with("ada@example.org", &answer(200, r#"{"key":"abcDEF"}"#)).unwrap(), "abcDEF");
+        assert_eq!(request_openalex_key_with("ada@example.org", &answer(200, r#"{"data":{"api_key":"x_9"}}"#)).unwrap(), "x_9");
+        // no key in a good answer, OpenAlex's own words, or the status
+        assert!(request_openalex_key_with("ada@example.org", &answer(200, r#"{"ok":true}"#)).unwrap_err().to_string().contains("Sign up on openalex.org"));
+        let e = request_openalex_key_with("ada@example.org", &answer(409, r#"{"error":"An API key already exists for this email"}"#)).unwrap_err().to_string();
+        assert!(e.contains("OpenAlex: An API key already exists for this email"), "{e}");
+        assert!(request_openalex_key_with("ada@example.org", &answer(500, "<html>")).unwrap_err().to_string().contains("HTTP 500"));
+        // not an email: nothing sent
+        let n = sent.lock().unwrap().len();
+        for bad in ["", "ada", "ada@", "@example.org", "ada@example", "a da@example.org"] {
+            assert!(request_openalex_key_with(bad, &answer(200, r#"{"key":"k"}"#)).is_err(), "{bad}");
+        }
+        assert_eq!(sent.lock().unwrap().len(), n);
+        // a key not confirmed yet is told from other refusals
+        assert!(unverified_key(401, r#"{"error":"API key not verified. Check your email to activate it."}"#));
+        assert!(unverified_key(403, r#"{"message":"Please confirm your email address"}"#));
+        assert!(!unverified_key(401, r#"{"error":"Invalid API key"}"#));
+        assert!(!unverified_key(429, "verify"));
+    }
+
+    #[test]
     fn tests_never_ask_openalex() {
         if std::env::var_os("LUNTA_LIVE_OPENALEX").is_some() {
             return;

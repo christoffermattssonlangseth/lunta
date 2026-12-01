@@ -222,6 +222,23 @@ pub async fn foryou_set_openalex_key(app: AppHandle, key: String) -> R<()> {
     handle(&app)?.set_openalex_key(&key).map_err(|e| e.to_string())
 }
 
+/// "Get a Free Key…": asks OpenAlex for a key for the user's email (only on Send) and keeps it.
+#[tauri::command]
+pub async fn foryou_request_openalex_key(app: AppHandle, email: String) -> R<String> {
+    let key = tauri::async_runtime::spawn_blocking(move || lunta_core::metadata::request_openalex_key(&email))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    handle(&app)?.set_openalex_key(&key).map_err(|e| e.to_string())?;
+    Ok(key)
+}
+
+/// The key waits for its email's link to be clicked (requests go without it meanwhile).
+#[tauri::command]
+pub async fn foryou_openalex_key_pending() -> R<bool> {
+    Ok(lunta_core::metadata::openalex_key_pending())
+}
+
 #[tauri::command]
 pub async fn foryou_disconnect_orcid(app: AppHandle) -> R<()> {
     handle(&app)?.disconnect_orcid().map_err(|e| e.to_string())

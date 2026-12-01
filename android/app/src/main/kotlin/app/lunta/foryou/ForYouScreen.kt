@@ -430,6 +430,7 @@ fun ForYouSettingsSheet(model: AppModel, onDismiss: () -> Unit, onSaved: () -> U
     var following by remember { mutableStateOf(false) }
     var preprintMenu by remember { mutableStateOf(false) }
     var openalexKey by remember { mutableStateOf(s.openalexKey) }
+    var gettingKey by remember { mutableStateOf(false) }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(onDismiss, sheetState = sheet) {
@@ -548,10 +549,18 @@ fun ForYouSettingsSheet(model: AppModel, onDismiss: () -> Unit, onSaved: () -> U
             Text("OpenAlex", style = MaterialTheme.typography.titleMedium)
             OutlinedTextField(openalexKey, { openalexKey = it }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("API key (optional)") })
             val ctx = LocalContext.current
-            TextButton({ ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://openalex.org/settings/api"))) }) { Text("Get a Free Key") }
+            if (openalexKey.isNotBlank() && openalexKey.trim() == s.openalexKey && remember { fy.openalexKeyPending() }) {
+                Hint("Waiting for you to confirm the key in your email.")
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton({ gettingKey = true }) { Text("Get a Free Key…") }
+                TextButton({ ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://openalex.org/signup"))) }) { Text("Or sign up on openalex.org") }
+            }
             Hint("New for You searches OpenAlex. Without a key, everyone on your network shares one small daily allowance, which a university or mobile network can use up by morning. A key is free (sign up at openalex.org) and gives Lunta its own. It is kept with your library, so your other devices use it too.")
         }
     }
+
+    if (gettingKey) FreeKeyDialog(fy, { gettingKey = false }) { openalexKey = it }
 
     if (pickingTime) {
         val state = rememberTimePickerState(morning / 60, morning % 60, android.text.format.DateFormat.is24HourFormat(LocalContext.current))
@@ -615,5 +624,51 @@ private fun FollowDialog(fy: ForYouModel, onDismiss: () -> Unit) {
             }, enabled = value.isNotBlank() && !looking) { Text(if (looking) "Looking…" else "Follow") }
         },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
+    )
+}
+
+
+/**
+ * "Get a Free Key…": OpenAlex gives each person one free key by email; it works once the link
+ * OpenAlex emails is clicked. The email goes only to OpenAlex, only on Send.
+ */
+@Composable
+private fun FreeKeyDialog(fy: ForYouModel, onDismiss: () -> Unit, onKey: (String) -> Unit) {
+    var email by remember { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var done by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Free OpenAlex Key") },
+        text = {
+            Column {
+                if (done) {
+                    Text("Check your inbox and click OpenAlex’s link; the key works once confirmed.")
+                } else {
+                    Text("OpenAlex gives you a free personal key (10× the shared allowance). Enter your email; OpenAlex will send a link to confirm it. Your email goes only to OpenAlex.", style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(email, { email = it }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Your email") },
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Email))
+                    problem?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        TextButton({ ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://openalex.org/signup"))) }) { Text("Sign up on openalex.org instead") }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (done) TextButton(onDismiss) { Text("Done") }
+            else TextButton({
+                sending = true; problem = null
+                scope.launch {
+                    fy.requestOpenalexKey(email).onSuccess { onKey(it); done = true }.onFailure { problem = it.message }
+                    sending = false
+                }
+            }, enabled = !sending && email.isNotBlank()) { Text(if (sending) "Sending…" else "Send") }
+        },
+        dismissButton = { if (!done) TextButton(onDismiss) { Text("Cancel") } },
     )
 }
