@@ -170,6 +170,20 @@ kept and found again in the new text; any that can't be placed are marked in the
 - **Android, Windows and Linux** sync through a *Lunta* folder in Google Drive.
 - **Both:** a Mac can bridge the two (**Lunta › Google Drive for Android…**).
 
+## A free OpenAlex key (recommended at universities)
+
+New for You, Discover and Find PDF look up papers in [OpenAlex](https://openalex.org). Without a key, OpenAlex
+gives each **network** a small daily allowance shared by everyone on it; on a university or hospital network
+it can run out, and New for You may then miss papers until it renews at midnight UTC. A free personal key
+gives you ten times the allowance, your own:
+
+1. Sign up at [openalex.org/signup](https://openalex.org/signup) and confirm your email.
+2. Copy your key from [openalex.org/settings/api-key](https://openalex.org/settings/api-key).
+3. In Lunta: **New for You** › settings (the sliders button) › **OpenAlex**, and paste it.
+
+Each person gets their own key (OpenAlex asks that one key isn't shared by many people). It is kept with New
+for You's settings in your own library, so your devices share it, and is sent only to OpenAlex.
+
 ## Help and development
 
 - Questions, bugs and ideas: [GitHub Issues](https://github.com/christoffermattssonlangseth/lunta/issues).
