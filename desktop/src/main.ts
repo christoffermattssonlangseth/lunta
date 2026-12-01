@@ -554,7 +554,7 @@ async function attachPdf(p: Paper, path: string) {
 
 /** Papers whose PDF Find PDF couldn't download but that are free to read on a site (PubMed Central):
  *  the paper's page says so, with the site to open, until it has a PDF. */
-const freeToRead = new Map<string, { url: string; label: string }>();
+const freeToRead = new Map<string, { url: string; label: string; note: string }>();
 
 async function findPdf(p: Paper) {
   const r = await work('Looking for an open-access PDF…', () => api.findPdfOrPage(p.id));
@@ -564,12 +564,12 @@ async function findPdf(p: Paper) {
   reload();
 }
 
-/** "Free to read on PubMed Central, but …": the site to open, and how to bring the PDF in. */
+/** "Free to read on PubMed Central, but …" (the core's sentence): the site to open, and how to bring the PDF in. */
 function freeToReadNote(p: Paper): HTMLElement | null {
   const r = freeToRead.get(p.id);
   if (!r || p.has_pdf) return null;
   return h('div.free-to-read', {},
-    h('p', { text: `Free to read on ${r.label}, but ${r.label} doesn’t let apps download its PDFs.` }),
+    h('p', { text: r.note }),
     h('button', { text: `Open on ${r.label}`, onclick: () => openUrl(r.url) }),
     h('p.hint', { text: 'Download the PDF there, then drop it onto this paper (or use Add PDF…).' }));
 }

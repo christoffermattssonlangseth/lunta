@@ -135,7 +135,11 @@ fn add_web_page(lib: &Library, url: &str) -> Result<(Paper, Option<String>), Str
 
 /// Find PDF's answer when the paper is free to read on a site that refuses apps its PDF.
 fn free_to_read(r: &lunta_core::metadata::ReadableAt) -> String {
-    format!("Free to read at {}, but the site doesn't let apps download the PDF; open it and save the PDF into Lunta", r.url)
+    if r.label == "PubMed Central" {
+        format!("Free to read at {}, but the site doesn't let apps download the PDF; open it and save the PDF into Lunta", r.url)
+    } else {
+        format!("Free to read at {}, but Lunta couldn't download the PDF from there; open it and save the PDF into Lunta", r.url)
+    }
 }
 
 fn summary(p: &Paper) -> Value {

@@ -1282,6 +1282,20 @@ pub struct ReadableAt {
     pub url: String,
     /// The site's name, e.g. "PubMed Central"
     pub label: String,
+    /// The sentence the apps show: PubMed Central (and Europe PMC, which it stands for) are known
+    /// to refuse apps their PDFs; for any other site only that Lunta couldn't download it.
+    pub note: String,
+}
+
+impl ReadableAt {
+    fn new(url: String, label: &str) -> Self {
+        let note = if label == PMC {
+            format!("Free to read on {label}, but {label} doesn’t let apps download its PDFs.")
+        } else {
+            format!("Free to read on {label}, but Lunta couldn’t download the PDF from there.")
+        };
+        ReadableAt { url, label: label.into(), note }
+    }
 }
 
 const PMC: &str = "PubMed Central";
@@ -1292,6 +1306,11 @@ fn is_pmc_page(url: &str) -> bool {
     u.contains("ncbi.nlm.nih.gov/pmc/") || u.contains("pmc.ncbi.nlm.nih.gov/") || u.contains("europepmc.org/")
 }
 
+#[cfg(test)]
+pub(crate) fn readable_at_page(url: &str, label: &str) -> ReadableAt {
+    ReadableAt::new(url.into(), label)
+}
+
 fn pmc_page(pmcid: &str) -> String {
     format!("https://pmc.ncbi.nlm.nih.gov/articles/{pmcid}/")
 }
@@ -1300,7 +1319,7 @@ fn pmc_page(pmcid: &str) -> String {
 /// there), OpenAlex's open locations, the journal (Europe PMC: free at the DOI), then a PMCID
 /// alone (an article in PMC is free to read there, unless still under embargo).
 fn readable_at(pmcid: &str, free_in_pmc: bool, openalex: &[(String, String)], epmc: &[(String, String)]) -> Option<ReadableAt> {
-    let at = |url: String, label: &str| Some(ReadableAt { url, label: label.into() });
+    let at = |url: String, label: &str| Some(ReadableAt::new(url, label));
     if free_in_pmc && !pmcid.is_empty() {
         return at(pmc_page(pmcid), PMC);
     }

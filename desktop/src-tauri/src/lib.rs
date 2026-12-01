@@ -618,7 +618,7 @@ async fn find_pdf_or_page(state: State<'_, AppState>, id: String) -> R<serde_jso
     let o = tauri::async_runtime::spawn_blocking(move || lib.find_pdf_or_page(id).map_err(err)).await.map_err(err)??;
     Ok(serde_json::json!({
         "source": o.source,
-        "readable_at": o.readable_at.map(|r| serde_json::json!({"url": r.url, "label": r.label})),
+        "readable_at": o.readable_at.map(|r| serde_json::json!({"url": r.url, "label": r.label, "note": r.note})),
     }))
 }
 

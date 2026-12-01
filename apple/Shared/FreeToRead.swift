@@ -11,7 +11,7 @@ struct FreeToReadNote: View {
     var body: some View {
         if !paper.hasPdf, let at = model.freeToRead[paper.id], let url = URL(string: at.url) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Free to read on \(at.label), but \(at.label) doesn’t let apps download its PDFs.")
+                Text(at.note)
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
                 Button { Self.open(url) } label: { Label("Open on \(at.label)", systemImage: "safari") }

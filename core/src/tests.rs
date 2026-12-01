@@ -621,9 +621,10 @@ fn find_pdf_says_where_a_paper_is_free_to_read_when_the_site_refuses_apps_its_pd
     assert_eq!(cands.iter().map(|c| c.url.as_str()).collect::<Vec<_>>(), vec!["https://europepmc.org/articles/PMC1937554?pdf=render"]);
     let found = metadata::search_pdf_with(&m, get.clone(), Duration::from_millis(20), fetch.clone());
     assert!(found.pdf.is_none());
+    assert_eq!(found.readable.as_ref().unwrap().note, "Free to read on PubMed Central, but PubMed Central doesn’t let apps download its PDFs.");
     assert_eq!(
         found.readable,
-        Some(metadata::ReadableAt { url: "https://pmc.ncbi.nlm.nih.gov/articles/PMC1937554/".into(), label: "PubMed Central".into() })
+        Some(metadata::readable_at_page("https://pmc.ncbi.nlm.nih.gov/articles/PMC1937554/", "PubMed Central"))
     );
     // PMC's browser check is not taken for a PDF
     assert!(metadata::as_pdf(PMC_CHALLENGE.as_bytes().to_vec()).is_err());
@@ -651,7 +652,7 @@ fn find_pdf_free_to_read_from_one_source_alone() {
         let (get, fetch) = pnas_2007_net(epmc, oa, None);
         metadata::search_pdf_with(&m, get, Duration::from_millis(20), fetch).readable
     };
-    let pmc = Some(metadata::ReadableAt { url: "https://pmc.ncbi.nlm.nih.gov/articles/PMC1937554/".into(), label: "PubMed Central".into() });
+    let pmc = Some(metadata::readable_at_page("https://pmc.ncbi.nlm.nih.gov/articles/PMC1937554/", "PubMed Central"));
     // Europe PMC alone (OpenAlex had bad minutes)
     assert_eq!(run(EPMC_PNAS_2007, "{}"), pmc);
     // OpenAlex alone (Europe PMC knows nothing)
@@ -669,8 +670,10 @@ fn find_pdf_free_to_read_from_one_source_alone() {
     let (get, fetch) = pnas_2007_net(at_journal, oa_closed, None);
     assert_eq!(
         metadata::search_pdf_with(&m2, get, Duration::from_millis(20), fetch).readable,
-        Some(metadata::ReadableAt { url: "https://doi.org/10.1/x".into(), label: "J Free".into() })
+        Some(metadata::readable_at_page("https://doi.org/10.1/x", "J Free"))
     );
+    // a site not known to refuse apps: only that Lunta couldn't download it
+    assert_eq!(metadata::readable_at_page("https://doi.org/10.1/x", "J Free").note, "Free to read on J Free, but Lunta couldn’t download the PDF from there.");
 }
 
 #[test]

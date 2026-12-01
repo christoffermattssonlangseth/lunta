@@ -71,7 +71,7 @@ export const api = {
   makeReadingView: (id: string) => invoke<void>('make_reading_view', { id }),
   findPdf: (id: string) => invoke<string | null>('find_pdf', { id }),
   /** Find PDF, and without one where the paper is free to read (a site that doesn't let apps download its PDFs). */
-  findPdfOrPage: (id: string) => invoke<{ source: string | null; readable_at: { url: string; label: string } | null }>('find_pdf_or_page', { id }),
+  findPdfOrPage: (id: string) => invoke<{ source: string | null; readable_at: { url: string; label: string; note: string } | null }>('find_pdf_or_page', { id }),
   pdfBytes: (id: string) => invoke<ArrayBuffer>('pdf_bytes', { id }),
   openBook: (id: string) => invoke<Book>('open_book', { id }),
   annotations: (id: string) => invoke<Annotation[]>('annotations', { id }),

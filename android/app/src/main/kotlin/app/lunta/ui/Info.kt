@@ -147,7 +147,7 @@ fun InfoScreen(model: AppModel, id: String) {
             if (free != null && !hasPdf) {
                 Card(Modifier.fillMaxWidth().padding(top = 12.dp)) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Free to read on ${free.label}, but ${free.label} doesn’t let apps download its PDFs.", style = MaterialTheme.typography.bodyMedium)
+                        Text(free.note, style = MaterialTheme.typography.bodyMedium)
                         Button({ runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(free.url))) } }) {
                             Icon(Icons.Outlined.OpenInBrowser, null); Spacer(Modifier.width(6.dp)); Text("Open on ${free.label}")
                         }
