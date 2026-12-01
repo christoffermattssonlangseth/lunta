@@ -416,6 +416,38 @@ test('after a short word: "it<sup>4,5</sup>", "in<sup>2</sup>", "it⁴˒⁵" are
   assert.equal(q.textContent, text);
 });
 
+// Vancouver style without a space, as in a Word PDF's reading view: the list's entries start "1. "
+const twelveRefs = `<section><h1>References</h1><ol class="refs" style="list-style-type: none; padding-left: 0">` +
+  Array.from({ length: 12 }, (_, i) => `<li>${i + 1}. Author${i + 1} A. Title ${i + 1}. J. 2020;1(2):3–4.</li>`).join('') + `</ol></section>`;
+test('numbers in parentheses glued to a word, ")" or "+": "communications(1,2)", "scRNA-seq)(3)", "seqFISH+(9)", "(10–12)", "(1, 3-5)"', () => {
+  const p = page(`<p id="q">Tissue arrangement and intercellular communications(1,2), preserving information lost in single-cell RNA sequencing (scRNA-seq)(3). ` +
+    `Useful in cancer(4), between genes(5), and drugs(6). Sequencing-based technologies(SST)(7). Imaging methods, such as MERFISH(8), seqFISH+(9), ` +
+    `platforms(10–12) and tools(1, 3-5); cellular functions.(12) Then <strong>Normalization</strong>(11): scaling.</p>` + twelveRefs);
+  const q = p.doc.getElementById('q'), text = q.textContent;
+  const groups = q.querySelectorAll('span').filter((s) => s.className === 'm-cite-mark').map((s) => s.textContent);
+  assert.deepEqual(groups, ['(1,2)', '(3)', '(4)', '(5)', '(6)', '(7)', '(8)', '(9)', '(10–12)', '(1, 3-5)', '(12)', '(11)']);
+  assert.equal(q.textContent, text);
+  withGlobals(p, () => {
+    const g = q.querySelectorAll('span').filter((s) => s.className === 'm-cite-mark');
+    assert.equal(click(p, g[0].querySelector('span')), true);
+    assert.deepEqual(cardRefs(p), ['Author1', 'Author2']);
+    click(p, q);
+    assert.equal(click(p, g[8]), true);
+    assert.deepEqual(cardRefs(p), ['Author10', 'Author11', 'Author12']);
+  });
+});
+
+test('not citations in parentheses: a space before, figures, tables, equations, steps, functions, symbols, units, years, n = 3, p-values, numbers not in the list', () => {
+  const p = page(`<p id="q">We did two things: (1) we measured, and (2) we counted. See Figure(2), Fig.(3), Table(1), Eq.(2), Equation(4), step(2), ` +
+    `Supplementary Table(3), f(2), Cu(2), log(2), exp(1), 10kDa(2), layer 2(3), mice (n=3), (n = 3), (p&lt;0.05), (P = 0.01), in 2019 (2019), ` +
+    `cells(2019), cells(13), cells(0), cells(2)a, cells(3)H, e.g.,(4) and a sum over (1,2).</p>` + twelveRefs);
+  const q = p.doc.getElementById('q');
+  assert.deepEqual(q.querySelectorAll('span').filter((s) => s.className === 'm-cite-mark').map((s) => s.textContent), []);
+  // and nothing without a numbered reference list
+  const r = page(`<p id="q">Seen in cancer(4) and genes(5).</p>`);
+  assert.equal(r.doc.getElementById('q').querySelectorAll('span').length, 0);
+});
+
 test('in pages the card keeps out of the bars: below or above the citation, never under the toolbar or the home bar', () => {
   const p = page(html);
   const El = p.doc.createElement('x').constructor;

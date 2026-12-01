@@ -623,6 +623,14 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
     }
     return '';
   }
+  function charAfter(el){
+    for (var n = el; n && n.parentNode; ) {
+      for (var p = n.nextSibling; p; p = p.nextSibling) { var t = p.textContent || ''; if (t.length) return t; }
+      n = n.parentNode;
+      if (!n.nodeName || BLOCK.test(n.nodeName)) return '';
+    }
+    return '';
+  }
   // what comes before a citation: a word of three or more letters (not "x²", "cm²"), a short
   // common word ("it⁸,⁹", "in¹²"), or a punctuation mark; not a digit ("10³"), a space
   // ("Smith 1,2"), or nothing. A group ("8,9", "10–15") may follow any word: units and
@@ -663,6 +671,23 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
   function skipped(el){ return !!(el.closest && el.closest(CITE_SKIP)); }
   var UNI = /[⁰¹²³⁴⁵⁶⁷⁸⁹]+(?:\s?[˒,‚⁻–—\-]\s?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)*/g;
   var BRACKET = /\[(\d{1,3}(?:\s*[,;–—\-]\s*\d{1,3})*)\]/g;
+  var PAREN = /\((\d{1,3}(?:\s*[,;–—\-]\s*\d{1,3})*)\)/g;
+  // A "(1,2)" glued to what comes before it is a citation (Vancouver style without a space:
+  // "communications(1,2)", "(scRNA-seq)(3)", "seqFISH+(9)", "functions.(14)"): after a word of
+  // three or more letters, a ")", "]", "+", "." or ",". Not with a space before ("(1) we…", an
+  // enumeration), after a digit ("2(3)"), a short word or symbol ("f(2)", "Cu(2)"), a function
+  // ("log(2)"), "Fig.", "Table", "Eq.", "step", "Theorem" and the like, and not glued to what follows.
+  var PAREN_NOT = /(?:^|[^A-Za-z])(fig|figs|figure|figures|table|tables|tab|eq|eqs|equation|equations|formula|step|steps|stage|phase|section|sections|sec|chapter|panel|panels|appendix|supplementary|lemma|theorem|proposition|corollary|definition|condition|criterion|sin|cos|tan|log|ln|exp|max|min|sqrt|det|lim|arg|mod|var|cov|prob|poly)\.?$/i;
+  function citeParen(before, after){
+    if (/^[A-Za-zÀ-ɏͰ-Ͽ0-9]/.test(after || '')) return false;
+    var w = /[.,]$/.test(before) ? before.slice(0, -1) : before;
+    var c = w.charAt(w.length - 1);
+    if (!c || PAREN_NOT.test(w)) return false;
+    if (/[)\]+]/.test(c)) return true;
+    // a word: three letters or more, not right after a digit ("10kDa(2)")
+    var run = w.match(/[A-Za-zÀ-ɏͰ-Ͽ]+$/);
+    return !!run && run[0].length >= 3 && !/\d$/.test(w.slice(0, w.length - run[0].length));
+  }
   window.luntaMarkCitations = function(){
     var max = refCount();
     if (max) markNumbered(max);
@@ -687,7 +712,7 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
     var texts = [];
     (function walk(n){
       n.childNodes.forEach(function(k){
-        if (k.nodeType === 3) { if (/[\[⁰¹²³⁴⁵⁶⁷⁸⁹]/.test(k.data || '')) texts.push(k); }
+        if (k.nodeType === 3) { if (/[\[(⁰¹²³⁴⁵⁶⁷⁸⁹]/.test(k.data || '')) texts.push(k); }
         else if (k.nodeType === 1 && !/^(a|sup|sub)$/i.test(k.nodeName) && !(k.matches && k.matches(CITE_SKIP))) walk(k);
       });
     })(root);
@@ -699,6 +724,12 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
       while ((m = UNI.exec(d))) {
         var before = d.slice(0, m.index) || charBefore(tn);
         if (citeOk(m[0], max) && citeAfter(before, m[0])) hits.push([m.index, m[0].length]);
+      }
+      PAREN.lastIndex = 0;
+      while ((m = PAREN.exec(d))) {
+        var pb = d.slice(0, m.index) || charBefore(tn), end = m.index + m[0].length;
+        var pa = end < d.length ? d.slice(end) : charAfter(tn);
+        if (citeOk(m[1], max) && citeParen(pb, pa)) hits.push([m.index, m[0].length]);
       }
       if (!hits.length) return;
       hits.sort(function(a, b){ return a[0] - b[0]; });
