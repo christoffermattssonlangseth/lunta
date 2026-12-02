@@ -139,4 +139,45 @@ final class PDFTextTests: XCTestCase {
         ctx.closePDF()
         return data as Data
     }
+
+    /// A manuscript's page as a word processor writes it (12 pt, lines 20.7 pt apart, each run placed on
+    /// its own; the same page as the core's `wrapped_pdf`): a superscript citation range broken over two
+    /// lines, "41-" at one line's end and "45" at the next one's start, drawn after the rest of that line
+    /// (PDFKit read it at the line's end, "never45"); a table whose identifier wraps in its cell
+    /// ("RRID:IMSR_JAX:00012" / "3", the "3" dropped as a page number). One superscript "41-45", and
+    /// the identifier whole.
+    func testACitationRangeAndATableCellWrappedOverLines() async throws {
+        func t(_ font: String, _ size: Double, _ x: Double, _ y: Double, _ s: String) -> String {
+            "BT /\(font) \(size) Tf 1 0 0 1 \(x) \(y) Tm (\(s)) Tj ET\n"
+        }
+        var c = t("F1", 14, 72, 740, "Small Boxes in a Long Winter") + t("F2", 12, 72, 716, "Ada Lovelace and Alan Turing")
+            + t("F1", 12, 72, 680, "Introduction")
+            + t("F2", 12, 72, 655, "Boxes have been studied for more than a century, and many groups have")
+            + t("F2", 12, 72, 634.3, "reported that small boxes last longer than large ones in the same room.")
+            + t("F2", 12, 72, 613.6, "Damp, light and the weight of other boxes all shape the outcome,")
+            + t("F2", 12, 72, 592.9, "and each has been examined in several models of growth and decay")
+            + t("F2", 8, 396.91, 597.1, "41-")
+            + t("F2", 12, 80, 572.2, ". Here we ask whether the same holds for boxes, which have never")
+            + t("F2", 8, 72, 576.4, "45")
+            + t("F2", 12, 72, 551.5, "been studied in this way, and we find that dry boxes last longest.")
+            + t("F1", 12, 72, 515, "Key resources table")
+            + t("F1", 9, 72, 495, "REAGENT or RESOURCE") + t("F1", 9, 260, 495, "SOURCE") + t("F1", 9, 440, 495, "IDENTIFIER")
+        let rows: [(String, String, String, String?)] = [("Strain: grey boxes", "The Box Laboratory", "RRID:IMSR_JAX:00012", "3"),
+                                                       ("Strain: brown boxes", "Box Supplies", "RRID:RGD_734476", nil),
+                                                       ("ImageJ", "Schneider et al.", "RRID:SCR_003070", nil)]
+        for (k, (a, b, id, more)) in rows.enumerated() {
+            let y = 481 - 25 * Double(k)
+            c += t("F2", 9, 72, y, a) + t("F2", 9, 260, y, b) + t("F2", 9, 440, y, id)
+            if let more { c += t("F2", 9, 440, y - 11, more) }
+        }
+        c += t("F2", 12, 72, 390, "Boxes were kept in a dry room and weighed every morning.")
+        let fonts = ["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
+                     "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>"]
+        let book = try await PDFBook.build(WordSpacingTests.pdf(c, fonts: fonts), meta: PaperMeta(), log: { _ in })
+        let html = book.chapters.map(\.html).joined()
+        XCTAssertTrue(html.contains("growth and decay<sup>41-45</sup>. Here we ask whether"), html)
+        XCTAssertTrue(html.contains("which have never been studied"), html)
+        XCTAssertTrue(html.contains("RRID:IMSR_JAX:000123"), html)
+        XCTAssertFalse(html.contains("RRID:IMSR_JAX:00012 ") || html.contains("RRID:IMSR_JAX:00012<"), html)
+    }
 }

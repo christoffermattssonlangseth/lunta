@@ -630,8 +630,21 @@ final class PDFAnalyzer {
         }
         let copies = Set(built.filter { $0.chars.isEmpty }.map(\.li))
         for li in symbolGlyphs where built.contains(where: { b in b.chars.contains { reads($0, ligatures[li]) } }) { symbolRead.insert(li) }
-        for (li, range, bbox, lineChars) in built where !lineChars.isEmpty {
+        for (li, range, lineBox, lineChars) in built where !lineChars.isEmpty {
             var chars = lineChars
+            var bbox = lineBox
+            // a superscript the content stream draws after the rest of its line, though it stands at the
+            // line's start (the "45" of a citation range "41-" / "45" broken over two lines): PDFKit puts
+            // it at the line's end, with boxes running back across the line. It goes first, where its run is.
+            if let moved = Self.leadingPieceDrawnLast(chars.map { ($0.ch, $0.size, $0.box) }, runs: runs) {
+                let piece = chars.count - moved.count
+                var front = Array(chars[piece...])
+                for k in front.indices { front[k].box = moved[k] }
+                while chars.count > piece { chars.removeLast() }
+                while chars.last?.ch == " " { chars.removeLast() }
+                chars = front + chars
+                bbox = R.union(chars.filter { !$0.ch.trimmingCharacters(in: .whitespaces).isEmpty && $0.box.w > 0 }.map(\.box))
+            }
             // text the content stream draws outside a form's box is not shown, though PDFKit reads it
             // (see GState.clip) and mixes it into the lines it overlaps: leave it out, and the spaces
             // that came with it unless there is room for one between the letters that stay
@@ -896,8 +909,78 @@ final class PDFAnalyzer {
             out.append(line)
         }
         Self.attachFragments(&out)
+        Self.joinWrappedIdentifiers(&out)
         for l in out { l.charBoxes = [] }
         return out
+    }
+
+    /// The trailing piece of a line's characters (`ch`, size, PDFKit's box) that PDFKit read after
+    /// the line though the content stream draws it before the line's first character: a short
+    /// superscript marker ("45", "3,4", "*"), smaller than the line and raised, whose boxes go back
+    /// across the line. Its characters' boxes from its run (`runs`), in order; nil if there is none.
+    static func leadingPieceDrawnLast(_ chars: [(ch: String, size: CGFloat, box: R)], runs: [TextRun]) -> [R]? {
+        let shown = chars.indices.filter { !chars[$0].ch.trimmingCharacters(in: .whitespaces).isEmpty && chars[$0].box.w > 0 }
+        guard shown.count >= 4, let first = shown.first else { return nil }
+        // where the characters stop going right (by their right edges: the last letter before the piece
+        // may have a box from the piece's start to its own end)
+        guard let back = zip(shown, shown.dropFirst()).first(where: { chars[$1].box.x1 < chars[$0].box.x1 - 1 })?.1 else { return nil }
+        let piece = shown.filter { $0 >= back }
+        let text = piece.map { chars[$0].ch }.joined()
+        guard piece.count <= 11, text.matches(#"^(\d{1,3}([,–\-]\d{1,3})*[,–\-]?|[*†‡§¶‖]{1,3})$"#),
+              chars[back...].allSatisfy({ $0.ch.trimmingCharacters(in: .whitespaces).isEmpty || $0.box.w > 0 }) else { return nil }
+        let dom = shown.filter { $0 < back }.map { chars[$0].size }.max() ?? 0
+        let size = chars[back].size
+        guard dom > 0, size > 0, size < 0.85 * dom, piece.allSatisfy({ abs(chars[$0].size - size) < 0.3 }) else { return nil }
+        let head = chars[first].box
+        let base = head.y1 - 0.22 * dom
+        // its run: in its size, ending where the line starts, raised above the line's baseline
+        guard let r = runs.first(where: { r in
+            abs(r.size - size) < 0.3 && r.x1 <= head.x0 + 1 && r.x1 >= head.x0 - 0.6 * dom
+                && r.baseline < base - 0.1 * dom && r.baseline > base - 0.9 * dom && r.starts.count == piece.count
+        }) else { return nil }
+        var boxes: [R] = []
+        for (k, x) in r.starts.enumerated() {
+            let x1 = k + 1 < r.starts.count ? r.starts[k + 1] : r.x1
+            boxes.append(R(x0: x, y0: r.baseline - 0.75 * size, x1: x1, y1: r.baseline + 0.25 * size))
+        }
+        // (the spaces between the piece's characters, if any, keep the box before them)
+        var out: [R] = []
+        var j = 0
+        for k in back..<chars.count {
+            if chars[k].ch.trimmingCharacters(in: .whitespaces).isEmpty { out.append(out.last ?? boxes[0]) } else { out.append(boxes[j]); j += 1 }
+        }
+        return out
+    }
+
+    /// An identifier's last digits wrapped in its table cell ("RRID:IMSR_JAX:00012" / "3"): a line of
+    /// a bare number right under the identifier, at its first letter, in the same type and closer than
+    /// rows are apart, goes on the identifier's end (rather than being dropped as a page number). The
+    /// identifier is the last word of its line, with letters and digits (not a column of numbers).
+    static func joinWrappedIdentifiers(_ lines: inout [PLine]) {
+        var gone = Set<ObjectIdentifier>()
+        for l in lines {
+            let t = l.text.trimmingCharacters(in: .whitespaces)
+            guard t.count <= 6, t.allSatisfy({ $0.isASCII && $0.isNumber }) else { continue }
+            guard let h = lines.first(where: { h in
+                guard h !== l, !gone.contains(ObjectIdentifier(h)), abs(h.size - l.size) < 0.6, h.charBoxes.count == h.text.count,
+                      l.bbox.y0 >= h.bbox.y0 + 0.5 * h.bbox.h, l.bbox.y0 - h.bbox.y1 < 0.35 * h.size else { return false }
+                let chars = Array(h.text)
+                let start = (chars.lastIndex(of: " ").map { $0 + 1 }) ?? 0
+                let word = String(chars[start...])
+                return start < chars.count && abs(h.charBoxes[start].x0 - l.bbox.x0) < 1.5 && word.count >= 6
+                    && word.matches(#"^[A-Za-z][A-Za-z0-9_:#./\-]*\d$"#)
+            }) else { continue }
+            h.text += t
+            if let last = h.spans.last, !last.sup, !last.sub {
+                h.spans[h.spans.count - 1].text += t
+            } else {
+                h.spans.append(Span(text: t))
+            }
+            h.charBoxes += Array(repeating: l.bbox, count: t.count)
+            // (the line's box stays its own: it says how far the next row is)
+            gone.insert(ObjectIdentifier(l))
+        }
+        if !gone.isEmpty { lines.removeAll { gone.contains(ObjectIdentifier($0)) } }
     }
 
     /// PDFKit may put a space where the text goes on 0.18 pt further (pieces of a Type 3 font placed
@@ -971,27 +1054,36 @@ final class PDFAnalyzer {
 
     /// A superscript at the end of a line that the PDF gives as a line of its own (a footnote's or a
     /// citation's "2" after "outlier."): put back at the end of its line, as a superscript, rather than
-    /// dropped with the page numbers.
+    /// dropped with the page numbers. So too one at a line's start (the "45" of a citation range "41-" /
+    /// "45" broken over two lines).
     static func attachMarkers(_ lines: [PLine], body: CGFloat) -> [PLine] {
         var gone = Set<ObjectIdentifier>()
         for l in lines {
             let t = l.text.trimmingCharacters(in: .whitespaces)
-            guard t.count <= 3, t.matches(#"^(\d{1,3}|[*†‡§¶‖]{1,3}|[a-z])$"#), l.size > 0, l.size < 0.85 * body else { continue }
-            guard let host = lines.first(where: { h in
+            guard t.count <= 11, t.matches(#"^(\d{1,3}([,–\-]\d{1,3})*[,–\-]?|[*†‡§¶‖]{1,3}|[a-z])$"#), l.size > 0, l.size < 0.85 * body else { continue }
+            // raised against a line of body type beside it
+            func beside(_ h: PLine) -> Bool {
                 h !== l && !gone.contains(ObjectIdentifier(h)) && h.text.count > 3 && h.size >= 0.85 * body
-                    && l.bbox.x0 >= h.bbox.x1 - 1 && l.bbox.x0 - h.bbox.x1 < 0.6 * h.size
                     && l.bbox.y0 >= h.bbox.y0 - 0.5 * h.size && l.bbox.y1 <= h.bbox.y1 + 1 && (l.bbox.y0 + l.bbox.y1) / 2 < (h.bbox.y0 + h.bbox.y1) / 2
-            }) else { continue }
-            // (in the spans only: the line's text, which decides where paragraphs end, still ends with its
-            // full stop)
-            // (right after its word: not after a space the line's spans end with)
-            while let last = host.spans.last, last.text.hasSuffix(" ") {
-                host.spans[host.spans.count - 1].text.removeLast()
-                if host.spans[host.spans.count - 1].text.isEmpty { host.spans.removeLast() }
             }
-            host.spans.append(Span(text: t, sup: true))
-            host.bbox = host.bbox.union(l.bbox)
-            gone.insert(ObjectIdentifier(l))
+            if let host = lines.first(where: { h in beside(h) && l.bbox.x0 >= h.bbox.x1 - 1 && l.bbox.x0 - h.bbox.x1 < 0.6 * h.size }) {
+                // (in the spans only: the line's text, which decides where paragraphs end, still ends with its
+                // full stop)
+                // (right after its word: not after a space the line's spans end with)
+                while let last = host.spans.last, last.text.hasSuffix(" ") {
+                    host.spans[host.spans.count - 1].text.removeLast()
+                    if host.spans[host.spans.count - 1].text.isEmpty { host.spans.removeLast() }
+                }
+                host.spans.append(Span(text: t, sup: true))
+                host.bbox = host.bbox.union(l.bbox)
+                gone.insert(ObjectIdentifier(l))
+            } else if !t.allSatisfy({ $0.isLowercase }),   // (at a line's start a number or a symbol: a letter there may be a formula's)
+                      let host = lines.first(where: { h in beside(h) && h.bbox.x0 >= l.bbox.x1 - 1 && h.bbox.x0 - l.bbox.x1 < 0.6 * h.size }) {
+                // (the spans again: the line's text still starts as before, for what decides how it joins)
+                host.spans.insert(Span(text: t, sup: true), at: 0)
+                host.bbox = host.bbox.union(l.bbox)
+                gone.insert(ObjectIdentifier(l))
+            }
         }
         return gone.isEmpty ? lines : lines.filter { !gone.contains(ObjectIdentifier($0)) }
     }
@@ -2305,6 +2397,10 @@ final class PDFAnalyzer {
             } else {
                 out += " " + html; outPlain += " " + plain
             }
+        }
+        // a superscript citation broken over two lines ("41-" / "45", "1," / "2") is one: "41-45", "1,2"
+        if out.contains("</sup>") {
+            out = out.replacingOccurrences(of: #"(\d[,–-])</sup> ?<sup>(\d)"#, with: "$1$2", options: .regularExpression)
         }
         return out
     }

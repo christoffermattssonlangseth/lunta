@@ -2875,3 +2875,108 @@ fn pdfium_report_byline_date_and_no_doi_from_the_references() {
     assert!(!abs.contains("Cardiac Institute"), "{abs}");
     std::fs::remove_dir_all(dir).ok();
 }
+
+/// A manuscript's page as a word processor writes it (12 pt, lines 20.7 pt apart, each run placed
+/// on its own): a superscript citation range broken over two lines, "41-" at one line's end and "45"
+/// at the start of the next, drawn after the rest of that line; and a table whose identifier wraps in
+/// its cell ("RRID:IMSR_JAX:00012" / "3"). The Swift converter's PDFTextTests draw the same page.
+pub(crate) fn wrapped_pdf() -> Vec<u8> {
+    fn t(font: &str, size: f64, x: f64, y: f64, s: &str) -> String {
+        format!("BT /{font} {size} Tf 1 0 0 1 {x} {y} Tm ({s}) Tj ET\n")
+    }
+    let mut c = t("F1", 14.0, 72.0, 740.0, "Small Boxes in a Long Winter")
+        + &t("F2", 12.0, 72.0, 716.0, "Ada Lovelace and Alan Turing")
+        + &t("F1", 12.0, 72.0, 680.0, "Introduction")
+        + &t("F2", 12.0, 72.0, 655.0, "Boxes have been studied for more than a century, and many groups have")
+        + &t("F2", 12.0, 72.0, 634.3, "reported that small boxes last longer than large ones in the same room.")
+        + &t("F2", 12.0, 72.0, 613.6, "Damp, light and the weight of other boxes all shape the outcome,")
+        // (Times-Roman 12 pt: the line is 324.91 pt wide)
+        + &t("F2", 12.0, 72.0, 592.9, "and each has been examined in several models of growth and decay")
+        + &t("F2", 8.0, 396.91, 597.1, "41-")
+        + &t("F2", 12.0, 80.0, 572.2, ". Here we ask whether the same holds for boxes, which have never")
+        + &t("F2", 8.0, 72.0, 576.4, "45")
+        + &t("F2", 12.0, 72.0, 551.5, "been studied in this way, and we find that dry boxes last longest.")
+        + &t("F1", 12.0, 72.0, 515.0, "Key resources table")
+        + &t("F1", 9.0, 72.0, 495.0, "REAGENT or RESOURCE")
+        + &t("F1", 9.0, 260.0, 495.0, "SOURCE")
+        + &t("F1", 9.0, 440.0, 495.0, "IDENTIFIER");
+    for (k, (a, b, id, more)) in [
+        ("Strain: grey boxes", "The Box Laboratory", "RRID:IMSR_JAX:00012", Some("3")),
+        ("Strain: brown boxes", "Box Supplies", "RRID:RGD_734476", None),
+        ("ImageJ", "Schneider et al.", "RRID:SCR_003070", None),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let y = 481.0 - 25.0 * k as f64;
+        c += &(t("F2", 9.0, 72.0, y, a) + &t("F2", 9.0, 260.0, y, b) + &t("F2", 9.0, 440.0, y, id));
+        if let Some(m) = more {
+            c += &t("F2", 9.0, 440.0, y - 11.0, m);
+        }
+    }
+    c += &t("F2", 12.0, 72.0, 390.0, "Boxes were kept in a dry room and weighed every morning.");
+    pdf_of(&[c], "Small Boxes in a Long Winter")
+}
+
+/// The citation range broken over two lines is one superscript, "41-45" (its "45", a line of its own
+/// in PDFium, was dropped as a page number); the identifier's wrapped "3" goes back on its end.
+#[test]
+#[ignore]
+fn pdfium_a_citation_range_and_a_table_cell_wrapped_over_lines() {
+    let dir = tmp("wrapped");
+    let pdf = dir.join("wrapped.pdf");
+    std::fs::write(&pdf, wrapped_pdf()).unwrap();
+    if let Some(keep) = std::env::var_os("P2E_TEST_PDF_DIR") {
+        std::fs::copy(&pdf, PathBuf::from(keep).join("wrapped.pdf")).unwrap();
+    }
+    let opts = Options { offline: true, ..Default::default() };
+    let r = super::super::convert_file_with(&pdf, &dir, &opts).unwrap();
+    let mut z = zip::ZipArchive::new(std::fs::File::open(&r.file).unwrap()).unwrap();
+    let html: String = (1..=3).filter_map(|i| z.by_name(&format!("EPUB/text/ch{i:02}.xhtml")).ok().map(|mut f| {
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut f, &mut s).unwrap();
+        s
+    })).collect();
+    assert!(html.contains("growth and decay<sup>41-45</sup>. Here we ask"), "{html}");
+    assert!(r.fulltext.contains("RRID:IMSR_JAX:000123"), "{}", r.fulltext);
+    assert!(!r.fulltext.contains("RRID:IMSR_JAX:00012 "), "{}", r.fulltext);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn superscripts_and_cell_ends_on_lines_of_their_own_go_back() {
+    // a marker raised at a line's start ("45" of "41-" / "45"), the end of an identifier wrapped in
+    // its cell; not a column of plain numbers, nor a page number
+    let mut ls = vec![
+        line(". Here we ask whether the same holds", 0, 80.0, 100.0, 12.0),
+        line("45", 0, 72.0, 98.0, 8.0),
+        line("RRID:IMSR_JAX:00012", 0, 440.0, 200.0, 9.0),
+        line("3", 0, 440.0, 211.0, 9.0),
+        line("1234", 0, 300.0, 300.0, 9.0),
+        line("5", 0, 300.0, 311.0, 9.0),
+        line("12", 0, 300.0, 700.0, 9.0),
+    ];
+    ls[1].bbox = R::new(72.0, 98.0, 80.0, 106.0);
+    ls[3].bbox = R::new(440.0, 211.0, 444.5, 221.0);
+    ls[2].bbox.y1 = 210.0;
+    notes::attach_markers(&mut ls, 12.0);
+    let text: Vec<&str> = ls.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(text, [". Here we ask whether the same holds", "RRID:IMSR_JAX:000123", "1234", "5", "12"]);
+    assert!(ls[0].spans[0].sup && ls[0].spans[0].text == "45", "{:?}", ls[0].spans);
+    let p = Para::new(vec![ls[0].clone()], 0, Kind::Text);
+    assert_eq!(styled(&p), "<sup>45</sup>. Here we ask whether the same holds");
+}
+
+#[test]
+fn a_superscript_citation_broken_over_lines_is_one() {
+    let mut a = line("models of growth and decay41-", 0, 72.0, 100.0, 12.0);
+    a.spans = vec![Span { text: "models of growth and decay".into(), ..Default::default() }, Span { text: "41-".into(), sup: true, ..Default::default() }];
+    let mut b = line(". Here we ask", 0, 80.0, 120.0, 12.0);
+    b.spans = vec![Span { text: "45".into(), sup: true, ..Default::default() }, Span { text: ". Here we ask".into(), ..Default::default() }];
+    let mut c = line("as before.1,", 0, 72.0, 140.0, 12.0);
+    c.spans = vec![Span { text: "as before.".into(), ..Default::default() }, Span { text: "1,".into(), sup: true, ..Default::default() }];
+    let mut d = line("2 Then", 0, 72.0, 160.0, 12.0);
+    d.spans = vec![Span { text: "2".into(), sup: true, ..Default::default() }, Span { text: " Then".into(), ..Default::default() }];
+    let p = Para::new(vec![a, b, c, d], 0, Kind::Text);
+    assert_eq!(styled(&p), "models of growth and decay<sup>41-45</sup>. Here we ask as before.<sup>1,2</sup> Then");
+}

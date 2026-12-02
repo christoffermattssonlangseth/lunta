@@ -2631,5 +2631,9 @@ pub fn styled(p: &Para) -> String {
             out_plain += &plain;
         }
     }
+    // a superscript citation broken over two lines ("41-" / "45", "1," / "2") is one: "41-45", "1,2"
+    if out.contains("</sup>") {
+        out = re!(r"(\d[,–-])</sup> ?<sup>(\d)").replace_all(&out, "$1$2").into_owned();
+    }
     out
 }

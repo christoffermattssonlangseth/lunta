@@ -179,34 +179,95 @@ fn overlap_x(a: &R, b: &R) -> bool {
 
 /// A superscript at the end of a line that the PDF gives as a line of its own (a footnote's or a
 /// citation's "2" after "outlier."): put back at the end of its line, as a superscript, rather than
-/// dropped with the page numbers.
+/// dropped with the page numbers. So too one at a line's start (the "45" of a citation range "41-" /
+/// "45" broken over two lines, which the PDF draws after the rest of its line), and the end of a
+/// table cell's identifier wrapped onto a line of its own ("RRID:IMSR_JAX:00012" / "3").
 pub fn attach_markers(lines: &mut Vec<PLine>, body: f64) {
     let mut gone: HashSet<usize> = HashSet::new();
     for i in 0..lines.len() {
         let l = &lines[i];
         let t = trim(&l.text).to_string();
-        if count(&t) > 3 || !re!(r"^(\d{1,3}|[*†‡§¶‖]{1,3}|[a-z])$").is_match(&t) || l.size <= 0.0 || l.size >= 0.85 * body {
+        if count(&t) > 11
+            || !re!(r"^(\d{1,3}([,–\-]\d{1,3})*[,–\-]?|[*†‡§¶‖]{1,3}|[a-z])$").is_match(&t)
+            || l.size <= 0.0
+            || l.size >= 0.85 * body
+        {
+            continue;
+        }
+        let lb = l.bbox;
+        // raised against a line of body type beside it
+        let beside = |h: &PLine| {
+            count(&h.text) > 3
+                && h.size >= 0.85 * body
+                && lb.y0 >= h.bbox.y0 - 0.5 * h.size
+                && lb.y1 <= h.bbox.y1 + 1.0
+                && (lb.y0 + lb.y1) / 2.0 < (h.bbox.y0 + h.bbox.y1) / 2.0
+        };
+        let after = (0..lines.len()).find(|&j| {
+            let h = &lines[j];
+            j != i && !gone.contains(&j) && beside(h) && lb.x0 >= h.bbox.x1 - 1.0 && lb.x0 - h.bbox.x1 < 0.6 * h.size
+        });
+        // (at a line's start a number or a symbol: a letter there may be a formula's)
+        let before = || {
+            (0..lines.len()).find(|&j| {
+                let h = &lines[j];
+                j != i && !gone.contains(&j) && beside(h) && h.bbox.x0 >= lb.x1 - 1.0 && h.bbox.x0 - lb.x1 < 0.6 * h.size
+            })
+        };
+        if let Some(j) = after {
+            let h = &mut lines[j];
+            // (in the spans only: the line's text, which decides where paragraphs end, still ends with its
+            // full stop)
+            h.spans.push(Span { text: t, sup: true, ..Default::default() });
+            h.bbox = h.bbox.union(&lb);
+            gone.insert(i);
+        } else if let Some(j) = before().filter(|_| !t.chars().all(|c| c.is_ascii_lowercase())) {
+            // (the spans again: the line's text still starts as before, for what decides how it joins)
+            let h = &mut lines[j];
+            h.spans.insert(0, Span { text: t, sup: true, ..Default::default() });
+            h.bbox = h.bbox.union(&lb);
+            gone.insert(i);
+        }
+    }
+    // an identifier's last digits wrapped in its table cell: right under it, at its left edge, in the
+    // same type and closer than the rows are apart; the identifier alone on its line, with letters
+    // or marks (not a column of plain numbers)
+    for i in 0..lines.len() {
+        let l = &lines[i];
+        let t = trim(&l.text).to_string();
+        if gone.contains(&i) || !re!(r"^\d{1,6}$").is_match(&t) {
             continue;
         }
         let lb = l.bbox;
         let host = (0..lines.len()).find(|&j| {
             let h = &lines[j];
+            let ht = trim(&h.text);
             j != i
                 && !gone.contains(&j)
-                && count(&h.text) > 3
-                && h.size >= 0.85 * body
-                && lb.x0 >= h.bbox.x1 - 1.0
-                && lb.x0 - h.bbox.x1 < 0.6 * h.size
-                && lb.y0 >= h.bbox.y0 - 0.5 * h.size
-                && lb.y1 <= h.bbox.y1 + 1.0
-                && (lb.y0 + lb.y1) / 2.0 < (h.bbox.y0 + h.bbox.y1) / 2.0
+                && (h.bbox.x0 - lb.x0).abs() < 1.5
+                && (h.size - l.size).abs() < 0.6
+                && lb.y0 >= h.bbox.y0 + 0.5 * h.bbox.h()
+                && lb.y0 - h.bbox.y1 < 0.35 * h.size
+                && count(ht) >= 6
+                && !ht.contains(char::is_whitespace)
+                && re!(r"^[A-Za-z][A-Za-z0-9_:#./\-]*\d$").is_match(ht)
+                && re!(r"[A-Za-z]").is_match(ht)
         });
         let Some(j) = host else { continue };
         let h = &mut lines[j];
-        // (in the spans only: the line's text, which decides where paragraphs end, still ends with its
-        // full stop)
-        h.spans.push(Span { text: t, sup: true, ..Default::default() });
-        h.bbox = h.bbox.union(&lb);
+        while h.text.ends_with(' ') {
+            h.text.pop();
+        }
+        h.text += &t;
+        match h.spans.last_mut() {
+            Some(s) if !s.sup && !s.sub => {
+                let k = s.text.trim_end().len();
+                s.text.truncate(k);
+                s.text += &t;
+            }
+            _ => h.spans.push(Span { text: t, ..Default::default() }),
+        }
+        // (the line's box stays its own: it says how far the next row is)
         gone.insert(i);
     }
     if !gone.is_empty() {
