@@ -550,7 +550,9 @@ fn paper_in_library(lib: &Library, doi: &str, arxiv: &str) -> Option<String> {
 
 /// The citation card's "Add to Lunta" (lunta://cite?doi=…|arxiv=…, or ?ref=<the reference's
 /// text> when it has neither: its DOI is looked up by Crossref's bibliographic search): the paper
-/// if it is already in the library, else it is added like "Add a Paper…" does
+/// if it is already in the library, else it is added like "Add a Paper…" does: in the library at
+/// once, its details, PDF and reading view in the background (`add::start`, "adding" events), so
+/// the card answers at once and the add goes on when the card or the reader is closed
 /// (LibraryModel.paperForCitation in apple/Shared/ExternalLinks.swift).
 #[tauri::command]
 async fn cite_paper(app: AppHandle, state: State<'_, AppState>, doi: String, arxiv: String, reference: Option<String>) -> R<CiteResult> {
@@ -573,8 +575,14 @@ async fn cite_paper(app: AppHandle, state: State<'_, AppState>, doi: String, arx
             return done(Some(id), "In your library");
         }
         let input = if doi.is_empty() { format!("arXiv:{arxiv}") } else { doi };
-        match add::add(&lib, &input, &log) {
-            Ok(a) => done(Some(a.paper.id), "Added to your library"),
+        match add::start(&app, &lib, &input, None) {
+            Ok(Some((paper, true))) => done(Some(paper.id), "In your library"),
+            Ok(Some((paper, false))) => done(Some(paper.id), "Added to your library"),
+            // (not a paper's id after all: looked up first)
+            Ok(None) => match add::add(&lib, &input, &log) {
+                Ok(a) => done(Some(a.paper.id), "Added to your library"),
+                Err(_) => done(None, "Couldn\u{2019}t add it"),
+            },
             Err(_) => done(None, "Couldn\u{2019}t add it"),
         }
     })

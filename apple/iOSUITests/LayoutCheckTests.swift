@@ -520,6 +520,45 @@ final class LayoutCheckTests: XCTestCase {
         XCTAssertTrue(element("reader.readingViewReady").waitForExistence(timeout: 16), "[\(config)] the PDF wasn't shown, or the reading view not offered")
         note("foryou-add-to-reading-view", Date().timeIntervalSince(t0))
     }
+
+    /// Add to Lunta on citation cards in the reader, on a slow connection (each reference's DOI
+    /// looked up in 1 s, its details 4 s after that): the card says "Added" before the details are
+    /// in, the card is closed and another reference added meanwhile, the reader is left, and both
+    /// papers fill in in the library.
+    func test15CitationAddSlowly() {
+        guard wants("cite-add") else { return }
+        launch(["-openPaper", "fx:reading", "-uiTestSlowAdd"], waitFor: nil)
+        waitForReader()
+        let web = app.webViews.firstMatch
+        let added = web.descendants(matching: .any).matching(NSPredicate(format: "label == 'Added to your library'")).firstMatch
+        var t0 = Date()
+        for (n, number) in ["1", "2"].enumerated() {
+            let cite = web.links[number].firstMatch
+            if !cite.exists { app.swipeDown(velocity: .fast); app.swipeDown(velocity: .fast) }
+            guard tap(cite, timeout: 4) else { XCTFail("[\(config)] no citation \(number)"); return }
+            guard tap(web.links["Add to Lunta"].firstMatch, timeout: 4) else { XCTFail("[\(config)] no Add to Lunta on citation \(number)'s card"); return }
+            if n == 0 { t0 = Date() }
+            // (its DOI in 1 s; the details 4 s later)
+            XCTAssertTrue(added.waitForExistence(timeout: 3.5), "[\(config)] the card waited for the whole add")
+            note("cite-add-\(number)-to-added", Date().timeIntervalSince(t0))
+            if n == 0 { shot("cite-added", settle: 0.2) }
+            // closed: tapping the page above the citation (the card is below it)
+            cite.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 120, dy: -50)).tap()
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        // out of the reader while the details are still being looked up
+        if phone {
+            readerTop()
+            let back = app.navigationBars.buttons.firstMatch
+            if !back.exists { web.tap() }
+            guard tap(back, timeout: 4) else { XCTFail("[\(config)] no way back from the reader"); return }
+        }
+        let filled = app.staticTexts.matching(NSPredicate(format: "label == 'A slowly added paper about spatial transcriptomics'"))
+        let both = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count >= 2"), object: filled)
+        XCTAssertEqual(XCTWaiter().wait(for: [both], timeout: 15), .completed, "[\(config)] the two papers added from the cards didn't both fill in")
+        note("cite-add-to-details", Date().timeIntervalSince(t0))
+        shot("cite-added-library", settle: 0.5)
+    }
 }
 
 extension XCUIElement {

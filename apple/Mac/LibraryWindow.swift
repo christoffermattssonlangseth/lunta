@@ -142,12 +142,14 @@ struct LibraryWindow: View {
         .task { AppAppearance.apply() }
         .checksSafariExtension()
         .task {
-            // the citation card in a reader: open the cited paper, adding it first if needed
+            // the citation card in a reader: open the cited paper if it's in the library, else add
+            // it and stay where one is reading (the add goes on in the background, its row in the
+            // library saying how far it is)
             ExternalLinks.onLunta = { [model] url, web in
-                Task { @MainActor in
+                Task { @MainActor [weak web] in
                     let r = await model.paperForCitation(url)
-                    web.citationDone(r.label)
-                    if let id = r.id { openWindow(value: id) }
+                    web?.citationDone(r.label, for: url)
+                    if let id = r.id, r.label == LibraryModel.inLibraryLabel { openWindow(value: id) }
                 }
             }
         }

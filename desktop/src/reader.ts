@@ -503,7 +503,8 @@ async function startFind(query?: string) {
 // ---- citation cards ----
 
 /** "Add to Lunta" on a citation card (lunta://cite?doi=…, ?arxiv=… or ?ref=<text>): the paper is found in the
- *  library or added, and the card says which (ExternalLinks.swift). */
+ *  library or added (at once; the rest in the background, "adding" events), and the card says which, for
+ *  that reference (the card open may be another's by now; ExternalLinks.swift). */
 async function citeFromPage(link: string) {
   let doi = '', arxiv = '', ref = '';
   try { const u = new URL(link); doi = u.searchParams.get('doi') || ''; arxiv = u.searchParams.get('arxiv') || ''; ref = u.searchParams.get('ref') || ''; } catch { /* not a link */ }
@@ -515,7 +516,7 @@ async function citeFromPage(link: string) {
     if (r.label === 'Added to your library') status('Added to your library');
   } catch (e) { status(String(e), 'error'); }
   if (paper?.id !== forPaper || mode !== 'reading') return;
-  run(`window.luntaCiteDone && luntaCiteDone(${JSON.stringify(label)})`);
+  run(`window.luntaCiteDone && luntaCiteDone(${JSON.stringify(label)}, ${JSON.stringify(link)})`);
 }
 
 // ---- Listen (listen.ts) ----

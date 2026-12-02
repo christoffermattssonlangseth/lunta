@@ -549,6 +549,40 @@ class AppModel(val app: Application) {
         return start.paper.id
     }
 
+    /**
+     * The citation card's "Add to Lunta" (lunta://cite?doi=…|arxiv=…, or ?ref=<the reference's text>
+     * without either: its DOI is looked up by Crossref's bibliographic search): the paper if it is
+     * already in the library, else added at once (`addQuickly`; its details, PDF and reading view in
+     * the background). The app's job, not the reader's: it goes on when the reader is closed, and
+     * several go at once. `done` gets what the card's button says (ExternalLinks.swift).
+     */
+    fun addCited(link: String, done: (String) -> Unit) {
+        val lib = library ?: return
+        val u = runCatching { Uri.parse(link) }.getOrNull()
+        var doi = u?.getQueryParameter("doi")?.trim().orEmpty()
+        var arxiv = u?.getQueryParameter("arxiv")?.trim().orEmpty()
+        val ref = u?.getQueryParameter("ref")?.trim().orEmpty()
+        scope.launch {
+            val label = run {
+                if (doi.isEmpty() && arxiv.isEmpty() && ref.isNotEmpty()) {
+                    val ids = withContext(Dispatchers.IO) { runCatching { resolveReference(ref) }.getOrNull() } ?: return@run "Couldn’t find its DOI"
+                    doi = ids.doi
+                    arxiv = ids.arxiv
+                }
+                if (doi.isEmpty() && arxiv.isEmpty()) return@run "Nothing to add"
+                val key = doi.ifEmpty { "10.48550/arXiv.$arxiv" }
+                val there = withContext(Dispatchers.IO) {
+                    lib.findByDoi(key) != null || (arxiv.isNotEmpty() && lib.papers(PaperFilter(null, null, false, false, false), SortKey.ADDED).any { it.meta.arxiv.startsWith(arxiv) })
+                }
+                if (there) return@run "In your library"
+                val id = runCatching { addQuickly(doi.ifEmpty { "arXiv:$arxiv" }, null) }.getOrNull() ?: return@run "Couldn’t add it"
+                reload()
+                if (paper(id) != null) "Added to your library" else "Couldn’t add it"
+            }
+            done(label)
+        }
+    }
+
     /** The background part of adding (`Library.finishAdd`): `adding` says what is being done. */
     private fun finishAdd(id: String, input: String) {
         val lib = library ?: return

@@ -164,8 +164,14 @@ final class ModelHolder: ObservableObject {
     private func started(_ model: LibraryModel) {
         // (first: a library in Google Drive fetches files on demand from now on)
         if LibraryStorage.stored == .googleDrive { DriveLibrarySync.shared.start(model) }
-        // the citation card in a reader: add the cited paper (or say it's already there)
-        ExternalLinks.onLunta = { url, web in Task { @MainActor in web.citationDone(await model.paperForCitation(url).label) } }
+        // the citation card in a reader: add the cited paper (or say it's already there); the add is
+        // the library's, going on when the card or the reader is closed
+        ExternalLinks.onLunta = { url, web in
+            Task { @MainActor [weak web] in
+                let r = await model.paperForCitation(url)
+                web?.citationDone(r.label, for: url)
+            }
+        }
         Task { await model.importShared() }
         // the share sheet or Safari's extension left something while the app runs: add it now
         InboxArrivals.listen { [weak model] in Task { await model?.importShared() } }

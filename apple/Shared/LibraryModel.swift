@@ -557,9 +557,12 @@ final class LibraryModel: ObservableObject {
     }
 
     /// The background part of adding (`finishingAdd`); the library's mark of the add goes when it
-    /// is done, or keeps why its details couldn't be found (Retry after a relaunch too).
+    /// is done, or keeps why its details couldn't be found (Retry after a relaunch too). It goes on
+    /// for a while when the app goes to the background (iPhone, iPad); cut short, it goes on at
+    /// the next launch (`resumeAdds`).
     private func finishAdd(_ id: String) async -> String? {
-        defer { addTasks[id] = nil }
+        let running = KeepsRunning("Adding a paper")
+        defer { addTasks[id] = nil; running.end() }
         let now = await finishingAdd(id)
         let pid = now ?? id
         if lib.paper(id: pid) != nil { try? lib.addDone(id: pid, problem: addProblems[pid]) }

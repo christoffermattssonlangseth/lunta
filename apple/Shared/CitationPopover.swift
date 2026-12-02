@@ -8,7 +8,9 @@ import Foundation
 /// The card is attached to <html>, outside <body>, so it never becomes part of the page text that
 /// highlights and reading positions are counted in. "Add to Lunta" is a lunta://cite?doi=… link
 /// (?arxiv=…, or ?ref=<the reference's text> without either: the app looks its DOI up), handled by
-/// the app (`ExternalLinks.onLunta`), which reports back with `luntaCiteDone(text)`.
+/// the app (`ExternalLinks.onLunta`), which reports back with `luntaCiteDone(text, link)`. The add is
+/// the app's, not the card's: the card can be closed, another opened and added from, while it goes
+/// on; the answer goes to that reference (by its link), and the card says so when it opens again.
 extension ReaderAssets {
     static let citationJS = #"""
     (function(){
@@ -42,7 +44,7 @@ extension ReaderAssets {
       var pop = null, pending = null;   // the card; the Add button pressed last
       // what the card knows about the library: DOIs and arXiv numbers in it (from the app), and how
       // "Add to Lunta" went for references added since the page opened (by the reference's key)
-      var inLib = {}, known = {};
+      var inLib = {}, known = {}, adding = {};
       window.luntaSetLibrary = function(ids){ inLib = {}; (ids || []).forEach(function(k){ inLib[String(k).toLowerCase()] = true; }); };
 
       // A book read chapter by chapter (ChapterReader.swift): its reference list is in another
@@ -651,11 +653,33 @@ extension ReaderAssets {
       }
 
       function close(){ if (pop) { pop.remove(); pop = null; } }
-      window.luntaCiteDone = function(text){
-        if (!pop) return;
-        var b = (pending && pop.contains(pending)) ? pending : pop.querySelector('.m-cite-lunta'); if (b) { b.textContent = text; b.removeAttribute('href');
-          var k = b.getAttribute('data-key'); if (k && !/couldn|nothing|fail|error/i.test(text)) known[k] = text; }
+      // the key of the reference a lunta://cite link is for (as lunta() makes them)
+      function keyOfLink(link){
+        var m = /[?&](doi|arxiv|ref)=([^&#]*)/.exec(String(link || ''));
+        if (!m) return null;
+        var v = m[2]; try { v = decodeURIComponent(v); } catch (x) {}
+        return m[1] === 'doi' ? 'doi:' + v.toLowerCase() : m[1] === 'arxiv' ? 'arxiv:' + v : 'ref:' + v.slice(0, 160);
+      }
+      // The app's answer to "Add to Lunta": for the reference its link is for (the card open may be
+      // another one's by now, or none), else (an app that doesn't say) the button pressed last.
+      // Not added: the button says why, and tapping it tries again.
+      window.luntaCiteDone = function(text, link){
+        var k = link ? keyOfLink(link) : null, b = null;
+        if (pop && k) pop.querySelectorAll('.m-cite-lunta').forEach(function(x){ if (!b && x.getAttribute('data-key') === k) b = x; });
+        if (pop && !link) { b = (pending && pop.contains(pending)) ? pending : pop.querySelector('.m-cite-lunta'); k = b && b.getAttribute('data-key'); }
+        if (!link && !b && pending) k = pending.getAttribute('data-key');
+        var ok = !/couldn|nothing|fail|error/i.test(text);
+        if (k) { delete adding[k]; if (ok) known[k] = text; }
+        if (!b) return;
+        if (ok) { b.textContent = text; b.removeAttribute('href'); } else b.textContent = text + ' · Try again';
       };
+      // pressed: the app adds it (or looks it up first); the card may be closed meanwhile
+      function pressed(b, label){
+        pending = b;
+        var k = b.getAttribute('data-key');
+        if (label !== 'Opening…' && k) adding[k] = label;
+        setTimeout(function(){ if (pop && b.getAttribute('href')) b.textContent = label; }, 0);
+      }
 
       // the card: one reference, or each reference of a citation like "11–13" / "[1-3]" in turn
       function open(a, refs){
@@ -680,7 +704,7 @@ extension ReaderAssets {
         // Add to Lunta, or what is already known: added since the page opened, or in the library
         // (then it opens the paper: the app opens a paper it already has)
         function lunta(key, href, inLibrary){
-          var b = btn(known[key] || (inLibrary ? 'In library · Open' : 'Add to Lunta'), href, 'm-cite-lunta');
+          var b = btn(known[key] || adding[key] || (inLibrary ? 'In library · Open' : 'Add to Lunta'), href, 'm-cite-lunta');
           b.setAttribute('data-key', key);
           if (known[key]) b.removeAttribute('href');
           return b;
@@ -688,7 +712,7 @@ extension ReaderAssets {
         if (doi) {
           btn('Open paper', 'https://doi.org/' + doi);
           var l = lunta('doi:' + doi.toLowerCase(), 'lunta://cite?doi=' + encodeURIComponent(doi), inLib[doi.toLowerCase()]);
-          l.addEventListener('click', function(){ pending = l; var opening = /In library/.test(l.textContent); setTimeout(function(){ if (pop && l.getAttribute('href')) l.textContent = opening ? 'Opening…' : 'Adding…'; }, 0); });
+          l.addEventListener('click', function(){ pressed(l, /In library/.test(l.textContent) ? 'Opening…' : 'Adding…'); });
         }
         else {
           // no DOI: an arXiv number, else a search for the reference
@@ -696,12 +720,12 @@ extension ReaderAssets {
           if (ax) {
             btn('Open paper', 'https://arxiv.org/abs/' + ax[1]);
             var la = lunta('arxiv:' + ax[1], 'lunta://cite?arxiv=' + ax[1], inLib['arxiv:' + ax[1]] || inLib['10.48550/arxiv.' + ax[1]]);
-            la.addEventListener('click', function(){ pending = la; setTimeout(function(){ if (pop && la.getAttribute('href')) la.textContent = 'Adding…'; }, 0); });
+            la.addEventListener('click', function(){ pressed(la, 'Adding…'); });
           } else {
             // neither: the app looks the reference up (Crossref's bibliographic search) and adds what it finds
             var full = (copy.textContent || '').replace(/\s+/g, ' ').trim();
             var lr = lunta('ref:' + full.slice(0, 160), 'lunta://cite?ref=' + encodeURIComponent(full.slice(0, 600)), false);
-            lr.addEventListener('click', function(){ pending = lr; setTimeout(function(){ if (pop && lr.getAttribute('href')) lr.textContent = 'Looking it up…'; }, 0); });
+            lr.addEventListener('click', function(){ pressed(lr, 'Looking it up…'); });
             btn('Search', 'https://scholar.google.com/scholar?q=' + encodeURIComponent(full.slice(0, 200)));
           }
         }

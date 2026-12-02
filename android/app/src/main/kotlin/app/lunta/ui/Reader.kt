@@ -351,30 +351,12 @@ private fun EpubReader(model: AppModel, paper: Paper) {
         }
     }
 
-    // The citation card's "Add to Lunta" (lunta://cite?doi=…|arxiv=…, or ?ref=<the reference's text>
-    // without either: its DOI is looked up by Crossref's bibliographic search): the paper if it is
-    // already in the library, else added like "Add paper" does; the card says which (ExternalLinks.swift).
+    // The citation card's "Add to Lunta": found in the library or added by the app (AppModel.addCited,
+    // which goes on when the reader is closed); the card says which, for that reference (the card
+    // open may be another's by now), while the reader is still here.
     fun cite(link: String) {
-        val u = runCatching { Uri.parse(link) }.getOrNull()
-        var doi = u?.getQueryParameter("doi")?.trim().orEmpty()
-        var arxiv = u?.getQueryParameter("arxiv")?.trim().orEmpty()
-        val ref = u?.getQueryParameter("ref")?.trim().orEmpty()
-        scope.launch {
-            val label = withContext(Dispatchers.IO) {
-                if (doi.isEmpty() && arxiv.isEmpty() && ref.isNotEmpty()) {
-                    val ids = runCatching { resolveReference(ref) }.getOrNull() ?: return@withContext "Couldn’t find its DOI"
-                    doi = ids.doi
-                    arxiv = ids.arxiv
-                }
-                if (doi.isEmpty() && arxiv.isEmpty()) return@withContext "Nothing to add"
-                val key = doi.ifEmpty { "10.48550/arXiv.$arxiv" }
-                if (lib.findByDoi(key) != null) return@withContext "In your library"
-                if (arxiv.isNotEmpty() && lib.papers(PaperFilter(null, null, false, false, false), SortKey.ADDED).any { it.meta.arxiv.startsWith(arxiv) })
-                    return@withContext "In your library"
-                runCatching { lib.addFromInput(doi.ifEmpty { "arXiv:$arxiv" }, null) }.fold({ "Added to your library" }, { "Couldn’t add it" })
-            }
-            if (label == "Added to your library") model.reload()
-            js("window.luntaCiteDone && luntaCiteDone(${JSONObject.quote(label)})")
+        model.addCited(link) { label ->
+            scope.launch { js("window.luntaCiteDone && luntaCiteDone(${JSONObject.quote(label)}, ${JSONObject.quote(link)})") }
         }
     }
 

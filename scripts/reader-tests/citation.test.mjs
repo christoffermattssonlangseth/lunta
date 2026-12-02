@@ -469,3 +469,43 @@ test('in pages the card keeps out of the bars: below or above the citation, neve
     assert.equal(at(330, 300), '22px');
   });
 });
+
+test('Add to Lunta goes on in the app: the card can be closed and another reference added meanwhile; each answer goes to its own reference', async () => {
+  const p = page(html);
+  const addBtn = () => card(p)?.buttons.find((b) => /Lunta|library|Added|Adding|Looking|Couldn/.test(b[0]));
+  // pressing the card's Add (its own listener; the link itself goes to the app)
+  const press = () => {
+    const c = p.doc.documentElement.children.find((e) => e.className === 'm-cite');
+    const b = c.querySelectorAll('a').find((a) => a.classList.contains('m-cite-lunta'));
+    for (const l of p.listeners) if (l.node === b && l.type === 'click') l.fn({ target: b });
+    return b.getAttribute('href');
+  };
+  const tick = () => new Promise((r) => setTimeout(r, 5));
+  const link1 = withGlobals(p, () => { click(p, p.doc.getElementById('c1')); return press(); });
+  await tick();
+  assert.deepEqual(addBtn(), ['Adding…', link1]);
+  // closed, another opened and added too (no DOI: looked up first)
+  const link3 = withGlobals(p, () => { click(p, p.doc.body); click(p, p.doc.getElementById('c3')); return press(); });
+  await tick();
+  assert.deepEqual(addBtn(), ['Looking it up…', link3]);
+  // the first one's answer, while the third's card is open: the third's button is left alone
+  p.win.luntaCiteDone('Added to your library', link1);
+  assert.deepEqual(addBtn(), ['Looking it up…', link3]);
+  // the first one's card again: added
+  withGlobals(p, () => { click(p, p.doc.body); click(p, p.doc.getElementById('c1')); });
+  assert.deepEqual(addBtn(), ['Added to your library', null]);
+  // the third's card while it is still being looked up: says so; then its answer, with the card closed
+  withGlobals(p, () => { click(p, p.doc.body); click(p, p.doc.getElementById('c3')); });
+  assert.deepEqual(addBtn(), ['Looking it up…', link3]);
+  withGlobals(p, () => click(p, p.doc.body));
+  assert.equal(card(p), null);
+  p.win.luntaCiteDone('Added to your library', link3);
+  withGlobals(p, () => click(p, p.doc.getElementById('c3')));
+  assert.deepEqual(addBtn(), ['Added to your library', null]);
+  // not added: the button says why and tries again when tapped (the link stays)
+  const link2 = withGlobals(p, () => { click(p, p.doc.body); click(p, p.doc.getElementById('c2')); return press(); });
+  p.win.luntaCiteDone('Couldn’t add it', link2);
+  assert.deepEqual(addBtn(), ['Couldn’t add it · Try again', link2]);
+  withGlobals(p, () => { click(p, p.doc.body); click(p, p.doc.getElementById('c2')); });
+  assert.deepEqual(addBtn(), ['Add to Lunta', link2]);
+});
