@@ -420,87 +420,176 @@
     });
   })();
 
-  /* ---------- 5. Interactive Showcase Phone: Reading Themes, Citations & Fig. 1 ---------- */
-  (function initShowcasePhone() {
-    var phone = document.querySelector("[data-showcase-phone]");
-    if (!phone) return;
-    var screen = phone.querySelector(".screen.read");
-    var themeBtns = document.querySelectorAll("[data-read-theme]");
-    var citeBtns = phone.querySelectorAll("[data-cite-ref]");
-    var popover = phone.querySelector("[data-cite-popover]");
+  /* ---------- 5. The drawn phones' reading views: the showcase's iPhone and the Platforms' Android ----------
+     Each [data-reader] screen has tappable citations (a popover on the iPhone, a bottom sheet on Android), pages
+     turned by tapping the left or right third of the text, a horizontal swipe, the arrow keys or the indicator's
+     buttons, and on the iPhone Fig. 1 and the theme buttons. Without JS the phones show page 1. */
+  /* The paper's references 1-10 (Kukanja et al., Cell 2024), as its reference list has them */
+  var READ_REFS = {
+    "1": { title: "Interactions between genetic, lifestyle and environmental risk factors for multiple sclerosis", meta: "Olsson T, Barcellos LF, Alfredsson L · Nat Rev Neurol (2016)" },
+    "2": { title: "Longitudinal analysis reveals high prevalence of Epstein-Barr virus associated with multiple sclerosis", meta: "Bjornevik K et al. · Science (2022)" },
+    "3": { title: "Multiple sclerosis pathology", meta: "Lassmann H · Cold Spring Harb Perspect Med (2018)" },
+    "4": { title: "Inflammation, demyelination, neurodegeneration and neuroprotection in the pathogenesis of multiple sclerosis", meta: "Peterson LK, Fujinami RS · J Neuroimmunol (2007)" },
+    "5": { title: "Immunopathology of multiple sclerosis", meta: "Dendrou CA, Fugger L, Friese MA · Nat Rev Immunol (2015)" },
+    "6": { title: "Defining the clinical course of multiple sclerosis: the 2013 revisions", meta: "Lublin FD et al. · Neurology (2014)" },
+    "7": { title: "Spinal MRI in patients with suspected multiple sclerosis and negative brain MRI", meta: "Thorpe JW et al. · Brain (1996)" },
+    "8": { title: "Staging of multiple sclerosis (MS) lesions: pathology of the time frame of MS", meta: "van der Valk P, De Groot CJ · Neuropathol Appl Neurobiol (2000)" },
+    "9": { title: "An updated histological classification system for multiple sclerosis lesions", meta: "Kuhlmann T et al. · Acta Neuropathol (2017)" },
+    "10": { title: "Pathogenic mechanisms associated with different clinical courses of multiple sclerosis", meta: "Lassmann H · Front Immunol (2019)" }
+  };
+
+  /* A short entrance: GSAP, else the Web Animations API; none with reduced motion */
+  function animIn(el, from, to, ms) {
+    if (REDUCED || !el) return;
+    if (hasGSAP) {
+      var vars = { duration: ms / 1000, ease: "power2.out", clearProps: "transform,opacity" };
+      for (var k in to) vars[k] = to[k];
+      window.gsap.fromTo(el, from, vars);
+    } else if (el.animate) {
+      var tf = function (v) { return (v.yPercent != null ? "translateY(" + v.yPercent + "%) " : "") + (v.xPercent != null ? "translateX(" + v.xPercent + "%) " : "") + (v.y != null ? "translateY(" + v.y + "px) " : "") + (v.scale != null ? "scale(" + v.scale + ")" : ""); };
+      el.animate([{ transform: tf(from) || "none", opacity: from.opacity == null ? 1 : from.opacity }, { transform: tf(to) || "none", opacity: to.opacity == null ? 1 : to.opacity }], { duration: ms, easing: "cubic-bezier(.2,.7,.2,1)" });
+    }
+  }
+
+  function initReader(screen, opts) {
+    var popover = screen.querySelector("[data-cite-popover]");
     var popNum = popover && popover.querySelector("[data-pop-num]");
-    var popTitle = popover && popover.querySelector("[data-pop-title]");
-    var popMeta = popover && popover.querySelector("[data-pop-meta]");
+    var popRefs = popover && popover.querySelector("[data-pop-refs]");
     var popAdd = popover && popover.querySelector("[data-pop-add]");
     var popClose = popover && popover.querySelector("[data-pop-close]");
-    var figBtn = phone.querySelector("[data-fig-open]");
-    var figOverlay = phone.querySelector("[data-fig-overlay]");
-    var figClose = phone.querySelector("[data-fig-close]");
-
-    var REFS = {
-      "1": {
-        num: "Ref. 1, 2",
-        title: "Multiple sclerosis",
-        meta: "Compston A, Coles A · The Lancet (2008)"
-      },
-      "3": {
-        num: "Ref. 3",
-        title: "Multiple sclerosis pathology",
-        meta: "Lassmann H · Cold Spring Harb Perspect Med (2018)"
-      },
-      "6": {
-        num: "Ref. 6",
-        title: "Heterogeneity of multiple sclerosis lesions",
-        meta: "Lucchinetti C et al. · Ann Neurol (2000)"
-      },
-      "7": {
-        num: "Ref. 7",
-        title: "Spinal cord pathology in multiple sclerosis",
-        meta: "DeLuca GC et al. · Brain (2004)"
-      }
-    };
+    var figOverlay = screen.querySelector("[data-fig-overlay]");
+    var figClose = screen.querySelector("[data-fig-close]");
+    var pagesWrap = screen.querySelector("[data-pages]");
+    var ind = screen.querySelector("[data-page-ind]");
+    var indNow = ind && ind.querySelector("[data-page-now]");
+    var indCount = ind && ind.querySelector("[data-page-count]");
+    var prevBtn = ind && ind.querySelector("[data-page-prev]");
+    var nextBtn = ind && ind.querySelector("[data-page-next]");
+    var markBar = screen.querySelector("[data-mark-bar]");
+    var swatches = markBar ? markBar.querySelectorAll("[data-mark-color]") : [];
+    if (!pagesWrap) return;
+    /* the text as written in the page: one flow, cut into pages that fill the screen (below) */
+    var flow = pagesWrap.querySelector("[data-page]");
+    var pristine = flow.cloneNode(true);
+    var pages = [flow];
+    var page = 0;
     var saved = {};
     var activeRef = null;
+    var activeBtn = null;
+    var activeMark = null;
+    var swipedAt = 0;
 
-    themeBtns.forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        var t = btn.getAttribute("data-read-theme");
-        screen.setAttribute("data-theme", t);
-        themeBtns.forEach(function (b) {
-          b.setAttribute("aria-pressed", b === btn ? "true" : "false");
-        });
-      });
-    });
+    function justSwiped() { return Date.now() - swipedAt < 450; }
 
-    function closePopover() {
-      if (!popover) return;
-      popover.hidden = true;
-      citeBtns.forEach(function (b) { b.setAttribute("aria-expanded", "false"); });
-      activeRef = null;
+    /* ---- pages: split the flow where a line no longer fits, at a space, never inside a highlight or a citation ---- */
+    function inInline(node) {
+      var el = node.parentNode;
+      return !!(el && el.closest && el.closest("mark, button"));
+    }
+    function splitPoint(pageEl, limit) {
+      var kids = pageEl.children;
+      for (var k = 0; k < kids.length; k++) {
+        var block = kids[k];
+        if (block.getBoundingClientRect().bottom <= limit + 0.5) continue;
+        if (block.tagName !== "P") return k === 0 ? null : { before: block };
+        /* the first character below the limit starts the first line that does not fit */
+        var walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+        var r = document.createRange();
+        var best = null, node;
+        while ((node = walker.nextNode())) {
+          var d = node.data;
+          for (var i = 0; i < d.length; i++) {
+            if (i > 0 && /\s/.test(d[i - 1]) && !/\s/.test(d[i]) && !inInline(node)) best = { node: node, offset: i };
+            if (/\s/.test(d[i])) continue;
+            r.setStart(node, i);
+            r.setEnd(node, i + 1);
+            var rects = r.getClientRects();
+            var rc = rects[rects.length - 1];
+            if (rc && rc.bottom > limit + 0.5) {
+              if (best && best.node === node && best.offset === i) return best;
+              /* mid-word (a hyphenated line) or inside a highlight: break at the last space before it */
+              if (best) return best;
+              return k === 0 ? null : { before: block };
+            }
+            /* a space ending a text node before a highlight is a break too */
+          }
+          if (d.length && /\s/.test(d[d.length - 1]) && !inInline(node)) best = { node: node, offset: d.length };
+        }
+        return null;
+      }
+      return null;
     }
 
-    citeBtns.forEach(function (btn) {
-      btn.addEventListener("click", function (e) {
-        e.stopPropagation();
-        var id = btn.getAttribute("data-cite-ref");
-        if (activeRef === id && !popover.hidden) {
-          closePopover();
-          return;
-        }
-        var ref = REFS[id];
-        if (!ref || !popover) return;
-        activeRef = id;
-        popNum.textContent = ref.num;
-        popTitle.textContent = ref.title;
-        popMeta.textContent = ref.meta;
-        updateAddBtn();
-        popover.hidden = false;
-        citeBtns.forEach(function (b) { b.setAttribute("aria-expanded", b === btn ? "true" : "false"); });
-        if (hasGSAP && !REDUCED) {
-          window.gsap.fromTo(popover, { y: 10, opacity: 0 }, { y: 0, opacity: 1, duration: 0.24, ease: "power2.out" });
-        }
+    function paginate() {
+      closePopover();
+      closeMarkBar();
+      var keep = page;
+      pagesWrap.textContent = "";
+      var cur = pristine.cloneNode(true);
+      cur.hidden = false;
+      pagesWrap.appendChild(cur);
+      pages = [cur];
+      var limit = pagesWrap.getBoundingClientRect().bottom;
+      for (var guard = 0; guard < 12; guard++) {
+        var pt = splitPoint(cur, limit);
+        if (!pt) break;
+        var range = document.createRange();
+        if (pt.before) range.setStartBefore(pt.before);
+        else range.setStart(pt.node, pt.offset);
+        range.setEndAfter(cur.lastChild);
+        var rest = range.extractContents();
+        var next = cur.cloneNode(false);
+        next.appendChild(rest);
+        /* drop what the cut left empty */
+        Array.prototype.slice.call(cur.children).concat(Array.prototype.slice.call(next.children)).forEach(function (el) {
+          if (el.tagName === "P" && !el.textContent.trim()) el.remove();
+        });
+        cur.hidden = true;
+        pagesWrap.appendChild(next);
+        pages.push(next);
+        cur = next;
+        limit = pagesWrap.getBoundingClientRect().bottom;
+      }
+      pages.forEach(function (p, i) {
+        p.hidden = i !== 0;
+        if (i > 0) p.classList.add("is-cont");
       });
-    });
+      pagesWrap.querySelectorAll("[data-mark]").forEach(function (m) {
+        m.setAttribute("role", "button");
+        m.setAttribute("tabindex", "0");
+        m.setAttribute("aria-expanded", "false");
+        m.setAttribute("aria-description", "Highlight: change its colour");
+      });
+      page = 0;
+      show(Math.min(keep, pages.length - 1), 0);
+    }
+
+    function show(i, dir) {
+      pages.forEach(function (p, j) { p.hidden = j !== i; });
+      page = i;
+      if (indNow) indNow.textContent = String(i + 1);
+      if (indCount) indCount.textContent = String(pages.length);
+      if (prevBtn) prevBtn.disabled = i === 0;
+      if (nextBtn) nextBtn.disabled = i === pages.length - 1;
+      if (dir) animIn(pages[i], { xPercent: dir * 28, opacity: 0 }, { xPercent: 0, opacity: 1 }, 300);
+    }
+
+    function goTo(i) {
+      if (i < 0 || i >= pages.length || i === page) return;
+      closePopover();
+      closeMarkBar();
+      show(i, i > page ? 1 : -1);
+    }
+
+    /* ---- citations ---- */
+    function closePopover(returnFocus) {
+      if (!popover || popover.hidden) return;
+      popover.hidden = true;
+      screen.querySelectorAll("[data-cite-ref]").forEach(function (b) { b.setAttribute("aria-expanded", "false"); });
+      if (returnFocus && activeBtn && activeBtn.isConnected) activeBtn.focus();
+      activeRef = null;
+      activeBtn = null;
+    }
 
     function updateAddBtn() {
       if (!popAdd || !activeRef) return;
@@ -510,6 +599,31 @@
       popAdd.setAttribute("aria-pressed", isSaved ? "true" : "false");
     }
 
+    function openCite(btn) {
+      if (!popover) return;
+      if (activeBtn === btn && !popover.hidden) { closePopover(); return; }
+      var ids = btn.getAttribute("data-cite-ref").split(",").filter(function (n) { return READ_REFS[n]; });
+      if (!ids.length) return;
+      closeMarkBar();
+      activeRef = btn.getAttribute("data-cite-ref");
+      activeBtn = btn;
+      popNum.textContent = (ids.length > 1 ? "Refs. " : "Ref. ") + btn.textContent.replace(/,/g, ", ");
+      popRefs.textContent = "";
+      ids.forEach(function (n) {
+        var s = document.createElement("strong");
+        s.textContent = READ_REFS[n].title;
+        var m = document.createElement("small");
+        m.textContent = READ_REFS[n].meta;
+        popRefs.appendChild(s);
+        popRefs.appendChild(m);
+      });
+      updateAddBtn();
+      popover.hidden = false;
+      screen.querySelectorAll("[data-cite-ref]").forEach(function (b) { b.setAttribute("aria-expanded", b === btn ? "true" : "false"); });
+      if (opts.sheet) animIn(popover, { yPercent: 100 }, { yPercent: 0 }, 280);
+      else animIn(popover, { y: 10, opacity: 0 }, { y: 0, opacity: 1 }, 240);
+    }
+
     if (popAdd) {
       popAdd.addEventListener("click", function () {
         if (!activeRef) return;
@@ -517,27 +631,161 @@
         updateAddBtn();
       });
     }
-    if (popClose) popClose.addEventListener("click", closePopover);
+    if (popClose) popClose.addEventListener("click", function (e) { e.stopPropagation(); closePopover(true); });
 
-    if (figBtn && figOverlay) {
-      figBtn.addEventListener("click", function () {
-        closePopover();
-        figOverlay.hidden = false;
-        if (hasGSAP && !REDUCED) {
-          window.gsap.fromTo(figOverlay, { opacity: 0, scale: 0.96 }, { opacity: 1, scale: 1, duration: 0.26, ease: "power2.out" });
-        }
-      });
-      if (figClose) {
-        figClose.addEventListener("click", function () {
-          figOverlay.hidden = true;
-        });
-      }
+    /* ---- Fig. 1 ---- */
+    var figFrom = null;
+    function openFig(btn) {
+      if (!figOverlay) return;
+      closePopover();
+      closeMarkBar();
+      figFrom = btn;
+      figOverlay.hidden = false;
+      animIn(figOverlay, { opacity: 0, scale: 0.96 }, { opacity: 1, scale: 1 }, 260);
+      if (figClose) figClose.focus();
     }
+    function closeFig() {
+      if (!figOverlay || figOverlay.hidden) return;
+      figOverlay.hidden = true;
+      if (figFrom && figFrom.isConnected) figFrom.focus();
+    }
+    if (figClose) figClose.addEventListener("click", function (e) { e.stopPropagation(); closeFig(); });
 
+    /* ---- the highlights: a colour bar, as in the app ---- */
+    function closeMarkBar() {
+      if (!markBar || markBar.hidden) return;
+      markBar.hidden = true;
+      if (activeMark) activeMark.setAttribute("aria-expanded", "false");
+    }
+    function openMarkBar(mark) {
+      if (!markBar) return;
+      var wasOpen = !markBar.hidden && activeMark === mark;
+      closeMarkBar();
+      if (wasOpen) return;
+      closePopover();
+      activeMark = mark;
+      var color = mark.getAttribute("data-color") || "yellow";
+      swatches.forEach(function (x) { x.setAttribute("aria-pressed", x.getAttribute("data-mark-color") === color ? "true" : "false"); });
+      var sr = screen.getBoundingClientRect();
+      var scale = sr.height / screen.offsetHeight || 1;
+      var first = mark.getClientRects()[0] || mark.getBoundingClientRect();
+      markBar.hidden = false;
+      markBar.style.top = Math.max(4, (first.top - sr.top) / scale - markBar.offsetHeight - 6) + "px";
+      mark.setAttribute("aria-expanded", "true");
+      animIn(markBar, { y: -4, opacity: 0 }, { y: 0, opacity: 1 }, 180);
+    }
+    swatches.forEach(function (b) {
+      b.addEventListener("click", function (e) {
+        e.stopPropagation();
+        if (!activeMark) return;
+        var color = b.getAttribute("data-mark-color");
+        activeMark.setAttribute("data-color", color);
+        /* and in the flow, so the colour stays if the pages are cut again */
+        var idx = Array.prototype.indexOf.call(pagesWrap.querySelectorAll("[data-mark]"), activeMark);
+        var orig = pristine.querySelectorAll("[data-mark]")[idx];
+        if (orig) orig.setAttribute("data-color", color);
+        swatches.forEach(function (x) { x.setAttribute("aria-pressed", x === b ? "true" : "false"); });
+      });
+    });
+
+    /* ---- taps: a citation, a highlight or Fig. 1 opens; else what is open closes; else the left or right third turns ---- */
     screen.addEventListener("click", function (e) {
-      if (popover && !popover.hidden && !popover.contains(e.target) && !e.target.closest("[data-cite-ref]")) {
-        closePopover();
+      if (justSwiped()) return;
+      var t = e.target;
+      var inPages = pagesWrap.contains(t);
+      var cite = inPages && t.closest("[data-cite-ref]");
+      var mark = inPages && t.closest("[data-mark]");
+      var fig = inPages && t.closest("[data-fig-open]");
+      /* a tap beside an open card or colour bar closes it first (another citation or highlight opens its own) */
+      if (popover && !popover.hidden && !popover.contains(t) && !cite) { closePopover(); return; }
+      if (markBar && !markBar.hidden && !markBar.contains(t) && !mark) { closeMarkBar(); return; }
+      if (cite) { openCite(cite); return; }
+      if (mark) { openMarkBar(mark); return; }
+      if (fig) { openFig(fig); return; }
+      if (pages.length < 2 || !inPages || t.closest("button, a")) return;
+      var r = pagesWrap.getBoundingClientRect();
+      var x = (e.clientX - r.left) / r.width;
+      if (x > 2 / 3) goTo(page + 1);
+      else if (x < 1 / 3) goTo(page - 1);
+    });
+
+    screen.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") {
+        if (figOverlay && !figOverlay.hidden) closeFig();
+        else if (popover && !popover.hidden) closePopover(true);
+        else if (markBar && !markBar.hidden) { closeMarkBar(); if (activeMark && activeMark.isConnected) activeMark.focus(); }
+        return;
       }
+      if ((e.key === "Enter" || e.key === " ") && e.target.matches && e.target.matches("[data-mark]")) {
+        e.preventDefault();
+        openMarkBar(e.target);
+        return;
+      }
+      if (pages.length < 2 || (figOverlay && !figOverlay.hidden)) return;
+      if (e.key === "ArrowRight") { e.preventDefault(); goTo(page + 1); }
+      else if (e.key === "ArrowLeft") { e.preventDefault(); goTo(page - 1); }
+    });
+
+    /* swipes */
+    var startX = null, startY = 0;
+    pagesWrap.addEventListener("pointerdown", function (e) {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      startX = e.clientX;
+      startY = e.clientY;
+    });
+    pagesWrap.addEventListener("pointerup", function (e) {
+      if (startX === null) return;
+      var dx = e.clientX - startX, dy = e.clientY - startY;
+      startX = null;
+      if (pages.length > 1 && Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        swipedAt = Date.now();
+        goTo(page + (dx < 0 ? 1 : -1));
+      }
+    });
+    pagesWrap.addEventListener("pointercancel", function () { startX = null; });
+
+    if (prevBtn) prevBtn.addEventListener("click", function (e) { e.stopPropagation(); goTo(page - 1); });
+    if (nextBtn) nextBtn.addEventListener("click", function (e) { e.stopPropagation(); goTo(page + 1); });
+
+    paginate();
+    screen.classList.add("is-paged");
+    if (!screen.hasAttribute("tabindex")) screen.setAttribute("tabindex", "0");
+    if (ind) ind.hidden = false;
+    var hint = screen.closest("figure") && screen.closest("figure").querySelector("[data-reader-hint]");
+    if (hint) hint.hidden = false;
+
+    /* cut again when the text's size changes (another window size, or a font that arrived late) */
+    var lastW = pagesWrap.offsetWidth, lastH = pagesWrap.offsetHeight, timer = null;
+    function recheck() {
+      if (pagesWrap.offsetWidth === lastW && pagesWrap.offsetHeight === lastH) return;
+      lastW = pagesWrap.offsetWidth;
+      lastH = pagesWrap.offsetHeight;
+      paginate();
+    }
+    window.addEventListener("resize", function () {
+      clearTimeout(timer);
+      timer = setTimeout(recheck, 150);
+    });
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(paginate);
+  }
+
+  (function initReaders() {
+    document.querySelectorAll("[data-reader]").forEach(function (screen) {
+      initReader(screen, { sheet: screen.classList.contains("a-screen") });
+    });
+
+    /* the showcase's theme buttons (beside its phone) */
+    var phone = document.querySelector("[data-showcase-phone]");
+    var screen = phone && phone.querySelector(".screen.read");
+    var themeBtns = document.querySelectorAll("[data-read-theme]");
+    if (!screen) return;
+    themeBtns.forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        screen.setAttribute("data-theme", btn.getAttribute("data-read-theme"));
+        themeBtns.forEach(function (b) {
+          b.setAttribute("aria-pressed", b === btn ? "true" : "false");
+        });
+      });
     });
   })();
 
@@ -898,15 +1146,23 @@
     /* Hero entrance timeline */
     /* Movement only, no fade: the hero (title, download buttons) is visible from the first frame even where
        animations never run (link previews, screenshot tools, a stalled clock). */
-    var heroTl = gsap.timeline({ defaults: { ease: "power3.out" } });
-    heroTl
-      .from(".hero .pill", { y: 16, duration: 0.55 })
-      .from(".hero h1", { y: 26, duration: 0.7 }, "-=0.35")
-      .from(".hero .lead", { y: 18, duration: 0.6 }, "-=0.45")
-      .from(".hero .cta-row .btn", { y: 16, stagger: 0.08, duration: 0.55 }, "-=0.4")
-      .from(".hero .cta-links, .hero .hero-meta", { y: 12, stagger: 0.08, duration: 0.5 }, "-=0.35")
-      .from(".hero-art .tablet", { y: 40, scale: 0.96, duration: 0.9, ease: "power2.out" }, 0.15)
-      .from(".hero-art .phone", { y: 56, scale: 0.94, duration: 0.9, ease: "power2.out" }, 0.3);
+    /* Only on the front page: every page loads this file, and GSAP warns about selectors that match nothing. */
+    var qsa = function (sel) { return document.querySelectorAll(sel); };
+    if (document.querySelector(".hero")) {
+      var heroTl = gsap.timeline({ defaults: { ease: "power3.out" } });
+      [
+        [".hero .pill", { y: 16, duration: 0.55 }, undefined],
+        [".hero h1", { y: 26, duration: 0.7 }, "-=0.35"],
+        [".hero .lead", { y: 18, duration: 0.6 }, "-=0.45"],
+        [".hero .cta-row .btn", { y: 16, stagger: 0.08, duration: 0.55 }, "-=0.4"],
+        [".hero .cta-links, .hero .hero-meta", { y: 12, stagger: 0.08, duration: 0.5 }, "-=0.35"],
+        [".hero-art .tablet", { y: 40, scale: 0.96, duration: 0.9, ease: "power2.out" }, 0.15],
+        [".hero-art .phone", { y: 56, scale: 0.94, duration: 0.9, ease: "power2.out" }, 0.3]
+      ].forEach(function (step) {
+        var els = qsa(step[0]);
+        if (els.length) heroTl.from(els, step[1], step[2]);
+      });
+    }
 
     /* Hero subtle mouse 3D depth on desktop */
     var heroArt = document.querySelector(".hero-art");
@@ -947,13 +1203,16 @@
     }
 
     /* "Works with" subtle stagger */
-    gsap.from(".works li", {
-      y: 10,
-      stagger: 0.04,
-      duration: 0.45,
-      ease: "power2.out",
-      scrollTrigger: { trigger: ".works", start: "top 90%", once: true }
-    });
+    var worksItems = document.querySelectorAll(".works li");
+    if (worksItems.length) {
+      gsap.from(worksItems, {
+        y: 10,
+        stagger: 0.04,
+        duration: 0.45,
+        ease: "power2.out",
+        scrollTrigger: { trigger: ".works", start: "top 90%", once: true }
+      });
+    }
 
     /* Signature Showcase: PDF tilts/scans -> Arrow pulses -> Phone reading view locks in */
     var stage = document.querySelector(".stage");
@@ -1010,7 +1269,7 @@
       }
     }
 
-    /* Benchmark Proof Counters (99%, 0.95, 97%, 89%) */
+    /* Benchmark Proof Counters (99% on the front page; 99%, 0.95, 97%, 89% on features.html) */
     var counters = document.querySelectorAll("[data-count-to]");
     counters.forEach(function (el) {
       var target = parseFloat(el.getAttribute("data-count-to"));
@@ -1069,10 +1328,11 @@
     /* Import progress bar + live counter in Step 03 */
     var importBar = document.querySelector(".im-bar i");
     var importCount = document.querySelector("[data-import-count]");
-    if (importBar && importCount) {
+    var importMock = document.querySelector(".import-mock");
+    if (importBar && importCount && importMock) {
       var imObj = { n: 12 };
       ScrollTrigger.create({
-        trigger: ".import-mock",
+        trigger: importMock,
         start: "top 84%",
         once: true,
         onEnter: function () {
