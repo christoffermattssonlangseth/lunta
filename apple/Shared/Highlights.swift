@@ -216,6 +216,9 @@ extension ReaderAssets {
         if (ext || document.body.classList.contains('listening')) return;   // extending: the tap ends the passage (below)
         var sel = window.getSelection(); if (sel && !sel.isCollapsed) return;
         var m = ev.target.closest && ev.target.closest('mark.m-hl'); if (!m) return;
+        // a citation, a footnote or a link inside the highlight is tapped for itself (its card opens),
+        // not for the highlight's menu
+        if (ev.target.closest('a[href], .m-cite-mark')) return;
         try { window.webkit.messageHandlers.ann.postMessage(m.getAttribute('data-ann')); } catch (x) {}
         ev.preventDefault(); ev.stopPropagation();
       }, true);

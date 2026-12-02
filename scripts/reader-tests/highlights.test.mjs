@@ -190,6 +190,23 @@ test('a tapped highlight opens its editor, but not while extending', () => {
   assert.deepEqual(p.sent.filter((x) => x === 'h1'), ['h1']);
 });
 
+test('a citation or a link inside a highlight is tapped for itself, not for the highlight\'s menu', () => {
+  const p = page(`<section><p id="p1">Neurons project to it<sup><a id="c" href="#r8">8</a></sup> and to <span id="m" class="m-cite-mark">(9)</span> the cord, as shown.</p></section>`);
+  const t = p.text(), s = p.at('Neurons'), e = p.at(' the cord') + 9;
+  p.apply([{ id: 'h1', quote: t.slice(s, e), prefix: '', suffix: t.slice(e, e + 20), start: s }]);
+  assert.ok(p.marks('h1').length > 0, 'highlighted');
+  const tap = (target) => p.doc.dispatch({ type: 'click', target });
+  // the highlight wraps text, so the tap lands on the highlight's piece inside the citation
+  const piece = (id) => p.marks('h1').find((m) => { for (let n = m; n; n = n.parentNode) if (n.getAttribute && n.getAttribute('id') === id) return true; return false; });
+  const [link, plain] = [piece('c'), piece('m')];
+  assert.ok(link && plain, 'both citations are highlighted');
+  tap(link);
+  tap(plain);
+  assert.deepEqual(p.sent.filter((x) => x === 'h1'), [], 'no highlight menu for the citations');
+  tap(p.marks('h1').find((m) => m !== link && m !== plain));
+  assert.deepEqual(p.sent.filter((x) => x === 'h1'), ['h1'], 'the rest of the highlight still opens its menu');
+});
+
 test('merging: an extended highlight takes the new passage as it is; others it reaches join it', () => {
   const p = page();
   const t = p.text();
