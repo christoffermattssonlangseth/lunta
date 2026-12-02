@@ -676,6 +676,32 @@ fn find_pdf_free_to_read_from_one_source_alone() {
     assert_eq!(metadata::readable_at_page("https://doi.org/10.1/x", "J Free").note, "Free to read on J Free, but Lunta couldn’t download the PDF from there.");
 }
 
+/// A bioRxiv preprint without a PDF an app may download: its own page to open, not the journal
+/// version OpenAlex lists first (OpenAlex's answer for 10.1101/2025.06.26.661135, shortened).
+#[test]
+fn find_pdf_points_a_biorxiv_preprint_to_its_page() {
+    use std::time::Duration;
+    let oa = r#"{"type":"article","ids":{},"best_oa_location":{"is_oa":true,"landing_page_url":"https://doi.org/10.1016/j.cell.2026.07.052","pdf_url":null,"version":"publishedVersion","source":{"display_name":"Cell"}},
+        "locations":[{"is_oa":true,"landing_page_url":"https://doi.org/10.1016/j.cell.2026.07.052","pdf_url":null,"version":"publishedVersion","source":{"display_name":"Cell"}},
+        {"is_oa":true,"landing_page_url":"https://doi.org/10.1101/2025.06.26.661135","pdf_url":null,"version":"submittedVersion","source":{"display_name":"bioRxiv (Cold Spring Harbor Laboratory)"}}]}"#;
+    let none = r#"{"resultList":{"result":[]}}"#;
+    let m = PaperMeta { doi: "10.1101/2025.06.26.661135".into(), work_type: "posted-content".into(), ..Default::default() };
+    let (get, fetch) = pnas_2007_net(none, oa, None);
+    let found = metadata::search_pdf_with(&m, get, Duration::from_millis(20), fetch);
+    assert!(found.pdf.is_none());
+    let r = found.readable.unwrap();
+    assert_eq!((r.url.as_str(), r.label.as_str()), ("https://doi.org/10.1101/2025.06.26.661135", "bioRxiv"));
+    assert_eq!(r.note, "Free to read on bioRxiv, but bioRxiv doesn’t let apps download its PDFs.");
+    // medRxiv's by its DOI
+    let m = PaperMeta { doi: "10.1101/2020.04.14.20062463".into(), ..Default::default() };
+    let (get, fetch) = pnas_2007_net(none, "{}", None);
+    assert_eq!(metadata::search_pdf_with(&m, get, Duration::from_millis(20), fetch).readable.map(|r| r.label), Some("medRxiv".to_string()));
+    // a Cold Spring Harbor journal's DOI isn't a preprint's
+    let m = PaperMeta { doi: "10.1101/gr.275224.120".into(), ..Default::default() };
+    let (get, fetch) = pnas_2007_net(none, "{}", None);
+    assert_eq!(metadata::search_pdf_with(&m, get, Duration::from_millis(20), fetch).readable, None);
+}
+
 #[test]
 fn icloud_placeholders_count_as_present() {
     let root = tmp().join("lib");

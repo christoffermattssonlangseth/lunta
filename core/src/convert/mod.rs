@@ -14,6 +14,7 @@
 
 pub mod arxiv;
 pub mod atypon;
+pub mod biorxiv;
 pub mod cellpress;
 pub mod cover;
 pub mod epub;

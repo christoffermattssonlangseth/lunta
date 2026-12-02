@@ -152,6 +152,7 @@ pub fn fetch_assets(hrefs: &[String], locator: &AssetLocator, o: &Options) -> Ha
 fn download(href: &str, locator: &AssetLocator) -> Option<Vec<u8>> {
     match locator {
         AssetLocator::None => None,
+        AssetLocator::Fetched(got) => got.get(href).cloned(),
         AssetLocator::S3 { base, files } => {
             let name = last_path_component(href);
             let st = stem(href);

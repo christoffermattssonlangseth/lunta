@@ -591,7 +591,12 @@ fn by_doi(d: &str) -> Result<PaperMeta> {
             }
         },
         Err(e) => {
-            // Crossref unreachable: Europe PMC may know the paper
+            // Crossref unreachable: bioRxiv / medRxiv know their preprints, Europe PMC may know the paper
+            if is_biorxiv_doi(d) {
+                if let Ok(m) = biorxiv(d) {
+                    return Ok(m);
+                }
+            }
             return match epmc.recv_timeout(LOOKUP_LIMIT) {
                 Ok(Ok(m)) => Ok(m),
                 _ => Err(e),
@@ -602,6 +607,68 @@ fn by_doi(d: &str) -> Result<PaperMeta> {
         fill(&mut m, e);
     }
     Ok(m)
+}
+
+/// A bioRxiv / medRxiv DOI: 10.1101/ with a date-numbered or (before December 2019) six-digit
+/// suffix, or 10.64898/; not Cold Spring Harbor's journals ("10.1101/gr.275224.120").
+pub(crate) fn is_biorxiv_doi(doi: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)^10\.(?:1101/(?:\d{6}|\d{4}\.\d{2}\.\d{2}\.\d{6,8})|64898/\S+)$").unwrap())
+        .is_match(doi.trim())
+}
+
+/// A preprint's details from bioRxiv's / medRxiv's own API (`api.biorxiv.org/details`), for when
+/// Crossref can't be asked: the latest version's title, authors and abstract, the date it was
+/// first posted (as Crossref gives it), its licence.
+pub(crate) fn biorxiv(d: &str) -> Result<PaperMeta> {
+    let servers = if preprint_server(d) == "medRxiv" { ["medrxiv", "biorxiv"] } else { ["biorxiv", "medrxiv"] };
+    for srv in servers {
+        let Ok(j) = get_json_within(&format!("https://api.biorxiv.org/details/{srv}/{}", d.trim()), Some(LOOKUP_LIMIT)) else { continue };
+        if let Some(m) = biorxiv_item(&j) {
+            return Ok(m);
+        }
+    }
+    Err(CoreError::NotFound(format!("bioRxiv and medRxiv don't know {d}")))
+}
+
+pub(crate) fn biorxiv_item(j: &Value) -> Option<PaperMeta> {
+    let list = j["collection"].as_array()?;
+    let version = |e: &Value| s(&e["version"]).parse::<u32>().ok().or_else(|| e["version"].as_u64().map(|v| v as u32)).unwrap_or(0);
+    let latest = list.iter().max_by_key(|e| version(e))?;
+    let first = list.iter().min_by_key(|e| version(e))?;
+    // "SO_SCPLOWTATEC_SCPLOW" → "STATE": the API's markers for small capitals and the like
+    static MARK: OnceLock<Regex> = OnceLock::new();
+    let mark = MARK.get_or_init(|| Regex::new(r"[OC]_(?:SCPLOW|FIGEXPANSION|FIG|LINKOUT|TBLEXPANSION|TBL|LIST|LI)").unwrap());
+    let clean = |t: String| mark.replace_all(&t, "").split_whitespace().collect::<Vec<_>>().join(" ");
+    let license = match s(&latest["license"]).to_lowercase().as_str() {
+        "cc_by" => "http://creativecommons.org/licenses/by/4.0/".to_string(),
+        "cc_by_nc" => "http://creativecommons.org/licenses/by-nc/4.0/".into(),
+        "cc_by_nd" => "http://creativecommons.org/licenses/by-nd/4.0/".into(),
+        "cc_by_nc_nd" => "http://creativecommons.org/licenses/by-nc-nd/4.0/".into(),
+        "cc0" | "cc0_ng" => "http://creativecommons.org/publicdomain/zero/1.0/".into(),
+        _ => String::new(),
+    };
+    let doi = s(&latest["doi"]);
+    Some(PaperMeta {
+        title: clean(s(&latest["title"])),
+        authors: s(&latest["authors"])
+            .split(';')
+            .map(|a| match a.trim().split_once(", ") {
+                Some((sur, given)) => format!("{} {}", given.trim(), sur.trim()),
+                None => a.trim().to_string(),
+            })
+            .filter(|a| !a.is_empty())
+            .collect(),
+        date: s(&first["date"]),
+        journal: if s(&latest["server"]).is_empty() { "bioRxiv".into() } else { s(&latest["server"]) },
+        publisher: "Cold Spring Harbor Laboratory".into(),
+        url: if doi.is_empty() { String::new() } else { format!("https://doi.org/{doi}") },
+        doi,
+        abstract_text: clean(s(&latest["abstract"])),
+        license,
+        work_type: "posted-content".into(),
+        ..Default::default()
+    })
 }
 
 /// A PubMed ID's or PMCID's details: Europe PMC's, else (it has minutes when it answers in 15 s
@@ -1268,7 +1335,13 @@ pub(crate) fn pdf_sources_with(m: &PaperMeta, get: Get) -> (Vec<PdfCandidate>, O
         typed.work_type = oa.work_type;
     }
     let pmcid = [&m.pmcid, &epmc.pmcid, &oa.pmcid].into_iter().find(|x| !x.is_empty()).cloned().unwrap_or_default();
-    let readable = readable_at(&pmcid, epmc.free_in_pmc, &oa.readable, &epmc.readable);
+    let mut readable = readable_at(&pmcid, epmc.free_in_pmc, &oa.readable, &epmc.readable);
+    // a bioRxiv / medRxiv preprint: its own page (not the journal's version OpenAlex may list
+    // first), unless it is free in PubMed Central; the server's PDFs, like its pages, open only
+    // in a browser
+    if is_biorxiv_doi(&m.doi) && readable.as_ref().map_or(true, |r| r.label != PMC) {
+        readable = Some(ReadableAt::new(format!("https://doi.org/{}", m.doi.trim()), preprint_server(&m.doi)));
+    }
     (preprint_or_published(&typed, out), readable)
 }
 
@@ -1282,14 +1355,15 @@ pub struct ReadableAt {
     pub url: String,
     /// The site's name, e.g. "PubMed Central"
     pub label: String,
-    /// The sentence the apps show: PubMed Central (and Europe PMC, which it stands for) are known
-    /// to refuse apps their PDFs; for any other site only that Lunta couldn't download it.
+    /// The sentence the apps show: PubMed Central (and Europe PMC, which it stands for), bioRxiv
+    /// and medRxiv are known to refuse apps their PDFs; for any other site only that Lunta
+    /// couldn't download it.
     pub note: String,
 }
 
 impl ReadableAt {
     fn new(url: String, label: &str) -> Self {
-        let note = if label == PMC {
+        let note = if [PMC, "bioRxiv", "medRxiv"].contains(&label) {
             format!("Free to read on {label}, but {label} doesn’t let apps download its PDFs.")
         } else {
             format!("Free to read on {label}, but Lunta couldn’t download the PDF from there.")
@@ -2109,6 +2183,22 @@ mod tests {
     fn fixture(name: &str) -> Value {
         let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testdata/metadata").join(name);
         serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+    }
+
+    /// bioRxiv's own record (for when Crossref can't be asked), from a recorded answer.
+    #[test]
+    fn biorxiv_details() {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/convert/testdata/biorxiv-661135-details.json");
+        let j: Value = serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
+        let m = biorxiv_item(&j).unwrap();
+        assert_eq!(m.title, "Predicting cellular responses to perturbation across diverse contexts with STATE");
+        assert_eq!((m.authors.len(), m.authors[0].as_str()), (27, "A. K. Adduri"));
+        assert_eq!(m.date, "2025-06-27", "first posted");
+        assert_eq!((m.doi.as_str(), m.journal.as_str(), m.work_type.as_str()), ("10.1101/2025.06.26.661135", "bioRxiv", "posted-content"));
+        assert_eq!(m.license, "http://creativecommons.org/licenses/by/4.0/");
+        assert!(m.abstract_text.contains("we introduce STATE, a transformer"));
+        assert!(biorxiv_item(&serde_json::json!({"collection": []})).is_none());
+        assert!(is_biorxiv_doi("10.1101/657197") && is_biorxiv_doi("10.64898/2026.03.10.710790") && !is_biorxiv_doi("10.1101/gr.275224.120"));
     }
 
     #[test]

@@ -6,6 +6,8 @@ enum AssetLocator {
     case s3(base: URL, files: [String])
     /// URL templates; `{href}` and `{stem}` are replaced with the graphic reference.
     case patterns([String])
+    /// Already downloaded, by graphic reference (bioRxiv's: a few at a time, see `BioRxiv`).
+    case fetched([String: Data])
     case none
 }
 
@@ -46,9 +48,10 @@ enum Resolver {
             return [("PubMed \(pmid)", { try await europePMCByQuery("EXT_ID:\(pmid) AND SRC:MED", what: "PMID \(pmid)", log: log) })]
         }
 
-        // DOI: doi.org links, bare DOIs, or a DOI embedded in a publisher URL
+        // DOI: doi.org links, bare DOIs, or a DOI embedded in a publisher URL (a bioRxiv / medRxiv
+        // link's version is kept: that version's text)
         if let doi = doi(in: s) {
-            return doiCandidates(doi, log: log)
+            return doiCandidates(doi, version: BioRxiv.version(in: s), log: log)
         }
 
         if s.hasPrefix("http://") || s.hasPrefix("https://"), let url = URL(string: s) {
@@ -142,10 +145,15 @@ enum Resolver {
         return ["10.1101/", "10.64898/", "10.48550/", "10.21203/", "10.2139/ssrn", "10.31219/", "10.31234/", "10.26434/", "10.20944/", "10.22541/"].contains { d.hasPrefix($0) }
     }
 
-    static func doiCandidates(_ doi: String, log: @escaping (String) -> Void) -> [Candidate] {
+    /// `version`: the bioRxiv / medRxiv version a link names (else the latest is converted).
+    static func doiCandidates(_ doi: String, version: Int? = nil, log: @escaping (String) -> Void) -> [Candidate] {
         var out: [Candidate] = []
         if doi.lowercased().hasPrefix("10.48550/arxiv.") {
             return ArxivHTML.candidates(String(doi.dropFirst("10.48550/arxiv.".count)), log: log)
+        }
+        if BioRxiv.isBioRxivDOI(doi) {
+            // the server's own XML (its pages and PDFs refuse apps); Europe PMC's copy after it
+            out.append(("bioRxiv XML for \(doi)", { try await BioRxiv.source(doi, version: version, log: log) }))
         }
         out.append(("Europe PMC full text for \(doi)", {
             try await europePMCByQuery("DOI:\"\(doi)\"", what: doi, allowPreprint: isPreprintDOI(doi), log: log)

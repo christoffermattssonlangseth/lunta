@@ -3,7 +3,7 @@
 
 use super::net::{self, sniff};
 use super::xml::Doc;
-use super::{arxiv, fail, sciencedirect, webarchive, webpage, Options, PaperMeta, Result};
+use super::{arxiv, biorxiv, fail, sciencedirect, webarchive, webpage, Options, PaperMeta, Result};
 use regex::{Regex, RegexBuilder};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -17,6 +17,8 @@ pub enum AssetLocator {
     S3 { base: String, files: Vec<String> },
     /// URL templates; `{href}` and `{stem}` are replaced with the graphic reference.
     Patterns(Vec<String>),
+    /// Already downloaded, by graphic reference (bioRxiv's: a few at a time, see `biorxiv`).
+    Fetched(HashMap<String, Vec<u8>>),
     None,
 }
 
@@ -82,9 +84,10 @@ pub fn candidates(input: &str) -> Result<Vec<Candidate>> {
         })]);
     }
 
-    // DOI: doi.org links, bare DOIs, or a DOI embedded in a publisher URL
+    // DOI: doi.org links, bare DOIs, or a DOI embedded in a publisher URL (a bioRxiv / medRxiv
+    // link's version is kept: that version's text)
     if let Some(d) = doi_in(&s) {
-        return Ok(doi_candidates(&d));
+        return Ok(doi_candidates_version(&d, biorxiv::version_in(&s)));
     }
 
     if s.starts_with("http://") || s.starts_with("https://") {
@@ -191,10 +194,20 @@ pub fn doi_in_pdf_metadata(pdf: &[u8]) -> Option<String> {
 // MARK: - DOI
 
 pub fn doi_candidates(doi: &str) -> Vec<Candidate> {
+    doi_candidates_version(doi, None)
+}
+
+/// `version`: the bioRxiv / medRxiv version a link names (else the latest is converted).
+pub fn doi_candidates_version(doi: &str, version: Option<u32>) -> Vec<Candidate> {
     if doi.to_lowercase().starts_with("10.48550/arxiv.") {
         return arxiv::candidates(&doi["10.48550/arxiv.".len()..]);
     }
     let mut out = Vec::new();
+    if biorxiv::is_biorxiv_doi(doi) {
+        // the server's own XML (its pages and PDFs refuse apps); Europe PMC's copy after it
+        let d = doi.to_string();
+        out.push(cand(format!("bioRxiv XML for {doi}"), move |o| biorxiv::source(&d, version, o)));
+    }
     let d = doi.to_string();
     out.push(cand(format!("Europe PMC full text for {doi}"), move |o| {
         europe_pmc_by_query(&format!("DOI:\"{d}\""), &d, crate::metadata::is_preprint_doi(&d), o)

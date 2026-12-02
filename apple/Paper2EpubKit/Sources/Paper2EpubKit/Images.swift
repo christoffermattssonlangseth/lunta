@@ -105,6 +105,8 @@ enum AssetFetcher {
         switch locator {
         case .none:
             return nil
+        case .fetched(let got):
+            return got[href]
         case .s3(let base, let files):
             let name = (href as NSString).lastPathComponent
             let st = stem(href)
