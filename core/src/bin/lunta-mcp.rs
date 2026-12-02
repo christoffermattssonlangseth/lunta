@@ -12,7 +12,8 @@
 //! so it can work while the Mac and iPhone apps are open, and its changes sync everywhere.
 
 use lunta_core::model::*;
-use lunta_core::{export, placeholders, Library};
+use lunta_core::refcite::TextLine;
+use lunta_core::{comments, export, placeholders, Library};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -283,11 +284,16 @@ fn passages(text: &str, query: &str, top: usize) -> Vec<(usize, String)> {
         chunks.push(cur);
     }
     let paras: Vec<&str> = chunks.iter().map(|c| c.as_str()).filter(|p| p.len() > 40).collect();
+    best_matches(&paras, query, top).into_iter().map(|i| (i + 1, paras[i].to_string())).collect()
+}
+
+/// The texts that best match a query (simple BM25), best first: their indices.
+fn best_matches(texts: &[&str], query: &str, top: usize) -> Vec<usize> {
     let q: Vec<String> = terms(query);
     if q.is_empty() {
         return vec![];
     }
-    let docs: Vec<Vec<String>> = paras.iter().map(|p| terms(p)).collect();
+    let docs: Vec<Vec<String>> = texts.iter().map(|p| terms(p)).collect();
     let n = docs.len() as f64;
     let avg = docs.iter().map(|d| d.len()).sum::<usize>() as f64 / n.max(1.0);
     let mut df: HashMap<&str, usize> = HashMap::new();
@@ -313,7 +319,156 @@ fn passages(text: &str, query: &str, top: usize) -> Vec<(usize, String)> {
         .filter(|(_, s)| *s > 0.0)
         .collect();
     scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
-    scored.into_iter().take(top).map(|(i, _)| (i + 1, paras[i].to_string())).collect()
+    scored.into_iter().take(top).map(|(i, _)| i).collect()
+}
+
+// ---------------------------------------------------------------- the PDF's own text
+
+/// The PDF's lines with where they are: PDFKit's on a Mac (as the app reads them), else PDFium's
+/// where this build has it. Kept for the file last read: an assistant reads a PDF a few pages at a time.
+fn pdf_lines(path: &str) -> Result<Vec<TextLine>, String> {
+    static LAST: std::sync::Mutex<Option<(String, u64, Option<std::time::SystemTime>, Vec<TextLine>)>> = std::sync::Mutex::new(None);
+    let m = std::fs::metadata(path).map_err(|_| "The PDF isn't on this computer (not downloaded yet?)".to_string())?;
+    let (len, modified) = (m.len(), m.modified().ok());
+    if let Some((p, l, t, lines)) = LAST.lock().unwrap().as_ref() {
+        if p == path && *l == len && *t == modified {
+            return Ok(lines.clone());
+        }
+    }
+    #[cfg(target_os = "macos")]
+    #[allow(unused_mut)]
+    let mut lines = pdfkit_lines(path);
+    #[cfg(not(target_os = "macos"))]
+    #[allow(unused_mut)]
+    let mut lines: Option<Vec<TextLine>> = None;
+    #[cfg(feature = "pdf")]
+    if lines.is_none() {
+        let data = std::fs::read(path).map_err(|e| e.to_string())?;
+        lines = Some(lunta_core::convert::pdf::text_lines(&data).map_err(|e| e.to_string())?.0);
+    }
+    let lines = lines.ok_or("This build can't read PDFs")?;
+    *LAST.lock().unwrap() = Some((path.to_string(), len, modified, lines.clone()));
+    Ok(lines)
+}
+
+/// The PDF's lines as PDFKit reads them (osascript's JavaScript, which reaches PDFKit; nothing to install).
+#[cfg(target_os = "macos")]
+fn pdfkit_lines(path: &str) -> Option<Vec<TextLine>> {
+    const JS: &str = r#"ObjC.import('PDFKit');
+function run(argv) {
+  var doc = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(argv[0]));
+  if (doc.isNil()) return '';
+  var out = [], n = doc.pageCount;
+  for (var i = 0; i < n; i++) {
+    var page = doc.pageAtIndex(i), box = page.boundsForBox(0), sel = page.selectionForRect(box);
+    if (sel.isNil()) continue;
+    var ls = sel.selectionsByLine, m = ls.count, top = box.origin.y + box.size.height;
+    for (var k = 0; k < m; k++) {
+      var s = ls.objectAtIndex(k), t = s.string.js;
+      if (!t || !t.trim()) continue;
+      var r = s.boundsForPage(page);
+      out.push([i, t.trim(), r.origin.x - box.origin.x, top - r.origin.y - r.size.height, r.origin.x + r.size.width - box.origin.x, top - r.origin.y]);
+    }
+  }
+  return JSON.stringify(out);
+}"#;
+    let out = std::process::Command::new("/usr/bin/osascript").args(["-l", "JavaScript", "-e", JS, path]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let rows: Vec<(u32, String, f64, f64, f64, f64)> = serde_json::from_slice(&out.stdout).ok()?;
+    Some(rows.into_iter().map(|(page, text, left, top, right, bottom)| TextLine { page, text, left, top, right, bottom }).collect())
+}
+
+/// A page's text under its number: "[p. 13 (PDF page 14)]" (or "[PDF page 14]" when the PDF has
+/// no page numbers printed), then its lines, each after the manuscript's line number when it has them.
+fn pdf_page_text(p: &comments::PdfPage) -> String {
+    let head = match &p.printed {
+        Some(n) => format!("[p. {n} (PDF page {})]", p.pdf_page),
+        None => format!("[PDF page {}]", p.pdf_page),
+    };
+    let body: Vec<String> = p.lines.iter().map(|(n, t)| match n { Some(n) => format!("{n}  {t}"), None => t.clone() }).collect();
+    format!("{head}\n{}", body.join("\n"))
+}
+
+/// "13", "12-14", "12–14", "3, 5-6": the page numbers asked for.
+fn page_ranges(s: &str) -> Option<Vec<(i64, i64)>> {
+    let mut out = Vec::new();
+    for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let part = part.trim_start_matches(|c: char| c == 'p' || c == '.' || c.is_whitespace());
+        let (a, b): (i64, i64) = match part.split_once(|c| c == '-' || c == '–' || c == '—') {
+            Some((a, b)) => (a.trim().parse().ok()?, b.trim().parse().ok()?),
+            None => {
+                let n = part.parse().ok()?;
+                (n, n)
+            }
+        };
+        out.push((a.min(b), a.max(b)));
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// read_paper with source "pdf": the PDF's own text layer, page by page.
+fn read_pdf(lib: &Library, p: &Paper, a: &Value) -> Result<Value, String> {
+    let id = &p.id;
+    let Some(path) = lib.file_path(id.clone(), FileKind::Pdf) else {
+        return Err("This paper has no PDF in Lunta; read its reading view (source \"reading_view\")".into());
+    };
+    if lib.file_status(id.clone(), FileKind::Pdf) == FileStatus::InCloud {
+        return Err("The PDF isn't downloaded on this computer yet (open it in Lunta once)".into());
+    }
+    let pages = comments::pdf_pages(&pdf_lines(&path)?);
+    if pages.is_empty() {
+        return Ok(json!({"id": id, "title": p.meta.title, "source": "pdf", "text": Value::Null,
+            "note": "The PDF has no text layer (a scanned PDF?); only the reading view has its text."}));
+    }
+    let printed = pages.iter().any(|g| g.printed.is_some());
+    let numbering = if printed { "p. is the number printed on the page; PDF page counts the PDF's pages" } else { "PDF page counts the PDF's pages (no page numbers are printed on them)" };
+    let numbers = if pages.iter().any(|g| g.lines.iter().any(|l| l.0.is_some())) { "; a line starts with its line number in the manuscript's margin" } else { "" };
+    let about = format!("The PDF's own text layer (what the PDF says, before Lunta's conversion). {numbering}{numbers}.");
+    let label = |g: &comments::PdfPage| g.printed.clone().unwrap_or_else(|| g.pdf_page.to_string());
+    if let Some(want) = arg_str(a, "pages") {
+        let ranges = page_ranges(&want).ok_or("pages: a page number or range, e.g. \"13\" or \"12-14\"")?;
+        // the printed numbers when the PDF has them (else the PDF's own)
+        let n = |g: &comments::PdfPage| -> Option<i64> { if printed { g.printed.as_ref()?.parse().ok() } else { Some(g.pdf_page as i64) } };
+        let hit: Vec<&comments::PdfPage> = pages.iter().filter(|g| n(g).map(|x| ranges.iter().any(|r| x >= r.0 && x <= r.1)).unwrap_or(false)).take(40).collect();
+        if hit.is_empty() {
+            return Err(format!(
+                "No page {want} in the PDF (its pages are {}–{}{})",
+                label(&pages[0]),
+                label(pages.last().unwrap()),
+                if printed { ", as printed on them" } else { "" }
+            ));
+        }
+        return Ok(json!({"id": id, "title": p.meta.title, "source": "pdf", "about": about,
+            "text": hit.iter().map(|g| pdf_page_text(g)).collect::<Vec<_>>().join("\n\n")}));
+    }
+    let texts: Vec<String> = pages.iter().map(pdf_page_text).collect();
+    if let Some(q) = arg_str(a, "query") {
+        let refs: Vec<&str> = texts.iter().map(|t| t.as_str()).collect();
+        let best = best_matches(&refs, &q, 3);
+        return Ok(json!({"id": id, "title": p.meta.title, "source": "pdf", "query": q, "about": about,
+            "pages": best.iter().map(|&i| label(&pages[i])).collect::<Vec<_>>(),
+            "text": best.iter().map(|&i| texts[i].as_str()).collect::<Vec<_>>().join("\n\n")}));
+    }
+    let all = texts.join("\n\n");
+    let mut v = paged(&all, a);
+    v["id"] = json!(id);
+    v["title"] = json!(p.meta.title);
+    v["source"] = json!("pdf");
+    v["about"] = json!(about);
+    Ok(v)
+}
+
+/// A long text a piece at a time (offset/max_chars).
+fn paged(text: &str, a: &Value) -> Value {
+    let chars: Vec<char> = text.chars().collect();
+    let off = (arg_u(a, "offset", 0) as usize).min(chars.len());
+    let max = arg_u(a, "max_chars", 12000).clamp(500, 60000) as usize;
+    let end = (off + max).min(chars.len());
+    json!({"total_chars": chars.len(), "offset": off,
+        "next_offset": if end < chars.len() { json!(end) } else { Value::Null },
+        "text": chars[off..end].iter().collect::<String>()})
 }
 
 fn style(s: &str) -> Option<CitationStyle> {
@@ -374,8 +529,11 @@ fn tools() -> Value {
                  "limit": {"type": "integer", "default": 25}, "offset": {"type": "integer", "default": 0}}), &[], true),
         t("get_paper", "Full details of a paper: metadata, abstract, tags, collections, notes and highlights, and local file paths (PDF, EPUB reading view, full text).",
           json!({"id": {"type": "string"}}), &["id"], true),
-        t("read_paper", "Read a paper's full text. With `query`, returns only the best-matching paragraphs; otherwise pages through the text with offset/max_chars.",
-          json!({"id": {"type": "string"}, "query": {"type": "string"}, "offset": {"type": "integer", "default": 0},
+        t("read_paper", "Read a paper's full text. With `query`, returns only the best-matching paragraphs (with source \"pdf\": pages); otherwise pages through the text with offset/max_chars. The default text is Lunta's reading view, converted from the PDF, and may have conversion mistakes (lost superscripts, wrapped words or table cells, figure text). Before reporting a typo, a missing or garbled passage or a broken reference in the paper, check the PDF's own text: source \"pdf\" (page by page, headed with the page number; `pages` \"13\" or \"12-14\").",
+          json!({"id": {"type": "string"}, "query": {"type": "string"},
+                 "source": {"type": "string", "enum": ["reading_view", "pdf"], "default": "reading_view", "description": "reading_view: Lunta's reading view; pdf: the PDF's own text layer, page by page"},
+                 "pages": {"type": "string", "description": "With source pdf: pages as numbered on them (else the PDF's own), e.g. \"13\" or \"12-14\""},
+                 "offset": {"type": "integer", "default": 0},
                  "max_chars": {"type": "integer", "default": 12000}}), &["id"], true),
         t("cite", "Formatted citations or a bibliography for papers. `bibtex` uses each paper's citation key (fixed, the same as in the Lunta apps); `latex` gives \\cite{key1,key2} to paste into a LaTeX document.",
           json!({"ids": ids, "style": {"type": "string", "enum": CitationStyle::ALL.iter().map(|s| s.key()).chain(["bibtex", "latex", "ris"]).collect::<Vec<_>>(), "default": "apa"}}), &["ids"], true),
@@ -514,6 +672,11 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
         "read_paper" => {
             let id = arg_str(a, "id").ok_or("id is required")?;
             let p = need(&id)?;
+            match arg_str(a, "source").as_deref() {
+                Some("pdf") => return read_pdf(lib, &p, a),
+                None | Some("") | Some("reading_view") => {}
+                Some(o) => return Err(format!("source: \"reading_view\" (the default) or \"pdf\", not \"{o}\"")),
+            }
             let Some(text) = full_text(lib, &id) else {
                 return Ok(json!({"id": id, "title": p.meta.title, "full_text": Value::Null,
                     "note": "No full text yet (no reading view). The abstract is below; find_pdf may help, then open Lunta to convert it.",
@@ -524,13 +687,10 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
                 return Ok(json!({"id": id, "title": p.meta.title, "query": q,
                     "passages": hits.iter().map(|(n, t)| json!({"paragraph": n, "text": t})).collect::<Vec<_>>()}));
             }
-            let chars: Vec<char> = text.chars().collect();
-            let off = (arg_u(a, "offset", 0) as usize).min(chars.len());
-            let max = arg_u(a, "max_chars", 12000).clamp(500, 60000) as usize;
-            let end = (off + max).min(chars.len());
-            Ok(json!({"id": id, "title": p.meta.title, "total_chars": chars.len(), "offset": off,
-                "next_offset": if end < chars.len() { json!(end) } else { Value::Null },
-                "text": chars[off..end].iter().collect::<String>()}))
+            let mut v = paged(&text, a);
+            v["id"] = json!(id);
+            v["title"] = json!(p.meta.title);
+            Ok(v)
         }
         "cite" => Ok(json!(cite(lib, &need_ids(lib, a)?, &arg_str(a, "style").unwrap_or("apa".into()))?)),
         "resolve_citations" => {
@@ -884,7 +1044,10 @@ fn serve() {
                 "serverInfo": {"name": "lunta", "title": "Lunta", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": "Lunta is the user's reference manager (scientific papers). Search or list papers to get ids, \
                     read_paper to read full texts (use `query` for long papers), cite for references. Prefer reading the paper \
-                    over answering from memory, and quote it. Changes you make sync to the user's Mac and iPhone.",
+                    over answering from memory, and quote it. Changes you make sync to the user's Mac and iPhone. \
+                    read_paper's text is Lunta's reading view, converted from the PDF: it can have conversion mistakes (lost \
+                    superscripts, wrapped words or table cells, figure text). Before reporting a typo, a missing or garbled \
+                    passage, or a broken reference in a paper, check the PDF's own text (read_paper with source \"pdf\").",
             })),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({"tools": tools()})),
@@ -1014,6 +1177,100 @@ mod tests {
             assert_eq!(r["papers"][0]["id"], json!(p.id));
         }
         assert!(call(&lib, "check_citation", &json!({"claim": "x y z"})).unwrap_err().contains("paper_ids is required"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A PDF of these pages (each a list of (x, y from the bottom, size, text)), Times-Roman.
+    fn tiny_pdf(pages: &[Vec<(f64, f64, f64, &str)>]) -> Vec<u8> {
+        let n = pages.len();
+        let mut objs: Vec<String> = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            format!("<< /Type /Pages /Kids [{}] /Count {n} >>", (0..n).map(|i| format!("{} 0 R", 4 + 2 * i)).collect::<Vec<_>>().join(" ")),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>".into(),
+        ];
+        for pg in pages {
+            let c: String = pg.iter().map(|(x, y, sz, t)| format!("BT /F1 {sz} Tf {x} {y} Td ({t}) Tj ET\n")).collect();
+            objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>", objs.len() + 2));
+            objs.push(format!("<< /Length {} >>\nstream\n{c}endstream", c.len()));
+        }
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+        }
+        let xref = out.len();
+        out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).bytes());
+        for o in offsets {
+            out.extend(format!("{o:010} 00000 n \n").bytes());
+        }
+        out.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).bytes());
+        out
+    }
+
+    #[test]
+    fn page_numbers_asked_for() {
+        assert_eq!(page_ranges("13"), Some(vec![(13, 13)]));
+        assert_eq!(page_ranges("12-14"), Some(vec![(12, 14)]));
+        assert_eq!(page_ranges("14–12, 3"), Some(vec![(12, 14), (3, 3)]));
+        assert_eq!(page_ranges("p. 7"), Some(vec![(7, 7)]));
+        assert_eq!(page_ranges("seven"), None);
+    }
+
+    /// read_paper with source "pdf": the PDF's own text, page by page under the number printed on
+    /// the page (and the PDF's), its lines after the manuscript's line numbers; one page or a range,
+    /// the pages that best match a query, or all of it a piece at a time. (PDFKit on a Mac; PDFium
+    /// elsewhere, with PDFIUM_PATH.)
+    #[test]
+    fn the_pdfs_own_text_page_by_page() {
+        if !cfg!(target_os = "macos") && std::env::var_os("PDFIUM_PATH").is_none() {
+            return;
+        }
+        // three manuscript pages printed 12-14, line numbers in the margin
+        let body = ["Boxes were weighed every morning before the experiment began",
+            "and the scale was checked against a reference weight each week",
+            "so that drift in the readings could be corrected afterwards",
+            "using the notebook kept beside the scale for that purpose alone",
+            "with the date and the initials of whoever made the reading"];
+        let mut pages = Vec::new();
+        for (k, words) in [["the quick boxes", "dry storage rooms", "the warm cellar"], ["growth of", "small boxes over", "a long winter"], ["final words on", "the welfare of", "all the boxes"]].iter().enumerate() {
+            let mut pg: Vec<(f64, f64, f64, String)> = Vec::new();
+            for (i, line) in body.iter().cycle().take(10).enumerate() {
+                let y = 700.0 - 24.0 * i as f64;
+                pg.push((30.0, y, 9.0, format!("{}", 10 * k + i + 21)));
+                pg.push((72.0, y, 12.0, format!("{line} {}", words[i % 3])));
+            }
+            pg.push((300.0, 40.0, 10.0, format!("{}", 12 + k)));
+            pages.push(pg);
+        }
+        let pages: Vec<Vec<(f64, f64, f64, &str)>> = pages.iter().map(|pg| pg.iter().map(|(x, y, s, t)| (*x, *y, *s, t.as_str())).collect()).collect();
+        let dir = std::env::temp_dir().join(format!("lunta-mcp-pdf-{}", uuid_like()));
+        let lib = Library::open(dir.join("lib").display().to_string(), dir.join("cache").display().to_string(), "t".into()).unwrap();
+        let p = lib.add_paper(PaperMeta { title: "Boxes".into(), ..Default::default() }, Some(tiny_pdf(&pages)), None, Some("The reading view.".into())).unwrap();
+
+        let r = call(&lib, "read_paper", &json!({"id": p.id, "source": "pdf", "pages": "13"})).unwrap();
+        let t = r["text"].as_str().unwrap();
+        assert!(t.starts_with("[p. 13 (PDF page 2)]\n"), "{t}");
+        assert!(t.contains("\n32  and the scale was checked against a reference weight each week small boxes over"), "{t}");
+        assert!(!t.contains("[p. 12") && !t.contains("[p. 14") && !t.lines().any(|l| l.trim() == "13"), "{t}");
+        assert!(r["about"].as_str().unwrap().contains("printed on the page"), "{r}");
+
+        let r = call(&lib, "read_paper", &json!({"id": p.id, "source": "pdf", "pages": "13-14"})).unwrap();
+        let t = r["text"].as_str().unwrap();
+        assert!(t.contains("[p. 13 (PDF page 2)]") && t.contains("[p. 14 (PDF page 3)]") && !t.contains("[p. 12"), "{t}");
+
+        let r = call(&lib, "read_paper", &json!({"id": p.id, "source": "pdf", "query": "welfare boxes"})).unwrap();
+        assert_eq!(r["pages"][0], json!("14"), "{r}");
+        assert!(r["text"].as_str().unwrap().starts_with("[p. 14 (PDF page 3)]"), "{r}");
+
+        let r = call(&lib, "read_paper", &json!({"id": p.id, "source": "pdf"})).unwrap();
+        let t = r["text"].as_str().unwrap();
+        assert!(t.starts_with("[p. 12 (PDF page 1)]") && t.contains("[p. 14 (PDF page 3)]"), "{t}");
+
+        assert!(call(&lib, "read_paper", &json!({"id": p.id, "source": "pdf", "pages": "40"})).unwrap_err().contains("its pages are 12–14"));
+        assert!(call(&lib, "read_paper", &json!({"id": p.id, "source": "epub"})).is_err());
+        // the default stays the reading view
+        assert_eq!(call(&lib, "read_paper", &json!({"id": p.id})).unwrap()["text"], json!("The reading view."));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

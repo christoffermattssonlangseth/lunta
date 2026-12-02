@@ -515,6 +515,33 @@ impl PdfText {
     }
 }
 
+/// One page of a PDF's own text (see `pdf_pages`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PdfPage {
+    /// the PDF's page, from 1
+    pub pdf_page: usize,
+    /// the page number printed on the page, when the PDF has them
+    pub printed: Option<String>,
+    /// its lines in reading order, with the manuscript's line number when it has them in the margin
+    pub lines: Vec<(Option<u32>, String)>,
+}
+
+/// A PDF's text layer page by page, as Export Comments reads it (`lines`: PDFKit's or PDFium's):
+/// each page's lines in reading order (by column), without the line of its printed page number or
+/// the margin's line numbers, which are given apart. For an assistant to check the PDF itself
+/// (lunta-mcp's read_paper with source "pdf"). Pages without text are left out.
+pub fn pdf_pages(lines: &[TextLine]) -> Vec<PdfPage> {
+    let t = PdfText::new(lines);
+    let mut out: Vec<PdfPage> = Vec::new();
+    for l in &t.lines {
+        if out.last().map(|p| p.pdf_page != l.page + 1).unwrap_or(true) {
+            out.push(PdfPage { pdf_page: l.page + 1, printed: t.printed.get(&l.page).cloned(), lines: Vec::new() });
+        }
+        out.last_mut().unwrap().lines.push((if t.numbered { l.number } else { None }, l.text.clone()));
+    }
+    out
+}
+
 // ---------------------------------------------------------------- the reading view
 
 struct Caption {
