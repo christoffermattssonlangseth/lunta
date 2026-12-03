@@ -36,6 +36,10 @@ struct ReaderView: View {
     @State private var autoHighlighter = AutoHighlighter()
     @State private var figure: ReaderFigure?
     @State private var showFigures = false
+    /// The figure panel beside the text (FigurePanel.swift), when the reader is wide enough.
+    @AppStorage(FigurePanelSetting.key) private var figurePanel = true
+    /// The reader's width (the panel needs room beside the text).
+    @State private var readerWidth: CGFloat = 0
     @State private var sharing = false
     @State private var organizing = false
     @State private var editing = false
@@ -97,36 +101,45 @@ struct ReaderView: View {
             } else if mode == .reading, controller.pageGone {
                 PageGoneView(hasPDF: model.paper(paperID)?.hasPdf == true, retry: { controller.retryPage() }, showPDF: { mode = .pdf })
             } else if mode == .reading, let book {
-                EpubWebViewIOS(url: chapters?.url ?? URL(fileURLWithPath: book.combined), readAccess: URL(fileURLWithPath: book.dir),
-                               fontScale: fontScale, theme: theme, paged: paged, findBar: find.shown, banner: mode == .reading ? bannerHeight : 0,
-                               scrollRequest: scrollRequest, controller: controller,
-                               onPinch: { step in fontScale = ReaderTextSize.step(fontScale, by: step) },
-                               onToggleChrome: {
-                                   withAnimation(.easeInOut(duration: 0.22)) { chromeHidden.toggle() }
-                               },
-                               onChrome: { hide in
-                                   guard hide != chromeHidden, !(hide && listening), !find.shown else { return }
-                                   withAnimation(.easeInOut(duration: 0.22)) { chromeHidden = hide }
-                               }) { current = $0 }
-                    // pages stay put when the bars come and go: the view always fills the screen
-                    .ignoresSafeArea(edges: paged ? (bottomBar ? .top : .all) : (bottomBar ? [] : .bottom))
-                    // "Opening…" until the page has drawn itself (not an empty, black page meanwhile)
-                    .overlay {
-                        PageOpeningView(controller: controller, background: theme.page ?? Color(uiColor: .systemBackground),
-                                        hasPDF: model.paper(paperID)?.hasPdf == true, showPDF: { mode = .pdf })
-                            .ignoresSafeArea()
-                    }
-                    .safeAreaInset(edge: .bottom) {
-                        if listening { NarrationBar(narrator: narrator) { stopListening() } }
-                        else { NowPlayingBar() }   // another paper being read aloud
-                    }
-                    .overlay(alignment: .top) {
-                        VStack(spacing: 0) {
-                            if extending != nil { ExtendHint { cancelExtend() } }
-                            ResumeNote(text: position.note).animation(.easeOut, value: position.note)
+                HStack(spacing: 0) {
+                    EpubWebViewIOS(url: chapters?.url ?? URL(fileURLWithPath: book.combined), readAccess: URL(fileURLWithPath: book.dir),
+                                   fontScale: fontScale, theme: theme, paged: paged, findBar: find.shown, banner: mode == .reading ? bannerHeight : 0,
+                                   scrollRequest: scrollRequest, controller: controller,
+                                   onPinch: { step in fontScale = ReaderTextSize.step(fontScale, by: step) },
+                                   onToggleChrome: {
+                                       withAnimation(.easeInOut(duration: 0.22)) { chromeHidden.toggle() }
+                                   },
+                                   onChrome: { hide in
+                                       guard hide != chromeHidden, !(hide && listening), !find.shown else { return }
+                                       withAnimation(.easeInOut(duration: 0.22)) { chromeHidden = hide }
+                                   }) { current = $0 }
+                        // pages stay put when the bars come and go: the view always fills the screen
+                        .ignoresSafeArea(edges: paged ? (bottomBar ? .top : .all) : (bottomBar ? [] : .bottom))
+                        // "Opening…" until the page has drawn itself (not an empty, black page meanwhile)
+                        .overlay {
+                            PageOpeningView(controller: controller, background: theme.page ?? Color(uiColor: .systemBackground),
+                                            hasPDF: model.paper(paperID)?.hasPdf == true, showPDF: { mode = .pdf })
+                                .ignoresSafeArea()
                         }
-                        .animation(.easeOut(duration: 0.2), value: extending)
+                        .safeAreaInset(edge: .bottom) {
+                            if listening { NarrationBar(narrator: narrator) { stopListening() } }
+                            else { NowPlayingBar() }   // another paper being read aloud
+                        }
+                        .overlay(alignment: .top) {
+                            VStack(spacing: 0) {
+                                if extending != nil { ExtendHint { cancelExtend() } }
+                                ResumeNote(text: position.note).animation(.easeOut, value: position.note)
+                            }
+                            .animation(.easeOut(duration: 0.2), value: extending)
+                        }
+                    // iPad, wide: the figure the text is about, beside it
+                    if showsFigurePanel {
+                        FigurePanel(controller: controller, theme: theme)
+                            .frame(width: FigurePanelSetting.width(readerWidth))
+                            .transition(.move(edge: .trailing))
                     }
+                }
+                .animation(.easeInOut(duration: 0.25), value: showsFigurePanel)
             } else if mode == .pdf, let pdfURL {
                 PDFReader(url: pdfURL, paperID: paperID, highlighter: pdfHighlights) { a in editingAnnotation = a }
                     .ignoresSafeArea(edges: .bottom)
@@ -151,6 +164,8 @@ struct ReaderView: View {
                 PaperInfoView(paperID: paperID, embedded: true)
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { readerWidth = $0 }
+        .onChange(of: showsFigurePanel, initial: true) { _, on in controller.setFigurePanel(on) }
         // retracted, corrected, or a preprint since published (Checks.swift)
         // Its own space, never over the text: the scrolled page starts below it; in page mode (the page
         // fills the screen) the pages start below it, and while the bars are hidden it keeps its room
@@ -241,6 +256,11 @@ struct ReaderView: View {
                         Button { showContents = true } label: { Label("Contents", systemImage: "list.bullet") }
                         Button { showReferences = true } label: { Label("References", systemImage: "text.book.closed") }
                         Button { showAppearance = true } label: { Label("Text & Theme…", systemImage: "textformat.size") }
+                        if figurePanelFits {
+                            Button { figurePanel.toggle() } label: {
+                                Label(figurePanel ? "Hide Figure Panel" : "Show Figure Panel", systemImage: "sidebar.right")
+                            }
+                        }
                         Button { listening ? stopListening() : startListening() } label: {
                             Label(listening ? "Stop Listening" : "Listen", systemImage: listening ? "stop.circle" : "headphones")
                         }
@@ -472,6 +492,13 @@ struct ReaderView: View {
         await findTest()
         #endif
     }
+
+    /// The figure panel can be shown: an iPad reader wide enough (read full screen in landscape), a paper with figures.
+    private var figurePanelFits: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad && sizeClass == .regular
+            && readerWidth >= FigurePanelSetting.minWidth && !controller.figures.isEmpty
+    }
+    private var showsFigurePanel: Bool { figurePanel && figurePanelFits && mode == .reading && book != nil && !controller.pageGone }
 
     private var canSwitchView: Bool { book != nil && model.paper(paperID)?.hasPdf == true }
     private var canGoToPage: Bool { (mode == .reading && book != nil) || (mode == .pdf && pdfURL != nil) }

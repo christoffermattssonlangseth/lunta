@@ -97,7 +97,17 @@ final class FigureMessageHandler: NSObject, WKScriptMessageHandler {
         guard let d = m.body as? [String: Any] else { return }
         if let list = d["list"] as? [[String: Any]] {
             let figs = list.map(ReaderFigure.init)
-            Task { @MainActor in self.controller?.figures = figs }
+            Task { @MainActor in
+                guard let c = self.controller else { return }
+                c.figures = figs
+                // a page (re)loaded while the figure panel is shown: it follows this page's text
+                if c.figurePanelOn { c.followed = nil; c.setFigurePanel(true) }
+            }
+            return
+        }
+        if let f = d["follow"] as? [String: Any] {
+            let followed = FollowedFigure(f)
+            Task { @MainActor in if self.controller?.figurePanelOn == true { self.controller?.followed = followed } }
             return
         }
         guard let f = ReaderFigure.from(d) else { return }
@@ -461,6 +471,130 @@ extension ReaderAssets {
         }
       };
 
+      // The figure panel beside the text (FigurePanel.swift: iPad and wide Mac windows) shows the figure
+      // the text on screen is about. Each paragraph on screen that mentions a figure counts for it, more
+      // the nearer the middle of the screen it is (1 there, 0.25 at the top and bottom); a figure placed
+      // in the text on screen counts too, less. The figure counting most is shown, the one shown stays
+      // while it counts nearly as much (so the panel doesn't flicker between two), and the panel the text
+      // names ("Fig. 2B") comes with it. Sent once scrolling pauses (and now and then during a long
+      // scroll), only when it changed. While following, a tap on a mention pins its figure instead of
+      // opening it; a tap on the same mention again (or unpin) follows the text again.
+      var follow = { on: false, cur: -1, panel: '', pin: -1, pinPanel: '', sent: '', timer: null, last: 0 };
+      var BLOCK = 'p, li, dd, dt, td, th, blockquote, figcaption, .caption';
+      function seen(r, w, h){ return !!r && r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 && r.left < w && r.top < h; }
+      function nearMiddle(r, h){
+        var c = (Math.max(0, r.top) + Math.min(h, r.bottom)) / 2;
+        return 1 - 0.75 * Math.min(1, Math.abs(c - h / 2) / (h / 2));
+      }
+      // what is on screen: {fig, panel, w (how much it counts), placed (the figure itself), again (its
+      // paragraph's second mention of the figure: counted once)}. Scrolling, a
+      // mention counts by its paragraph; in pages by itself (a paragraph may run on over the next page)
+      function onScreen(){
+        var w = window.innerWidth || 0, h = window.innerHeight || 0, out = [];
+        if (!w || !h) return out;
+        var paged = !!(window.luntaPaged && window.luntaPaged()), blocks = [], counted = {};
+        document.querySelectorAll('.m-figref').forEach(function(el){
+          var i = +el.getAttribute('data-fig-ref'); if (!figs[i]) return;
+          var block = el.closest(BLOCK) || el, r = (paged ? el : block).getBoundingClientRect();
+          if (!seen(r, w, h)) return;
+          // a paragraph counts once for each figure it mentions (its other mentions may name a panel)
+          var b = blocks.indexOf(block); if (b < 0) { b = blocks.length; blocks.push(block); }
+          var it = { fig: i, panel: (el.getAttribute('data-panel') || '').toUpperCase(), w: nearMiddle(r, h) };
+          if (counted[b + '|' + i]) it.again = true; else counted[b + '|' + i] = true;
+          out.push(it);
+        });
+        figs.forEach(function(f, i){
+          var r = f.getBoundingClientRect();
+          if (seen(r, w, h)) out.push({ fig: i, panel: '', w: 0.6 * nearMiddle(r, h), placed: true });
+        });
+        return out;
+      }
+      // the figure to show for what is on screen (`cur`: the one shown now), and the panel named
+      function pick(items, cur){
+        var score = {}, best = -1, k;
+        items.forEach(function(it){ if (!it.again) score[it.fig] = (score[it.fig] || 0) + it.w; });
+        for (k in score) if (best < 0 || score[k] > score[best]) best = +k;
+        if (best < 0) return null;
+        if (cur >= 0 && cur !== best && score[cur] >= 0.8 * score[best]) best = cur;
+        var top = 0, panel = '', pw = 0;
+        items.forEach(function(it){ if (it.fig === best && !it.placed) top = Math.max(top, it.w); });
+        items.forEach(function(it){ if (it.fig === best && it.panel && it.w >= 0.6 * top && it.w > pw) { panel = it.panel; pw = it.w; } });
+        return { fig: best, panel: panel };
+      }
+      // the letters a legend's panel marker names: "B", "B, C", "B and C", "A–C"
+      function letters(s){
+        var out = [];
+        s.split(/\s*(?:,|and|&)\s*/).forEach(function(x){
+          var r = /^([A-Za-z])\s*[–—-]\s*([A-Za-z])$/.exec(x.trim());
+          if (r) { for (var c = r[1].toUpperCase().charCodeAt(0), e = r[2].toUpperCase().charCodeAt(0); c <= e && out.length < 26; c++) out.push(String.fromCharCode(c)); }
+          else if (/^[A-Za-z]$/.test(x.trim())) out.push(x.trim().toUpperCase());
+        });
+        return out;
+      }
+      // where panel `letter` is described in a legend: from each marker naming it ("(B)", "(b, c)", "(A–C)",
+      // and "B," "B:" "b)" at a sentence's start) to the next marker, as [start, end] in `text`
+      function legendParts(text, letter){
+        letter = (letter || '').toUpperCase();
+        if (!letter || !text) return [];
+        var marks = [], m, out = [];
+        var PAREN = /\(\s*([A-Za-z](?:\s*(?:[,–—-]|and|&)\s*[A-Za-z])*)\s*\)/g;
+        var BARE = /(^|[.;]\s+)([A-Za-z])(?:[,:)]|\.(?=\s))\s/g;
+        while ((m = PAREN.exec(text))) marks.push({ at: m.index, l: letters(m[1]) });
+        while ((m = BARE.exec(text))) marks.push({ at: m.index + m[1].length, l: [m[2].toUpperCase()] });
+        marks.sort(function(a, b){ return a.at - b.at; });
+        marks.forEach(function(k, i){
+          if (k.l.indexOf(letter) < 0) return;
+          var j = i + 1; while (j < marks.length && marks[j].at === k.at) j++;
+          var end = j < marks.length ? marks[j].at : text.length;
+          while (end > k.at && /\s/.test(text.charAt(end - 1))) end--;
+          var prev = out[out.length - 1];
+          if (prev && prev[1] >= k.at - 1) prev[1] = Math.max(prev[1], end); else if (end > k.at) out.push([k.at, end]);
+        });
+        return out;
+      }
+      // the figure the panel shows now, sent when it changed (returned, for tests)
+      function followNow(){
+        if (!follow.on || !figs.length) return null;
+        var fig = follow.pin, panel = follow.pinPanel;
+        if (fig < 0) {
+          var r = pick(onScreen(), follow.cur);
+          if (r) { follow.cur = r.fig; follow.panel = r.panel; }
+          fig = follow.cur < 0 ? 0 : follow.cur; panel = follow.cur < 0 ? '' : follow.panel;
+        }
+        var key = fig + '|' + panel + '|' + (follow.pin >= 0);
+        if (key !== follow.sent) {
+          follow.sent = key;
+          var d = data(fig), shown = d.title ? (d.caption ? d.title + ' ' + d.caption : d.title) : d.caption;
+          d.panel = panel; d.pinned = follow.pin >= 0; d.count = figs.length; d.ranges = legendParts(shown, panel);
+          send({ follow: d });
+        }
+        return { fig: fig, panel: panel, pinned: follow.pin >= 0 };
+      }
+      function pinFig(i, panel){
+        panel = (panel || '').toUpperCase();
+        if (follow.pin === i && follow.pinPanel === panel) { follow.pin = -1; follow.pinPanel = ''; }
+        else { follow.pin = i; follow.pinPanel = panel; }
+        return followNow();
+      }
+      function scrolled(){
+        if (!follow.on) return;
+        clearTimeout(follow.timer);
+        var now = Date.now();
+        if (now - follow.last > 900) { follow.last = now; followNow(); }
+        follow.timer = setTimeout(function(){ follow.last = Date.now(); followNow(); }, 250);
+      }
+      if (window.addEventListener) { window.addEventListener('scroll', scrolled, { passive: true }); window.addEventListener('resize', scrolled); }
+      window.luntaFigures.follow = function(on){
+        follow.on = !!on; follow.sent = ''; clearTimeout(follow.timer);
+        if (!on) { follow.pin = -1; follow.pinPanel = ''; return null; }
+        return followNow();
+      };
+      window.luntaFigures.followNow = followNow;
+      window.luntaFigures.pin = function(i, panel){ return figs[i] ? pinFig(i, panel) : null; };
+      window.luntaFigures.unpin = function(){ follow.pin = -1; follow.pinPanel = ''; return followNow(); };
+      window.luntaFigures.pick = pick;
+      window.luntaFigures.legendParts = legendParts;
+
       // the cards
       document.documentElement.classList.toggle('m-cards', window.__luntaFigureCards !== false);
       // (each figure's data once: the cards and the list sent below are made from the same, as a paper
@@ -519,7 +653,9 @@ extension ReaderAssets {
         var sel = window.getSelection();
         if (ref) {
           if (sel && !sel.isCollapsed) return;
-          var i = +ref.getAttribute('data-fig-ref'); if (!figs[i] || !openFig(i, ref.getAttribute('data-panel'), null)) return;
+          var i = +ref.getAttribute('data-fig-ref'); if (!figs[i]) return;
+          if (follow.on) pinFig(i, ref.getAttribute('data-panel'));   // the figure panel: pinned there (again: unpinned)
+          else if (!openFig(i, ref.getAttribute('data-panel'), null)) return;
         } else if (card) {
           if (!openFig(+card.getAttribute('data-fig-card'), '', null)) return;
         } else {

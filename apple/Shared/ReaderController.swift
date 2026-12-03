@@ -9,6 +9,11 @@ final class ReaderController: ObservableObject {
     var onFigure: ((ReaderFigure) -> Void)?
     /// The paper's figures (label, title, thumbnail), sent by the page when it loads.
     @Published var figures: [ReaderFigure] = []
+    /// The figure panel beside the text (FigurePanel.swift): the figure the text on screen is about,
+    /// or the one pinned; nil while the panel is off.
+    @Published var followed: FollowedFigure?
+    /// The figure panel is shown: the page sends the figure to show as the reader scrolls.
+    var figurePanelOn = false
     /// Highlights the reading view couldn't find in its text (e.g. after it was rebuilt from
     /// another source): shown as such in the highlights list instead of silently disappearing.
     @Published var missingAnnotations: Set<String> = []

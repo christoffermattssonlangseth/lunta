@@ -367,6 +367,49 @@ final class LayoutCheckTests: XCTestCase {
         }
     }
 
+    /// iPad in landscape, read full screen: the figure panel beside the text follows the reading (the
+    /// fixture mentions Figure 1, then Figure 2, further down), pins its figure, and opens it.
+    func test09bReaderFigurePanel() {
+        guard !phone, ["reader-figure-panel"].contains(where: wants) else { return }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launch(["-openPaper", "fx:reading", "-fullScreen", "-readerFigurePanel", "YES"], waitFor: nil)
+        waitForReader()
+        let panel = element("reader.figurePanel"), label = element("figurePanel.label")
+        if !panel.waitForExistence(timeout: 3) { tap(button("Read Full Screen")) }
+        guard panel.waitForExistence(timeout: 10), label.waitForExistence(timeout: 10) else {
+            XCTFail("[\(config)] no figure panel beside the text (iPad, landscape, full screen)"); return
+        }
+        shot("reader-figure-panel", settle: 2)
+        // scrolling the text (left of the panel) down to Figure 2's paragraph
+        var seen = [label.label]
+        for _ in 0..<12 where !label.label.contains("Figure 2") {
+            scroll(atX: 0.3)
+            Thread.sleep(forTimeInterval: 1.2)   // (sent once scrolling pauses)
+            if seen.last != label.label { seen.append(label.label) }
+        }
+        print("[\(config)] figure panel showed: \(seen)")
+        XCTAssertTrue(seen.contains { $0.contains("Figure 1") }, "[\(config)] the panel never showed Figure 1: \(seen)")
+        XCTAssertTrue(label.label.contains("Figure 2"), "[\(config)] the panel didn't follow the text to Figure 2: \(seen)")
+        shot("reader-figure-panel-2")
+        // pinned: it stays while the text goes back to Figure 1
+        if tap(element("figurePanel.pin")) {
+            XCTAssertTrue(button("Unpin Figure").waitForExistence(timeout: 4), "[\(config)] the figure wasn't pinned")
+            for _ in 0..<3 { app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.3))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.75))) }
+            Thread.sleep(forTimeInterval: 1.5)
+            XCTAssertTrue(label.label.contains("Figure 2"), "[\(config)] the pinned figure changed: \(label.label)")
+            shot("reader-figure-panel-pinned")
+            tap(button("Unpin Figure"))
+            Thread.sleep(forTimeInterval: 1.5)
+            print("[\(config)] figure panel after unpinning: \(label.label)")
+        } else { XCTFail("[\(config)] no pin button") }
+        // the panel's image opens the figure viewer
+        if tap(element("figurePanel.image")) {
+            XCTAssertTrue(button("Close").waitForExistence(timeout: 5), "[\(config)] the figure viewer didn't open")
+            shot("reader-figure-panel-viewer", settle: 1.5)
+        } else { XCTFail("[\(config)] no figure image in the panel") }
+    }
+
     // MARK: - New for You
 
     func test10ForYou() {

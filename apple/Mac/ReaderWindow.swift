@@ -23,6 +23,10 @@ struct ReaderWindow: View {
     @State private var autoHighlighter = AutoHighlighter()
     @State private var figure: ReaderFigure?
     @State private var showFigures = false
+    /// The figure panel beside the text (FigurePanel.swift), when the window is wide enough.
+    @AppStorage(FigurePanelSetting.key) private var figurePanel = true
+    /// The reading view's width (the panel needs room beside the text).
+    @State private var readerWidth: CGFloat = 0
     @State private var error: String?
     /// The PDF is in iCloud or Google Drive and couldn't be downloaded: why (with Try Again).
     @State private var pdfProblem: String?
@@ -122,17 +126,27 @@ struct ReaderWindow: View {
                     if controller.pageGone {
                         PageGoneView(hasPDF: model.paper(paperID)?.hasPdf == true, retry: { controller.retryPage() }, showPDF: { mode = .pdf })
                     } else if let book {
-                        EpubWebView(url: chapters?.url ?? URL(fileURLWithPath: book.combined), readAccess: URL(fileURLWithPath: book.dir),
-                                    fontScale: fontScale, theme: theme, paged: paged, findBar: find.shown, scrollRequest: scrollRequest, controller: controller) { id in current = id }
-                            .safeAreaInset(edge: .bottom) {
-                                if listening { NarrationBar(narrator: narrator) { stopListening() } }
+                        HStack(spacing: 0) {
+                            EpubWebView(url: chapters?.url ?? URL(fileURLWithPath: book.combined), readAccess: URL(fileURLWithPath: book.dir),
+                                        fontScale: fontScale, theme: theme, paged: paged, findBar: find.shown, scrollRequest: scrollRequest, controller: controller) { id in current = id }
+                                .safeAreaInset(edge: .bottom) {
+                                    if listening { NarrationBar(narrator: narrator) { stopListening() } }
+                                }
+                                .overlay(alignment: .top) { ResumeNote(text: position.note).animation(.easeOut, value: position.note) }
+                                // "Opening…" until the page has drawn itself (not an empty page meanwhile)
+                                .overlay {
+                                    PageOpeningView(controller: controller, background: theme.page ?? Color(nsColor: .textBackgroundColor),
+                                                    hasPDF: model.paper(paperID)?.hasPdf == true, showPDF: { mode = .pdf })
+                                }
+                            // a wide window: the figure the text is about, beside it
+                            if showsFigurePanel {
+                                FigurePanel(controller: controller, theme: theme)
+                                    .frame(width: FigurePanelSetting.width(readerWidth))
+                                    .transition(.move(edge: .trailing))
                             }
-                            .overlay(alignment: .top) { ResumeNote(text: position.note).animation(.easeOut, value: position.note) }
-                            // "Opening…" until the page has drawn itself (not an empty page meanwhile)
-                            .overlay {
-                                PageOpeningView(controller: controller, background: theme.page ?? Color(nsColor: .textBackgroundColor),
-                                                hasPDF: model.paper(paperID)?.hasPdf == true, showPDF: { mode = .pdf })
-                            }
+                        }
+                        .animation(.easeInOut(duration: 0.2), value: showsFigurePanel)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { readerWidth = $0 }
                     } else if model.preparing[paperID] != nil || model.addProblems[paperID] != nil {
                         adding
                     } else if let error {
@@ -227,6 +241,13 @@ struct ReaderWindow: View {
                                 .environmentObject(model)
                         }
                         FiguresButton(controller: controller) { showFigures = true }
+                        if !controller.figures.isEmpty {
+                            Toggle(isOn: $figurePanel) { Image(systemName: "sidebar.right") }
+                                .toggleStyle(.button)
+                                .help(figurePanelFits ? (figurePanel ? "Hide the figure panel" : "Show the figure the text is about beside it")
+                                                      : "Figure panel: make the window wider to show it")
+                                .accessibilityLabel("Figure Panel")
+                        }
                         Button { asking.toggle() } label: { Image(systemName: asking ? "sparkles.rectangle.stack.fill" : "sparkles") }
                             .help("Ask about this paper (Apple Intelligence)")
                             .keyboardShortcut("j", modifiers: .command)
@@ -273,6 +294,7 @@ struct ReaderWindow: View {
         .sheet(isPresented: $exportingComments) { ExportCommentsSheet(paperID: paperID).environmentObject(model) }
         .onChange(of: paper?.annotationCount) { refreshHighlights() }
         .onChange(of: highlightMode) { _, on in controller.setHighlightMode(on, color: hlColor) }
+        .onChange(of: showsFigurePanel, initial: true) { _, on in controller.setFigurePanel(on) }
         .onChange(of: highlightModeColor) { controller.setHighlightMode(highlightMode, color: hlColor) }
         .onAppear { model.reading.insert(paperID) }
         .showsPendingHighlight(paperID) { pdfOnly, delay in if !pdfOnly || mode == .pdf { showPendingHighlight(after: delay) } }
@@ -334,6 +356,10 @@ struct ReaderWindow: View {
             if mode == .pdf { try? await Task.sleep(for: .milliseconds(500)); find.pageSettled() }
         }
     }
+
+    /// The window has room for the figure panel beside the text, and the paper has figures.
+    private var figurePanelFits: Bool { readerWidth >= FigurePanelSetting.minWidth && !controller.figures.isEmpty }
+    private var showsFigurePanel: Bool { figurePanel && figurePanelFits && mode == .reading && book != nil && !controller.pageGone }
 
     /// The reading view couldn't be opened (not made yet, or not downloaded): why, with Try Again.
     /// A paper just added, with nothing to read yet: what is known of it, and what is being done.
