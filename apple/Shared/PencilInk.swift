@@ -71,7 +71,10 @@ enum InkFiles {
         guard let others = NSFileVersion.unresolvedConflictVersionsOfItem(at: url), !others.isEmpty else { return false }
         var merged = read(url) ?? PKDrawing()
         func key(_ s: PKStroke) -> String {
-            "\(s.path.creationDate.timeIntervalSinceReferenceDate)|\(s.path.count)|\(s.ink.inkType.rawValue)|\(Int(s.renderBounds.midX))|\(Int(s.renderBounds.midY))"
+            // an empty stroke's bounds are infinite: Int(.infinity) would trap
+            let b = s.renderBounds
+            let mx = b.midX.isFinite ? Int(b.midX) : 0, my = b.midY.isFinite ? Int(b.midY) : 0
+            return "\(s.path.creationDate.timeIntervalSinceReferenceDate)|\(s.path.count)|\(s.ink.inkType.rawValue)|\(mx)|\(my)"
         }
         var have = Set(merged.strokes.map(key))
         for v in others {
@@ -123,6 +126,9 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
         guard UIDevice.current.userInterfaceIdiom == .pad else { return }   // iPhone: no Pencil, PDF as before
         #endif
         if v !== pdfView {
+            #if os(iOS)
+            releaseOverlays()
+            #endif
             pdfView = v
             overlays = [:]
             #if os(iOS)
@@ -162,7 +168,27 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
         markup = false
         flush()
         poll?.invalidate(); poll = nil
+        #if os(iOS)
+        releaseOverlays()
+        if let b = background { NotificationCenter.default.removeObserver(b); background = nil }
+        #endif
     }
+
+    #if os(iOS)
+    /// The tool picker lets go of the overlays and the responder (the PDF view goes or changes).
+    private func releaseOverlays() {
+        for o in overlays.values {
+            toolPicker.setVisible(false, forFirstResponder: o)
+            toolPicker.removeObserver(o)
+            _ = o.resignFirstResponder()
+        }
+        overlays = [:]
+        if let r = responder {
+            toolPicker.setVisible(false, forFirstResponder: r)
+            r.resignFirstResponder()
+        }
+    }
+    #endif
 
     private func url(_ page: Int) -> URL? { folder?.appendingPathComponent(InkFiles.name(page: page)) }
 
@@ -240,17 +266,27 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
         pending[page] = nil
         guard let u = url(page) else { return }
         let d = drawings[page] ?? PKDrawing()
+        #if os(iOS)
+        // the app may be going to the background: iOS gives the write time to finish
+        let task = UIApplication.shared.beginBackgroundTask(withName: "Saving a drawing")
+        #endif
         Self.writer.async { [weak self] in
             InkFiles.write(d, to: u)
             let at = InkFiles.modified(u)
-            DispatchQueue.main.async { self?.stamps[page] = at }
+            DispatchQueue.main.async {
+                self?.stamps[page] = at
+                #if os(iOS)
+                if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
+                #endif
+            }
         }
     }
 
-    /// Saves what's waiting now (leaving the PDF, the app going to the background).
+    /// Saves what's waiting now (leaving the PDF, the app going to the background). The writes go
+    /// on in the background: waiting for them here (an iCloud file can be busy) would freeze the
+    /// screen, and iOS ends an app whose main thread doesn't answer.
     func flush() {
         for (i, w) in pending { w.cancel(); save(i) }
-        Self.writer.sync {}
     }
 
     // MARK: PDFPageOverlayViewProvider
@@ -259,6 +295,8 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
         MainActor.assumeIsolated {
             guard folder != nil, let doc = view.document else { return nil }
             let i = doc.index(for: page)
+            // a page of another document (the PDF was just replaced): no overlay
+            guard i != NSNotFound, i >= 0, i < doc.pageCount else { return nil }
             let o = InkOverlay(page: i, size: InkFiles.pageSize(page), owner: self)
             o.show(drawings[i] ?? PKDrawing())
             #if os(iOS)
@@ -307,10 +345,12 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
             if markup, let t = pickedTool { o.tool = t }
         }
         guard let r = responder else { return }
-        toolPicker.setVisible(markup, forFirstResponder: r)
         if markup {
+            guard r.window != nil else { return }   // the PDF view isn't on screen (any more)
+            toolPicker.setVisible(true, forFirstResponder: r)
             r.becomeFirstResponder()
         } else {
+            toolPicker.setVisible(false, forFirstResponder: r)
             // whichever of them has the tool picker
             r.resignFirstResponder()
             overlays.values.forEach { _ = $0.resignFirstResponder() }
@@ -329,7 +369,7 @@ private final class InkResponder: UIView {
 }
 
 /// A page's canvas: drawn on with the Pencil (fingers keep scrolling and zooming the PDF).
-final class InkOverlay: PKCanvasView, PKCanvasViewDelegate {
+final class InkOverlay: PKCanvasView {
     let page: Int
     /// The page's size in page space.
     let pageSize: CGSize
@@ -338,6 +378,9 @@ final class InkOverlay: PKCanvasView, PKCanvasViewDelegate {
     private var pageDrawing = PKDrawing()
     private var shownWidth: CGFloat = 0
     private var applying = false
+    /// The canvas's delegate: a separate object (a scroll view that is its own delegate can loop
+    /// on the delegate calls UIKit forwards).
+    private let watcher = InkCanvasWatcher()
 
     init(page: Int, size: CGSize, owner: PDFInk) {
         self.page = page
@@ -350,7 +393,8 @@ final class InkOverlay: PKCanvasView, PKCanvasViewDelegate {
         isScrollEnabled = false
         overrideUserInterfaceStyle = .light   // ink colours as on paper (the page is white)
         isUserInteractionEnabled = false
-        delegate = self
+        watcher.overlay = self
+        delegate = watcher
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -371,12 +415,18 @@ final class InkOverlay: PKCanvasView, PKCanvasViewDelegate {
         if bounds.width > 0, abs(bounds.width - shownWidth) > 0.5 { show(pageDrawing) }
     }
 
-    func canvasViewDrawingDidChange(_ canvas: PKCanvasView) {
+    fileprivate func drawingDidChange() {
         guard !applying, bounds.width > 0 else { return }
         let s = scale
         pageDrawing = drawing.transformed(using: CGAffineTransform(scaleX: 1 / s, y: 1 / s))
         owner?.changed(page, pageDrawing)
     }
+}
+
+/// Hears an overlay's drawing change (the overlay's delegate).
+private final class InkCanvasWatcher: NSObject, PKCanvasViewDelegate {
+    weak var overlay: InkOverlay?
+    func canvasViewDrawingDidChange(_ canvas: PKCanvasView) { overlay?.drawingDidChange() }
 }
 
 /// Markup on/off for the PDF view (shown on iPad only; iPhone has no Pencil).
