@@ -790,6 +790,7 @@ struct AnnotationsList: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
             ForEach(list) { a in
+                HStack(alignment: .top, spacing: 6) {
                 Button { if a.isPaperNote { onEdit(a) } else { onShow(a) } } label: {
                     if a.isFigureMark { markRow(a) } else {
                     HStack(alignment: .top, spacing: 10) {
@@ -813,6 +814,16 @@ struct AnnotationsList: View {
                     }
                 }
                 .buttonStyle(.plain)
+                // editing in plain sight (the menu and the swipe are easy to miss, above all on an iPad)
+                Button { onEdit(a) } label: {
+                    Image(systemName: "square.and.pencil").font(.body).foregroundStyle(Color.luntaTeal)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(a.note.isEmpty ? "Add a note" : "Edit note")
+                .accessibilityIdentifier("annotation-edit")
+                }
                 .contextMenu {
                     Button("Edit…") { onEdit(a) }
                     if !a.isFigureMark { Button("Copy Quote") { copyText(a.quote) } }
