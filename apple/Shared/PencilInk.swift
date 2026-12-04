@@ -102,6 +102,12 @@ enum InkFiles {
 final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
     /// Markup mode (iPad): the Pencil draws on the pages and the tool picker shows.
     @Published var markup = false { didSet { if markup != oldValue { applyMarkup() } } }
+    #if DEBUG
+    /// UI tests (InkStrokeTests): `-inkAnyInput` lets a finger draw (the simulator has no Pencil), and
+    /// the Markup button's accessibility value says how many strokes page 1 has.
+    static let anyInput = ProcessInfo.processInfo.arguments.contains("-inkAnyInput")
+    @Published private(set) var testStrokes = 0
+    #endif
 
     /// The paper's folder (where the PDF is).
     private(set) var folder: URL?
@@ -256,6 +262,9 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
     /// A page's drawing changed here: saved once the strokes pause.
     fileprivate func changed(_ page: Int, _ d: PKDrawing) {
         drawings[page] = d
+        #if DEBUG
+        if Self.anyInput, page == 0 { testStrokes = d.strokes.count }
+        #endif
         pending[page]?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.save(page) }
         pending[page] = work
@@ -390,6 +399,9 @@ final class InkOverlay: PKCanvasView {
         backgroundColor = .clear
         isOpaque = false
         drawingPolicy = .pencilOnly
+        #if DEBUG
+        if PDFInk.anyInput { drawingPolicy = .anyInput }   // UI tests: a finger draws as the Pencil does
+        #endif
         isScrollEnabled = false
         overrideUserInterfaceStyle = .light   // ink colours as on paper (the page is white)
         isUserInteractionEnabled = false
@@ -432,6 +444,11 @@ private final class InkCanvasWatcher: NSObject, PKCanvasViewDelegate {
 /// Markup on/off for the PDF view (shown on iPad only; iPhone has no Pencil).
 struct PDFMarkupButton: View {
     @ObservedObject var ink: PDFInk
+    #if DEBUG
+    private var testValue: String { PDFInk.anyInput ? "\(ink.testStrokes) strokes on page 1" : "" }
+    #else
+    private var testValue: String { "" }
+    #endif
     var body: some View {
         Button { ink.markup.toggle() } label: {
             Image(systemName: "pencil.tip.crop.circle")
@@ -441,6 +458,7 @@ struct PDFMarkupButton: View {
                 .background(ink.markup ? Color.accentColor : .clear, in: Circle())
         }
         .accessibilityLabel(ink.markup ? "Markup on" : "Markup off")
+        .accessibilityValue(testValue)
         .help("Draw on the pages with Apple Pencil")
     }
 }
