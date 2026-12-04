@@ -73,6 +73,14 @@ pub fn summary_acceptable(s: &str) -> bool {
     !REFUSALS.iter().any(|r| low.starts_with(r) || low.contains(&format!(" {r}")))
 }
 
+/// The summary begins the way the instructions rule out ("This paper", "The study", …): small
+/// models often do anyway.
+pub fn summary_opener_banned(s: &str) -> bool {
+    const OPENERS: [&str; 5] = ["this paper", "this study", "the study", "the authors", "in this"];
+    let low = s.trim_start_matches(|c: char| c == '"' || c == '“' || c.is_whitespace()).to_lowercase();
+    OPENERS.iter().any(|o| low.starts_with(o))
+}
+
 /// A turn of a conversation.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct ChatTurn {

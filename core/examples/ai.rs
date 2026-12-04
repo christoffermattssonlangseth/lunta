@@ -3,10 +3,24 @@
 //!   cargo run --release --features llm --example ai -- download desktop|phone <dir>
 //!   cargo run --release --features llm --example ai -- summarize <model.gguf> <source.txt> [title]
 //!   cargo run --release --features llm --example ai -- ask <model.gguf> <fulltext.txt> <question>
+//!   cargo run --release --features llm --example ai -- summarize-batch <model.gguf> <sources.jsonl> <out.jsonl>
 //!
 //! <source.txt> is what the reader's luntaSummarySource gives for a paper
 //! (scripts/summary-source.mjs <all.xhtml> prints it).
+//!
+//! summarize-batch (the summary evaluation, eval/summaries): the model is loaded once; each line of
+//! <sources.jsonl> is {"id", "title", "source"}, each line written to <out.jsonl> is {"id", "model",
+//! "text" (the cleaned answer, also when the apps would refuse it), "acceptable" (what the apps
+//! would show), "seconds", "first_seconds"}. Ids already in <out.jsonl> are skipped, so a run that
+//! was stopped goes on where it was.
+//!
+//! LUNTA_SUMMARY_VARIANT tries other prompts than the apps' (the default): a comma-separated list of
+//! "positive" (the opening asked for, with examples of one, not only the openings ruled out),
+//! "examples" (two worked examples before the paper: Lunta's own UI-test fixture paper and a
+//! made-up trial, each summary written for it) and "retry" (once more, warmer, when the summary
+//! begins with "This study", "The authors" …).
 
+use lunta_core::llm::prompt::{self, ChatTurn};
 use lunta_core::llm::{ask, download, models, AiEngine};
 use lunta_core::model::{Paper, PaperMeta};
 use std::io::Write;
@@ -63,6 +77,66 @@ fn main() {
                 s.unwrap_or_else(|| "(not a summary)".into())
             );
         }
+        Some("summarize-batch") => {
+            let (model_arg, out_arg) = (arg(1), arg(3));
+            let model = Path::new(&model_arg);
+            let label = model.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let out = Path::new(&out_arg);
+            let done: std::collections::HashSet<String> = std::fs::read_to_string(out)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                .filter_map(|v| v["id"].as_str().map(String::from))
+                .collect();
+            let todo: Vec<serde_json::Value> = std::fs::read_to_string(arg(2))
+                .expect("sources.jsonl")
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| serde_json::from_str(l).expect("a JSON line"))
+                .filter(|v: &serde_json::Value| !done.contains(v["id"].as_str().unwrap_or("")))
+                .collect();
+            eprintln!("{} to do, {} done before", todo.len(), done.len());
+            let variant = Variant::from_env();
+            eprintln!("variant: {}", variant.name);
+            let e = AiEngine::load_model(model, "test", 4096, None).expect("model");
+            let mut file = std::fs::OpenOptions::new().create(true).append(true).open(out).expect("out.jsonl");
+            for (k, v) in todo.iter().enumerate() {
+                let id = v["id"].as_str().unwrap_or_default();
+                let t = Instant::now();
+                let mut first: Option<f64> = None;
+                let mut last = String::new();
+                let (title, source) = (v["title"].as_str().unwrap_or_default(), v["source"].as_str().unwrap_or_default());
+                let mut write = |temperature: f32| {
+                    e.write_summary_with(&variant.instructions, &variant.examples, title, source, temperature, &mut |s| {
+                        first.get_or_insert(t.elapsed().as_secs_f64());
+                        last = s.to_string();
+                        true
+                    })
+                };
+                let mut r = write(0.2);
+                let mut retried = false;
+                // retry: once more, warmer, when the answer begins as the instructions rule out
+                if variant.retry && matches!(&r, Ok(Some(s)) if prompt::summary_opener_banned(s)) {
+                    retried = true;
+                    let again = write(0.7);
+                    if matches!(&again, Ok(Some(s)) if !prompt::summary_opener_banned(s)) {
+                        r = again;
+                    }
+                }
+                let (text, acceptable) = match r {
+                    Ok(Some(s)) => (s, true),
+                    Ok(None) => (last, false),
+                    Err(err) => (format!("(error: {err})"), false),
+                };
+                let line = serde_json::json!({
+                    "id": id, "model": label, "variant": variant.name, "retried": retried, "text": text, "acceptable": acceptable,
+                    "seconds": (t.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+                    "first_seconds": first.map(|f| (f * 10.0).round() / 10.0),
+                });
+                writeln!(file, "{line}").expect("write");
+                eprintln!("{}/{} {id} {:.1} s{}", k + 1, todo.len(), t.elapsed().as_secs_f64(), if acceptable { "" } else { " (not acceptable)" });
+            }
+        }
         Some("ask") => {
             let text = std::fs::read_to_string(arg(2)).expect("full text");
             let e = AiEngine::load_model(Path::new(&arg(1)), "test", 4096, None).expect("model");
@@ -85,6 +159,47 @@ fn main() {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: ai download desktop|phone <dir> | summarize <model.gguf> <source.txt> [title] | ask <model.gguf> <fulltext.txt> <question>");
+    eprintln!("usage: ai download desktop|phone <dir> | summarize <model.gguf> <source.txt> [title] | summarize-batch <model.gguf> <sources.jsonl> <out.jsonl> | ask <model.gguf> <fulltext.txt> <question>");
     std::process::exit(2)
+}
+
+/// A summary prompt to try (LUNTA_SUMMARY_VARIANT).
+struct Variant {
+    name: String,
+    instructions: String,
+    examples: Vec<ChatTurn>,
+    retry: bool,
+}
+
+const POSITIVE_OPENING: &str = "Begin with the main finding or with what was studied, in the paper's own terms \
+(for example \"Upper-layer neurons switch on…\" or \"Daily text-message reminders raised…\"), \
+never with \"This paper\", \"This study\", \"The study\", \"The authors\" or \"In this\".";
+
+const EXAMPLE_1_TITLE: &str = "Spatial transcriptomics maps of cell types in the developing mouse cortex reveal layer-specific programmes";
+const EXAMPLE_1_SOURCE: &str = "Abstract\n\nCells in the developing cortex are born in the ventricular zone and migrate outward, so that each layer is built from the inside out over a few days. Where each cell type sits, and which genes it switches on once it arrives, has been hard to see in intact tissue. We profiled 1.2 million cells in 48 sections of mouse cortex from embryonic day 14.5 to postnatal day 56 with an imaging-based spatial transcriptomics method and mapped 132 cell types onto their layers. Excitatory neurons of the upper layers switch on layer-specific transcriptional programmes within a day of arriving, while interneurons keep the programme of their birthplace for a week. Astrocytes follow the neurons they sit beside. The maps, the code and a browser for the data are openly available.\n\nHere we ask when the layer-specific programmes start, and whether they depend on where a cell is or where it was born. We answer with maps made every two days across the period in which the layers form.";
+const EXAMPLE_1_SUMMARY: &str = "Upper-layer excitatory neurons of the developing mouse cortex switch on layer-specific transcriptional programmes within a day of arriving, whereas interneurons keep the programme of their birthplace for a week. Imaging-based spatial transcriptomics of 1.2 million cells in 48 sections, from embryonic day 14.5 to postnatal day 56, placed 132 cell types in their layers. Astrocytes took on the programme of the neurons beside them. The maps, code and a data browser are openly available.";
+const EXAMPLE_2_TITLE: &str = "Daily text-message reminders and adherence to inhaled corticosteroids in adults with persistent asthma: a randomised trial";
+const EXAMPLE_2_SOURCE: &str = "Abstract\n\nAdherence to inhaled corticosteroids is often below half of prescribed doses. We randomly assigned 412 adults with persistent asthma to daily text-message reminders or usual care for 12 months. Adherence, measured by electronic inhaler monitors, was 68% with reminders and 49% with usual care. Severe exacerbations occurred in 11% and 17% of participants, respectively (hazard ratio 0.62, 95% CI 0.38–1.01). The effect on adherence waned after the sixth month.\n\nDiscussion\n\nReminders raised adherence for as long as they were new; after six months participants increasingly ignored them. The trial was not powered for exacerbations.";
+const EXAMPLE_2_SUMMARY: &str = "Daily text-message reminders raised adherence to inhaled corticosteroids in adults with persistent asthma from 49% to 68% of prescribed doses over 12 months, measured by electronic inhaler monitors. The trial randomly assigned 412 adults to reminders or usual care. Severe exacerbations were less frequent with reminders (11% vs 17%; hazard ratio 0.62, 95% CI 0.38–1.01), but the trial was not powered for them. The effect on adherence waned after the sixth month, as participants began to ignore the messages.";
+
+impl Variant {
+    fn from_env() -> Variant {
+        let spec = std::env::var("LUNTA_SUMMARY_VARIANT").unwrap_or_default();
+        let has = |w: &str| spec.split(',').any(|x| x.trim() == w);
+        let mut instructions = prompt::SUMMARY_INSTRUCTIONS.to_string();
+        if has("positive") {
+            let banned = "Start with the substance: never begin with \"This paper\", \"This study\", \"The study\", \"The authors\" or \"In this\".";
+            assert!(instructions.contains(banned), "SUMMARY_INSTRUCTIONS changed: update the positive variant");
+            instructions = instructions.replace(banned, POSITIVE_OPENING);
+        }
+        let mut examples = vec![];
+        if has("examples") {
+            for (t, src, sum) in [(EXAMPLE_1_TITLE, EXAMPLE_1_SOURCE, EXAMPLE_1_SUMMARY), (EXAMPLE_2_TITLE, EXAMPLE_2_SOURCE, EXAMPLE_2_SUMMARY)] {
+                examples.push(ChatTurn { role: "user".into(), text: prompt::summary_prompt(t, src) });
+                examples.push(ChatTurn { role: "assistant".into(), text: sum.into() });
+            }
+        }
+        let name = if spec.trim().is_empty() { "default".to_string() } else { spec.replace(',', "+") };
+        Variant { name, instructions, examples, retry: has("retry") }
+    }
 }

@@ -160,18 +160,32 @@ impl AiEngine {
     /// Writes a summary of the paper from luntaSummarySource's text; `on_text` gets the summary
     /// so far, cleaned. None when the answer isn't a summary (a refusal, a fragment).
     pub fn write_summary(&self, title: &str, source: &str, on_text: &mut dyn FnMut(&str) -> bool) -> Result<Option<String>, AiError> {
-        let user = prompt::summary_prompt(title, source);
-        let mut p = prompt::chatml(prompt::SUMMARY_INSTRUCTIONS, &[ChatTurn { role: "user".into(), text: user.clone() }], false);
+        self.write_summary_with(prompt::SUMMARY_INSTRUCTIONS, &[], title, source, 0.2, on_text)
+    }
+
+    /// write_summary with other instructions, example turns (a user turn and the assistant's
+    /// answer each) before the paper, and another temperature: the summary evaluation's variants
+    /// (eval/summaries, core/examples/ai.rs). None when the answer isn't a summary.
+    pub fn write_summary_with(
+        &self, instructions: &str, examples: &[ChatTurn], title: &str, source: &str, temperature: f32,
+        on_text: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<Option<String>, AiError> {
+        let turns = |src: &str| {
+            let mut t = examples.to_vec();
+            t.push(ChatTurn { role: "user".into(), text: prompt::summary_prompt(title, src) });
+            t
+        };
+        let mut p = prompt::chatml(instructions, &turns(source), false);
         // the excerpts are cut to fit when a paper's text takes more tokens than usual
         let budget = self.context.saturating_sub(prompt::SUMMARY_TOKENS + 16) as usize;
         let n = self.engine.count_tokens(&p);
         if n > budget {
             let keep = (source.split_whitespace().count() * budget / n * 92 / 100).max(250);
             let cut = source.split(' ').take(keep).collect::<Vec<_>>().join(" ");
-            p = prompt::chatml(prompt::SUMMARY_INSTRUCTIONS, &[ChatTurn { role: "user".into(), text: prompt::summary_prompt(title, &cut) }], false);
+            p = prompt::chatml(instructions, &turns(&cut), false);
         }
         let mut last = String::new();
-        let raw = self.run(&p, prompt::SUMMARY_TOKENS, 0.2, &mut |t| {
+        let raw = self.run(&p, prompt::SUMMARY_TOKENS, temperature, &mut |t| {
             let c = prompt::clean_summary(t);
             if c != last && !c.is_empty() {
                 last = c;

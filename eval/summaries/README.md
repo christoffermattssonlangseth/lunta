@@ -1,0 +1,59 @@
+# Summary evaluation
+
+How good are the on-device model's paper summaries (the Summary card), and does a change (a
+prompt, a retry, another base model, a fine-tuned model) make them better? A fixed set of papers,
+the apps' own code for what the model reads and writes, and rule-based scores.
+
+**Papers:** the 230 open-access PMC papers of the conversion evaluation (`eval/results/corpus.csv`,
+CC BY / CC0), as the converters read their PDFs. Split once by a seeded hash of the PMCID into
+**dev** (50 papers: try things here) and **test** (180: held out, only to compare finished
+candidates, so improvements aren't tuned to the papers they're measured on).
+
+**What the model reads:** `scripts/summary-source.mjs`, the reader's `luntaSummarySource` (the
+abstract, the aims at the end of the introduction, the start of the discussion and conclusion,
+1900 words at most), on the reading view in `eval/data/out/<system>/<PMCID>/book.epub`.
+
+**What the model writes:** `core/examples/ai.rs summarize-batch`, the apps' `write_summary`
+(core/src/llm: the same instructions, prompt, cleaning and acceptance as Windows, Linux and
+Android; the Apple apps run the same prompt with MLX).
+
+```sh
+python3 eval/summaries/s1_sources.py                       # → eval/data/summaries/sources.jsonl
+(cd core && cargo build --release --features llm --example ai)
+core/target/release/examples/ai download desktop eval/data/models   # Qwen3 4B (pinned, SHA-256 checked)
+core/target/release/examples/ai download phone eval/data/models     # Qwen3 1.7B
+mkdir -p eval/data/summaries/runs
+core/target/release/examples/ai summarize-batch eval/data/models/Qwen3-4B-Q4_K_M.gguf \
+    eval/data/summaries/sources.jsonl eval/data/summaries/runs/qwen3-4b.jsonl
+python3 eval/summaries/s3_score.py --split dev eval/data/summaries/runs/*.jsonl
+```
+
+**Scores** (`s3_score.py`; no model judges): shown by the apps, 60–110 words, 3–4 sentences, a
+banned opener ("This paper…"), a list/heading/markdown left in, hype words, numbers not found in
+the excerpt (invented or computed: listed in `report.md` to check by hand), and how much is copied
+word for word from the excerpt. These measure the rules and catch invented numbers; they don't
+measure whether a summary picks the right findings, which still needs a person reading a sample
+side by side.
+
+**Training data:** papers used to fine-tune a model must not come from this corpus (or must leave
+the test split out), and target summaries must be ones we may train on (not another provider's
+model output; see the fine-tuning notes).
+
+## First results (dev split, 50 papers, 4 Dec 2026)
+
+| run | 3–4 sentences | banned opener | with ungrounded numbers |
+|---|---|---|---|
+| Qwen3 4B, the apps' prompt (Mac, iPhone, iPad, Windows, Linux) | 100 % | 30 % | 8 % |
+| Qwen3 1.7B, the apps' prompt (Android phones) | 84 % | 86 % | 4 % |
+| 1.7B, opening asked for (`positive`) | 92 % | 78 % | 2 % |
+| 1.7B, two worked examples (`examples`) | 80 % | 66 % | 2 % |
+| 1.7B, retry when the opener is banned (`retry`) | 80 % | 82 % | 6 % |
+| 1.7B, all three | 82 % | 60 % | 4 % |
+
+All runs: 94–100 % at 60–110 words, no format left, nothing copied from the excerpt beyond a few
+8-word runs. The banned openers are nearly all "The study investigated/evaluated/examined…" and
+"The paper discusses…". Prompting moves the 1.7B model little; the worked examples aren't copied
+(ungrounded numbers don't rise).
+
+Variants: `LUNTA_SUMMARY_VARIANT=positive,examples,retry core/target/release/examples/ai summarize-batch …`
+(the variants are in core/examples/ai.rs; the apps' prompt is unchanged).
