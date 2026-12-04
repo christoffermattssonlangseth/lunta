@@ -57,3 +57,19 @@ All runs: 94–100 % at 60–110 words, no format left, nothing copied from the 
 
 Variants: `LUNTA_SUMMARY_VARIANT=positive,examples,retry core/target/release/examples/ai summarize-batch …`
 (the variants are in core/examples/ai.rs; the apps' prompt is unchanged).
+
+## Facts checked against the excerpt (dev split, 4 Dec 2026)
+
+`s4_blind.py` puts each paper's excerpt beside its two summaries (Qwen3 4B and 1.7B, the apps'
+prompt) in a random order, unlabelled. Codex (OpenAI) checked every claim against the excerpt alone,
+not knowing which model wrote which (verdicts in eval/data/summaries/blind/, key.json unblinds them).
+A summary is faithful with nothing wrong and nothing unsupported; overstatements are counted apart.
+
+| model | faithful | wrong | unsupported | overstated |
+|---|---|---|---|---|
+| Qwen3 4B | 26 of 50 | 19 | 8 | 15 |
+| Qwen3 1.7B | 26 of 50 | 19 | 6 | 16 |
+
+Both models were faithful on the same 15 papers and not on 13. The errors are mostly about
+comparisons: which measure was more sensitive, which way a percentage runs ("43.8 % higher before"
+read as "a 43.8 % increase"), which method did what. One reviewer, not yet checked by a person.
