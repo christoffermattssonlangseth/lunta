@@ -94,3 +94,18 @@ Codex checked all five runs blind (blind2/, five summaries per paper in a random
 count. The first and second checks agree on the apps' prompt in 49 of 50 papers, but the same Codex
 session made both, so that isn't an independent measure. The best, abstract + careful + greedy
 (also the fastest), goes to the 180 test papers next.
+
+## Test split (180 papers, Qwen3 4B, 4 Dec 2026)
+
+Codex, blind (blind3/), the apps' prompt against abstract + careful + greedy:
+
+| run | faithful | wrong | unsupported | overstated |
+|---|---|---|---|---|
+| the apps' prompt | 135 of 180 (75 %) | 36 | 11 | 44 |
+| abstract + careful + greedy | 144 of 180 (80 %) | 39 | 6 | 27 |
+
+Better on 27 papers, worse on 18 (p = 0.23); dev and test together 43 / 27 (p = 0.07). Fewer
+overstatements (44 → 27) and fewer unsupported claims, as many wrong ones; about 6 s a summary
+instead of 7 (a shorter prompt). Codex was more lenient on this larger set than on the dev split (75 %
+faithful against 54 % for the same prompt), so the rates of the three checks don't compare; within a
+check the two prompts were judged together, blind, and do.
