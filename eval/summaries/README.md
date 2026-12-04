@@ -73,3 +73,24 @@ A summary is faithful with nothing wrong and nothing unsupported; overstatements
 Both models were faithful on the same 15 papers and not on 13. The errors are mostly about
 comparisons: which measure was more sensitive, which way a percentage runs ("43.8 % higher before"
 read as "a 43.8 % increase"), which method did what. One reviewer, not yet checked by a person.
+
+## Prompts for accuracy (Qwen3 4B, dev split, 4 Dec 2026)
+
+Variants (core/examples/ai.rs): `careful` (comparisons, directions and numbers as the excerpts state
+them), `greedy` (temperature 0), `abstract` (the abstract alone), and agy's `facts` (facts copied out
+first, then the summary from them) and `check` (the model checks its draft and may revise it).
+Codex checked all five runs blind (blind2/, five summaries per paper in a random order):
+
+| run | faithful | wrong | unsupported | overstated | better / worse than the apps' prompt (papers) |
+|---|---|---|---|---|---|
+| abstract + careful + greedy | 34 of 50 | 13 | 11 | 7 | 16 / 9 (p = 0.23) |
+| facts + greedy | 31 | 13 | 12 | 11 | 11 / 7 |
+| facts + greedy + check | 31 | 13 | 12 | 10 | 11 / 7 |
+| careful + greedy | 28 | 16 | 10 | 12 | 7 / 6 |
+| the apps' prompt | 27 | 17 | 9 | 15 | – |
+
+(p: exact two-sided sign test on the papers where the two differ.) `facts` breaks the format more
+(no SUMMARY: in 9 of 50, 3–4 sentences in 78 %); `check` revised 14 summaries without changing the
+count. The first and second checks agree on the apps' prompt in 49 of 50 papers, but the same Codex
+session made both, so that isn't an independent measure. The best, abstract + careful + greedy
+(also the fastest), goes to the 180 test papers next.

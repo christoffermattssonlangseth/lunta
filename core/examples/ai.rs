@@ -18,7 +18,10 @@
 //! "positive" (the opening asked for, with examples of one, not only the openings ruled out),
 //! "examples" (two worked examples before the paper: Lunta's own UI-test fixture paper and a
 //! made-up trial, each summary written for it) and "retry" (once more, warmer, when the summary
-//! begins with "This study", "The authors" …).
+//! begins with "This study", "The authors" …), "careful" (comparisons, directions and numbers kept as
+//! the excerpts state them), "greedy" (temperature 0), "abstract" (only the abstract given),
+//! "facts" (facts copied out first, then the summary from them) and "check" (a second pass: the
+//! model checks its summary against the excerpts and may give a revised one); the last two are agy's.
 
 use lunta_core::llm::prompt::{self, ChatTurn};
 use lunta_core::llm::{ask, download, models, AiEngine};
@@ -105,15 +108,17 @@ fn main() {
                 let t = Instant::now();
                 let mut first: Option<f64> = None;
                 let mut last = String::new();
-                let (title, source) = (v["title"].as_str().unwrap_or_default(), v["source"].as_str().unwrap_or_default());
+                let title = v["title"].as_str().unwrap_or_default();
+                let source_owned = variant.source(v["source"].as_str().unwrap_or_default());
+                let source = source_owned.as_str();
                 let mut write = |temperature: f32| {
-                    e.write_summary_with(&variant.instructions, &variant.examples, title, source, temperature, &mut |s| {
+                    e.write_summary_with(&variant.instructions, &variant.examples, title, source, temperature, variant.max_tokens, &mut |s| {
                         first.get_or_insert(t.elapsed().as_secs_f64());
                         last = s.to_string();
                         true
                     })
                 };
-                let mut r = write(0.2);
+                let mut r = write(variant.temperature);
                 let mut retried = false;
                 // retry: once more, warmer, when the answer begins as the instructions rule out
                 if variant.retry && matches!(&r, Ok(Some(s)) if prompt::summary_opener_banned(s)) {
@@ -123,13 +128,37 @@ fn main() {
                         r = again;
                     }
                 }
-                let (text, acceptable) = match r {
+                let (mut text, mut acceptable) = match r {
                     Ok(Some(s)) => (s, true),
                     Ok(None) => (last, false),
                     Err(err) => (format!("(error: {err})"), false),
                 };
+                // facts: the summary is what follows "SUMMARY:"
+                let mut facts = String::new();
+                if variant.facts {
+                    if let Some(i) = text.find("SUMMARY:") {
+                        facts = text[..i].trim().to_string();
+                        text = text[i + "SUMMARY:".len()..].trim().to_string();
+                    }
+                    acceptable = prompt::summary_acceptable(&text);
+                }
+                // check: the model checks its summary against the excerpts and may revise it
+                let mut revised = false;
+                if variant.check && acceptable {
+                    let user = format!("Paper excerpt:\n\n{source}\n\nDraft summary:\n{text}\n\n{CHECK}");
+                    if let Ok(answer) = e.plain_answer(&variant.instructions, &user, 400) {
+                        let answer = prompt::clean_summary(&answer);
+                        if let Some(i) = answer.find("REVISED:") {
+                            let new = answer[i + "REVISED:".len()..].trim().to_string();
+                            if prompt::summary_acceptable(&new) {
+                                text = new;
+                                revised = true;
+                            }
+                        }
+                    }
+                }
                 let line = serde_json::json!({
-                    "id": id, "model": label, "variant": variant.name, "retried": retried, "text": text, "acceptable": acceptable,
+                    "id": id, "model": label, "variant": variant.name, "retried": retried, "revised": revised, "facts": facts, "text": text, "acceptable": acceptable,
                     "seconds": (t.elapsed().as_secs_f64() * 10.0).round() / 10.0,
                     "first_seconds": first.map(|f| (f * 10.0).round() / 10.0),
                 });
@@ -169,7 +198,33 @@ struct Variant {
     instructions: String,
     examples: Vec<ChatTurn>,
     retry: bool,
+    temperature: f32,
+    abstract_only: bool,
+    max_tokens: u32,
+    facts: bool,
+    check: bool,
 }
+
+/// "facts" (agy's proposal): the facts copied first, as a scratchpad, then the summary from them.
+const FACTS: &str = "First write FACTS: followed by 3 or 4 short points copied verbatim or nearly so from the excerpts, \
+each keeping the exact subject, group or method, direction of any comparison, number, and any qualifier or exception. \
+Then write SUMMARY: followed by 3 or 4 plain sentences (60 to 110 words) using only those facts. \
+Keep the exact direction of every comparison or percentage (never rewrite \"A was 43.8% higher than B\" as an increase or decrease). \
+Keep qualifiers and exceptions; if a nuance won't fit, leave the claim out rather than overgeneralize. \
+Give a number only with the group, method or measure it belongs to.";
+
+/// "check" (agy's proposal): the model checks its draft for the errors found most often.
+const CHECK: &str = "Check the draft summary strictly against the paper excerpt above for only these errors: \
+1. a reversed comparison or an altered percentage or direction; \
+2. a number, finding or mechanism attached to the wrong group, drug, method or measure; \
+3. a dropped exception, subgroup limit or hedge (\"trended toward\" or \"possible\" stated as certain). \
+If there are no such errors, reply with exactly: OK \
+Otherwise reply with REVISED: followed by the corrected summary in 3 or 4 plain sentences (60 to 110 words).";
+
+const CAREFUL: &str = "Every claim must be stated exactly as the excerpts state it. \
+For a comparison, keep who was compared with whom and which way the difference goes; \
+say which group, method or measure a number belongs to, and give a number only with what it measures. \
+When unsure about a detail, leave it out rather than guess.";
 
 const POSITIVE_OPENING: &str = "Begin with the main finding or with what was studied, in the paper's own terms \
 (for example \"Upper-layer neurons switch on…\" or \"Daily text-message reminders raised…\"), \
@@ -199,7 +254,27 @@ impl Variant {
                 examples.push(ChatTurn { role: "assistant".into(), text: sum.into() });
             }
         }
+        if has("facts") {
+            instructions = instructions.replace("No title, no list, no headings, no preamble.", "No title, no headings, no preamble.");
+            instructions = format!("{instructions} {FACTS}");
+        }
+        if has("careful") {
+            instructions = format!("{instructions} {CAREFUL}");
+        }
         let name = if spec.trim().is_empty() { "default".to_string() } else { spec.replace(',', "+") };
-        Variant { name, instructions, examples, retry: has("retry") }
+        let temperature = if has("greedy") { 0.0 } else { 0.2 };
+        Variant { name, instructions, examples, retry: has("retry"), temperature, abstract_only: has("abstract"),
+            max_tokens: if has("facts") { prompt::SUMMARY_TOKENS + 250 } else { prompt::SUMMARY_TOKENS }, facts: has("facts"), check: has("check") }
+    }
+
+    /// The excerpts given: all of them, or only the abstract when there is one ("abstract").
+    fn source(&self, source: &str) -> String {
+        if !self.abstract_only {
+            return source.to_string();
+        }
+        let Some(start) = source.find("Abstract:") else { return source.to_string() };
+        let rest = &source[start..];
+        let end = rest.find("\nFrom ").unwrap_or(rest.len());
+        rest[..end].trim().to_string()
     }
 }

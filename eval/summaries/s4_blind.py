@@ -14,12 +14,13 @@ ap = argparse.ArgumentParser()
 ap.add_argument("runs", nargs="+")
 ap.add_argument("--parts", type=int, default=2)
 ap.add_argument("--split", default="dev")
+ap.add_argument("--name", default="blind", help="folder under eval/data/summaries")
 a = ap.parse_args()
 src = {json.loads(l)["id"]: json.loads(l) for l in open(DATA / "sources.jsonl")}
 runs = {Path(r).stem: {json.loads(l)["id"]: json.loads(l)["text"] for l in open(r)} for r in a.runs}
 ids = [i for i in src if src[i]["split"] == a.split and all(i in r for r in runs.values())]
-rng = random.Random("lunta-blind-2026-12-04")
-out = DATA / "blind"
+rng = random.Random(f"lunta-{a.name}-2026-12-04")
+out = DATA / a.name
 out.mkdir(exist_ok=True)
 key, parts = {}, [[] for _ in range(a.parts)]
 for n, i in enumerate(ids):
