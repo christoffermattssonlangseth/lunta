@@ -319,8 +319,10 @@ final class LayoutCheckTests: XCTestCase {
             if readerMenu("Highlights & Notes") {
                 let export = app.buttons["export-comments"].firstMatch
                 // at the largest text sizes the button is below the highlights: scroll the list to it
-                for _ in 0..<6 where !(export.exists && export.isHittable) {
-                    app.swipeUp(velocity: .slow)
+                // (an iPad's sheet at AXL takes more than six slow swipes, each note's row taller with its
+                // edit button)
+                for _ in 0..<14 where !(export.exists && export.isHittable) {
+                    app.swipeUp()
                     _ = export.waitForExistence(timeout: 1)
                 }
                 if tap(export) {
@@ -570,6 +572,9 @@ final class LayoutCheckTests: XCTestCase {
     /// papers fill in in the library.
     func test15CitationAddSlowly() {
         guard wants("cite-add") else { return }
+        // iPad: landscape, the library beside the reader (in portrait an iPad mini's list lies over
+        // the paper when it opens at launch), so both the citations and the library are in view
+        if !phone { XCUIDevice.shared.orientation = .landscapeLeft }
         launch(["-openPaper", "fx:reading", "-uiTestSlowAdd"], waitFor: nil)
         waitForReader()
         let web = app.webViews.firstMatch
@@ -596,9 +601,20 @@ final class LayoutCheckTests: XCTestCase {
             if !back.exists { web.tap() }
             guard tap(back, timeout: 4) else { XCTFail("[\(config)] no way back from the reader"); return }
         }
+        // iPad: the list beside the reader is scrolled to the open paper and the new ones are at its
+        // top, so it is swiped toward the top while waiting (on the list itself: the app's normalized
+        // coordinates stay in portrait in landscape)
+        // (the papers' column: the collection view that isn't the sidebar, bound by index so that it
+        // stays found whichever rows are in view)
+        let list = phone ? app.collectionViews.firstMatch
+            : app.collectionViews.allElementsBoundByIndex.first { !$0.staticTexts["Starred"].exists } ?? app.collectionViews.firstMatch
         let filled = app.staticTexts.matching(NSPredicate(format: "label == 'A slowly added paper about spatial transcriptomics'"))
-        let both = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count >= 2"), object: filled)
-        XCTAssertEqual(XCTWaiter().wait(for: [both], timeout: 15), .completed, "[\(config)] the two papers added from the cards didn't both fill in")
+        // (5 s each as stubbed; a busy simulator takes several times that: the time is noted below)
+        let deadline = Date().addingTimeInterval(60)
+        while filled.count < 2 && Date() < deadline {
+            if !phone && list.exists { list.swipeDown(velocity: .fast) } else { Thread.sleep(forTimeInterval: 1) }
+        }
+        XCTAssertGreaterThanOrEqual(filled.count, 2, "[\(config)] the two papers added from the cards didn't both fill in")
         note("cite-add-to-details", Date().timeIntervalSince(t0))
         shot("cite-added-library", settle: 0.5)
     }

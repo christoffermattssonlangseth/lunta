@@ -8,7 +8,8 @@ import XCTest
 final class InkStrokeTests: XCTestCase {
     func testStrokesOnAPDFPage() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .pad, "drawing on PDFs is iPad only")
-        XCUIDevice.shared.orientation = .portrait
+        // landscape: the list beside the PDF (in portrait an iPad mini's list lies over it)
+        XCUIDevice.shared.orientation = .landscapeLeft
         let fixture = Bundle(for: InkStrokeTests.self).url(forResource: "Fixture", withExtension: nil)!.path
         let app = XCUIApplication()
         app.launchArguments = ["-uiTestFixture", fixture, "-libraryStorage", "device", "-noNotificationPrompt",
@@ -19,7 +20,7 @@ final class InkStrokeTests: XCTestCase {
             app.launchEnvironment[k] = "http://127.0.0.1:9"
         }
         app.launch()
-        defer { app.terminate() }
+        defer { app.terminate(); XCUIDevice.shared.orientation = .portrait }
 
         let markup = app.buttons["Markup on"]
         XCTAssertTrue(markup.waitForExistence(timeout: 20), "Markup didn't come on in the PDF")
