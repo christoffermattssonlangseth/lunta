@@ -52,11 +52,15 @@ device_type() {
   esac
 }
 
+# the newest iOS runtime that runs device type $1 (a runtime made for one new model, such as
+# iOS-27-2-iPhone19-4, has the same version but runs only that model)
 runtime() {
   xcrun simctl list runtimes -j | /usr/bin/python3 -I -c '
 import json, sys
-rs = [r for r in json.load(sys.stdin)["runtimes"] if r["platform"] == "iOS" and r["isAvailable"]]
-print(sorted(rs, key=lambda r: r["version"])[-1]["identifier"])'
+t = sys.argv[1]
+rs = [r for r in json.load(sys.stdin)["runtimes"] if r["platform"] == "iOS" and r["isAvailable"]
+      and any(d["identifier"] == t for d in r.get("supportedDeviceTypes", []))]
+print(sorted(rs, key=lambda r: (r["version"], len(r.get("supportedDeviceTypes", []))))[-1]["identifier"])' "$1"
 }
 
 # the simulators this run made (a file: device_udid runs in a subshell)
@@ -70,7 +74,7 @@ for rt, ds in json.load(sys.stdin)["devices"].items():
     for d in ds:
         if d["name"] == sys.argv[1] and d["isAvailable"]: print(d["udid"]); sys.exit()' "$name")
   if [ -z "$udid" ]; then
-    udid=$(xcrun simctl create "$name" "$(device_type "$1")" "$(runtime)")
+    udid=$(xcrun simctl create "$name" "$(device_type "$1")" "$(runtime "$(device_type "$1")")")
     echo "$udid" >>"$made"
   fi
   echo "$udid"
