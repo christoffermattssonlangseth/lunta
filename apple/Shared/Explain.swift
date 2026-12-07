@@ -260,6 +260,11 @@ struct ExplainingBanner: View {
         // (a view that is always there, so the sheet below can be shown with no note showing)
         ZStack {
             Color.clear.frame(width: 1, height: 1).allowsHitTesting(false)
+                .sheet(item: $controller.shownAuthor) { q in
+                    if let model = controller.model {
+                        AuthorSheet(query: q, paperID: controller.paperID).environmentObject(model)
+                    }
+                }
             switch controller.explainStatus {
             case .working(let who):
                 HStack(spacing: 8) {

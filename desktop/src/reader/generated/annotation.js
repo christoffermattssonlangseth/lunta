@@ -10,6 +10,8 @@ mark.m-ex { background: rgba(130,110,230,.07); border-bottom: 1.5px dotted rgba(
 mark.m-ex-end::after { content: "✦"; margin-left: .15em; padding: 0 .1em; color: rgba(115,95,215,.85);
   font: .7em -apple-system, system-ui, sans-serif; vertical-align: .35em; line-height: 1; text-indent: 0; }
 mark.m-ex-pending::after { content: "✦…"; opacity: .6; }
+.lunta-author { cursor: pointer; border-radius: 3px; }
+.lunta-author:hover { text-decoration: underline dotted; text-underline-offset: 3px; }
 @media (prefers-color-scheme: dark) { mark.m-ex { background: rgba(160,140,255,.08); } mark.m-ex-end::after { color: rgba(175,155,255,.9); } }
 html.m-hlmode[data-hlcolor="yellow"] ::selection { background: rgba(250,212,77,.55); }
 html.m-hlmode[data-hlcolor="green"] ::selection { background: rgba(140,209,122,.55); }
@@ -232,6 +234,33 @@ mark.m-hl.m-flash { box-shadow: 0 0 0 4px rgba(242,180,90,.55); }
     explainTag(id, true);
     return true;
   };
+  // the title page's author names: each one tappable (the app offers their papers, on OpenAlex too).
+  // Spans around the names leave the page's text as it was, so highlights keep their places.
+  function authorNames(){
+    // (only where the app answers the tap: the Mac, iPhone and iPad)
+    var h = window.webkit && window.webkit.messageHandlers; if (!h || !h.ann) return;
+    document.querySelectorAll('p.authors').forEach(function(p){
+      if (p.getAttribute('data-lunta-authors') || p.children.length) return;
+      p.setAttribute('data-lunta-authors', '1');
+      var parts = p.textContent.split(', ');
+      p.textContent = '';
+      parts.forEach(function(n, i){
+        if (i) p.appendChild(document.createTextNode(', '));
+        var s = document.createElement('span');
+        s.className = 'lunta-author'; s.setAttribute('role', 'button'); s.textContent = n;
+        p.appendChild(s);
+      });
+    });
+  }
+  authorNames();
+  document.addEventListener('DOMContentLoaded', authorNames);
+  document.addEventListener('click', function(ev){
+    if (ext || document.body.classList.contains('listening')) return;
+    var a = ev.target.closest && ev.target.closest('.lunta-author'); if (!a) return;
+    var sel = window.getSelection(); if (sel && !sel.isCollapsed) return;
+    try { window.webkit.messageHandlers.ann.postMessage('__au__:' + a.textContent.trim()); } catch (x) {}
+    ev.preventDefault(); ev.stopPropagation();
+  }, true);
   window.luntaShowAnnotation = function(id){
     var m = document.querySelector('mark[data-ann="' + id + '"]'); if (!m) return false;
     if (window.luntaMarkJump) window.luntaMarkJump();

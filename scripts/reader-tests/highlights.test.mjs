@@ -243,3 +243,19 @@ test('highlight mode (iPhone) waits while a selection handle is still dragged', 
   assert.equal(hl.length, 1);
   assert.equal(JSON.parse(hl[0].slice(7)).quote, 'Another paragraph');
 });
+
+test('the title page\'s author names: each tappable, the page\'s text unchanged, a tap sends the name', () => {
+  const p = page(`<section><h1>A title</h1><p class="authors">Anna Berg, Jonas Ödman, Mia van Dijk</p><p id="p1">Body text.</p></section>`);
+  const names = p.doc.querySelectorAll('.lunta-author');
+  assert.deepEqual(names.map((n) => n.textContent), ['Anna Berg', 'Jonas Ödman', 'Mia van Dijk']);
+  assert.equal(p.doc.querySelector('p.authors').textContent, 'Anna Berg, Jonas Ödman, Mia van Dijk');
+  const click = (p.doc.listeners ?? []).filter((l) => l.type === 'click' && l.capture);
+  const ev = { type: 'click', target: names[1], preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+  click.forEach((l) => l.fn(ev));
+  assert.deepEqual(p.sent.filter((x) => x.startsWith('__au__:')), ['__au__:Jonas Ödman']);
+  assert.ok(ev.prevented && ev.stopped);
+  // tapping the body text sends nothing of the kind
+  const ev2 = { type: 'click', target: p.doc.getElementById('p1'), preventDefault() {}, stopPropagation() {} };
+  click.forEach((l) => l.fn(ev2));
+  assert.equal(p.sent.filter((x) => x.startsWith('__au__:')).length, 1);
+});

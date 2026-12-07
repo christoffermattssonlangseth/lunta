@@ -47,6 +47,8 @@ final class ReaderController: ObservableObject {
     @Published var explainStatus: ExplainStatus?
     /// The explanation shown in its sheet (an explained passage tapped, or Show).
     @Published var shownExplanation: Annotation?
+    /// An author's name tapped on the title page (AuthorSheet.swift).
+    @Published var shownAuthor: AuthorQuery?
     /// Explain asks whether this paper's text may go to Claude or ChatGPT (ExplainingBanner's alert).
     @Published var consentAsk: ExplainProvider?
     var consentReply: ((Bool?) -> Void)?

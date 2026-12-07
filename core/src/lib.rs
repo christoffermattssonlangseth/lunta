@@ -964,6 +964,16 @@ impl Library {
         Ok(hits)
     }
 
+    /// An author and their papers on OpenAlex (blocking), papers already in the library marked: see
+    /// `metadata::author_works`. `doi`: the paper the name was read in, or "".
+    pub fn author_works(&self, name: String, doi: String, limit: u32) -> Result<metadata::AuthorWorks> {
+        let mut a = metadata::author_works(&name, &doi, limit)?;
+        for h in a.hits.iter_mut() {
+            h.in_library = self.find_by_doi(h.meta.doi.clone()).or_else(|| self.find_by_title(&h.meta.title)).map(|p| p.id);
+        }
+        Ok(a)
+    }
+
     /// New papers for a watch (author, topic, or citing a paper) published since `since` (YYYY-MM-DD).
     pub fn watch_new(&self, kind: metadata::WatchKind, value: String, since: String, limit: u32) -> Result<Vec<metadata::DiscoverHit>> {
         let mut hits = metadata::watch_new(kind, &value, &since, limit)?;

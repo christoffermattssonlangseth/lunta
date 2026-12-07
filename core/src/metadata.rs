@@ -1917,6 +1917,93 @@ pub fn journal_name(query: &str) -> Result<Option<String>> {
 }
 
 /// Parses an OpenAlex /works list.
+/// An author as OpenAlex knows them, and their papers (newest first): `author_works`.
+#[derive(uniffi::Record, Clone, Debug, Default)]
+pub struct AuthorWorks {
+    /// The name OpenAlex gives (may differ from the paper's spelling).
+    pub name: String,
+    /// OpenAlex author id ("A5023888391"), "" when none was found.
+    pub openalex: String,
+    /// ORCID iD ("0000-0002-…"), or "".
+    pub orcid: String,
+    /// Where they were last ("Karolinska Institutet"), or "".
+    pub institution: String,
+    pub works_count: u32,
+    /// Whether they were found through this paper's own author list (rather than by name alone).
+    pub through_paper: bool,
+    pub hits: Vec<DiscoverHit>,
+}
+
+/// Letters only, lower case, accents off: "Jonas Ödman" and "jonas odman" match.
+pub(crate) fn name_key(s: &str) -> String {
+    let d = crate::export::ascii_fold(s);
+    d.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()).map(|w| w.to_lowercase()).collect::<Vec<_>>().join(" ")
+}
+
+/// Whether two spellings of a name are the same person's: equal, or the same surname and first initial
+/// ("F. Karlsson" and "Filip Karlsson").
+pub(crate) fn same_person_name(a: &str, b: &str) -> bool {
+    let (a, b) = (name_key(a), name_key(b));
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    let (wa, wb): (Vec<&str>, Vec<&str>) = (a.split(' ').collect(), b.split(' ').collect());
+    wa.last() == wb.last() && wa.len() > 1 && wb.len() > 1 && wa[0].chars().next() == wb[0].chars().next()
+}
+
+/// The author `name` and their papers on OpenAlex. With `doi` (the paper the name was read in), the
+/// person is the one OpenAlex lists among that paper's authors, so a common name finds the right
+/// person; without it, or when the paper isn't on OpenAlex, the best match for the name.
+pub fn author_works(name: &str, doi: &str, limit: u32) -> Result<AuthorWorks> {
+    let name = name.trim();
+    let mut out = AuthorWorks { name: name.to_string(), ..Default::default() };
+    if name.is_empty() {
+        return Ok(out);
+    }
+    let doi = doi.trim().trim_start_matches("https://doi.org/").trim_start_matches("doi:");
+    if !doi.is_empty() {
+        if let Ok(w) = get_json(&format!("https://api.openalex.org/works/doi:{}?select=authorships", enc(doi))) {
+            let found = w["authorships"].as_array().into_iter().flatten().find(|a| {
+                let shown = s(&a["author"]["display_name"]);
+                let raw = s(&a["raw_author_name"]);
+                same_person_name(&shown, name) || same_person_name(&raw, name)
+            });
+            if let Some(a) = found {
+                out.openalex = s(&a["author"]["id"]).rsplit('/').next().unwrap_or("").to_string();
+                out.through_paper = !out.openalex.is_empty();
+            }
+        }
+    }
+    if out.openalex.is_empty() {
+        let a = get_json(&format!("https://api.openalex.org/authors?search={}&per_page=1&select=id", enc(name)))?;
+        out.openalex = s(&a["results"][0]["id"]).rsplit('/').next().unwrap_or("").to_string();
+    }
+    if out.openalex.is_empty() {
+        return Ok(out);
+    }
+    let a = get_json(&format!(
+        "https://api.openalex.org/authors/{}?select=display_name,orcid,works_count,last_known_institutions",
+        out.openalex
+    ))?;
+    let shown = s(&a["display_name"]);
+    if !shown.is_empty() {
+        out.name = shown;
+    }
+    out.orcid = s(&a["orcid"]).rsplit('/').next().unwrap_or("").to_string();
+    out.works_count = a["works_count"].as_u64().unwrap_or(0) as u32;
+    out.institution = s(&a["last_known_institutions"][0]["display_name"]);
+    out.hits = works(&format!(
+        "https://api.openalex.org/works?filter=author.id:{}&sort=publication_date:desc&per_page={}&select={}",
+        out.openalex,
+        limit.clamp(1, 50),
+        WORK_FIELDS
+    ))?;
+    Ok(out)
+}
+
 fn works(url: &str) -> Result<Vec<DiscoverHit>> {
     Ok(parse_works(&get_json(url)?))
 }
@@ -2179,6 +2266,17 @@ pub fn citing_new(doi: &str, exclude_author: &str, since: &str, limit: u32) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn author_names_match_across_spellings() {
+        assert!(same_person_name("Jonas Ödman", "jonas odman"));
+        assert!(same_person_name("F. Karlsson", "Filip Karlsson"));
+        assert!(same_person_name("Hanna van Ooijen", "Hanna van Ooijen"));
+        assert!(!same_person_name("Max Karlsson", "Filip Karlsson"));
+        assert!(!same_person_name("Karlsson", "Filip Karlsson"));
+        assert!(!same_person_name("", "Filip Karlsson"));
+    }
+
 
     fn fixture(name: &str) -> Value {
         let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testdata/metadata").join(name);
