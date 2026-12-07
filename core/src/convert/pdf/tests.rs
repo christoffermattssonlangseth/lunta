@@ -186,7 +186,9 @@ fn running_heads_are_noise() {
     let mut pages = Vec::new();
     for p in 0..4 {
         let mut lines = vec![line("Journal of Tests 12 (2024) 1-10", p, 72.0, 30.0, 8.0)];
-        lines.extend(para(LOREM, p, 72.0, 100.0, 5, 90));
+        // (each page its own text: the same line at the same height on every page is furniture)
+        let text = format!("{} {LOREM}", ["Alpha", "Beta", "Gamma", "Delta"][p]);
+        lines.extend(para(&text, p, 72.0, 100.0, 5, 90));
         pages.push(Page { width: 612.0, height: 792.0, lines, graphics: PageGraphics::default() });
     }
     let mut r = White;
@@ -194,6 +196,25 @@ fn running_heads_are_noise() {
     let an = Analyzer::new(pages.clone(), &mut r, &log);
     assert!(an.is_noise(&pages[2].lines[0]));
     assert!(!an.is_noise(&pages[2].lines[1]));
+}
+
+/// A foot in body type at 84% of the page (SportRxiv's "… is free to access, but not to run"), the
+/// same words at the same height on every page: noise. The body's lines are not.
+#[test]
+fn a_foot_in_body_type_at_the_same_height_is_noise() {
+    let mut pages = Vec::new();
+    for p in 0..4 {
+        let text = format!("{} {LOREM}", ["Alpha", "Beta", "Gamma", "Delta"][p]);
+        let mut lines = para(&text, p, 72.0, 100.0, 5, 90);
+        lines.push(line(&format!("SportRxiv is free to access, but not to run. Please consider {}", p + 2), p, 260.0, 668.3, 10.0));
+        pages.push(Page { width: 612.0, height: 792.0, lines, graphics: PageGraphics::default() });
+    }
+    let mut r = White;
+    let log = |_: &str| {};
+    let an = Analyzer::new(pages.clone(), &mut r, &log);
+    let foot = pages[2].lines.last().unwrap();
+    assert!(an.is_noise(foot));
+    assert!(!an.is_noise(&pages[2].lines[0]));
 }
 
 /// A running foot set a little inside the usual margin band (at 89% of a page with wide margins)
@@ -2979,4 +3000,40 @@ fn a_superscript_citation_broken_over_lines_is_one() {
     d.spans = vec![Span { text: "2".into(), sup: true, ..Default::default() }, Span { text: " Then".into(), ..Default::default() }];
     let p = Para::new(vec![a, b, c, d], 0, Kind::Text);
     assert_eq!(styled(&p), "models of growth and decay<sup>41-45</sup>. Here we ask as before.<sup>1,2</sup> Then");
+}
+
+/// A Nature comment: no "Abstract", a standfirst in larger type under the title, and the author list
+/// printed at the end in bold, with the affiliations and an e-mail after it. The standfirst is the
+/// abstract, the section headings after it stay headings, and the author list leaves the text: its
+/// names are under the title already, the affiliations and e-mail go to the front matter.
+#[test]
+fn a_comments_standfirst_and_its_author_list_at_the_end() {
+    let mut p1 = vec![
+        line("Comment", 0, 72.0, 50.0, 9.0),
+        bold(line("Boxes Come in Three Sizes", 0, 72.0, 80.0, 18.0)),
+        line("Boxes are everywhere in the lab and yet nobody has counted them properly, so here we", 0, 72.0, 120.0, 12.0),
+        line("count every box we could find and propose a scheme that sorts them into three sizes.", 0, 72.0, 135.0, 12.0),
+    ];
+    p1.extend(para(LOREM, 0, 72.0, 170.0, 8, 90));
+    let mut p2 = vec![bold(line("Scale", 1, 72.0, 72.0, 11.0))];
+    p2.extend(para(LOREM, 1, 72.0, 92.0, 6, 90));
+    p2.push(bold(line("Ada Lovelace1,2 & Alan Turing2", 1, 72.0, 200.0, 10.0)));
+    p2.push(line("1Department of Boxes, University of Somewhere, Somewhere, Nowhere.", 1, 72.0, 230.0, 8.0));
+    p2.push(line("e-mail: ada@example.org", 1, 72.0, 245.0, 8.0));
+    let pages = vec![
+        Page { width: 612.0, height: 792.0, lines: p1, graphics: PageGraphics::default() },
+        Page { width: 612.0, height: 792.0, lines: p2, graphics: PageGraphics::default() },
+    ];
+    let (paras, body) = analyse(pages);
+    let extra = PaperMeta { title: "Boxes Come in Three Sizes".into(), authors: vec!["Ada Lovelace".into(), "Alan Turing".into()], ..Default::default() };
+    let book = assemble(paras, PaperMeta::default(), &extra, body, &Options { offline: true, ..Default::default() }).unwrap();
+    let titles: Vec<&str> = book.chapters.iter().map(|c| c.title.as_str()).collect();
+    assert_eq!(titles.first(), Some(&"Abstract"), "{titles:?}");
+    assert!(book.chapters[0].html.contains("Boxes are everywhere in the lab"), "{}", book.chapters[0].html);
+    assert!(book.chapters[0].html.contains("so here we count every box"), "{}", book.chapters[0].html);
+    let all: String = book.chapters.iter().map(|c| c.html.as_str()).collect();
+    assert!(all.contains(">Scale<"), "{titles:?}");
+    assert!(!all.contains("Alan Turing") && !all.contains("Department of Boxes") && !all.contains("ada@example.org"), "{all}");
+    assert!(book.meta.affiliations_html.contains("Department of Boxes"), "{}", book.meta.affiliations_html);
+    assert!(book.meta.affiliations_html.contains("ada@example.org"), "{}", book.meta.affiliations_html);
 }

@@ -65,6 +65,31 @@ final class PDFTextTests: XCTestCase {
         XCTAssertTrue(all.contains("sentence 3 of page 4"), all)
     }
 
+    /// SportRxiv's foot: in the body's type, at 84% of the page, the same words at the same height on
+    /// every page. It goes; the text stays.
+    func testAFootInBodyTypeAtTheSameHeightGoes() async throws {
+        let book = try await PDFBook.build(Self.paperPDF(head: [("A Tiny Test Paper About Boxes", 18, true, 150, 80)], pages: 5,
+                                                          foot: "SportRxiv is free to access, but not to run. Please consider",
+                                                          footY: 668, footInBody: true),
+                                           meta: PaperMeta(), log: { _ in })
+        let all = book.chapters.map(\.html).joined()
+        XCTAssertFalse(all.contains("free to access"), all)
+        XCTAssertTrue(all.contains("sentence 3 of page 4"), all)
+    }
+
+    /// NEJM's "Methods" in spaced capitals, with a space a tenth of an em wide inside the word: one
+    /// word. A word space in a heading stays.
+    func testANarrowSpaceInsideAHeadingWordGoes() {
+        // Helvetica's space is 0.278 em (2.9 pt at 10.5 pt); 1.7 pt less character spacing on it: 1.2 pt
+        let data = WordSpacingTests.pdf("BT /F1 10.5 Tf 135 600 Td (Me) Tj -1.7 Tc ( ) Tj 0 Tc (thods) Tj ET "
+            + "BT /F1 9 Tf 62 580 Td (Study Design) Tj ET")
+        let an = PDFAnalyzer(doc: PDFDocument(data: data)!, log: { _ in })
+        an.extract()
+        let lines = an.pagesLines.joined().map { $0.text.trimmingCharacters(in: .whitespaces) }
+        XCTAssertTrue(lines.contains("Methods"), "\(lines)")
+        XCTAssertTrue(lines.contains("Study Design"), "\(lines)")
+    }
+
     func testAHeadingBesideALineIsALineOfItsOwn() {
         // Helvetica 10 pt: "or even HIV (human" is 89.48 pt wide, from 72 to 161.48; the next column's heading
         // in 13 pt 1.4 em further on the same baseline
@@ -104,7 +129,9 @@ final class PDFTextTests: XCTestCase {
 
     /// A one-column paper: the `head` lines (text, size, bold, x, y from the top) on the first page, then
     /// its first heading and paragraphs of body text; `foot` at 89% of every page's height.
-    static func paperPDF(head: [(String, CGFloat, Bool, CGFloat, CGFloat)], pages: Int = 2, foot: String? = nil) -> Data {
+    /// `footY`, `footInBody`: where the foot is drawn, and in the body's type rather than small bold.
+    static func paperPDF(head: [(String, CGFloat, Bool, CGFloat, CGFloat)], pages: Int = 2, foot: String? = nil,
+                         footY: CGFloat = 712, footInBody: Bool = false) -> Data {
         let data = NSMutableData()
         var box = CGRect(x: 0, y: 0, width: 612, height: 792)
         let ctx = CGContext(consumer: CGDataConsumer(data: data as CFMutableData)!, mediaBox: &box, nil)!
@@ -133,7 +160,7 @@ final class PDFTextTests: XCTestCase {
                 }
                 y += 8
             }
-            if let foot { draw(foot, small, 108, 712) }
+            if let foot { draw(foot, footInBody ? body : small, 108, footY) }
             ctx.endPDFPage()
         }
         ctx.closePDF()

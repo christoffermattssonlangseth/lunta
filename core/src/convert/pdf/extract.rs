@@ -208,6 +208,31 @@ fn attach_accents(cs: &mut Vec<C>) {
     }
 }
 
+/// A heading in spaced capitals with a space a tenth of an em wide inside a word, where a word
+/// space is a quarter ("Me thods", NEJM): not a word space. In a short line only, between letters
+/// set that close; justified text never squeezes its spaces that far.
+/// A heading's one word: a line of one space, capitalised, without a full stop, of 20 characters
+/// at most (some fonts' spaces are that narrow between words too: "thoroughly after handling.").
+fn drop_narrow_spaces(line: &mut Vec<C>) {
+    if line.len() > 20
+        || line.iter().filter(|c| is_space(c.ch)).count() != 1
+        || !line.first().is_some_and(|c| c.ch.is_uppercase())
+        || line.last().is_some_and(|c| matches!(c.ch, '.' | ',' | ';' | ':'))
+    {
+        return;
+    }
+    let mut k = 1;
+    while k + 1 < line.len() {
+        let (a, c, b) = (&line[k - 1], &line[k], &line[k + 1]);
+        let em = c.size.max(a.size).max(4.0);
+        if is_space(c.ch) && a.ch.is_alphabetic() && b.ch.is_alphabetic() && a.bx.w() > 0.0 && b.bx.w() > 0.0 && b.bx.x0 - a.bx.x1 < 0.15 * em {
+            line.remove(k);
+        } else {
+            k += 1;
+        }
+    }
+}
+
 fn is_space(c: char) -> bool {
     c.is_whitespace() && !matches!(c, '\n' | '\r')
 }
@@ -253,6 +278,11 @@ pub fn extract_lines(text: &PdfPageText, mb: &MediaBox, pno: usize, hidden: &Hid
             _ => char::from_u32(v),
         };
         let Some(mut ch) = ch else { continue };
+        // a zero-width space (Nature sets one after each hyphen, "single-\u{200B}cell", where a line may
+        // break): no character of the text, nor a word space
+        if matches!(ch, '\u{200B}' | '\u{2060}' | '\u{FEFF}') {
+            continue;
+        }
         // a symbol font's glyph named like a letter ("d" for Cell's bullets): what it shows
         if !is_space(ch) && (ch as u32) >= 0x20 {
             let name = c.font_name();
@@ -395,6 +425,7 @@ pub fn extract_lines(text: &PdfPageText, mb: &MediaBox, pno: usize, hidden: &Hid
     let mut raw_lines: Vec<Vec<C>> = raw_lines.into_iter().flat_map(split_numbers).collect();
     join_labels(&mut raw_lines);
     raw_lines.iter_mut().for_each(attach_accents);
+    raw_lines.iter_mut().for_each(drop_narrow_spaces);
     if std::env::var("P2E_DEBUG_LINES").ok().and_then(|v| v.parse::<usize>().ok()) == Some(pno + 1) {
         for l in &raw_lines {
             let t: String = l.iter().map(|c| c.ch).collect();
@@ -1110,6 +1141,27 @@ mod script_tests {
         assert!(l.spans.iter().any(|s| s.text == "3" && s.sub && !s.sup), "{:?}", l.spans);
         assert!(l.spans.iter().any(|s| s.text == "2" && s.sup && !s.sub), "{:?}", l.spans);
         assert!(l.spans.iter().all(|s| !(s.text.contains('′') && (s.sup || s.sub))), "{:?}", l.spans);
+    }
+
+    /// NEJM's "Me thods": a space between two letters set a tenth of an em apart goes, in a short
+    /// line; a word space in it ("Study Design") stays, and so does any space in a long line.
+    #[test]
+    fn narrow_spaces_inside_a_heading_word() {
+        let at = |ch: char, x0: f64, x1: f64| C { ch, size: 10.5, bx: R::new(x0, 100.0, x1, 110.0), base: 110.0, style: None, generated: false };
+        let text = |l: &Vec<C>| l.iter().map(|c| c.ch).collect::<String>();
+        let mut l = vec![at('M', 135.3, 144.1), at('e', 144.1, 150.3), at(' ', 150.3, 151.5), at('t', 151.5, 157.3), at('h', 157.3, 166.0)];
+        drop_narrow_spaces(&mut l);
+        assert_eq!(text(&l), "Meth");
+        let mut l = vec![at('y', 0.0, 5.0), at(' ', 5.0, 7.6), at('D', 7.6, 14.0), at('e', 14.0, 19.0)];
+        drop_narrow_spaces(&mut l);
+        assert_eq!(text(&l), "y De");
+        let mut long: Vec<C> = (0..21).map(|i| at(if i == 2 { ' ' } else { 'A' }, i as f64 * 5.0, i as f64 * 5.0 + 5.0)).collect();
+        drop_narrow_spaces(&mut long);
+        assert_eq!(long.len(), 21);
+        // words of a sentence's last line, however close
+        let mut l = vec![at('y', 0.0, 5.0), at(' ', 5.0, 5.5), at('a', 5.5, 10.0), at('.', 10.0, 12.0)];
+        drop_narrow_spaces(&mut l);
+        assert_eq!(text(&l), "y a.");
     }
 
     /// A ligature PDFium reads without a character comes back as the one that makes a word the

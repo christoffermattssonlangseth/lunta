@@ -192,6 +192,15 @@ final class PDFAnalyzer {
     /// Running heads and feet in small type set a little further in from the page's edge (between 9 and
     /// 14% of its height), always at the same height
     var runningInner = Set<String>()
+    /// Lines with the same words at the same height on at least half of the pages, in the top or bottom
+    /// fifth of the page, whatever their type size (SportRxiv's foot in body type, at 84% of the page).
+    var runningSame = Set<String>()
+    /// The key of `runningSame`: the line's words with only a page number at either end left out
+    /// (numbers inside the line count: "sentence 1 of page 3" is not "… of page 4").
+    static func sameKey(_ s: String) -> String {
+        s.lowercased().replacingOccurrences(of: #"^\s*\d+\s+|\s+\d+\s*$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+    }
     private var imageCounter = 0
     private var usedNames = Set<String>()
     /// `name`, or with "-2", "-3"… when an image of that name was made already: two equations on a
@@ -584,6 +593,22 @@ final class PDFAnalyzer {
             }
             while chars.last?.ch == " " { chars.removeLast() }
             guard !chars.isEmpty else { continue }
+            // a heading in spaced capitals with a space in the PDF a tenth of an em wide inside a word, where
+            // a word space is a quarter ("Me thods", NEJM): not a word space (in a short line only, between
+            // letters; justified text never squeezes its spaces that far): a heading's one word, so in a line
+            // of one space, capitalised, without a full stop, of 20 characters at most (PDFKit's boxes of
+            // some fonts' spaces are that narrow between words too: "thoroughly after handling.")
+            if chars.count <= 20, chars.filter({ $0.ch == " " }).count == 1, chars.first?.ch.first?.isUppercase == true,
+               !(chars.last.map { [".", ",", ";", ":"].contains($0.ch) } ?? false) {
+                var k = 1
+                while k < chars.count - 1 {
+                    let c = chars[k]
+                    if c.ch == " ", !c.added, c.box.w > 0, c.box.w < 0.15 * max(c.size, 4),
+                       chars[k - 1].ch.first?.isLetter == true, chars[k + 1].ch.first?.isLetter == true {
+                        chars.remove(at: k)
+                    } else { k += 1 }
+                }
+            }
             built.append((li, range, bbox, chars))
         }
         // Glyphs drawn twice in the same place (a book's bullets and line-end hyphens overprinted to look
@@ -1055,6 +1080,18 @@ final class PDFAnalyzer {
             }
         }
         runningInner = Set(at.filter { Double($0.value.n) >= max(minPages, 3) && $0.value.hi - $0.value.lo <= 3 }.keys)
+        var same: [String: (n: Int, lo: CGFloat, hi: CGFloat)] = [:]
+        for (pno, lines) in pagesLines.enumerated() {
+            let h = boxes[pno].height
+            var seen = Set<String>()
+            for l in lines where l.bbox.y0 < 0.14 * h || l.bbox.y1 > 0.80 * h {
+                let k = Self.sameKey(l.text)
+                guard k.filter(\.isLetter).count >= 3, seen.insert(k).inserted else { continue }
+                let e = same[k] ?? (0, .greatestFiniteMagnitude, -.greatestFiniteMagnitude)
+                same[k] = (e.n + 1, min(e.lo, l.bbox.y0), max(e.hi, l.bbox.y0))
+            }
+        }
+        runningSame = Set(same.filter { Double($0.value.n) >= max(3, 0.5 * Double(n)) && $0.value.hi - $0.value.lo <= 2 }.keys)
     }
 
     /// A superscript at the end of a line that the PDF gives as a line of its own (a footnote's or a
@@ -1100,6 +1137,7 @@ final class PDFAnalyzer {
         let inMargin = l.bbox.y0 < 0.09 * h || l.bbox.y1 > 0.91 * h
         if inMargin && (running.contains(norm(t)) || t.matches(#"^[\divxlcIVXLC\s\-–/of|]+$"#)) { return true }
         if (l.bbox.y0 < 0.14 * h || l.bbox.y1 > 0.86 * h) && !runningInner.isEmpty && runningInner.contains(norm(t)) { return true }
+        if (l.bbox.y0 < 0.14 * h || l.bbox.y1 > 0.80 * h) && !runningSame.isEmpty && runningSame.contains(Self.sameKey(t)) { return true }
         // the first page's fuller version of a running foot: "Chemistry – A European Journal, 2026; 32:e70999 https://doi.org/…"
         if inMargin && l.page == 0, case let nt = norm(t), running.contains(where: { $0.count >= 15 && nt.hasPrefix($0) }) { return true }
         if t.matches(#"^\d{1,4}$"#) && l.bbox.w < 25 { return true }
@@ -2199,8 +2237,18 @@ final class PDFAnalyzer {
             let unnumbered = t.replacingOccurrences(of: #"^\d+(\.\d+)*\.?\s+"#, with: "", options: .regularExpression)
             if Self.lowerCaseStart(unnumbered) || t.matches(#"(?i)^(key ?words|index terms)\s*[:.—–-]"#)
                 || t.matches(#"(?i)\bwww\.|https?://|@\w"#) { continue }
+            // (a bold run-in heading a point smaller than the text, NEJM's "Study Design and Randomization":
+            // only with a paragraph of text right below it, starting where it starts; a figure's or a
+            // table's bold labels have none)
+            func leadsText() -> Bool {
+                guard let k = paras.firstIndex(where: { $0 === p }), k + 1 < paras.count else { return false }
+                let q = paras[k + 1]
+                guard q.kind == .text, q.page == p.page, abs(q.size - body) < 0.6, q.text.count >= 150, let f = q.lines.first?.bbox else { return false }
+                return abs(f.x0 - p.bbox.x0) < 1.5 * body && f.y0 >= p.bbox.y1 - 1 && f.y0 - p.bbox.y1 < 1.5 * body
+            }
             if n <= 160 && p.lines.count <= 3 && !endsSentence {
                 if p.size >= body + 1 || Self.knownSections.test(t) || (boldish > 0.85 && n < 110 && p.size >= body - 0.6)
+                    || (boldish > 0.85 && n < 80 && p.size >= body - 1.2 && leadsText())
                     || (numbered && boldish > 0.5 && numberBold(p)) {
                     if p.size < body - 1.5 { continue }
                     p.kind = .heading
@@ -2732,11 +2780,27 @@ enum PDFBook {
         var merged: [Para] = []
         for p in paras {
             // (past figures, legends, front matter, notes and boxes set between the columns)
+            // (and past a figure's legend set as text in smaller type right after its caption, as many
+            // lines as it has: "… at a" / [Figure 2, its caption, (A–D) …, (E) …] / "range of …"; not
+            // smaller text that follows no caption, a box's first line in smaller type: "▲ Caution …")
+            // (one figure after another: each caption with the legend after it)
+            var legends = Set<Int>()
+            if p.kind == .text {
+                var k = merged.count - 1
+                while k >= 0 {
+                    var small: [Int] = []
+                    while k >= 0, merged[k].kind == .text, merged[k].size > 0, merged[k].size < p.size - 0.8 { small.append(k); k -= 1 }
+                    guard k >= 0, merged[k].kind == .caption || merged[k].kind == .figure else { break }
+                    legends.formUnion(small)
+                    while k >= 0, merged[k].kind == .caption || merged[k].kind == .figure { k -= 1 }
+                }
+            }
             if p.kind == .text, p.text.first?.isLowercase == true,
                // (and a piece of a line cropped as a formula, a lone "∗")
-               let j = merged.lastIndex(where: { ![.figure, .table, .caption, .front, .footnote, .sidenote, .code].contains($0.kind) && $0.boxed == p.boxed
-                   && !($0.kind == .equation && $0.eqLabel == nil && $0.text.trimmingCharacters(in: .whitespaces).count <= 3) }),
-               merged[j].kind == .text, merged[(j + 1)...].filter({ $0.boxed == p.boxed && $0.kind != .footnote && $0.kind != .sidenote }).count <= 8 {
+               let j = merged.indices.last(where: { i in let q = merged[i]
+                   return !legends.contains(i) && ![.figure, .table, .caption, .front, .footnote, .sidenote, .code].contains(q.kind) && q.boxed == p.boxed
+                   && !(q.kind == .equation && q.eqLabel == nil && q.text.trimmingCharacters(in: .whitespaces).count <= 3) }),
+               merged[j].kind == .text, merged.indices[(j + 1)...].filter({ !legends.contains($0) && merged[$0].boxed == p.boxed && merged[$0].kind != .footnote && merged[$0].kind != .sidenote }).count <= 8 {
                 let q = merged[j]
                 if !(q.text.hasSuffix(".") || q.text.hasSuffix("?") || q.text.hasSuffix("!") || q.text.hasSuffix(":")) {
                     q.lines += p.lines

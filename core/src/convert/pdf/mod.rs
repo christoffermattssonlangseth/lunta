@@ -628,17 +628,38 @@ pub fn assemble_book(
             }
         }
         if p.kind == Kind::Text && text.chars().next().is_some_and(|c| c.is_lowercase()) {
+            // (and past a figure's legend set as text in smaller type right after its caption, as many
+            // lines as it has: "… at a" / [Figure 2, its caption, (A–D) …, (E) …] / "range of …"; not
+            // smaller text that follows no caption, a box's first line in smaller type: "▲ Caution …";
+            // one figure after another: each caption with the legend after it)
+            let ps = p.size();
+            let mut legends: HashSet<usize> = HashSet::new();
+            let mut k = merged.len();
+            loop {
+                let mut small = Vec::new();
+                while k > 0 && merged[k - 1].kind == Kind::Text && merged[k - 1].size() > 0.0 && merged[k - 1].size() < ps - 0.8 {
+                    small.push(k - 1);
+                    k -= 1;
+                }
+                if k == 0 || !matches!(merged[k - 1].kind, Kind::Caption | Kind::Figure) {
+                    break;
+                }
+                legends.extend(small);
+                while k > 0 && matches!(merged[k - 1].kind, Kind::Caption | Kind::Figure) {
+                    k -= 1;
+                }
+            }
             // (past figures, legends, front matter, notes and boxes set between the columns)
-            let skip = |q: &Para| {
+            let skip = |i: usize, q: &Para| {
                 matches!(q.kind, Kind::Figure | Kind::Table | Kind::Caption | Kind::Front | Kind::Footnote | Kind::Sidenote | Kind::Code)
                     || q.boxed != p.boxed
                     // (and a piece of a line cropped as a formula, a lone "∗")
                     || (q.kind == Kind::Equation && q.eq_label.is_none() && layout::count(layout::trim(&q.text())) <= 3)
+                    || legends.contains(&i)
             };
-            if let Some(j) = merged.iter().rposition(|q| !skip(q)) {
-                let between = merged[j + 1..]
-                    .iter()
-                    .filter(|q| q.boxed == p.boxed && !matches!(q.kind, Kind::Footnote | Kind::Sidenote))
+            if let Some(j) = merged.iter().enumerate().rposition(|(i, q)| !skip(i, q)) {
+                let between = (j + 1..merged.len())
+                    .filter(|&i| !legends.contains(&i) && merged[i].boxed == p.boxed && !matches!(merged[i].kind, Kind::Footnote | Kind::Sidenote))
                     .count();
                 if merged[j].kind == Kind::Text && between <= 8 && !ends_sentence(&merged[j].text()) {
                     merged[j].lines.extend(p.lines);
@@ -831,6 +852,9 @@ pub fn assemble_book(
         if d < step + 4.0 { 1 } else { 2 }
     };
     let mut front = String::new();
+    // the author list printed in the text, and what follows it (`in_author_block`)
+    let mut in_author_block = false;
+    let mut late_front = String::new();
     let mut auto_id = 0;
     let mut next_id = || {
         auto_id += 1;
@@ -935,6 +959,26 @@ pub fn assemble_book(
                 }
             }
             continue;
+        }
+        // the author list printed in the text (a Nature comment's, at the end of the last page, in bold:
+        // no headings), and the affiliation numbers it leaves on lines of their own ("2,4,5 &"): the
+        // names are under the title already; the affiliations and e-mail after it go to the front matter
+        if !is_book && matches!(p.kind, Kind::Heading | Kind::Text) && p.char_count() < 400 {
+            let text = p.text();
+            if layout::is_author_list_piece(&text, &meta.authors, in_author_block) {
+                in_author_block = in_author_block || text.chars().any(char::is_alphabetic);
+                continue;
+            }
+        }
+        if in_author_block {
+            let starts_sup = p.lines.first().and_then(|l| l.spans.first()).is_some_and(|s| s.sup);
+            if matches!(p.kind, Kind::Text | Kind::Front)
+                && (re!(r"(?i)^\s*(\d{1,2}\s*\p{Lu}|e-?mail|correspond|\*\s*corresp|these authors|present address)").is_match(&p.text()) || starts_sup)
+            {
+                late_front += &format!("<p>{}</p>", styled(p));
+                continue;
+            }
+            in_author_block = false;
         }
         if p.kind == Kind::Footnote {
             if let Some(id) = &p.note_id {
@@ -1058,7 +1102,7 @@ pub fn assemble_book(
                 // (the author list is on the title page already, from the metadata: its lines here would only
                 // repeat it, split where ORCID icons sit and mixed with a side column of dates)
                 if !(!meta.title.is_empty() && layout::similar(&p.text(), &meta.title))
-                    && !layout::is_author_list_piece(&p.text(), &meta.authors)
+                    && !layout::is_author_list_piece(&p.text(), &meta.authors, false)
                 {
                     front += &format!("<p>{}</p>", styled(p));
                 }
@@ -1071,7 +1115,19 @@ pub fn assemble_book(
                 }
                 let s = styled(p);
                 let s = re!(r"(?i)^(<strong>)?Abstract(</strong>)?[.:]?(</strong>)?\s*").replace(&s, "").into_owned();
-                append!(format!("<p>{s}</p>"));
+                // (a paragraph that goes on from the one before: "… three axes:" | "experimental scale, …")
+                let goes_on = last_kind == Some(Kind::Abstract)
+                    && s.starts_with(|c: char| c.is_lowercase())
+                    && cur.as_ref().is_some_and(|c| {
+                        c.html.strip_suffix("</p>").is_some_and(|h| !h.ends_with('.') && !h.ends_with('?') && !h.ends_with('!'))
+                    });
+                if goes_on {
+                    let c = cur.as_mut().unwrap();
+                    c.html.truncate(c.html.len() - 4);
+                    c.html += &format!(" {s}</p>");
+                } else {
+                    append!(format!("<p>{s}</p>"));
+                }
             }
             Kind::Equation => {
                 if let Some(img) = p.asset.clone() {
@@ -1128,6 +1184,7 @@ pub fn assemble_book(
         // outline entries with nothing under them (a "Contents" entry, its pages left out)
         chapters.retain(|c| re!(r"<(p|img|li|figure|table|div)\b").is_match(&c.html));
     }
+    front += &late_front;
     if !front.is_empty() && meta.affiliations_html.is_empty() {
         meta.affiliations_html = layout::bullet_lists(&front);
     }

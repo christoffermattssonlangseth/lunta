@@ -186,7 +186,7 @@ impl Para {
         }
         first_max(&c, |x| (x.1, x.0)).map(|x| x.0).unwrap_or(0.0)
     }
-    fn char_count(&self) -> usize {
+    pub(crate) fn char_count(&self) -> usize {
         self.lines.iter().map(|l| count(&l.text)).sum()
     }
 }
@@ -446,6 +446,10 @@ pub struct Analyzer<'a> {
     /// Running heads and feet in small type set a little further in from the page's edge (between 9
     /// and 14% of its height), always at the same height
     pub running_inner: HashSet<String>,
+    /// Lines with the same words at the same height on at least half of the pages, in the top or
+    /// bottom fifth of the page, whatever their type size (SportRxiv's foot in body type, at 84% of
+    /// the page)
+    pub running_same: HashSet<String>,
     /// Paper or book (decided in `analyze`), with a book's outline and index; the outline and the
     /// work type the library knows are set before `analyze`.
     pub book: super::book::BookInfo,
@@ -483,6 +487,7 @@ impl<'a> Analyzer<'a> {
             body_size,
             running: HashSet::new(),
             running_inner: HashSet::new(),
+            running_same: HashSet::new(),
             book: Default::default(),
             work_type: String::new(),
             renderer,
@@ -505,6 +510,14 @@ impl<'a> Analyzer<'a> {
         let s = re!(r"\s+").replace_all(&s, " ");
         let words = s.trim_matches(|c: char| " ,.;:|–-".contains(c));
         if words.chars().any(char::is_alphabetic) { words.to_string() } else { trim(&s).to_string() }
+    }
+
+    /// The key of `running_same`: the line's words with only a page number at either end left out
+    /// (numbers inside the line count: "sentence 1 of page 3" is not "… of page 4").
+    pub(crate) fn same_key(s: &str) -> String {
+        let s = s.to_lowercase();
+        let s = re!(r"^\s*\d+\s+|\s+\d+\s*$").replace_all(&s, "");
+        re!(r"\s+").replace_all(&s, " ").trim().to_string()
     }
 
     /// Running heads and feet: lines in the top/bottom margin repeated on many pages.
@@ -551,6 +564,21 @@ impl<'a> Analyzer<'a> {
             }
         }
         self.running_inner = at.into_iter().filter(|(_, (v, lo, hi))| *v as f64 >= min.max(3.0) && hi - lo <= 3.0).map(|(k, _)| k).collect();
+        let mut same: HashMap<String, (usize, f64, f64)> = HashMap::new();
+        for p in &self.pages {
+            let h = p.height;
+            let mut seen = HashSet::new();
+            for l in p.lines.iter().filter(|l| l.bbox.y0 < 0.14 * h || l.bbox.y1 > 0.80 * h) {
+                let k = Self::same_key(&l.text);
+                if k.chars().filter(|c| c.is_alphabetic()).count() < 3 || !seen.insert(k.clone()) {
+                    continue;
+                }
+                let e = same.entry(k).or_insert((0, f64::MAX, f64::MIN));
+                *e = (e.0 + 1, e.1.min(l.bbox.y0), e.2.max(l.bbox.y0));
+            }
+        }
+        let half = 3f64.max(0.5 * n as f64);
+        self.running_same = same.into_iter().filter(|(_, (v, lo, hi))| *v as f64 >= half && hi - lo <= 2.0).map(|(k, _)| k).collect();
     }
 
     pub fn is_noise(&self, l: &PLine) -> bool {
@@ -561,6 +589,9 @@ impl<'a> Analyzer<'a> {
             return true;
         }
         if (l.bbox.y0 < 0.14 * h || l.bbox.y1 > 0.86 * h) && !self.running_inner.is_empty() && self.running_inner.contains(&Self::norm(t)) {
+            return true;
+        }
+        if (l.bbox.y0 < 0.14 * h || l.bbox.y1 > 0.80 * h) && !self.running_same.is_empty() && self.running_same.contains(&Self::same_key(t)) {
             return true;
         }
         // the first page's fuller version of a running foot: "Chemistry – A European Journal, 2026;
@@ -1723,8 +1754,24 @@ impl<'a> Analyzer<'a> {
             let h = self.pages[0].height;
             paras.retain(|p| !(p.page == 0 && p.kind == Kind::Figure && p.bbox().y1 <= ty + 2.0 && p.bbox().h() < 0.25 * h));
         }
+        // (a bold run-in heading a point smaller than the text, NEJM's "Study Design and Randomization":
+        // only with a paragraph of text right below it, starting where it starts; a figure's or a
+        // table's bold labels have none)
+        let leads_text: Vec<bool> = (0..paras.len())
+            .map(|k| {
+                let (p, Some(q)) = (&paras[k], paras.get(k + 1)) else { return false };
+                let Some(f) = q.lines.first().map(|l| l.bbox) else { return false };
+                q.kind == Kind::Text
+                    && q.page == p.page
+                    && (q.size() - body).abs() < 0.6
+                    && q.char_count() >= 150
+                    && (f.x0 - p.bbox().x0).abs() < 1.5 * body
+                    && f.y0 >= p.bbox().y1 - 1.0
+                    && f.y0 - p.bbox().y1 < 1.5 * body
+            })
+            .collect();
         // (a box's own headings and labels stay in the box: plain text)
-        for p in paras.iter_mut().filter(|p| p.kind == Kind::Text && p.boxed.is_none()) {
+        for (k, p) in paras.iter_mut().enumerate().filter(|(_, p)| p.kind == Kind::Text && p.boxed.is_none()) {
             let text = p.text();
             let t = trim(&text);
             if caption_re().is_match(t) {
@@ -1753,6 +1800,7 @@ impl<'a> Analyzer<'a> {
                 && (size >= body + 1.0
                     || known_sections().is_match(t)
                     || (boldish > 0.85 && n < 110 && size >= body - 0.6)
+                    || (boldish > 0.85 && n < 80 && size >= body - 1.2 && leads_text[k])
                     || (numbered && boldish > 0.5))
             {
                 if size < body - 1.5 {
@@ -1959,9 +2007,43 @@ impl<'a> Analyzer<'a> {
                 }
             }
         }
+        // no "Abstract" and no long summary paragraph: a standfirst (a Nature comment's: prose set larger
+        // than the body, before it) is the abstract
+        let usable = |p: &Para| !matches!(p.kind, Kind::Title | Kind::Figure | Kind::Table | Kind::Caption | Kind::Equation) && p.boxed.is_none();
+        let run: Vec<usize> = (0..bnd)
+            .filter(|&k| paras[k].kind == Kind::Text && paras[k].boxed.is_none() && paras[k].size() >= body + 0.8 && is_prose(&paras[k].text()))
+            .collect();
+        let mut standfirst: Vec<usize> = Vec::new();
+        if let Some(&at) = run.first() {
+            let title = paras[..at].iter().rposition(|p| p.kind == Kind::Title).unwrap_or(0);
+            if run.iter().all(|&k| paras[k].page == paras[at].page)
+                && run.iter().map(|&k| count(&paras[k].text())).sum::<usize>() >= 150
+                // (not when "Abstract" is printed, nor after a long summary paragraph: the first one wins)
+                && !paras[..bnd].iter().any(|p| usable(p) && re!(r"(?i)^abstract\b").is_match(trim(&p.text())))
+                && !paras[..at].iter().any(|p| usable(p) && count(&p.text()) >= 500)
+                // (right under the title and authors: no heading between, as a summary page's "Authors" or
+                // "In Brief"; the article type above the title, "Comment", and the title itself in title
+                // type don't count; a label is a few words, not a line of names in bold, "A, B & C")
+                && !paras[title..at].iter().any(|p| {
+                    let t = p.text();
+                    p.kind == Kind::Heading && p.size() < 1.6 * body && t.split_whitespace().count() <= 4 && !t.contains(',') && !t.contains('&')
+                })
+            {
+                standfirst = run;
+            }
+        }
         let mut abstract_started = false;
-        for p in &mut paras[..bnd] {
+        for (k, p) in paras[..bnd].iter_mut().enumerate() {
             if matches!(p.kind, Kind::Title | Kind::Figure | Kind::Table | Kind::Caption | Kind::Equation) || p.boxed.is_some() {
+                continue;
+            }
+            if standfirst.contains(&k) {
+                p.kind = Kind::Abstract;
+                abstract_started = true;
+                continue;
+            }
+            // (after a standfirst, headings stay headings)
+            if abstract_started && !standfirst.is_empty() && p.kind == Kind::Heading {
                 continue;
             }
             let text = p.text();
@@ -2291,7 +2373,9 @@ pub fn mark_hard_hyphens(pages: &mut [Page]) {
 
 /// A piece of the first page's author list: nothing but separators (", " left where an ORCID icon sat),
 /// or names that are all among `authors` (with their affiliation numbers and marks, "&", "and").
-pub fn is_author_list_piece(text: &str, authors: &[String]) -> bool {
+/// `after_names`: right after author names, a line of nothing but affiliation numbers and separators
+/// ("2,4,5 &") is one too, whatever its length.
+pub fn is_author_list_piece(text: &str, authors: &[String], after_names: bool) -> bool {
     fn fold(s: &str) -> String {
         let s: String = s
             .chars()
@@ -2308,7 +2392,7 @@ pub fn is_author_list_piece(text: &str, authors: &[String]) -> bool {
         .filter(|p| !p.is_empty())
         .collect();
     if pieces.is_empty() {
-        return text.trim().chars().count() <= 3;
+        return after_names || text.trim().chars().count() <= 3;
     }
     let known: std::collections::HashSet<String> = authors.iter().map(|a| fold(a)).filter(|a| !a.is_empty()).collect();
     !known.is_empty() && pieces.iter().all(|p| known.contains(&fold(p)))
@@ -2328,14 +2412,14 @@ mod author_piece_tests {
     #[test]
     fn author_lines_and_leftover_commas_go_dates_and_affiliations_stay() {
         let a: Vec<String> = ["Anna Berg", "Jonas Ödman", "Mia van Dijk", "Lars Holm", "Eva Lind"].iter().map(|s| s.to_string()).collect();
-        assert!(is_author_list_piece("Anna Berg", &a));
-        assert!(is_author_list_piece(", Jonas Odman1, Mia van Dijk1,2, Lars Holm", &a));
-        assert!(is_author_list_piece(",", &a));
-        assert!(is_author_list_piece("Lars Holm3,5,6 & Eva Lind*", &a));
-        assert!(!is_author_list_piece("Received: 9 July 2025", &a));
-        assert!(!is_author_list_piece("1Department of Biology, Lund University, Lund, Sweden.", &a));
-        assert!(!is_author_list_piece("Anna Berg, Peter Nobody", &a));
-        assert!(!is_author_list_piece("Anna Berg", &[]));
+        assert!(is_author_list_piece("Anna Berg", &a, false));
+        assert!(is_author_list_piece(", Jonas Odman1, Mia van Dijk1,2, Lars Holm", &a, false));
+        assert!(is_author_list_piece(",", &a, false));
+        assert!(is_author_list_piece("Lars Holm3,5,6 & Eva Lind*", &a, false));
+        assert!(!is_author_list_piece("Received: 9 July 2025", &a, false));
+        assert!(!is_author_list_piece("1Department of Biology, Lund University, Lund, Sweden.", &a, false));
+        assert!(!is_author_list_piece("Anna Berg, Peter Nobody", &a, false));
+        assert!(!is_author_list_piece("Anna Berg", &[], false));
     }
 }
 
