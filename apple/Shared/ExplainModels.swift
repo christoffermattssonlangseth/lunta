@@ -169,7 +169,7 @@ struct ExplainModelSetting: View {
     private var chosen: ExplainProvider { ExplainProvider(rawValue: provider) ?? .lunta }
 
     var body: some View {
-        Picker("Explain with", selection: $provider) {
+        Picker("Explain and Ask with", selection: $provider) {
             ForEach(ExplainProvider.allCases) { Text($0.name).tag($0.rawValue) }
         }
         .onChange(of: provider) { _, _ in loadKey() }
@@ -189,7 +189,7 @@ struct ExplainModelSetting: View {
         }
     }
 
-    static let explanation = "Lunta's model runs on this device. Claude and ChatGPT use your own API key (kept in this device's Keychain) and are billed to that account; before the first explanation in a paper, Lunta asks whether its text may be sent."
+    static let explanation = "For Explain and the Ask panel. Lunta's model runs on this device. Claude and ChatGPT use your own API key (kept in this device's Keychain) and are billed to that account; before a paper's text is first sent, Lunta asks."
 
     private func loadKey() {
         key = chosen == .lunta ? "" : (chosen.apiKey ?? "")

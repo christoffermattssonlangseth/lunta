@@ -16,14 +16,28 @@ struct AssistantPanel: View {
         VStack(spacing: 0) {
             header
             Divider()
-            if engine.unavailableReason == AskEngine.openModelPending {
+            if engine.chatUnavailableReason == AskEngine.keyMissing {
+                // Claude or ChatGPT chosen, no key yet: the key here
+                Form {
+                    Section {
+                        ExplainModelSetting()
+                    } footer: {
+                        Text(ExplainModelSetting.explanation)
+                    }
+                }
+                .formStyle(.grouped)
+                .frame(maxHeight: .infinity)
+                .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
+                    if engine.chatUnavailableReason != AskEngine.keyMissing { engine.objectWillChange.send() }
+                }
+            } else if engine.chatUnavailableReason == AskEngine.openModelPending {
                 if #available(iOS 27.0, macOS 27.0, *) { OpenModelDownload(engine: engine) }
-            } else if let why = engine.unavailableReason {
+            } else if let why = engine.chatUnavailableReason {
                 ContentUnavailableView("Assistant unavailable", systemImage: why == AskEngine.needsNewerSystem ? "sparkles" : "apple.intelligence", description: Text(why))
                     .frame(maxHeight: .infinity)
                     .task {
                         // check again every few seconds; the panel switches on when the model is ready
-                        while engine.unavailableReason != nil, !Task.isCancelled {
+                        while engine.chatUnavailableReason != nil, !Task.isCancelled {
                             try? await Task.sleep(for: .seconds(4))
                             engine.objectWillChange.send()
                         }
@@ -35,6 +49,16 @@ struct AssistantPanel: View {
             }
         }
         .onAppear { engine.model = model }
+        // may this paper's (or the library's) text go to Claude or ChatGPT? (CloudChat.swift)
+        .alert(engine.consentAsk.map { "Ask \($0.name)?" } ?? "",
+               isPresented: Binding(get: { engine.consentAsk != nil }, set: { if !$0, engine.consentAsk != nil { engine.answerConsent(nil) } }),
+               presenting: engine.consentAsk) { p in
+            Button("Send to \(p.company)") { engine.answerConsent(true) }
+            Button("Use Lunta's Model") { engine.answerConsent(false) }
+            Button("Cancel", role: .cancel) { engine.answerConsent(nil) }
+        } message: { _ in
+            Text(engine.consentMessage)
+        }
     }
 
     private var tooOld: Bool { engine.unavailableReason == AskEngine.needsNewerSystem }
@@ -50,8 +74,13 @@ struct AssistantPanel: View {
             Spacer()
             if !tooOld {
                 Menu {
-                    Picker("Model", selection: $engine.choice) {
-                        ForEach(AskModelChoice.allCases.filter { $0 != .privateCloud || AskEngine.cloudEntitled }) { Text($0.title).tag($0) }
+                    Picker("Answered by", selection: Binding(get: { engine.provider }, set: { engine.provider = $0 })) {
+                        ForEach(ExplainProvider.allCases) { Text($0.name).tag($0) }
+                    }
+                    if engine.provider == .lunta {
+                        Picker("Lunta's Model", selection: $engine.choice) {
+                            ForEach(AskModelChoice.allCases.filter { $0 != .privateCloud || AskEngine.cloudEntitled }) { Text($0.title).tag($0) }
+                        }
                     }
                     Divider()
                     Button("New Conversation", systemImage: "square.and.pencil") { engine.reset() }

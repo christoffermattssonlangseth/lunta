@@ -660,6 +660,11 @@ final class AskEngine: ObservableObject {
     }
     private var ctx: AskContext?
     private var task: Task<Void, Never>?
+    /// The conversation with Claude or ChatGPT, when one of them answers (CloudChat.swift).
+    private var cloudChat: CloudChat?
+    /// Asking whether this paper's (or the library's) text may go to Claude or ChatGPT (the panel's alert).
+    @Published var consentAsk: ExplainProvider?
+    private var consentReply: ((Bool?) -> Void)?
 
     init(scope: AskScope) {
         self.scope = scope
@@ -767,7 +772,67 @@ final class AskEngine: ObservableObject {
         return false
     }
 
+    // MARK: Claude and ChatGPT
+
+    /// What the per-paper answer is kept under (ExplainConsent): the paper, or the whole library.
+    private var consentID: String {
+        switch scope { case .paper(let id): return id; case .library: return "library" }
+    }
+
+    /// Claude or ChatGPT answers here: chosen (Settings or the panel's menu), with a key, and not
+    /// refused for this paper or the library.
+    var cloudProvider: ExplainProvider? {
+        let p = ExplainProvider.chosen
+        guard p != .lunta, p.apiKey != nil, ExplainConsent.answer(consentID) != false else { return nil }
+        return p
+    }
+
+    static let keyMissing = "api-key"
+
+    /// Why the panel can't chat (nil: it can): Claude or ChatGPT without a key, or Lunta's model's reasons.
+    var chatUnavailableReason: String? {
+        if cloudProvider != nil { return nil }
+        let p = ExplainProvider.chosen
+        if p != .lunta, p.apiKey == nil { return Self.keyMissing }
+        return unavailableReason
+    }
+
+    /// The panel's model menu: Lunta's model, Claude or ChatGPT (shared with Explain).
+    var provider: ExplainProvider {
+        get { ExplainProvider.chosen }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: ExplainProvider.key)
+            objectWillChange.send()
+            reset()
+        }
+    }
+
+    @available(macOS 26.0, iOS 26.0, *)
+    private func askConsent(_ p: ExplainProvider) async -> Bool? {
+        answerConsent(nil)
+        return await withCheckedContinuation { c in
+            consentReply = { c.resume(returning: $0) }
+            consentAsk = p
+        }
+    }
+
+    func answerConsent(_ ok: Bool?) {
+        let reply = consentReply
+        consentReply = nil
+        consentAsk = nil
+        reply?(ok)
+    }
+
+    var consentMessage: String {
+        let who = consentAsk?.company ?? ""
+        switch scope {
+        case .paper: return "Your questions, and the passages of this paper the model reads (with its title and abstract), are sent to \(who). Lunta remembers your answer for this paper. For a manuscript under confidential review, use Lunta's model, which runs on this device."
+        case .library: return "Your questions, and the titles, abstracts, notes and passages of the papers the model looks at, are sent to \(who). Lunta remembers your answer. Lunta's model runs on this device instead."
+        }
+    }
+
     var modelLabel: String {
+        if let p = cloudProvider { return p.label }
         if usesOpenModel { return "Qwen3 4B · on this device" }
         return usingCloud ? "Apple · Private Cloud Compute" : "Apple · on this device"
     }
@@ -798,6 +863,7 @@ final class AskEngine: ObservableObject {
     func reset() {
         task?.cancel()
         sessionBox = nil
+        cloudChat = nil
         ctx = nil
         messages = []
         sources = [:]
@@ -828,6 +894,29 @@ final class AskEngine: ObservableObject {
     @available(macOS 26.0, iOS 26.0, *)
     private func run(_ q: String, wantsChange: Bool = false) async {
         defer { busy = false; save() }
+        // Claude or ChatGPT: once the reader has said this paper's (or the library's) text may go there
+        let chosen = ExplainProvider.chosen
+        if chosen != .lunta, chosen.apiKey != nil, ExplainConsent.answer(consentID) == nil {
+            guard let ok = await askConsent(chosen) else {
+                messages.removeLast()   // (the question, unasked)
+                return
+            }
+            ExplainConsent.set(consentID, ok)
+            if !ok { sessionBox = nil; cloudChat = nil }
+            objectWillChange.send()
+        }
+        if let p = cloudProvider {
+            do {
+                if cloudChat == nil || cloudChat?.provider != p { try await startCloud(p) }
+                try await streamCloud(q)
+            } catch is CancellationError {
+            } catch {
+                messages.removeAll { $0.role == .assistant && $0.text.isEmpty }
+                fail(error)
+            }
+            return
+        }
+        if unavailableReason != nil { messages.append(AskMessage(role: .notice, text: unavailableReason ?? "")); return }
         do {
             if session == nil { try await start() }
             let before = proposals.count
@@ -914,7 +1003,35 @@ final class AskEngine: ObservableObject {
 
     @available(macOS 26.0, iOS 26.0, *)
     private func start() async throws {
-        guard let model else { return }
+        guard let (tools, instructions) = await prepare() else { return }
+        session = await makeSession(tools: tools, instructions: instructions)
+    }
+
+    @available(macOS 26.0, iOS 26.0, *)
+    private func startCloud(_ p: ExplainProvider) async throws {
+        guard let key = p.apiKey, let (tools, instructions) = await prepare() else { return }
+        cloudChat = CloudChat(provider: p, key: key, instructions: instructions + Self.cloudNote, tools: tools.map(CloudTool.from))
+    }
+
+    /// Added to the instructions for Claude and ChatGPT (they can read more than the small models).
+    static let cloudNote = "\n\nUse the tools as often as you need: read the passages before answering, and cite them by their numbers like [3]. Answer in plain text with short paragraphs; lists only when they help."
+
+    private func streamCloud(_ q: String) async throws {
+        guard let chat = cloudChat else { return }
+        ctx?.newQuestion()
+        let i = messages.count
+        messages.append(AskMessage(role: .assistant, text: ""))
+        try await chat.send(q) { [weak self] t in
+            guard let self, i < self.messages.count else { return }
+            self.messages[i].text = t
+        }
+        if i < messages.count, messages[i].text.trimmingCharacters(in: .whitespaces).isEmpty { messages.remove(at: i) }
+    }
+
+    /// The tools and instructions for this panel's model.
+    @available(macOS 26.0, iOS 26.0, *)
+    private func prepare() async -> ([any Tool], String)? {
+        guard let model else { return nil }
         let items = await passages?() ?? []
         let lib = model.lib
         let emit: @Sendable (AskEvent) -> Void = { [weak self] e in Task { @MainActor in self?.handle(e) } }
@@ -941,7 +1058,7 @@ final class AskEngine: ObservableObject {
         let history = messages.dropLast().contains { $0.role == .assistant }
         if restored, history { instructions += earlierConversation(limit: budget / 2) }
         restored = false
-        session = await makeSession(tools: tools, instructions: instructions)
+        return (tools, instructions)
     }
 
     @available(macOS 26.0, iOS 26.0, *)
@@ -980,6 +1097,24 @@ final class AskEngine: ObservableObject {
         messages.append(AskMessage(role: .user, text: shown))
         busy = true
         defer { busy = false; save() }
+        if let p = cloudProvider, let key = p.apiKey {
+            let i = messages.count
+            messages.append(AskMessage(role: .assistant, text: ""))
+            do {
+                try await CloudChat.once(p, key: key, instructions: "You are the research assistant in Lunta, the user's reference manager. Use only the papers given in the message; cite them by their numbers like [3]. Be concise.", prompt: prompt) { [weak self] t in
+                    guard let self, i < self.messages.count else { return }
+                    self.messages[i].text = t
+                }
+            } catch {
+                if messages[i].text.isEmpty { messages.remove(at: i) }
+                fail(error)
+                return
+            }
+            // the next question starts a fresh conversation that's told what was said
+            cloudChat = nil
+            restored = true
+            return
+        }
         let s = await makeSession(tools: [], instructions: "You are the research assistant in Lunta, the user's reference manager. Use only the papers given in the message; cite them by their numbers like [3]. Be concise.")
         let i = messages.count
         messages.append(AskMessage(role: .assistant, text: ""))
