@@ -562,6 +562,9 @@ final class PDFAnalyzer {
                 let r = ns.rangeOfComposedCharacterSequence(at: i)
                 let ch = ns.substring(with: r)
                 i = r.location + r.length
+                // a zero-width space (Nature sets one after each hyphen, "single-\u{200B}cell", where a line
+                // may break): not a word space
+                if ch == "\u{200B}" || ch == "\u{2060}" || ch == "\u{FEFF}" { continue }
                 if ch == "\n" || ch == "\r" {
                     // PDFKit removes soft hyphens and moves the line break to the end of the rejoined word
                     // ("ques-|tions require" → "questions\nrequire"): a break inside a line is a word space
@@ -575,6 +578,8 @@ final class PDFAnalyzer {
                 // a bullet with a box across the whole line is a second copy of an item's bullet ("••", drawn
                 // twice to look bold) that PDFKit put after the line's last word ("analy•" for "analy-")
                 if ch == "•" && box.w > 3 * max(size, 4) { continue }
+                // PDFKit reads that zero-width space as a space a few hundredths of an em wide
+                if ch == " ", let p = chars.last, ["-", "\u{2010}", "\u{2011}"].contains(p.ch), box.w > 0, box.w < 0.1 * max(size, 4) { continue }
                 chars.append(C(ch: ch, size: size, box: box, run: nil))
             }
             while chars.last?.ch == " " { chars.removeLast() }
@@ -1370,7 +1375,9 @@ final class PDFAnalyzer {
 
     /// A piece of the first page's author list: nothing but separators (", " left where an ORCID icon
     /// sat), or names that are all among `authors` (with their affiliation numbers and marks, "&", "and").
-    static func isAuthorListPiece(_ text: String, authors: [String]) -> Bool {
+    /// `afterNames`: right after author names, a line of nothing but affiliation numbers and separators
+    /// ("2,4,5 &") is one too, whatever its length.
+    static func isAuthorListPiece(_ text: String, authors: [String], afterNames: Bool = false) -> Bool {
         func fold(_ s: String) -> String {
             s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
                 .replacingOccurrences(of: #"[^\p{L} ]"#, with: " ", options: .regularExpression)
@@ -1380,7 +1387,7 @@ final class PDFAnalyzer {
         let pieces = cleaned.replacingOccurrences(of: #"\s(&|and)\s"#, with: ",", options: .regularExpression)
             .split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)) }
             .filter { !$0.isEmpty }
-        if pieces.isEmpty { return text.trimmingCharacters(in: .whitespacesAndNewlines).count <= 3 }
+        if pieces.isEmpty { return afterNames || text.trimmingCharacters(in: .whitespacesAndNewlines).count <= 3 }
         let known = Set(authors.map(fold).filter { !$0.isEmpty })
         guard !known.isEmpty else { return false }
         return pieces.allSatisfy { known.contains(fold($0)) }
@@ -1625,12 +1632,14 @@ final class PDFAnalyzer {
             k += 1
         }
         let sorted = pieces.sorted { (($0.bbox.y0).rounded(), $0.bbox.x0) < (($1.bbox.y0).rounded(), $1.bbox.x0) }
+        let gutter = Self.columnGutter(sorted.map(\.bbox), sizes: sorted.map(\.size), pageWidth: boxes[pno].width)
         var merged: [PLine] = []
         for l in sorted {
             // (not larger type an em or more away: the next column's heading on the line's baseline, "… HIV
-            // (human" | "Experimental design")
+            // (human" | "Experimental design"; nor across columns set closer than a wide word space)
             if let m = merged.last, abs(m.bbox.y0 - l.bbox.y0) < 2, l.bbox.x0 >= m.bbox.x1 - 1, l.bbox.x0 - m.bbox.x1 < 1.2 * l.size,
-               !(l.size > 1.15 * m.size && l.bbox.x0 - m.bbox.x1 > l.size) {
+               !(l.size > 1.15 * m.size && l.bbox.x0 - m.bbox.x1 > l.size),
+               !(gutter.map { m.bbox.x1 <= $0 && $0 <= l.bbox.x0 && l.bbox.x0 - m.bbox.x1 >= 0.4 * l.size } ?? false) {
                 join(m, l)
             } else {
                 merged.append(l)
@@ -1717,6 +1726,32 @@ final class PDFAnalyzer {
 
     /// A block for the reading order: one line or region, or a box of them (`items`: their indices).
     private struct Node { var r: R; var n: Int; var text: Bool; var items: [Int] }
+
+    /// The x of a gutter between two columns set so close (10 pt: 2.5 mm) that a line and the next
+    /// column's line beside it are only a wide word space apart: the same gap, between two pieces of a
+    /// quarter of the page's width or more, on three rows or more. nil when there is none.
+    static func columnGutter(_ boxes: [R], sizes: [CGFloat], pageWidth W: CGFloat) -> CGFloat? {
+        var gaps: [(CGFloat, CGFloat)] = []
+        for i in boxes.indices {
+            let a = boxes[i]
+            guard a.w >= 0.25 * W else { continue }
+            for j in boxes.indices where j != i {
+                let b = boxes[j]
+                if abs(a.y0 - b.y0) < 2, b.w >= 0.25 * W, b.x0 >= a.x1 - 1, b.x0 - a.x1 < 1.2 * sizes[j], b.x0 - a.x1 >= 0.4 * sizes[j] {
+                    gaps.append((a.x1, b.x0))
+                }
+            }
+        }
+        guard gaps.count >= 3 else { return nil }
+        // the x inside the most gaps
+        var best: (x: CGFloat, n: Int)?
+        for (lo, hi) in gaps {
+            let x = (lo + hi) / 2
+            let n = gaps.filter { $0.0 <= x && x <= $0.1 }.count
+            if best.map({ n > $0.n }) ?? true { best = (x, n) }
+        }
+        return best.flatMap { $0.n >= 3 ? $0.x : nil }
+    }
 
     /// Reading order of a page's lines and blocks, with the column each was read in: the x-interval
     /// between the gutters on either side of it (lines of one column share it).
@@ -2297,8 +2332,23 @@ final class PDFAnalyzer {
             bnd = k
         }
         var abstractStarted = false
+        // no "Abstract" and no long summary paragraph: a standfirst (a Nature comment's: prose set larger
+        // than the body, before it) is the abstract
+        let front = Array(paras[0..<bnd])
+        let usable = { (p: Para) in ![.title, .figure, .table, .caption, .equation].contains(p.kind) && p.boxed == nil }
+        var standfirst = Set<ObjectIdentifier>()
+        let run = front.filter { $0.kind == .text && $0.boxed == nil && $0.size >= body + 0.8 && Self.isProse($0.text) }
+        if let first = run.first, let at = front.firstIndex(where: { $0 === first }),
+           run.allSatisfy({ $0.page == first.page }), run.reduce(0, { $0 + $1.text.count }) >= 150,
+           // (not when "Abstract" is printed, nor after a long summary paragraph: the first one wins)
+           !front.contains(where: { usable($0) && $0.text.trimmingCharacters(in: .whitespaces).matches(#"^abstract\b"#, .caseInsensitive) }),
+           !front[..<at].contains(where: { usable($0) && $0.text.count >= 500 }) {
+            standfirst = Set(run.map(ObjectIdentifier.init))
+        }
         for p in paras[0..<bnd] {
             if [.title, .figure, .table, .caption, .equation].contains(p.kind) || p.boxed != nil { continue }
+            if standfirst.contains(ObjectIdentifier(p)) { p.kind = .abstract; abstractStarted = true; continue }
+            if abstractStarted && !standfirst.isEmpty && p.kind == .heading { continue }
             let affil = p.text.components(separatedBy: .whitespaces).filter {
                 $0.matches(#"(?i)universit|institut|department|centre|center|hospital|laborator|faculty"#)
             }.count
@@ -2832,6 +2882,8 @@ enum PDFBook {
             let step = counts.max { ($0.value, -$0.key) < ($1.value, -$1.key) }.map { CGFloat($0.key) * 2 } ?? d
             return d < step + 4 ? 1 : 2
         }
+        var inAuthorBlock = false
+        var lateFront = ""
         for (i, p) in merged.enumerated() {
             if let plan {
                 // the outline's entries that start here
@@ -2875,6 +2927,23 @@ enum PDFBook {
             if p.kind == .footnote, let id = p.noteID {
                 footnotes.append((id, p.noteLabel ?? "", an.styled(p), chapters.count))
                 continue
+            }
+            // the author list printed in the text (a Nature comment's, at the end of the last page, in bold:
+            // no headings), and the affiliation numbers it leaves on lines of their own ("2,4,5 &"): the
+            // names are under the title already; the affiliations and e-mail after it go to the front matter
+            if !isBook, [.heading, .text].contains(p.kind), p.text.count < 400,
+               PDFAnalyzer.isAuthorListPiece(p.text, authors: meta.authors, afterNames: inAuthorBlock) {
+                inAuthorBlock = inAuthorBlock || p.text.rangeOfCharacter(from: .letters) != nil
+                continue
+            }
+            if inAuthorBlock {
+                if p.kind == .text || p.kind == .front,
+                   p.text.matches(#"^\s*(\d{1,2}\s*\p{Lu}|e-?mail|correspond|\*\s*corresp|these authors|present address)"#, .caseInsensitive)
+                    || p.lines.first?.spans.first?.sup == true {
+                    lateFront += "<p>\(an.styled(p))</p>"
+                    continue
+                }
+                inAuthorBlock = false
             }
             // reference entries: one list item each (numbered as printed)
             if inList && !refEntry[i] { append("</ol>"); inList = false }
@@ -2959,7 +3028,13 @@ enum PDFBook {
                 if !abstractDone { open("Abstract"); abstractDone = true }
                 let s = an.styled(p).replacingOccurrences(of: #"^(<strong>)?Abstract(</strong>)?[.:]?(</strong>)?\s*"#, with: "",
                                                           options: [.regularExpression, .caseInsensitive])
-                append("<p>\(s)</p>")
+                // (a paragraph that goes on from the one before: "… three axes:" | "experimental scale, …")
+                if lastKind == .abstract, let h = cur?.html, h.hasSuffix("</p>"), s.first?.isLowercase == true,
+                   !h.dropLast(4).hasSuffix("."), !h.dropLast(4).hasSuffix("?"), !h.dropLast(4).hasSuffix("!") {
+                    cur!.html.removeLast(4); cur!.html += " " + s + "</p>"
+                } else {
+                    append("<p>\(s)</p>")
+                }
             case .equation:
                 if let src = addImage(p.asset) {
                     let wem = (p.inkWidth.map { $0 + 4 } ?? p.bbox.w + 8) / max(an.bodySize, 6) * 0.95
@@ -2996,6 +3071,7 @@ enum PDFBook {
                 ch.html.range(of: #"<(p|img|li|figure|table|div)\b"#, options: .regularExpression) == nil
             }
         }
+        front += lateFront
         if !front.isEmpty && meta.affiliationsHTML.isEmpty { meta.affiliationsHTML = PDFAnalyzer.bulletLists(front) }
         guard !chapters.isEmpty else { throw fail("Could not find any text in the PDF (is it a scanned image?).") }
         var notes = ["Converted from the PDF without AI: equations and tables are kept as images."]
