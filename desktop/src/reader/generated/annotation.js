@@ -176,6 +176,49 @@ mark.m-hl.m-flash { box-shadow: 0 0 0 4px rgba(242,180,90,.55); }
     for (var k = 0; k < found.length; k++) if (found[k][2].ex) explainTag(found[k][2].id, false);
     return JSON.stringify(missing);
   };
+  // Equations (Explain): a selection inside one equation grows to the whole of it (a long press
+  // or a right-click picks one symbol, and dragging over a formula is fiddly), and its LaTeX is
+  // given to the model (luntaEquationTeX), from the MathML's alttext or TeX annotation.
+  function equationOf(n){
+    var e = n && (n.nodeType === 1 ? n : n.parentElement);
+    if (!e || !e.closest) return null;
+    return e.closest('div.equation') || e.closest('math');
+  }
+  function selectAll(eq){
+    var r = document.createRange(); r.selectNodeContents(eq);
+    var s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+  }
+  document.addEventListener('contextmenu', function(ev){
+    var eq = equationOf(ev.target); if (!eq || !eq.textContent.trim()) return;
+    var s = window.getSelection();
+    if (s && !s.isCollapsed && s.containsNode(eq, true)) return;   // a selection already over it: kept
+    selectAll(eq);
+  }, true);
+  var eqTimer = null;
+  document.addEventListener('selectionchange', function(){
+    clearTimeout(eqTimer);
+    eqTimer = setTimeout(function(){
+      var s = window.getSelection(); if (!s || s.isCollapsed || s.rangeCount === 0) return;
+      var a = equationOf(s.anchorNode), f = equationOf(s.focusNode);
+      if (!a || a !== f || !a.textContent.trim()) return;
+      var r = s.getRangeAt(0), all = document.createRange(); all.selectNodeContents(a);
+      if (r.compareBoundaryPoints(Range.START_TO_START, all) <= 0 && r.compareBoundaryPoints(Range.END_TO_END, all) >= 0) return;
+      selectAll(a);
+    }, 250);
+  });
+  window.luntaEquationTeX = function(){
+    var s = window.getSelection(), out = [];
+    var maths = document.querySelectorAll('math');
+    for (var i = 0; i < maths.length; i++) {
+      var m = maths[i];
+      if (!s || s.rangeCount === 0 || !s.containsNode(m, true)) continue;
+      var t = m.getAttribute('alttext') || '';
+      if (!t) { var an = m.querySelector('annotation[encoding*="tex" i], annotation[encoding*="TeX"]'); if (an) t = an.textContent; }
+      if (t.trim()) out.push(t.trim());
+      if (out.length >= 4) break;
+    }
+    return out.join('\n');
+  };
   function explainTag(id, pending){
     var ms = document.querySelectorAll('mark[data-ann="' + id + '"]'); if (!ms.length) return;
     var last = ms[ms.length - 1];

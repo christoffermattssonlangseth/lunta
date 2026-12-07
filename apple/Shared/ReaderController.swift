@@ -47,6 +47,9 @@ final class ReaderController: ObservableObject {
     @Published var explainStatus: ExplainStatus?
     /// The explanation shown in its sheet (an explained passage tapped, or Show).
     @Published var shownExplanation: Annotation?
+    /// Explain asks whether this paper's text may go to Claude or ChatGPT (ExplainingBanner's alert).
+    @Published var consentAsk: ExplainProvider?
+    var consentReply: ((Bool?) -> Void)?
     /// The selection as it was when the text selection menu opened (Explain uses it if the page's
     /// selection is gone or can't be placed by the time the menu's action runs).
     var menuSelection: (sel: PageSelection?, text: String, at: Date)?

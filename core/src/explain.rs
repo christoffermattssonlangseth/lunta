@@ -28,8 +28,10 @@ Write 2 to 4 short paragraphs of plain text: no headings, no lists, no preamble,
 
 /// What to give the model for an explanation of `quote`, which starts at `start` (a UTF-16 offset
 /// into the reading view's text, as the reader's `luntaSelection()` gives it). `about_me`: the
-/// reader's note on themselves ("neuroscientist, little statistics"), or "".
-pub fn explain_prompt(meta: &PaperMeta, text: &str, quote: &str, start: u64, about_me: &str) -> ModelPrompt {
+/// reader's note on themselves ("neuroscientist, little statistics"), or "". `equation`: when the
+/// passage is (or holds) an equation, its LaTeX (the page's MathML `alttext` or TeX annotation),
+/// which reads far better than the MathML's text run together; or "".
+pub fn explain_prompt(meta: &PaperMeta, text: &str, quote: &str, start: u64, about_me: &str, equation: &str) -> ModelPrompt {
     let quote = clip(quote.trim(), PASSAGE);
     let at = byte_at(text, start as usize)
         .filter(|&i| text[i..].starts_with(quote.split_whitespace().next().unwrap_or("")))
@@ -54,7 +56,15 @@ pub fn explain_prompt(meta: &PaperMeta, text: &str, quote: &str, start: u64, abo
     if !before.is_empty() || !after.is_empty() {
         prompt += &format!("Text around the passage:\n…{before}[[{quote}]]{after}…\n\n");
     }
-    prompt += &format!("The passage the reader found unclear:\n“{quote}”\n\nExplain it.");
+    let tex = equation.split_whitespace().collect::<Vec<_>>().join(" ");
+    if tex.is_empty() {
+        prompt += &format!("The passage the reader found unclear:\n“{quote}”\n\nExplain it.");
+    } else {
+        prompt += &format!(
+            "The passage the reader found unclear:\n“{quote}”\n\nIt is an equation; in LaTeX:\n{}\n\nExplain it: what each symbol stands for, then what the equation says.",
+            clip(&tex, PASSAGE)
+        );
+    }
     let mut instructions = EXPLAIN_INSTRUCTIONS.to_string();
     let me = about_me.split_whitespace().collect::<Vec<_>>().join(" ");
     if !me.is_empty() {
@@ -69,7 +79,8 @@ impl Library {
     /// What to give a model to explain `quote` in the paper (see `explain_prompt`): from its
     /// reading view, which must be on this device. `start`: where the passage starts (UTF-16, as
     /// the reader's selection gives it).
-    pub fn explanation_prompt(&self, paper: String, quote: String, start: u64, about_me: String) -> Result<ModelPrompt> {
+    /// `equation`: the LaTeX of an equation in the passage, or "".
+    pub fn explanation_prompt(&self, paper: String, quote: String, start: u64, about_me: String, equation: String) -> Result<ModelPrompt> {
         let p = self.paper(paper.clone()).ok_or(CoreError::NotFound(paper.clone()))?;
         if quote.trim().is_empty() {
             return Err(CoreError::Invalid("select a passage to explain".into()));
@@ -79,7 +90,7 @@ impl Library {
         }
         let book = self.open_epub(paper)?;
         let text = crate::highlight::dom_text(&std::fs::read_to_string(&book.combined)?);
-        Ok(explain_prompt(&p.meta, &text, &quote, start, &about_me))
+        Ok(explain_prompt(&p.meta, &text, &quote, start, &about_me, &equation))
     }
 }
 
@@ -142,7 +153,7 @@ mod tests {
         let text = "Intro. Here α denotes the decay rate.\n  Then N(t) = N0 e^{-αt} holds for all cells. Later text.";
         let quote = "N(t) = N0 e^{-αt}";
         let start = text[..text.find(quote).unwrap()].encode_utf16().count() as u64;
-        let p = explain_prompt(&meta(), text, quote, start, "");
+        let p = explain_prompt(&meta(), text, quote, start, "", "");
         assert!(p.prompt.starts_with("Paper: Cortex maps\n\nAbstract: We mapped cells.\n\n"));
         assert!(p.prompt.contains("…Intro. Here α denotes the decay rate. Then [[N(t) = N0 e^{-αt}]] holds for all cells. Later text.…"), "{}", p.prompt);
         assert!(p.prompt.ends_with("“N(t) = N0 e^{-αt}”\n\nExplain it."));
@@ -153,14 +164,14 @@ mod tests {
     #[test]
     fn a_wrong_offset_finds_the_passage_by_its_text_and_the_reader_note_goes_in() {
         let text = "Before. The Hill coefficient was 2.4 in mutants. After.";
-        let p = explain_prompt(&meta(), text, "Hill coefficient", 9999, "  clinician,\n no maths ");
+        let p = explain_prompt(&meta(), text, "Hill coefficient", 9999, "  clinician,\n no maths ", "");
         assert!(p.prompt.contains("…Before. The [[Hill coefficient]] was 2.4 in mutants. After.…"), "{}", p.prompt);
         assert!(p.instructions.contains("“clinician, no maths”"));
     }
 
     #[test]
     fn a_passage_not_in_the_text_still_gets_a_prompt() {
-        let p = explain_prompt(&PaperMeta::default(), "other text", "missing words", 0, "");
+        let p = explain_prompt(&PaperMeta::default(), "other text", "missing words", 0, "", "");
         assert_eq!(p.prompt, "The passage the reader found unclear:\n“missing words”\n\nExplain it.");
     }
 
@@ -168,10 +179,19 @@ mod tests {
     fn long_surroundings_are_cut_at_words() {
         let text = format!("{} PASSAGE {}", "word ".repeat(1000), "next ".repeat(1000));
         let start = text[..text.find("PASSAGE").unwrap()].encode_utf16().count() as u64;
-        let p = explain_prompt(&meta(), &text, "PASSAGE", start, "");
+        let p = explain_prompt(&meta(), &text, "PASSAGE", start, "", "");
         let around = p.prompt.split("Text around the passage:\n").nth(1).unwrap();
         assert!(around.starts_with("…word word"));
         assert!(around.contains("word [[PASSAGE]] next"));
         assert!(around.len() < BEFORE + AFTER + 200);
+    }
+
+    #[test]
+    fn an_equation_comes_with_its_latex() {
+        let text = "The decay follows N(t)=N0e−αt where α is the rate.";
+        let quote = "N(t)=N0e−αt";
+        let start = text[..text.find(quote).unwrap()].encode_utf16().count() as u64;
+        let p = explain_prompt(&meta(), text, quote, start, "", " N(t) = N_0\n e^{-\\alpha t} ");
+        assert!(p.prompt.ends_with("It is an equation; in LaTeX:\nN(t) = N_0 e^{-\\alpha t}\n\nExplain it: what each symbol stands for, then what the equation says."), "{}", p.prompt);
     }
 }

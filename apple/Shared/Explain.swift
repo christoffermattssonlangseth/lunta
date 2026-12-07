@@ -20,29 +20,52 @@ extension ReaderController {
         Task { @MainActor in
             func log(_ s: String) { print("EXPLAIN " + s); fflush(stdout) }
             guard let model, !paperID.isEmpty else { log("no model or paper"); explainStatus = .failed("Lunta couldn't tell which paper this is. Close the paper and open it again."); return }
-            if let why = engine.unavailableReason {
-                log("unavailable: \(why)")
-                explainStatus = .failed(why)
-                return
-            }
             guard let sel = await explainedSelection(log: log) else {
                 explainStatus = .failed("Lunta couldn't find the selected passage in the paper's text. Try selecting a bit less, or one sentence.")
                 return
             }
             log("selection \(sel.start) “\(sel.quote.prefix(60))”")
+            // an equation's LaTeX, read while it's still selected
+            let tex = ((try? await webView?.evaluateJavaScript("window.luntaEquationTeX ? luntaEquationTeX() : ''")) as? String) ?? ""
+            if !tex.isEmpty { log("equation \(tex.prefix(80))") }
+            // Claude or ChatGPT (Settings), once the reader has said this paper's text may go to them
+            var provider = ExplainProvider.chosen
+            if provider != .lunta {
+                var ok = ExplainConsent.answer(paperID)
+                if ok == nil {
+                    guard let reply = await askConsent(provider) else { return }   // cancelled (the selection is kept)
+                    ExplainConsent.set(paperID, reply)
+                    ok = reply
+                }
+                if ok != true { provider = .lunta }
+            }
+            if provider == .lunta, let why = engine.unavailableReason {
+                log("unavailable: \(why)")
+                explainStatus = .failed(why)
+                return
+            }
+            if provider != .lunta, provider.apiKey == nil {
+                explainStatus = .failed("Add your \(provider.company) API key in Settings › Explanations to explain with \(provider.name).")
+                return
+            }
+            let who = provider == .lunta ? engine.modelLabel : provider.label
             clearSelection()
-            explainStatus = .working(engine.modelLabel)
+            explainStatus = .working(who)
             // the passage marked as being explained (✦…), until the answer is in
-            _ = try? await webView?.evaluateJavaScript("window.luntaExplaining && luntaExplaining(\(max(0, sel.start)), \(sel.quote.utf16.count), \(Self.jsString(engine.modelLabel)))")
+            _ = try? await webView?.evaluateJavaScript("window.luntaExplaining && luntaExplaining(\(max(0, sel.start)), \(sel.quote.utf16.count), \(Self.jsString(who)))")
             let about = UserDefaults.standard.string(forKey: Self.explainAboutMeKey) ?? ""
             let answer: String?
             do {
-                let req = try model.lib.explanationPrompt(paper: paperID, quote: sel.quote, start: UInt64(max(0, sel.start)), aboutMe: about)
-                log("prompt \(req.prompt.count) chars, asking \(engine.modelLabel)")
-                answer = await engine.plainAnswer(req.prompt, instructions: req.instructions)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let req = try model.lib.explanationPrompt(paper: paperID, quote: sel.quote, start: UInt64(max(0, sel.start)), aboutMe: about, equation: tex)
+                log("prompt \(req.prompt.count) chars, asking \(who)")
+                if provider == .lunta {
+                    answer = await engine.plainAnswer(req.prompt, instructions: req.instructions)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                } else {
+                    answer = try await CloudExplainer.answer(provider, req)
+                }
                 log("answer \(answer?.count ?? -1) chars")
             } catch {
-                log("prompt failed: \(error)")
+                log("failed: \(error)")
                 showAnnotations(model.annotations(paperID))
                 explainStatus = .failed(error.readable)
                 return
@@ -52,8 +75,28 @@ extension ReaderController {
                 explainStatus = .failed("The model gave no explanation of that passage. Try again, or select a shorter passage.")
                 return
             }
-            keepExplanation(answer, of: sel, by: engine.modelLabel)
+            keepExplanation(answer, of: sel, by: who)
         }
+    }
+
+    /// Asks whether the paper's text may go to Claude or ChatGPT: true yes, false Lunta's own model
+    /// instead, nil cancelled (the alert is ExplainingBanner's).
+    @MainActor
+    func askConsent(_ provider: ExplainProvider) async -> Bool? {
+        answerConsent(nil)   // (one asked before and never answered)
+        return await withCheckedContinuation { c in
+            consentReply = { c.resume(returning: $0) }
+            consentAsk = provider
+        }
+    }
+
+    /// The alert's answer (once).
+    @MainActor
+    func answerConsent(_ ok: Bool?) {
+        let reply = consentReply
+        consentReply = nil
+        consentAsk = nil
+        reply?(ok)
     }
 
     /// Notes the selection when the text selection menu opens (Highlights.swift).
@@ -255,6 +298,15 @@ struct ExplainingBanner: View {
         .padding(.top, 10)
         .transition(.move(edge: .top).combined(with: .opacity))
         .animation(.easeOut(duration: 0.2), value: controller.explainStatus)
+        .alert(controller.consentAsk.map { "Explain with \($0.name)?" } ?? "",
+               isPresented: Binding(get: { controller.consentAsk != nil }, set: { if !$0, controller.consentAsk != nil { controller.answerConsent(nil) } }),
+               presenting: controller.consentAsk) { p in
+            Button("Send to \(p.company)") { controller.answerConsent(true) }
+            Button("Use Lunta's Model") { controller.answerConsent(false) }
+            Button("Cancel", role: .cancel) { controller.answerConsent(nil) }
+        } message: { p in
+            Text("The passage, the text around it, and the paper's title and abstract are sent to \(p.company). Lunta remembers your answer for this paper. For a manuscript under confidential review, use Lunta's model, which runs on this device.")
+        }
         .sheet(item: $controller.shownExplanation) { a in
             ExplanationSheet(annotation: a) {
                 controller.shownExplanation = nil

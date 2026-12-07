@@ -2119,7 +2119,7 @@ fn an_explanation_stays_one_and_is_exported_marked_as_a_models() {
     let saved = lib.save_annotation(a).unwrap();
     // the model is given the passage with its surroundings
     let start: u64 = saved.position.parse().unwrap();
-    let prompt = lib.explanation_prompt(p.id.clone(), saved.quote.clone(), start, "".into()).unwrap();
+    let prompt = lib.explanation_prompt(p.id.clone(), saved.quote.clone(), start, "".into(), "".into()).unwrap();
     assert!(prompt.prompt.contains("[[Before imaging, the cells were washed twice.]] Results are"), "{}", prompt.prompt);
     // an editor that sets the kind from the note (a highlight's editor) keeps it an explanation
     let mut edited = saved.clone();

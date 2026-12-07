@@ -59,6 +59,9 @@ struct AppSettingsView: View {
             Text(SummarySettingToggle.explanation)
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider().padding(.vertical, 6)
+            ExplainModelSetting()   // ExplainModels.swift
+            Text(ExplainModelSetting.explanation)
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ExplainAboutMeSetting()   // Explain.swift
             Text(ExplainAboutMeSetting.explanation)
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

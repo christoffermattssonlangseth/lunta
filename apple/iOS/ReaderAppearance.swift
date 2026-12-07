@@ -67,11 +67,12 @@ struct ReaderAppearanceSheet: View {
                     Text(SummarySettingToggle.explanation)
                 }
                 Section {
+                    ExplainModelSetting()
                     ExplainAboutMeSetting()
                 } header: {
                     Text("Explanations")
                 } footer: {
-                    Text(ExplainAboutMeSetting.explanation)
+                    Text(ExplainModelSetting.explanation + "\n\n" + ExplainAboutMeSetting.explanation)
                 }
                 Section("Listening") {
                     Picker("Natural Voice", selection: Binding(get: { voice.voice }, set: { voice.voice = $0 })) {
