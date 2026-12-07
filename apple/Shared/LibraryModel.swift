@@ -62,6 +62,8 @@ final class LibraryModel: ObservableObject {
     /// Discovered papers being added (their hitKey): added in the background, so a new search can
     /// run meanwhile; a result being added shows as such in any later search too, and isn't added twice.
     @Published private(set) var discoverAdding: Set<String> = []
+    /// Papers added from a list of results (Discover, an author's papers…), by `hitKey`: each list shows them as added.
+    @Published private(set) var addedHits: [String: String] = [:]
     @Published var discovering = false
     @Published var discoverError: String?
     private var refreshTimer: Timer?
@@ -1294,6 +1296,7 @@ final class LibraryModel: ObservableObject {
     }
 
     private func markAdded(_ hit: DiscoverHit, _ id: String) {
+        addedHits[Self.hitKey(hit)] = id
         if let i = discoverResults.firstIndex(where: { $0.meta.doi == hit.meta.doi && $0.meta.title == hit.meta.title }) {
             discoverResults[i].inLibrary = id
         }

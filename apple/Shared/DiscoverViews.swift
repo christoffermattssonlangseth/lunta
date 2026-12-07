@@ -28,6 +28,7 @@ extension LibraryModel {
     func libraryID(of hit: DiscoverHit) -> String? {
         if let id = hit.inLibrary ?? discoverResults.first(where: { $0.id == hit.id })?.inLibrary { return id }
         let key = Self.hitKey(hit)
+        if let id = addedHits[key] { return id }   // added from any list (an author's papers, too)
         return WatchCenter.shared.finds.first { $0.hit.inLibrary != nil && Self.hitKey($0.hit) == key }?.hit.inLibrary
             ?? HighlightsCenter.shared.paper(key)?.inLibrary
             ?? AcrossCenter.shared.paper(key)?.inLibrary
