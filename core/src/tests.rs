@@ -2106,3 +2106,37 @@ fn a_page_s_details_are_cleaned_when_saved_from_it() {
     assert_eq!(clean_page_meta(PaperMeta { date: "&lt;p&gt;".into(), abstract_text: "&lt;p&gt;Escaped&lt;/p&gt;".into(), ..Default::default() }).abstract_text, "Escaped");
     assert_eq!(clean_page_meta(PaperMeta { date: "soon".into(), ..Default::default() }).date, "");
 }
+
+#[test]
+fn an_explanation_stays_one_and_is_exported_marked_as_a_models() {
+    let root = tmp().join("lib");
+    let lib = open(&root, "mac");
+    let p = lib.add_paper(sample(), None, Some(tiny_epub()), None).unwrap();
+    let mut a = lib.anchor_highlight(p.id.clone(), "Before imaging, the cells were washed twice.".into(), None).unwrap();
+    a.kind = AnnotationKind::Explanation;
+    a.color = "Apple Intelligence".into();
+    a.note = "Washing removes the medium.".into();
+    let saved = lib.save_annotation(a).unwrap();
+    // the model is given the passage with its surroundings
+    let start: u64 = saved.position.parse().unwrap();
+    let prompt = lib.explanation_prompt(p.id.clone(), saved.quote.clone(), start, "".into()).unwrap();
+    assert!(prompt.prompt.contains("[[Before imaging, the cells were washed twice.]] Results are"), "{}", prompt.prompt);
+    // an editor that sets the kind from the note (a highlight's editor) keeps it an explanation
+    let mut edited = saved.clone();
+    edited.kind = AnnotationKind::Note;
+    edited.note = "Washing removes the old medium.".into();
+    assert_eq!(lib.save_annotation(edited).unwrap().kind, AnnotationKind::Explanation);
+    // exported under its passage, marked as a model's; or left out when the reader chooses
+    lib.add_highlight(p.id.clone(), "Escherichia coli grew & divided within 20 min".into(), None, "".into(), "fast".into()).unwrap();
+    let mut opts = comments::CommentsOptions { leave_out_title: false, include_bare: true, group_by_colour: false, letter: false, include_explanations: true };
+    let doc = lib.export_comments(p.id.clone(), opts.clone(), vec![]).unwrap();
+    assert_eq!(doc.comments, 2, "{}", doc.markdown);
+    assert!(doc.markdown.contains("> Before imaging, the cells were washed twice.\n\nExplanation written by Apple Intelligence, a language model:\n\nWashing removes the old medium."), "{}", doc.markdown);
+    opts.group_by_colour = true;
+    let doc = lib.export_comments(p.id.clone(), opts.clone(), vec![]).unwrap();
+    assert!(doc.markdown.contains("## Explanations\n"), "{}", doc.markdown);
+    opts.include_explanations = false;
+    let doc = lib.export_comments(p.id.clone(), opts, vec![]).unwrap();
+    assert_eq!(doc.comments, 1, "{}", doc.markdown);
+    assert!(!doc.markdown.contains("Washing"));
+}

@@ -558,6 +558,7 @@ impl Library {
             });
             let mut mine: Vec<OutlineItem> = anns
                 .iter()
+                .filter(|a| a.kind != AnnotationKind::Explanation)
                 .filter(|a| !one_line(&a.quote).is_empty() || !one_line(&a.note).is_empty())
                 .map(|a| {
                     let (section, order) = place(a, heads.as_ref());

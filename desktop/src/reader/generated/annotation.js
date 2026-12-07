@@ -6,6 +6,11 @@ mark.m-green { background: rgba(140,209,122,.45); }
 mark.m-blue { background: rgba(122,184,242,.42); }
 mark.m-pink { background: rgba(245,143,179,.42); }
 mark.m-note { border-bottom: 2px dotted rgba(200,120,40,.9); }
+mark.m-ex { background: rgba(130,110,230,.07); border-bottom: 1.5px dotted rgba(120,100,220,.6); cursor: pointer; }
+mark.m-ex-end::after { content: "✦"; margin-left: .15em; padding: 0 .1em; color: rgba(115,95,215,.85);
+  font: .7em -apple-system, system-ui, sans-serif; vertical-align: .35em; line-height: 1; text-indent: 0; }
+mark.m-ex-pending::after { content: "✦…"; opacity: .6; }
+@media (prefers-color-scheme: dark) { mark.m-ex { background: rgba(160,140,255,.08); } mark.m-ex-end::after { color: rgba(175,155,255,.9); } }
 html.m-hlmode[data-hlcolor="yellow"] ::selection { background: rgba(250,212,77,.55); }
 html.m-hlmode[data-hlcolor="green"] ::selection { background: rgba(140,209,122,.55); }
 html.m-hlmode[data-hlcolor="blue"] ::selection { background: rgba(122,184,242,.5); }
@@ -144,9 +149,9 @@ mark.m-hl.m-flash { box-shadow: 0 0 0 4px rgba(242,180,90,.55); }
       if (from > 0) target = target.splitText(from);
       if (to - from < target.nodeValue.length) target.splitText(to - from);
       var m = document.createElement('mark');
-      m.className = 'm-hl m-' + (a.color || 'yellow') + (a.note ? ' m-note' : '');
+      m.className = a.ex ? 'm-hl m-ex' : 'm-hl m-' + (a.color || 'yellow') + (a.note ? ' m-note' : '');
       m.setAttribute('data-ann', a.id);
-      if (a.note) m.title = a.note;
+      if (a.note && !a.ex) m.title = a.note;
       target.parentNode.insertBefore(m, target); m.appendChild(target);
       if (!first) first = m;
     }
@@ -166,7 +171,23 @@ mark.m-hl.m-flash { box-shadow: 0 0 0 4px rgba(242,180,90,.55); }
     for (var j = 0; j < found.length; j++) {
       if (!wrap(textNodes(), found[j][0], found[j][1], found[j][2])) missing.push(found[j][2].id);
     }
+    // explanations: a tag after the passage ("✦ Explained", drawn by the stylesheet, so not page text),
+    // tapped to read it
+    for (var k = 0; k < found.length; k++) if (found[k][2].ex) explainTag(found[k][2].id, false);
     return JSON.stringify(missing);
+  };
+  function explainTag(id, pending){
+    var ms = document.querySelectorAll('mark[data-ann="' + id + '"]'); if (!ms.length) return;
+    var last = ms[ms.length - 1];
+    last.classList.add('m-ex-end'); if (pending) last.classList.add('m-ex-pending');
+  }
+  // the explanation being written: the passage marked, its tag saying so (gone at the next redraw)
+  window.luntaExplaining = function(start, length, who){
+    var s0 = start - base(); if (s0 < 0) return false;
+    var id = '__explaining';
+    if (!wrap(textNodes(), s0, s0 + length, { id: id, ex: true })) return false;
+    explainTag(id, true);
+    return true;
   };
   window.luntaShowAnnotation = function(id){
     var m = document.querySelector('mark[data-ann="' + id + '"]'); if (!m) return false;
@@ -183,6 +204,11 @@ mark.m-hl.m-flash { box-shadow: 0 0 0 4px rgba(242,180,90,.55); }
     // a citation, a footnote or a link inside the highlight is tapped for itself (its card opens),
     // not for the highlight's menu
     if (ev.target.closest('a[href], .m-cite-mark')) return;
+    if (m.classList.contains('m-ex')) {
+      // the app shows it, in a sheet
+      try { window.webkit.messageHandlers.ann.postMessage('__ex__:' + m.getAttribute('data-ann')); } catch (x) {}
+      ev.preventDefault(); ev.stopPropagation(); return;
+    }
     try { window.webkit.messageHandlers.ann.postMessage(m.getAttribute('data-ann')); } catch (x) {}
     ev.preventDefault(); ev.stopPropagation();
   }, true);

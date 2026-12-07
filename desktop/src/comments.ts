@@ -15,11 +15,12 @@ export function exportComments(paper: Paper) {
   let leaveOut = false;
   let includeBare = localStorage.getItem('commentsIncludeBare') !== '0';
   let group = localStorage.getItem('commentsGroupByColour') === '1';
+  let explanations = localStorage.getItem('commentsIncludeExplanations') !== '0';
   let last: Preview | null = null;
   let seq = 0;
   const preview = h('pre.comments-preview', { text: 'Finding each passage in the PDF…' });
   const info = h('p.hint');
-  const options = () => ({ leave_out_title: leaveOut, include_bare: includeBare, group_by_colour: group, letter: letterPaper() });
+  const options = () => ({ leave_out_title: leaveOut, include_bare: includeBare, group_by_colour: group, letter: letterPaper(), include_explanations: explanations });
   const buttons: HTMLButtonElement[] = [];
   const refresh = async () => {
     const n = ++seq;
@@ -55,6 +56,7 @@ export function exportComments(paper: Paper) {
       h('h3', { text: 'Export Comments' }),
       toggle("Leave out the paper's title and authors", () => leaveOut, (v) => { leaveOut = v; }),
       toggle('Include highlights without a note', () => includeBare, (v) => { includeBare = v; localStorage.setItem('commentsIncludeBare', v ? '1' : '0'); }),
+      toggle('Include explanations (written by a language model)', () => explanations, (v) => { explanations = v; localStorage.setItem('commentsIncludeExplanations', v ? '1' : '0'); }),
       toggle('Group by color', () => group, (v) => { group = v; localStorage.setItem('commentsGroupByColour', v ? '1' : '0'); }),
       h('p.hint', { text: 'Each highlight with its page and line in the PDF (the manuscript’s line numbers when it has them), its section or figure, and your note. Made on this computer.' }),
       info,

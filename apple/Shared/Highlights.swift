@@ -37,6 +37,11 @@ extension ReaderAssets {
     mark.m-blue { background: rgba(122,184,242,.42); }
     mark.m-pink { background: rgba(245,143,179,.42); }
     mark.m-note { border-bottom: 2px dotted rgba(200,120,40,.9); }
+    mark.m-ex { background: rgba(130,110,230,.07); border-bottom: 1.5px dotted rgba(120,100,220,.6); cursor: pointer; }
+    mark.m-ex-end::after { content: "✦"; margin-left: .15em; padding: 0 .1em; color: rgba(115,95,215,.85);
+      font: .7em -apple-system, system-ui, sans-serif; vertical-align: .35em; line-height: 1; text-indent: 0; }
+    mark.m-ex-pending::after { content: "✦…"; opacity: .6; }
+    @media (prefers-color-scheme: dark) { mark.m-ex { background: rgba(160,140,255,.08); } mark.m-ex-end::after { color: rgba(175,155,255,.9); } }
     html.m-hlmode[data-hlcolor="yellow"] ::selection { background: rgba(250,212,77,.55); }
     html.m-hlmode[data-hlcolor="green"] ::selection { background: rgba(140,209,122,.55); }
     html.m-hlmode[data-hlcolor="blue"] ::selection { background: rgba(122,184,242,.5); }
@@ -180,9 +185,9 @@ extension ReaderAssets {
           if (from > 0) target = target.splitText(from);
           if (to - from < target.nodeValue.length) target.splitText(to - from);
           var m = document.createElement('mark');
-          m.className = 'm-hl m-' + (a.color || 'yellow') + (a.note ? ' m-note' : '');
+          m.className = a.ex ? 'm-hl m-ex' : 'm-hl m-' + (a.color || 'yellow') + (a.note ? ' m-note' : '');
           m.setAttribute('data-ann', a.id);
-          if (a.note) m.title = a.note;
+          if (a.note && !a.ex) m.title = a.note;
           target.parentNode.insertBefore(m, target); m.appendChild(target);
           if (!first) first = m;
         }
@@ -202,7 +207,23 @@ extension ReaderAssets {
         for (var j = 0; j < found.length; j++) {
           if (!wrap(textNodes(), found[j][0], found[j][1], found[j][2])) missing.push(found[j][2].id);
         }
+        // explanations: a tag after the passage ("✦ Explained", drawn by the stylesheet, so not page text),
+        // tapped to read it
+        for (var k = 0; k < found.length; k++) if (found[k][2].ex) explainTag(found[k][2].id, false);
         return JSON.stringify(missing);
+      };
+      function explainTag(id, pending){
+        var ms = document.querySelectorAll('mark[data-ann="' + id + '"]'); if (!ms.length) return;
+        var last = ms[ms.length - 1];
+        last.classList.add('m-ex-end'); if (pending) last.classList.add('m-ex-pending');
+      }
+      // the explanation being written: the passage marked, its tag saying so (gone at the next redraw)
+      window.luntaExplaining = function(start, length, who){
+        var s0 = start - base(); if (s0 < 0) return false;
+        var id = '__explaining';
+        if (!wrap(textNodes(), s0, s0 + length, { id: id, ex: true })) return false;
+        explainTag(id, true);
+        return true;
       };
       window.luntaShowAnnotation = function(id){
         var m = document.querySelector('mark[data-ann="' + id + '"]'); if (!m) return false;
@@ -219,6 +240,11 @@ extension ReaderAssets {
         // a citation, a footnote or a link inside the highlight is tapped for itself (its card opens),
         // not for the highlight's menu
         if (ev.target.closest('a[href], .m-cite-mark')) return;
+        if (m.classList.contains('m-ex')) {
+          // the app shows it, in a sheet
+          try { window.webkit.messageHandlers.ann.postMessage('__ex__:' + m.getAttribute('data-ann')); } catch (x) {}
+          ev.preventDefault(); ev.stopPropagation(); return;
+        }
         try { window.webkit.messageHandlers.ann.postMessage(m.getAttribute('data-ann')); } catch (x) {}
         ev.preventDefault(); ev.stopPropagation();
       }, true);
@@ -414,6 +440,10 @@ final class AnnotationMessageHandler: NSObject, WKScriptMessageHandler {
                 // highlight mode: the page already coloured the passage; this is what to save
                 self.controller?.onSelectionDone?(try? JSONDecoder().decode(PageSelection.self, from: d))
             }
+            else if id.hasPrefix("__ex__:") {
+                // an explained passage tapped (Explain.swift)
+                self.controller?.showExplanation(String(id.dropFirst(7)))
+            }
             else if id.hasPrefix("__extendstart__:") {
                 // a selection dragged over the page's edge became a pending Highlight to… (PageTurn.swift)
                 self.controller?.onExtendBegan?(HighlightColor(rawValue: String(id.dropFirst(16))) ?? .yellow)
@@ -472,7 +502,8 @@ extension ReaderController {
         unplaced.subtract(paperNotes)
         let items: [[String: Any]] = list.map { a in
             ["id": a.id, "quote": a.quote, "prefix": a.prefix, "suffix": a.suffix, "color": a.color, "note": a.note,
-             "start": a.location == "epub" ? Int(a.position) ?? 0 : 0]
+             "start": a.location == "epub" ? Int(a.position) ?? 0 : 0,
+             "ex": a.isExplanation]
         }
         guard let data = try? JSONSerialization.data(withJSONObject: items), let json = String(data: data, encoding: .utf8) else { return }
         let arg = json.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
@@ -629,7 +660,7 @@ extension LibraryModel {
 
     func saveAnnotation(_ a: Annotation) {
         var a = a
-        if !a.isFigureMark { a.kind = a.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .highlight : .note }
+        if !a.isFigureMark && !a.isExplanation { a.kind = a.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .highlight : .note }
         do { _ = try lib.saveAnnotation(a: a) } catch { errorMessage = error.readable }
         reload()
     }
@@ -756,6 +787,8 @@ extension Annotation: @retroactive Identifiable {}
 extension Annotation {
     /// A note on the whole paper: no passage quoted (Lunta's add_note without a quote, an agent's summary).
     var isPaperNote: Bool { !isFigureMark && quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    /// A language model's explanation of the passage (Explain.swift): the reading view's only.
+    var isExplanation: Bool { kind == .explanation }
 }
 
 // MARK: - All highlights and notes of a paper
@@ -794,14 +827,17 @@ struct AnnotationsList: View {
                 Button { if a.isPaperNote { onEdit(a) } else { onShow(a) } } label: {
                     if a.isFigureMark { markRow(a) } else {
                     HStack(alignment: .top, spacing: 10) {
-                        RoundedRectangle(cornerRadius: 2).fill((HighlightColor(rawValue: a.color) ?? .yellow).color).frame(width: 4)
+                        RoundedRectangle(cornerRadius: 2).fill(a.isExplanation ? Color.purple.opacity(0.7) : (HighlightColor(rawValue: a.color) ?? .yellow).color).frame(width: 4)
                         VStack(alignment: .leading, spacing: 4) {
                             if a.isPaperNote {
                                 Text("Note on the paper").font(.callout.weight(.semibold))
                             } else {
                                 Text(a.quote.trimmingCharacters(in: .whitespacesAndNewlines)).font(.callout).lineLimit(4)
                             }
-                            if !a.note.isEmpty {
+                            if a.isExplanation {
+                                Label("Explanation · \(a.color)", systemImage: "sparkles").font(.caption.weight(.semibold)).foregroundStyle(.purple)
+                                Text(a.note).font(.footnote).foregroundStyle(.secondary).lineLimit(4)
+                            } else if !a.note.isEmpty {
                                 Label(a.note, systemImage: "note.text").font(.footnote).foregroundStyle(.secondary)
                             }
                             if missing.contains(a.id) {
@@ -821,7 +857,7 @@ struct AnnotationsList: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-                .accessibilityLabel(a.note.isEmpty ? "Add a note" : "Edit note")
+                .accessibilityLabel(a.isExplanation ? "Edit explanation" : a.note.isEmpty ? "Add a note" : "Edit note")
                 .accessibilityIdentifier("annotation-edit")
                 }
                 .contextMenu {
@@ -891,7 +927,7 @@ struct AnnotationsList: View {
 
 // MARK: - "Highlight" and "Add Note" in the text selection menu
 
-enum ReaderMenuAction { case highlight(HighlightColor), note }
+enum ReaderMenuAction { case highlight(HighlightColor), note, explain }
 
 #if os(macOS)
 final class ReaderWebView: WKWebView {
@@ -900,6 +936,7 @@ final class ReaderWebView: WKWebView {
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
         guard controller?.onMenu != nil else { return }
+        controller?.captureMenuSelection()
         let hl = NSMenuItem(title: "Highlight", action: #selector(highlightYellow), keyEquivalent: "")
         hl.target = self
         let sub = NSMenu()
@@ -912,7 +949,10 @@ final class ReaderWebView: WKWebView {
         colors.submenu = sub
         let note = NSMenuItem(title: "Add Note…", action: #selector(addNote), keyEquivalent: "")
         note.target = self
+        let explain = NSMenuItem(title: "Explain", action: #selector(explainSelection), keyEquivalent: "")
+        explain.target = self
         menu.insertItem(.separator(), at: 0)
+        menu.insertItem(explain, at: 0)
         menu.insertItem(note, at: 0)
         menu.insertItem(colors, at: 0)
         menu.insertItem(hl, at: 0)
@@ -923,6 +963,7 @@ final class ReaderWebView: WKWebView {
         controller?.onMenu?(.highlight(HighlightColor(rawValue: sender.representedObject as? String ?? "") ?? .yellow))
     }
     @objc private func addNote() { controller?.onMenu?(.note) }
+    @objc private func explainSelection() { controller?.onMenu?(.explain) }
 }
 #else
 final class ReaderWebView: WKWebView {
@@ -938,6 +979,7 @@ final class ReaderWebView: WKWebView {
     override func buildMenu(with builder: UIMenuBuilder) {
         super.buildMenu(with: builder)
         guard controller?.onMenu != nil else { return }
+        controller?.captureMenuSelection()
         let hl = UIAction(title: "Highlight", image: UIImage(systemName: "highlighter")) { [weak self] _ in
             self?.controller?.onMenu?(.highlight(.yellow))
         }
@@ -947,7 +989,10 @@ final class ReaderWebView: WKWebView {
         let colors = UIMenu(title: "Color", image: UIImage(systemName: "paintpalette"), children: HighlightColor.allCases.map { c in
             UIAction(title: c.name) { [weak self] _ in self?.controller?.onMenu?(.highlight(c)) }
         })
-        var items: [UIMenuElement] = [hl, note, colors]
+        let explain = UIAction(title: "Explain", image: UIImage(systemName: "sparkles")) { [weak self] _ in
+            self?.controller?.onMenu?(.explain)
+        }
+        var items: [UIMenuElement] = [hl, note, explain, colors]
         // a passage running over the page's end: highlight from here to the word tapped next
         if controller?.onHighlightTo != nil {
             items.append(UIAction(title: "Highlight to…", image: UIImage(systemName: "arrow.right.to.line")) { [weak self] _ in

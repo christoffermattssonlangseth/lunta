@@ -132,7 +132,12 @@ struct ReaderWindow: View {
                                 .safeAreaInset(edge: .bottom) {
                                     if listening { NarrationBar(narrator: narrator) { stopListening() } }
                                 }
-                                .overlay(alignment: .top) { ResumeNote(text: position.note).animation(.easeOut, value: position.note) }
+                                .overlay(alignment: .top) {
+                                    VStack(spacing: 0) {
+                                        ResumeNote(text: position.note).animation(.easeOut, value: position.note)
+                                        ExplainingBanner(controller: controller)   // Explain.swift
+                                    }
+                                }
                                 // "Opening…" until the page has drawn itself (not an empty page meanwhile)
                                 .overlay {
                                     PageOpeningView(controller: controller, background: theme.page ?? Color(nsColor: .textBackgroundColor),
@@ -342,11 +347,17 @@ struct ReaderWindow: View {
                 switch action {
                 case .highlight(let c): highlightSelection(c)
                 case .note: noteOnSelection()
+                case .explain: controller.explainSelection(with: ask)
                 }
             }
             ask.model = model
             ask.passages = { [weak controller] in await controller?.narrationItems(includeCaptions: true) ?? [] }
             ask.selection = { [weak controller] in await controller?.selectedText() }
+            ask.explainInPaper = { [weak controller, weak ask] in
+                guard mode == .reading, let controller, let ask else { return false }
+                controller.explainSelection(with: ask)
+                return true
+            }
             pdfFinder.highlighter = pdfHighlights
             position.onSettled = { [weak find] in find?.pageSettled() }
             // warm up the natural voice so Listen starts right away

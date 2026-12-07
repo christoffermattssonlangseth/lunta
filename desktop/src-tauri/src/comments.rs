@@ -15,6 +15,12 @@ pub struct Options {
     include_bare: bool,
     group_by_colour: bool,
     letter: bool,
+    #[serde(default = "yes")]
+    include_explanations: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Serialize)]
@@ -29,7 +35,7 @@ pub struct Preview {
 fn make(lib: &Library, id: &str, o: Options) -> R<CommentsExport> {
     // no PDF on this computer (or one PDFium can't read): sections only
     let lines = pdfcite::lines(lib, id).map(|l| l.0.clone()).unwrap_or_default();
-    let opts = CommentsOptions { leave_out_title: o.leave_out_title, include_bare: o.include_bare, group_by_colour: o.group_by_colour, letter: o.letter };
+    let opts = CommentsOptions { leave_out_title: o.leave_out_title, include_bare: o.include_bare, group_by_colour: o.group_by_colour, letter: o.letter, include_explanations: o.include_explanations };
     lib.export_comments(id.to_string(), opts, lines).map_err(err)
 }
 

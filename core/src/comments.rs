@@ -57,11 +57,15 @@ pub struct CommentsOptions {
     pub group_by_colour: bool,
     /// US Letter (the US, Canada and a few more) rather than A4.
     pub letter: bool,
+    /// Explanations (Explain in the reading view) too, each under its passage and marked as a
+    /// language model's.
+    #[uniffi(default = true)]
+    pub include_explanations: bool,
 }
 
 impl Default for CommentsOptions {
     fn default() -> Self {
-        CommentsOptions { leave_out_title: false, include_bare: true, group_by_colour: false, letter: false }
+        CommentsOptions { leave_out_title: false, include_bare: true, group_by_colour: false, letter: false, include_explanations: true }
     }
 }
 
@@ -731,6 +735,8 @@ struct Entry {
     note: String,
     /// a figure mark (no passage)
     mark: bool,
+    /// an explanation: the model that wrote it
+    by: Option<String>,
 }
 
 fn long_date(iso: &str) -> String {
@@ -770,8 +776,11 @@ fn colour_name(c: &str) -> String {
     ch.into_iter().collect()
 }
 
+/// The "colour" explanations are grouped under.
+const EXPLANATIONS: &str = "explanations";
+
 fn colour_rank(c: &str) -> usize {
-    ["yellow", "green", "blue", "pink"].iter().position(|x| x.eq_ignore_ascii_case(c.trim())).unwrap_or(9)
+    ["yellow", "green", "blue", "pink", EXPLANATIONS].iter().position(|x| x.eq_ignore_ascii_case(c.trim())).unwrap_or(9)
 }
 
 /// The document's blocks, and (comments, not located).
@@ -884,7 +893,7 @@ pub(crate) fn blocks(
                 }
             }
             pdf_pos.push(usize::MAX);
-            entries.push(Entry { color: a.color.clone(), location: loc, quote: String::new(), note: a.note.trim().to_string(), mark: true });
+            entries.push(Entry { color: a.color.clone(), location: loc, quote: String::new(), note: a.note.trim().to_string(), mark: true, by: None });
             continue;
         }
         let figure = match (&reading, range) {
@@ -917,7 +926,10 @@ pub(crate) fn blocks(
             (None, None, true) if pdf.is_some() => "Location in the PDF not found".into(),
             (None, None, true) => String::new(),
         };
-        entries.push(Entry { color: a.color.clone(), location, quote: one_line(&a.quote), note: a.note.trim().to_string(), mark: false });
+        let by = (a.kind == AnnotationKind::Explanation).then(|| one_line(&a.color));
+        // (grouped by colour, explanations come under their own heading)
+        let color = if by.is_some() { EXPLANATIONS.to_string() } else { a.color.clone() };
+        entries.push(Entry { color, location, quote: one_line(&a.quote), note: a.note.trim().to_string(), mark: false, by });
     }
     // no reading view: the PDF's order
     if reading.is_none() {
@@ -942,6 +954,10 @@ pub(crate) fn blocks(
                 out.push(Block::Location(e.location.clone()));
             }
             out.push(Block::Quote(e.quote.clone()));
+            if let Some(by) = &e.by {
+                let who = if by.is_empty() { "a language model".to_string() } else { format!("{by}, a language model") };
+                out.push(Block::Para(format!("Explanation written by {who}:")));
+            }
             for para in e.note.split("\n\n").filter(|p| !p.trim().is_empty()) {
                 out.push(Block::Para(para.trim().to_string()));
             }
@@ -1052,7 +1068,12 @@ impl Library {
     /// paper without a PDF. Offline.
     pub fn export_comments(&self, paper: String, options: CommentsOptions, pdf_lines: Vec<TextLine>) -> Result<CommentsExport> {
         let p = self.paper(paper.clone()).ok_or(CoreError::NotFound(paper.clone()))?;
-        let annotations = self.annotations(paper.clone());
+        // (explanations, a model's rather than the reader's, only when asked for: marked as such)
+        let annotations: Vec<Annotation> = self
+            .annotations(paper.clone())
+            .into_iter()
+            .filter(|a| options.include_explanations || a.kind != AnnotationKind::Explanation)
+            .collect();
         let xhtml = if self.file_path(paper.clone(), FileKind::Epub).is_some() {
             self.open_epub(paper.clone()).ok().and_then(|b| std::fs::read_to_string(&b.combined).ok())
         } else {

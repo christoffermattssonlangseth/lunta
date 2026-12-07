@@ -15,6 +15,7 @@ struct ExportCommentsSheet: View {
     @State private var leaveOutTitle = false
     @AppStorage("commentsIncludeBare") private var includeBare = true
     @AppStorage("commentsGroupByColour") private var groupByColour = false
+    @AppStorage("commentsIncludeExplanations") private var includeExplanations = true
     @State private var lines: [TextLine]?
     @State private var result: CommentsExport?
     @State private var failure: String?
@@ -32,9 +33,10 @@ struct ExportCommentsSheet: View {
                     Toggle("Leave out the paper's title and authors", isOn: $leaveOutTitle)
                         .accessibilityIdentifier("comments-leave-out-title")
                     Toggle("Include highlights without a note", isOn: $includeBare)
+                    Toggle("Include explanations", isOn: $includeExplanations)
                     Toggle("Group by color", isOn: $groupByColour)
                 } footer: {
-                    Text("Each highlight with its page and line in the PDF (the manuscript's line numbers when it has them), its section or figure, and your note. Made on this device.")
+                    Text("Each highlight with its page and line in the PDF (the manuscript's line numbers when it has them), its section or figure, and your note. Explanations are marked as written by a language model. Made on this device.")
                 }
                 #if os(iOS)
                 Section {
@@ -91,6 +93,7 @@ struct ExportCommentsSheet: View {
         .task { await load() }
         .onChange(of: leaveOutTitle) { Task { await make() } }
         .onChange(of: includeBare) { Task { await make() } }
+        .onChange(of: includeExplanations) { Task { await make() } }
         .onChange(of: groupByColour) { Task { await make() } }
     }
 
@@ -117,7 +120,7 @@ struct ExportCommentsSheet: View {
         guard let lines else { return }
         let lib = model.lib
         let id = paperID
-        let opts = CommentsOptions(leaveOutTitle: leaveOutTitle, includeBare: includeBare, groupByColour: groupByColour, letter: Self.letter)
+        let opts = CommentsOptions(leaveOutTitle: leaveOutTitle, includeBare: includeBare, groupByColour: groupByColour, letter: Self.letter, includeExplanations: includeExplanations)
         do {
             let r = try await Task.detached { try lib.exportComments(paper: id, options: opts, pdfLines: lines) }.value
             result = r

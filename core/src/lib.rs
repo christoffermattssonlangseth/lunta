@@ -40,6 +40,7 @@ pub(crate) mod convert {
 #[cfg(feature = "drive")]
 pub mod drive;
 pub mod epub;
+pub mod explain;
 pub mod export;
 /// New for You on Windows, Linux and Android (the Apple apps' feed, same files).
 pub mod foryou;
@@ -688,6 +689,10 @@ impl Library {
         if figmark::is_mark(&a) {
             a.kind = AnnotationKind::FigureMark;
             a.location = figmark::LOCATION.into();
+        }
+        // an explanation stays one, whatever an editor made of its kind from its note
+        if !a.id.is_empty() && self.annotation(a.id.clone()).is_some_and(|old| old.kind == AnnotationKind::Explanation) {
+            a.kind = AnnotationKind::Explanation;
         }
         let now = now_ms();
         if a.id.is_empty() {

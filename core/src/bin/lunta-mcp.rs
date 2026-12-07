@@ -860,7 +860,7 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
             if let Some(n) = a.get("note").and_then(|v| v.as_str()) {
                 h.note = n.trim().to_string();
                 // a quoted passage without a note is a plain highlight; a note on the paper stays a note
-                if !h.quote.trim().is_empty() && !lunta_core::figmark::is_mark(&h) {
+                if !h.quote.trim().is_empty() && !lunta_core::figmark::is_mark(&h) && h.kind != AnnotationKind::Explanation {
                     h.kind = if h.note.is_empty() { AnnotationKind::Highlight } else { AnnotationKind::Note };
                 }
             }

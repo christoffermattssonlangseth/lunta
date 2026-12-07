@@ -105,6 +105,13 @@ pub enum AnnotationKind {
     /// its `FigureRegion` as JSON; see `figmark`). Versions before 1.3 don't know this kind: they
     /// skip its ops when replaying the logs, as they skip any op they can't read.
     FigureMark,
+    /// An explanation of a passage the reader found unclear, written by a language model and kept
+    /// in the paper (the reading view only; not drawn on the PDF): anchored like a highlight
+    /// (`location` "epub", `position`, `quote`, `prefix`, `suffix`), the explanation in `note` and
+    /// the model that wrote it in `color` ("Apple Intelligence", "Qwen3 4B", "Claude Opus 5.5"…).
+    /// Not the reader's own comment: Export Comments and outlines leave it out. Versions before it
+    /// skip its ops, as they skip any op they can't read.
+    Explanation,
 }
 
 /// A highlight or note. `location` and `position` are owned by the UI (e.g. "pdf:3" plus a JSON

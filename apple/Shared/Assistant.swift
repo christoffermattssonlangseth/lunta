@@ -647,6 +647,9 @@ final class AskEngine: ObservableObject {
     /// Paper scope: supplies the reading view's paragraphs (ids match the page, so citations can scroll there).
     var passages: (() async -> [NarrationItem])?
     var selection: (() async -> String?)?
+    /// The reading view's Explain (Explain.swift), which keeps the explanation in the paper:
+    /// "Explain the text I've selected" uses it when it's there (false: not in the reading view).
+    var explainInPaper: (() -> Bool)?
 
     /// The model session (a LanguageModelSession; kept untyped because FoundationModels only exists from macOS/iOS 26).
     private var sessionBox: AnyObject?
@@ -1082,6 +1085,10 @@ final class AskEngine: ObservableObject {
     }
 
     func explainSelection() {
+        if explainInPaper?() == true {
+            messages.append(AskMessage(role: .notice, text: "Explaining the selected text in the paper: the explanation goes under its paragraph, and in Highlights & Notes."))
+            return
+        }
         Task {
             guard let s = await selection?(), !s.trimmingCharacters(in: .whitespaces).isEmpty else {
                 messages.append(AskMessage(role: .notice, text: "Select some text in the paper first."))

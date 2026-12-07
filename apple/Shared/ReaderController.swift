@@ -1,5 +1,6 @@
 import Foundation
 import WebKit
+import LuntaCore
 
 /// Lets SwiftUI views run scripts in the reading view's WKWebView (narration, highlighting).
 @MainActor
@@ -42,6 +43,13 @@ final class ReaderController: ObservableObject {
     weak var undo: UndoManager?
     /// Called from the text selection menu (and by the Pencil, with `pencilSelection` set).
     var onMenu: ((ReaderMenuAction) -> Void)?
+    /// An explanation being written, or one just added (ExplainingBanner).
+    @Published var explainStatus: ExplainStatus?
+    /// The explanation shown in its sheet (an explained passage tapped, or Show).
+    @Published var shownExplanation: Annotation?
+    /// The selection as it was when the text selection menu opened (Explain uses it if the page's
+    /// selection is gone or can't be placed by the time the menu's action runs).
+    var menuSelection: (sel: PageSelection?, text: String, at: Date)?
     /// A passage marked with the Apple Pencil, used once by `pageSelection()` instead of the
     /// selection (so a Pencil highlight or note is saved the way the menu's are).
     var pencilSelection: (PageSelection, Date)?

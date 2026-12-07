@@ -245,7 +245,7 @@ fn summary_mark_bare_and_options() {
     assert!(md.find(q).unwrap() < md.find("Figure 3, marked").unwrap());
 
     // without the bare highlight, grouped by colour, without the title
-    let o = CommentsOptions { include_bare: false, group_by_colour: true, leave_out_title: true, letter: true };
+    let o = CommentsOptions { include_bare: false, group_by_colour: true, leave_out_title: true, letter: true, include_explanations: true };
     let md = doc(&all, Some(XHTML), &[], &o);
     assert!(md.starts_with("# Review comments\n"), "{md}");
     assert!(!md.contains("Spatial maps") && !md.contains("A. Author") && !md.contains("10.1234"), "{md}");

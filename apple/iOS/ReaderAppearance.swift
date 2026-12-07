@@ -66,6 +66,13 @@ struct ReaderAppearanceSheet: View {
                 } footer: {
                     Text(SummarySettingToggle.explanation)
                 }
+                Section {
+                    ExplainAboutMeSetting()
+                } header: {
+                    Text("Explanations")
+                } footer: {
+                    Text(ExplainAboutMeSetting.explanation)
+                }
                 Section("Listening") {
                     Picker("Natural Voice", selection: Binding(get: { voice.voice }, set: { voice.voice = $0 })) {
                         ForEach(PhoneVoice.voices, id: \.id) { Text($0.name).tag($0.id) }
