@@ -2342,7 +2342,13 @@ final class PDFAnalyzer {
            run.allSatisfy({ $0.page == first.page }), run.reduce(0, { $0 + $1.text.count }) >= 150,
            // (not when "Abstract" is printed, nor after a long summary paragraph: the first one wins)
            !front.contains(where: { usable($0) && $0.text.trimmingCharacters(in: .whitespaces).matches(#"^abstract\b"#, .caseInsensitive) }),
-           !front[..<at].contains(where: { usable($0) && $0.text.count >= 500 }) {
+           !front[..<at].contains(where: { usable($0) && $0.text.count >= 500 }),
+           // (right under the title and authors: no heading between, as a summary page's "Authors" or "In Brief";
+           // the article type above the title, "Comment", and the title itself in title type don't count)
+           !front[(front[..<at].lastIndex(where: { $0.kind == .title }) ?? 0)..<at].contains(where: {
+               // (a label: a few words, not a line of names in bold, "A, B & C")
+               $0.kind == .heading && $0.size < 1.6 * body && $0.text.split(separator: " ").count <= 4 && !$0.text.contains(",") && !$0.text.contains("&")
+           }) {
             standfirst = Set(run.map(ObjectIdentifier.init))
         }
         for p in paras[0..<bnd] {
