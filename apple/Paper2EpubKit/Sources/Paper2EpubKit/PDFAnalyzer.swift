@@ -1368,6 +1368,24 @@ final class PDFAnalyzer {
         }
     }
 
+    /// A piece of the first page's author list: nothing but separators (", " left where an ORCID icon
+    /// sat), or names that are all among `authors` (with their affiliation numbers and marks, "&", "and").
+    static func isAuthorListPiece(_ text: String, authors: [String]) -> Bool {
+        func fold(_ s: String) -> String {
+            s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+                .replacingOccurrences(of: #"[^\p{L} ]"#, with: " ", options: .regularExpression)
+                .split(separator: " ").joined(separator: " ")
+        }
+        let cleaned = text.replacingOccurrences(of: #"[\d*∗†‡§¶#✉]+"#, with: " ", options: .regularExpression)
+        let pieces = cleaned.replacingOccurrences(of: #"\s(&|and)\s"#, with: ",", options: .regularExpression)
+            .split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)) }
+            .filter { !$0.isEmpty }
+        if pieces.isEmpty { return text.trimmingCharacters(in: .whitespacesAndNewlines).count <= 3 }
+        let known = Set(authors.map(fold).filter { !$0.isEmpty })
+        guard !known.isEmpty else { return false }
+        return pieces.allSatisfy { known.contains(fold($0)) }
+    }
+
     /// A footnote of the first pages that belongs to the front matter, not the body: correspondence and
     /// e-mail, "A full list of affiliations…", dates, editor, competing interests, ORCID, licence. In
     /// footnote type anywhere on the page, or in body type at its foot if it starts like one; a sentence of
@@ -2933,6 +2951,9 @@ enum PDFBook {
                 }
             case .front:
                 if !meta.title.isEmpty && similar(p.text, meta.title) { break }
+                // the author list is on the title page already (from the metadata): its lines here would only
+                // repeat it, split where ORCID icons sit and mixed with a side column of dates
+                if PDFAnalyzer.isAuthorListPiece(p.text, authors: meta.authors) { break }
                 front += "<p>\(an.styled(p))</p>"
             case .abstract:
                 if !abstractDone { open("Abstract"); abstractDone = true }

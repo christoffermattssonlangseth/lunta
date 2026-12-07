@@ -2289,6 +2289,56 @@ pub fn mark_hard_hyphens(pages: &mut [Page]) {
     }
 }
 
+/// A piece of the first page's author list: nothing but separators (", " left where an ORCID icon sat),
+/// or names that are all among `authors` (with their affiliation numbers and marks, "&", "and").
+pub fn is_author_list_piece(text: &str, authors: &[String]) -> bool {
+    fn fold(s: &str) -> String {
+        let s: String = s
+            .chars()
+            .flat_map(|c| crate::convert::pdf::layout::fold_char(c))
+            .map(|c| if c.is_alphabetic() { c.to_lowercase().next().unwrap_or(c) } else { ' ' })
+            .collect();
+        s.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+    let cleaned = re!(r"[\d*∗†‡§¶#✉]+").replace_all(text, " ");
+    let cleaned = re!(r"\s(&|and)\s").replace_all(&cleaned, ",");
+    let pieces: Vec<&str> = cleaned
+        .split(',')
+        .map(|p| p.trim_matches(|c: char| c.is_whitespace() || c.is_ascii_punctuation()))
+        .filter(|p| !p.is_empty())
+        .collect();
+    if pieces.is_empty() {
+        return text.trim().chars().count() <= 3;
+    }
+    let known: std::collections::HashSet<String> = authors.iter().map(|a| fold(a)).filter(|a| !a.is_empty()).collect();
+    !known.is_empty() && pieces.iter().all(|p| known.contains(&fold(p)))
+}
+
+/// A letter without its accent ("Ö" → "O"), for comparing names; other characters as they are.
+pub(crate) fn fold_char(c: char) -> Vec<char> {
+    use icu_normalizer::DecomposingNormalizerBorrowed;
+    let d = DecomposingNormalizerBorrowed::new_nfd().normalize(&c.to_string()).into_owned();
+    let base: Vec<char> = d.chars().filter(|x| !('\u{300}'..='\u{36f}').contains(x)).collect();
+    if base.is_empty() { vec![c] } else { base }
+}
+
+#[cfg(test)]
+mod author_piece_tests {
+    use super::*;
+    #[test]
+    fn author_lines_and_leftover_commas_go_dates_and_affiliations_stay() {
+        let a: Vec<String> = ["Anna Berg", "Jonas Ödman", "Mia van Dijk", "Lars Holm", "Eva Lind"].iter().map(|s| s.to_string()).collect();
+        assert!(is_author_list_piece("Anna Berg", &a));
+        assert!(is_author_list_piece(", Jonas Odman1, Mia van Dijk1,2, Lars Holm", &a));
+        assert!(is_author_list_piece(",", &a));
+        assert!(is_author_list_piece("Lars Holm3,5,6 & Eva Lind*", &a));
+        assert!(!is_author_list_piece("Received: 9 July 2025", &a));
+        assert!(!is_author_list_piece("1Department of Biology, Lund University, Lund, Sweden.", &a));
+        assert!(!is_author_list_piece("Anna Berg, Peter Nobody", &a));
+        assert!(!is_author_list_piece("Anna Berg", &[]));
+    }
+}
+
 /// A footnote of the first pages that belongs to the front matter, not the body: correspondence
 /// and e-mail, "A full list of affiliations…", dates, editor, competing interests, ORCID, licence.
 /// In footnote type anywhere on the page, or in body type at its foot if it starts like one; a

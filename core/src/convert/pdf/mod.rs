@@ -1055,7 +1055,11 @@ pub fn assemble_book(
                 }
             }
             Kind::Front => {
-                if !(!meta.title.is_empty() && layout::similar(&p.text(), &meta.title)) {
+                // (the author list is on the title page already, from the metadata: its lines here would only
+                // repeat it, split where ORCID icons sit and mixed with a side column of dates)
+                if !(!meta.title.is_empty() && layout::similar(&p.text(), &meta.title))
+                    && !layout::is_author_list_piece(&p.text(), &meta.authors)
+                {
                     front += &format!("<p>{}</p>", styled(p));
                 }
             }

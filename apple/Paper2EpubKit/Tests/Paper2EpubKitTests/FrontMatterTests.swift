@@ -126,3 +126,24 @@ final class ReportBylineTests: XCTestCase {
         XCTAssertFalse(abstract.contains("Cardiac Institute"), abstract)
     }
 }
+
+/// A Nature first page: the dates in a side column beside the author list, ORCID icons after some names.
+/// Read line by line, the author lines come mixed with the dates and split at the icons; the author list
+/// is on the title page already, so those pieces are left out of the front matter (the dates kept).
+final class AuthorListPieceTests: XCTestCase {
+    let authors = ["Anna Berg", "Jonas Ödman", "Mia van Dijk", "Lars Holm", "Eva Lind"]
+
+    func testAuthorLinesAndLeftoverCommasAreDropped() {
+        XCTAssertTrue(PDFAnalyzer.isAuthorListPiece("Anna Berg", authors: authors))
+        XCTAssertTrue(PDFAnalyzer.isAuthorListPiece(", Jonas Odman1, Mia van Dijk1,2, Lars Holm", authors: authors))
+        XCTAssertTrue(PDFAnalyzer.isAuthorListPiece(",", authors: authors))
+        XCTAssertTrue(PDFAnalyzer.isAuthorListPiece("Lars Holm3,5,6 & Eva Lind*", authors: authors))
+    }
+
+    func testDatesAffiliationsAndOtherNamesStay() {
+        XCTAssertFalse(PDFAnalyzer.isAuthorListPiece("Received: 9 July 2025", authors: authors))
+        XCTAssertFalse(PDFAnalyzer.isAuthorListPiece("1Department of Biology, Lund University, Lund, Sweden.", authors: authors))
+        XCTAssertFalse(PDFAnalyzer.isAuthorListPiece("Anna Berg, Peter Nobody", authors: authors))
+        XCTAssertFalse(PDFAnalyzer.isAuthorListPiece("Anna Berg", authors: []))
+    }
+}
