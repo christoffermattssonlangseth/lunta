@@ -509,3 +509,19 @@ test('Add to Lunta goes on in the app: the card can be closed and another refere
   withGlobals(p, () => { click(p, p.doc.body); click(p, p.doc.getElementById('c2')); });
   assert.deepEqual(addBtn(), ['Add to Lunta', link2]);
 });
+
+test('the card numbers each reference as the list does: its own label, or its place in a numbered list; not in an unnumbered one', () => {
+  const nums = (p) => p.doc.documentElement.children.find((e) => e.className === 'm-cite').querySelectorAll('div').filter((d) => d.className === 'm-cite-ref' && d.getAttribute('data-num')).map((d) => d.getAttribute('data-num'));
+  // labels in the text (a reading view made from a PDF)
+  const p = page(`<p>Profiles.<sup id="s">1–3</sup></p><section><h2>References</h2><ol class="refs" style="list-style-type: none">
+      <li>1. Alpha A. First. 2020.</li><li>2. Beta B. Second. 2021.</li><li>3. Gamma C. Third. 2022.</li></ol></section>`);
+  withGlobals(p, () => { assert.equal(click(p, p.doc.getElementById('s')), true); assert.deepEqual(nums(p), ['1.', '2.', '3.']); });
+  // no labels: the list's numbers (from the publisher's XML)
+  const q = page(`<p>Profiles [<a id="c" href="#r2">2</a>].</p><section><h2>References</h2><ol class="refs">
+      <li id="r1">Alpha A. First. 2020.</li><li id="r2">Beta B. Second. 2021.</li></ol></section>`);
+  withGlobals(q, () => { assert.equal(click(q, q.doc.getElementById('c')), true); assert.deepEqual(nums(q), ['2.']); });
+  // an author–year list shown without numbers: none
+  const r = page(`<p>Profiles (<a id="c" href="#r2">Beta, 2021</a>).</p><section><h2>References</h2><ol class="refs" style="list-style-type: none">
+      <li id="r1">Alpha A. First. 2020.</li><li id="r2">Beta B. Second. 2021.</li></ol></section>`);
+  withGlobals(r, () => { assert.equal(click(r, r.doc.getElementById('c')), true); assert.deepEqual(nums(r), []); });
+});

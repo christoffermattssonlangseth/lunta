@@ -559,6 +559,7 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
     'padding: 12px 14px 10px; border-radius: 12px; border: 1px solid rgba(127,127,127,.35); box-shadow: 0 10px 30px rgba(0,0,0,.22); ' +
     'font: 15px/1.45 -apple-system, "Helvetica Neue", sans-serif; -webkit-text-size-adjust: 100%; }' +
     '.m-cite-ref { margin: 0 0 10px; overflow-wrap: anywhere; }' +
+    '.m-cite-ref[data-num]::before { content: attr(data-num); font-weight: 600; margin-right: .4em; font-variant-numeric: tabular-nums; opacity: .7; }' +
     '.m-cite-ref a { color: inherit; text-decoration: none; pointer-events: none; }' +
     '.m-cite-actions { display: flex; flex-wrap: wrap; gap: 8px; }' +
     '.m-cite-btn { font: 600 13px -apple-system, "Helvetica Neue", sans-serif; padding: 5px 10px; border-radius: 8px; text-decoration: none; ' +
@@ -1191,6 +1192,25 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
     return { anchor: { getBoundingClientRect: function(){ return range.getBoundingClientRect(); } }, ref: ref2 };
   }
 
+  // the number a reference has in a numbered list (an ol shown with numbers), or null
+  // the reference's number: its own label ("12. …", "[12] …", which the card leaves out of the
+  // text), else its place in a list shown with numbers; null for an unnumbered (author–year) list
+  function refListNumber(ref){
+    if (!ref) return null;
+    var own = (ref.textContent || '').match(/^\s*\[?(\d{1,4})[\].)]?\s/);
+    if (own) return +own[1];
+    var li = ref.closest ? ref.closest('li') : null; if (!li) return null;
+    var ol = li.parentNode;
+    if (!ol || !ol.tagName || ol.tagName.toLowerCase() !== 'ol') return null;
+    var items = Array.prototype.filter.call(ol.children || [], function(x){ return x.tagName && x.tagName.toLowerCase() === 'li'; });
+    var i = items.indexOf(li); if (i < 0) return null;
+    // a list cut one line late: the first entry is only "1.", each label at the end of the entry before
+    var late = items.length > 1 && /^\s*\[?\d{1,4}[\].)]?\s*$/.test(items[0].textContent || '');
+    if (late) return i >= 1 ? i : null;
+    var st = ''; try { st = getComputedStyle(ol).listStyleType || ''; } catch (x) {}
+    if (st === 'none' || /list-style(-type)?\s*:\s*none/.test(ol.getAttribute('style') || '')) return null;
+    return (parseInt(ol.getAttribute('start') || '1', 10) || 1) + i;
+  }
   function close(){ if (pop) { pop.remove(); pop = null; } }
   // the key of the reference a lunta://cite link is for (as lunta() makes them)
   function keyOfLink(link){
@@ -1237,6 +1257,9 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
     copy.querySelectorAll('[id]').forEach(function(x){ x.removeAttribute('id'); });
     copy.removeAttribute && copy.removeAttribute('id');
     body.innerHTML = copy.innerHTML;
+    // its number, as the References list shows it (not when the text has its own: "[12] …", "12. …")
+    var num = refListNumber(ref);
+    if (num != null) body.setAttribute('data-num', num + '.');   // drawn before it (not part of its text)
     pop.appendChild(body);
     var acts = document.createElement('div'); acts.className = 'm-cite-actions';
     function btn(label, href, cls){ var b = document.createElement('a'); b.className = 'm-cite-btn' + (cls ? ' ' + cls : ''); b.textContent = label; b.setAttribute('href', href); acts.appendChild(b); return b; }
