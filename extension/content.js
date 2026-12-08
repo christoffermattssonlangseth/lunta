@@ -559,7 +559,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = luntaPageM
       if ([...holders].some((o) => o !== h && h.contains(o))) continue;
       const hiLinks = [...h.querySelectorAll("a[href]")].map((a) => a.href)
         .filter((u) => /_lrg\.|[-_]large\.|hi-?res|full-?size|\/original\//i.test(u) || IMG_EXT.test(u));
-      const imgs = [...h.querySelectorAll("img")].filter((i) => !(i.naturalWidth && i.naturalWidth < 24));
+      // a tiny image is an icon, unless it is a lazy-loading placeholder (bioRxiv's 1×1 gif until the
+      // figure is scrolled into view) with its real address in data-src / data-srcset
+      const lazy = (i) => /^data:/.test(i.currentSrc || i.src || "") || ["data-src", "data-lazy-src", "data-srcset", "data-original"].some((a) => i.getAttribute(a));
+      const imgs = [...h.querySelectorAll("img")].filter((i) => !(i.naturalWidth && i.naturalWidth < 24 && !lazy(i)));
       imgs.forEach((img, k) => {
         const urls = [img.currentSrc, img.src, abs(img.getAttribute("src")), abs(img.getAttribute("data-src")),
                       abs(img.getAttribute("data-lazy-src")), largestFromSrcset(img.getAttribute("srcset") || img.getAttribute("data-srcset"))];
@@ -568,7 +571,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = luntaPageM
         const hi = k === 0 ? hiLinks.find((u) => /_lrg\.|large|hi-?res|full|original/i.test(u)) || hiLinks[0] : "";
         if (hi) urls.unshift(hi);
         const list = [...new Set(urls.filter((u) => u && !u.startsWith("data:")))];
-        const fetchUrl = hi || largestFromSrcset(img.getAttribute("srcset")) || img.currentSrc || img.src || list[0];
+        const fetchUrl = hi || largestFromSrcset(img.getAttribute("srcset")) || list[0];
         if (!fetchUrl || seen.has(fetchUrl)) return;
         seen.add(fetchUrl);
         out.push({ urls: list, fetch: fetchUrl });

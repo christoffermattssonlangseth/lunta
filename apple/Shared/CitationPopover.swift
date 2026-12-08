@@ -650,7 +650,7 @@ extension ReaderAssets {
         var ref2 = citeNumbers(inner).map(refNumbered).filter(Boolean);
         if (!ref2.length) return null;
         var range = document.createRange(); range.setStart(c.node, l); range.setEnd(c.node, r + 1);
-        return { anchor: { getBoundingClientRect: function(){ return range.getBoundingClientRect(); } }, ref: ref2 };
+        return { anchor: { numbered: true, getBoundingClientRect: function(){ return range.getBoundingClientRect(); } }, ref: ref2 };
       }
 
       // the number a reference has in a numbered list (an ol shown with numbers), or null
@@ -706,6 +706,9 @@ extension ReaderAssets {
         close();
         if (!refs.length) refs = [refs];
         refs = refs.slice(0, 12);
+        // numbers in the card only for a citation that is a number in the text ("[2]", "1–3"), not
+        // for one by author and year, even when the References list is numbered (bioRxiv's pages)
+        var numbered = !!(a && (a.numbered || citeNumbers((a.textContent || '').replace(/[()\[\]]/g, ''))));
         pop = document.createElement('div'); pop.className = 'm-cite';
         var bs = getComputedStyle(document.body);
         var bg = bs.backgroundColor; if (!bg || bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent') bg = getComputedStyle(document.documentElement).backgroundColor;
@@ -719,7 +722,7 @@ extension ReaderAssets {
         copy.removeAttribute && copy.removeAttribute('id');
         body.innerHTML = copy.innerHTML;
         // its number, as the References list shows it (not when the text has its own: "[12] …", "12. …")
-        var num = refListNumber(ref);
+        var num = numbered ? refListNumber(ref) : null;
         if (num != null) body.setAttribute('data-num', num + '.');   // drawn before it (not part of its text)
         pop.appendChild(body);
         var acts = document.createElement('div'); acts.className = 'm-cite-actions';

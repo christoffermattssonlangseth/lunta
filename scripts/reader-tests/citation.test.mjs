@@ -524,4 +524,8 @@ test('the card numbers each reference as the list does: its own label, or its pl
   const r = page(`<p>Profiles (<a id="c" href="#r2">Beta, 2021</a>).</p><section><h2>References</h2><ol class="refs" style="list-style-type: none">
       <li id="r1">Alpha A. First. 2020.</li><li id="r2">Beta B. Second. 2021.</li></ol></section>`);
   withGlobals(r, () => { assert.equal(click(r, r.doc.getElementById('c')), true); assert.deepEqual(nums(r), []); });
+  // cited by author and year, though the list is numbered (a bioRxiv page): none
+  const s = page(`<p>Profiles (<a id="c" href="#r2">Beta, 2021</a>).</p><section><h2>References</h2><ol class="refs">
+      <li id="r1">Alpha A. First. 2020.</li><li id="r2">Beta B. Second. 2021.</li></ol></section>`);
+  withGlobals(s, () => { assert.equal(click(s, s.doc.getElementById('c')), true); assert.deepEqual(nums(s), []); });
 });
