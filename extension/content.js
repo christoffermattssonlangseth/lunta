@@ -568,7 +568,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = luntaPageM
                       abs(img.getAttribute("data-lazy-src")), largestFromSrcset(img.getAttribute("srcset") || img.getAttribute("data-srcset"))];
         const pic = img.closest("picture");
         if (pic) pic.querySelectorAll("source").forEach((s) => urls.push(largestFromSrcset(s.getAttribute("srcset"))));
-        const hi = k === 0 ? hiLinks.find((u) => /_lrg\.|large|hi-?res|full|original/i.test(u)) || hiLinks[0] : "";
+        // the plain image file first (bioRxiv's "F1.large.jpg", not its slideshow link "…?carousel=1")
+        const plain = hiLinks.filter((u) => IMG_EXT.test(u) && !/carousel|download=/i.test(u));
+        const hi = k === 0 ? plain.find((u) => /_lrg\.|large|hi-?res|full|original/i.test(u)) || hiLinks.find((u) => /_lrg\.|large|hi-?res|full|original/i.test(u)) || hiLinks[0] : "";
         if (hi) urls.unshift(hi);
         const list = [...new Set(urls.filter((u) => u && !u.startsWith("data:")))];
         const fetchUrl = hi || largestFromSrcset(img.getAttribute("srcset")) || list[0];
@@ -640,11 +642,27 @@ if (typeof module !== "undefined" && module.exports) module.exports = luntaPageM
     if (m.type === "fullTextProgress") ftMessage(m.text);
     if (m.type === "fetchImage") {
       // a figure the extension couldn't fetch itself: from the page (same-origin cookies)
+      // else as an image element (a site's bot check may refuse a script's request for the file,
+      // as bioRxiv's does, but not the browser loading it as an image), its pixels from a canvas
+      const viaImage = () => new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const c = document.createElement("canvas");
+            c.width = img.naturalWidth; c.height = img.naturalHeight;
+            c.getContext("2d").drawImage(img, 0, 0);
+            c.toBlob(async (b) => resolve(b ? { base64: toBase64(await b.arrayBuffer()), type: "image/jpeg" } : { error: "no image" }), "image/jpeg", 0.9);
+          } catch (e) { resolve({ error: String(e) }); }   // another site's image: the canvas can't be read
+        };
+        img.onerror = () => resolve({ error: "image didn't load" });
+        img.src = m.url;
+      });
       pageFetch(m.url, { credentials: "include" }).then(async (r) => {
-        if (!r.ok) return sendResponse({ error: `HTTP ${r.status}` });
+        const type = r.headers.get("content-type") || "";
+        if (!r.ok || /html/i.test(type)) return sendResponse(await viaImage());
         const buf = await r.arrayBuffer();
-        sendResponse({ base64: toBase64(buf), type: r.headers.get("content-type") || "" });
-      }).catch((e) => sendResponse({ error: String(e) }));
+        sendResponse({ base64: toBase64(buf), type });
+      }).catch(async () => sendResponse(await viaImage()));
       return true;
     }
   });

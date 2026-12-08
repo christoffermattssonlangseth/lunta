@@ -102,7 +102,9 @@
                       abs(img.getAttribute("data-lazy-src")), largestFromSrcset(img.getAttribute("srcset") || img.getAttribute("data-srcset"))];
         const pic = img.closest("picture");
         if (pic) pic.querySelectorAll("source").forEach((s) => urls.push(largestFromSrcset(s.getAttribute("srcset"))));
-        const hi = k === 0 ? hiLinks.find((u) => /_lrg\.|large|hi-?res|full|original/i.test(u)) || hiLinks[0] : "";
+        // the plain image file first (bioRxiv's "F1.large.jpg", not its slideshow link "…?carousel=1")
+        const plain = hiLinks.filter((u) => IMG_EXT.test(u) && !/carousel|download=/i.test(u));
+        const hi = k === 0 ? plain.find((u) => /_lrg\.|large|hi-?res|full|original/i.test(u)) || hiLinks.find((u) => /_lrg\.|large|hi-?res|full|original/i.test(u)) || hiLinks[0] : "";
         if (hi) urls.unshift(hi);
         const list = [...new Set(urls.filter((u) => u && !u.startsWith("data:")))];
         const fetchUrl = hi || largestFromSrcset(img.getAttribute("srcset")) || list[0];
