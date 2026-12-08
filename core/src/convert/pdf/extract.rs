@@ -922,9 +922,8 @@ fn walk(o: &PdfPageObject, ctm: Affine, clip: Option<R>, mb: &MediaBox, w: &mut 
             // a path that is neither filled nor stroked only clips
             let filled = p.fill_mode().map(|m| m != PdfPathFillMode::None).unwrap_or(true);
             let stroked = p.is_stroked().unwrap_or(true);
-            // a band a line high only filled with white is the white shading behind a line of text (Word puts
-            // one behind every line of a shaded paragraph, which would make the page a figure); a white rule, or a
-            // chart's white plot area or box, is part of what it is in
+            // an unstroked white fill (Word's line shading, or Science's white knockout rectangles over
+            // column rules) is invisible on a white page, not a figure; keep thin white rules
             let white = filled
                 && !stroked
                 && p.fill_color().map(|c| c.alpha() == 0 || (c.red() >= 252 && c.green() >= 252 && c.blue() >= 252)).unwrap_or(false);
@@ -939,7 +938,7 @@ fn walk(o: &PdfPageObject, ctm: Affine, clip: Option<R>, mb: &MediaBox, w: &mut 
                     }
                     (b, pts) => b.or(pts),
                 };
-                if let Some(r) = r.and_then(visible).filter(|r| !(white && (6.0..=30.0).contains(&r.h()) && r.w() >= 5.0 * r.h())) {
+                if let Some(r) = r.and_then(visible).filter(|r| !(white && r.w() >= 2.5 && r.h() >= 2.5)) {
                     w.g.drawings.push(r);
                 }
             }

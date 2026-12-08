@@ -309,6 +309,37 @@ fn a_word_broken_across_a_figures_text_is_joined() {
     assert!(html.contains("and possibility of receiving a hypnotic drug"), "{html}");
 }
 
+#[test]
+fn detached_figure_labels_do_not_join_body_paragraphs() {
+    let p = |text, page, size, kind| Para::new(vec![line(text, page, 72.0, 100.0, size)], page, kind);
+    let paras = vec![
+        p("The cells were measured at a", 0, 10.0, Kind::Text),
+        p("Figure 1. Measurements of", 1, 8.0, Kind::Caption),
+        Para::new(vec![line("cells in culture.", 1, 72.0, 110.0, 8.0)], 1, Kind::Text),
+        p("(A) Measured fluorescence.", 1, 8.0, Kind::Text),
+        Para::new(
+            vec![line("d", 1, 72.0, 100.0, 10.0), line("e", 1, 72.0, 120.0, 10.0), line("f", 1, 72.0, 140.0, 10.0)],
+            1,
+            Kind::Text,
+        ),
+        p("npg", 1, 10.0, Kind::Text),
+        p("range of temperatures.", 2, 10.0, Kind::Text),
+        p("The summation stops at", 4, 10.0, Kind::Text),
+        p("k", 4, 10.0, Kind::Text),
+        p("Mitochondrial metabolism is central to", 5, 10.0, Kind::Text),
+        p("Key", 5, 8.0, Kind::Text),
+        p("astrocytes and glia.", 6, 10.0, Kind::Text),
+    ];
+    let book = assemble(paras, PaperMeta::default(), &PaperMeta::default(), 10.0, &Options { offline: true, ..Default::default() }).unwrap();
+    let html: String = book.chapters.iter().map(|c| c.html.clone()).collect();
+    assert!(html.contains("<p>The cells were measured at a range of temperatures.</p>"), "{html}");
+    assert!(html.contains("<p>The summation stops at k</p>"), "{html}");
+    assert!(html.contains("<p>Mitochondrial metabolism is central to astrocytes and glia.</p>"), "{html}");
+    assert!(html.contains("<p>Key</p>"), "{html}");
+    assert!(html.contains("Figure 1. Measurements of cells in culture."), "{html}");
+    assert!(html.contains("<p>d e f</p>") && html.contains("<p>npg</p>"), "{html}");
+}
+
 /// A title in the PDF's document info that is the typesetter's file name is no title.
 #[test]
 fn file_names_are_no_titles() {
@@ -3036,4 +3067,42 @@ fn a_comments_standfirst_and_its_author_list_at_the_end() {
     assert!(!all.contains("Alan Turing") && !all.contains("Department of Boxes") && !all.contains("ada@example.org"), "{all}");
     assert!(book.meta.affiliations_html.contains("Department of Boxes"), "{}", book.meta.affiliations_html);
     assert!(book.meta.affiliations_html.contains("ada@example.org"), "{}", book.meta.affiliations_html);
+}
+
+/// Science's one-page summary draws vertical column-divider rules as thin full-height stencil
+/// images; if they enter figure clustering, they merge the summary figure with the whole page and
+/// the page-1 prose filter drops the figure, leaking all its labels into the text.
+#[test]
+fn summary_page_gutter_rule_images_do_not_swallow_the_figure() {
+    let mut p1 = vec![
+        bold(line("Single-cell profiling of myeloid cells", 0, 37.0, 105.0, 18.0)),
+        line("Ada Lovelace and Alan Turing", 0, 37.0, 140.0, 8.0),
+    ];
+    p1.extend(para(LOREM, 0, 395.0, 220.0, 8, 42).into_iter().map(|mut l| {
+        l.size = 8.0;
+        l
+    }));
+    // Short labels inside the summary figure
+    p1.push(line("Arachnoid mater", 0, 140.0, 470.0, 7.0));
+    p1.push(line("Pia mater", 0, 140.0, 495.0, 7.0));
+    p1.push(line("Microglia", 0, 220.0, 520.0, 7.0));
+    // Caption below the summary figure
+    p1.extend(para(LOREM, 0, 37.0, 580.0, 6, 55).into_iter().map(|mut l| {
+        l.size = 8.0;
+        l
+    }));
+    let mut g = PageGraphics::default();
+    // Thin vertical column-divider and horizontal header-rule stencil images
+    g.images.push(R::new(201.8, 50.1, 214.1, 717.3));
+    g.images.push(R::new(379.8, 50.1, 392.2, 717.3));
+    g.images.push(R::new(36.9, 28.3, 558.0, 40.6));
+    // Summary figure image spanning across the x=202 column gutter
+    g.images.push(R::new(120.0, 450.0, 300.0, 550.0));
+    let p2 = Page { width: 594.0, height: 756.0, lines: para(LOREM, 1, 37.0, 80.0, 20, 45), graphics: PageGraphics::default() };
+    let (paras, _) = analyse(vec![Page { width: 594.0, height: 756.0, lines: p1, graphics: g }, p2]);
+    let figs: Vec<&Para> = paras.iter().filter(|p| p.page == 0 && p.kind == Kind::Figure).collect();
+    assert_eq!(figs.len(), 1, "{:?}", figs.iter().map(|p| p.bbox()).collect::<Vec<_>>());
+    let text: String = paras.iter().filter(|p| p.page == 0 && p.kind != Kind::Figure).map(|p| p.text()).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("Single-cell profiling of myeloid cells"), "{text}");
+    assert!(!text.contains("Arachnoid mater") && !text.contains("Pia mater") && !text.contains("Microglia"), "{text}");
 }

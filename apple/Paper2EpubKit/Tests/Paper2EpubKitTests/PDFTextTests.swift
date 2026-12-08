@@ -127,6 +127,35 @@ final class PDFTextTests: XCTestCase {
         XCTAssertNil(PDFBook.brokenWordBefore(merged, p("bility of receiving a hypnotic drug.", 3)))
     }
 
+    func testDetachedFigureLabelsDoNotJoinBodyParagraphs() {
+        func p(_ text: String, _ page: Int, _ size: CGFloat = 10, _ kind: Para.Kind = .text, y: CGFloat = 100) -> Para {
+            let line = PLine(text: text, bbox: R(x0: 72, y0: y, x1: 500, y1: y + 10), size: size,
+                             bold: 0, math: 0, spans: [Span(text: text)], page: page)
+            return Para([line], page: page, kind: kind)
+        }
+        let panels = p("d", 1)
+        panels.lines += p("e", 1, y: 120).lines + p("f", 1, y: 140).lines
+        let paras = [
+            p("The cells were measured at a", 0),
+            p("Figure 1. Measurements of", 1, 8, .caption),
+            p("cells in culture.", 1, 8, y: 110),
+            p("(A) Measured fluorescence.", 1, 8),
+            panels,
+            p("npg", 1),
+            p("range of temperatures.", 2),
+            p("The summation stops at", 4),
+            p("k", 4, y: 112),
+            p("Mitochondrial metabolism is central to", 5),
+            p("Key", 5, 8, y: 500),
+            p("astrocytes and glia.", 6),
+        ]
+        XCTAssertEqual(PDFBook.mergeContinuations(paras).map(\.text), [
+            "The cells were measured at a range of temperatures.",
+            "Figure 1. Measurements of cells in culture.", "(A) Measured fluorescence.", "d e f", "npg", "The summation stops at k",
+            "Mitochondrial metabolism is central to astrocytes and glia.", "Key",
+        ])
+    }
+
     /// A one-column paper: the `head` lines (text, size, bold, x, y from the top) on the first page, then
     /// its first heading and paragraphs of body text; `foot` at 89% of every page's height.
     /// `footY`, `footInBody`: where the foot is drawn, and in the body's type rather than small bold.
@@ -206,5 +235,72 @@ final class PDFTextTests: XCTestCase {
         XCTAssertTrue(html.contains("which have never been studied"), html)
         XCTAssertTrue(html.contains("RRID:IMSR_JAX:000123"), html)
         XCTAssertFalse(html.contains("RRID:IMSR_JAX:00012 ") || html.contains("RRID:IMSR_JAX:00012<"), html)
+    }
+
+    /// Science's one-page summary draws vertical column-divider rules as thin full-height stencil
+    /// images and paints unstroked white knockout rectangles behind the title/authors and behind the
+    /// summary figure plus its caption. Neither the thin strip images nor the white knockout boxes
+    /// should merge the figure with the page's text or eat the title: the summary figure stays a
+    /// figure and its labels stay out of the body text.
+    func testSummaryPageGutterRulesAndWhiteKnockoutsKeepSummaryFigure() async throws {
+        func t(_ font: String, _ size: Double, _ x: Double, _ top: Double, _ s: String) -> String {
+            "BT /\(font) \(size) Tf 1 0 0 1 \(x) \(792.0 - top - size) Tm (\(s)) Tj ET\n"
+        }
+        var c = ""
+        // Thin gutter-rule and header-rule stencil images (like Science's 12.4 pt strips)
+        c += "q 12.4 0 0 660 202 82 cm /Im1 Do Q\n"
+        c += "q 12.4 0 0 660 380 82 cm /Im1 Do Q\n"
+        c += "q 520 0 0 12.4 37 752 cm /Im1 Do Q\n"
+        // Unstroked white knockout rectangles behind title/authors and behind summary figure + caption
+        c += "1 1 1 rg 37 560 342 150 re f\n"
+        c += "1 1 1 rg 37 80 342 300 re f\n"
+        // Summary figure image spanning across the x=202 column gutter (top-down y=450..550)
+        c += "q 180 0 0 100 120 242 cm /Im1 Do Q\n"
+        c += "0 g\n"
+        // Title and authors
+        c += t("F1", 18, 37, 105, "Single-cell profiling of myeloid cells")
+        c += t("F2", 8, 37, 140, "Ada Lovelace and Alan Turing")
+        // Running summary prose in column 3
+        c += t("F1", 11, 37, 170, "Introduction")
+        let prose = [
+            "INTRODUCTION: Under homeostasis, the central nervous",
+            "system hosts a diverse compartment of resident myeloid",
+            "cells with distinct developmental origins and roles.",
+            "RESULTS: High-throughput single-cell sequencing of",
+            "immune cells from several compartments revealed new",
+            "disease-associated subsets during neuroinflammation.",
+        ]
+        for (i, line) in prose.enumerated() {
+            c += t("F2", 8, 395, 220 + 11 * Double(i), line)
+        }
+        // Short labels inside the summary figure (top-down y=470..530)
+        c += t("F2", 7, 140, 470, "Arachnoid mater")
+        c += t("F2", 7, 140, 495, "Pia mater")
+        c += t("F2", 7, 220, 520, "Microglia")
+        // 6-line summary figure caption inside the lower white knockout box (top-down y=580..640)
+        let caption = [
+            "Myeloid cell diversity during neuroinflammation in",
+            "the central nervous system. Resident macrophages and",
+            "microglia occupy distinct anatomical niches and shift",
+            "their transcriptional programs during disease states,",
+            "accompanied by infiltrating monocyte-derived cells",
+            "that contribute to local antigen presentation.",
+        ]
+        for (i, line) in caption.enumerated() {
+            c += t("F2", 8, 37, 580 + 11 * Double(i), line)
+        }
+        let fonts = ["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
+                     "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>"]
+        let img = "<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 9 >>\nstream\n4080C0FF>\nendstream"
+        let data = WordSpacingTests.pdf(c, fonts: fonts, extra: [img], xobject: "/Im1 7 0 R")
+        let book = try await PDFBook.build(data, meta: PaperMeta(), log: { _ in })
+        let html = book.chapters.map(\.html).joined()
+        XCTAssertEqual(book.meta.title, "Single-cell profiling of myeloid cells")
+        XCTAssertTrue(html.contains("<figure"), html)
+        XCTAssertFalse(html.contains("Arachnoid mater"), html)
+        XCTAssertFalse(html.contains("Pia mater"), html)
+        XCTAssertFalse(html.contains("Microglia"), html)
+        XCTAssertTrue(html.contains("Myeloid cell diversity during neuroinflammation"), html)
+        XCTAssertTrue(html.contains("resident myeloid"), html)
     }
 }

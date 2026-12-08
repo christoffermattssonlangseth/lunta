@@ -195,6 +195,8 @@ final class PDFAnalyzer {
     /// Lines with the same words at the same height on at least half of the pages, in the top or bottom
     /// fifth of the page, whatever their type size (SportRxiv's foot in body type, at 84% of the page).
     var runningSame = Set<String>()
+    /// A short, small running head can change between sections or appear on alternate pages.
+    var runningShortHeads = Set<String>()
     /// The key of `runningSame`: the line's words with only a page number at either end left out
     /// (numbers inside the line count: "sentence 1 of page 3" is not "… of page 4").
     static func sameKey(_ s: String) -> String {
@@ -1081,17 +1083,25 @@ final class PDFAnalyzer {
         }
         runningInner = Set(at.filter { Double($0.value.n) >= max(minPages, 3) && $0.value.hi - $0.value.lo <= 3 }.keys)
         var same: [String: (n: Int, lo: CGFloat, hi: CGFloat)] = [:]
+        var shortHeads: [String: (n: Int, lo: CGFloat, hi: CGFloat)] = [:]
         for (pno, lines) in pagesLines.enumerated() {
             let h = boxes[pno].height
             var seen = Set<String>()
+            var seenShort = Set<String>()
             for l in lines where l.bbox.y0 < 0.14 * h || l.bbox.y1 > 0.80 * h {
                 let k = Self.sameKey(l.text)
-                guard k.filter(\.isLetter).count >= 3, seen.insert(k).inserted else { continue }
+                guard k.filter(\.isLetter).count >= 3 else { continue }
+                if l.bbox.y0 < 0.06 * h, l.size <= bodySize - 1, k.count <= 30, seenShort.insert(k).inserted {
+                    let e = shortHeads[k] ?? (0, l.bbox.y0, l.bbox.y0)
+                    shortHeads[k] = (e.n + 1, min(e.lo, l.bbox.y0), max(e.hi, l.bbox.y0))
+                }
+                guard seen.insert(k).inserted else { continue }
                 let e = same[k] ?? (0, .greatestFiniteMagnitude, -.greatestFiniteMagnitude)
                 same[k] = (e.n + 1, min(e.lo, l.bbox.y0), max(e.hi, l.bbox.y0))
             }
         }
         runningSame = Set(same.filter { Double($0.value.n) >= max(3, 0.5 * Double(n)) && $0.value.hi - $0.value.lo <= 2 }.keys)
+        runningShortHeads = Set(shortHeads.filter { $0.value.n >= 2 && $0.value.hi - $0.value.lo <= 4 }.keys)
     }
 
     /// A superscript at the end of a line that the PDF gives as a line of its own (a footnote's or a
@@ -1134,10 +1144,14 @@ final class PDFAnalyzer {
         if !dropped.isEmpty && dropped.contains(ObjectIdentifier(l)) { return true }
         let t = l.text.trimmingCharacters(in: .whitespaces)
         let h = boxes[l.page].height
+        // Nature Publishing Group's logo runs down the outer margin, level with the body text.
+        let w = boxes[l.page].width
+        if t == "npg", l.bbox.x1 < 0.05 * w || l.bbox.x0 > 0.95 * w { return true }
         let inMargin = l.bbox.y0 < 0.09 * h || l.bbox.y1 > 0.91 * h
         if inMargin && (running.contains(norm(t)) || t.matches(#"^[\divxlcIVXLC\s\-–/of|]+$"#)) { return true }
         if (l.bbox.y0 < 0.14 * h || l.bbox.y1 > 0.86 * h) && !runningInner.isEmpty && runningInner.contains(norm(t)) { return true }
         if (l.bbox.y0 < 0.14 * h || l.bbox.y1 > 0.80 * h) && !runningSame.isEmpty && runningSame.contains(Self.sameKey(t)) { return true }
+        if l.bbox.y0 < 0.06 * h, l.size <= bodySize - 1, runningShortHeads.contains(Self.sameKey(t)) { return true }
         // the first page's fuller version of a running foot: "Chemistry – A European Journal, 2026; 32:e70999 https://doi.org/…"
         if inMargin && l.page == 0, case let nt = norm(t), running.contains(where: { $0.count >= 15 && nt.hasPrefix($0) }) { return true }
         if t.matches(#"^\d{1,4}$"#) && l.bbox.w < 25 { return true }
@@ -1175,6 +1189,8 @@ final class PDFAnalyzer {
         var rects: [(img: Bool, r: R)] = []
         for r in g.images {
             if (r.w < 1 && r.h < 1) || r.area > 0.95 * parea { continue }
+            // a rule or column divider drawn as a thin strip image (e.g. Science's gutter rules) is not a picture
+            if (r.w < 20 && r.h > 0.4 * mb.height) || (r.h < 20 && r.w > 0.4 * mb.width) { continue }
             // a band behind a line of text ("Published online: …" on a shaded strip) is not a picture
             if r.h < 30 && Self.textCover(r, lines) > 0.5 * r.area { continue }
             rects.append((true, r))
@@ -2748,6 +2764,77 @@ enum PDFBook {
         return nil
     }
 
+    static func mergeContinuations(_ paras: [Para]) -> [Para] {
+        let captionPages = Set(paras.lazy.filter { $0.kind == .caption }.flatMap { [$0.page - 1, $0.page, $0.page + 1] })
+        // A short sequence of letters can also be part of a formula on a page without figures.
+        func isDetachedLabel(_ p: Para) -> Bool {
+            guard p.lines.count <= 4 else { return false }
+            let text = p.text.trimmingCharacters(in: .whitespaces)
+            return text == "npg" || (captionPages.contains(p.page) && text.matches(#"^[A-Za-z](?:\s+[A-Za-z]){0,3}$"#))
+        }
+        // merge paragraphs split across columns/pages
+        var merged: [Para] = []
+        for p in paras {
+            if p.kind == .text, isDetachedLabel(p) {
+                merged.append(p)
+                continue
+            }
+            // A caption can wrap into a separate block with a slight font-size change.
+            if p.kind == .text, p.text.first?.isLowercase == true,
+               let caption = merged.last, caption.kind == .caption, caption.page == p.page,
+               !caption.text.matches(#"[.!?:]$"#),
+               let last = caption.lines.last, let first = p.lines.first,
+               first.size <= caption.size + 0.1, abs(first.size - last.size) <= 1,
+               abs(first.bbox.x0 - last.bbox.x0) < 2,
+               abs(first.bbox.y0 - last.bbox.y1) <= 0.4 * first.size {
+                caption.lines += p.lines
+                continue
+            }
+            // (past figures, legends, front matter, notes and boxes set between the columns)
+            // (and past a figure's legend set as text in smaller type right after its caption, as many
+            // lines as it has: "… at a" / [Figure 2, its caption, (A–D) …, (E) …] / "range of …"; not
+            // smaller text that follows no caption, a box's first line in smaller type: "▲ Caution …")
+            // (one figure after another: each caption with the legend after it)
+            var legends = Set<Int>()
+            if p.kind == .text, p.text.first?.isLowercase == true {
+                var k = merged.count - 1
+                while k >= 0 {
+                    var small: [Int] = []
+                    while k >= 0, merged[k].kind == .text,
+                          isDetachedLabel(merged[k]) || (merged[k].size > 0 && merged[k].size < p.size - 0.8) {
+                        small.append(k)
+                        k -= 1
+                    }
+                    guard k >= 0, merged[k].kind == .caption || merged[k].kind == .figure else { break }
+                    legends.formUnion(small)
+                    while k >= 0, merged[k].kind == .caption || merged[k].kind == .figure { k -= 1 }
+                }
+            }
+            if p.kind == .text, p.text.first?.isLowercase == true,
+               // (and a piece of a line cropped as a formula, a lone "∗", or a short label in smaller type on a previous page)
+               let j = merged.indices.last(where: { i in let q = merged[i]
+                   let shortLabel = q.kind == .text && q.page != p.page && q.lines.count == 1 && q.text.count < 40 && q.size < p.size - 0.8
+                   return !legends.contains(i) && !(q.kind == .text && isDetachedLabel(q)) && !shortLabel
+                   && ![.figure, .table, .caption, .front, .footnote, .sidenote, .code].contains(q.kind) && q.boxed == p.boxed
+                   && !(q.kind == .equation && q.eqLabel == nil && q.text.trimmingCharacters(in: .whitespaces).count <= 3) }),
+               merged[j].kind == .text, merged.indices[(j + 1)...].filter({ !legends.contains($0) && merged[$0].boxed == p.boxed && merged[$0].kind != .footnote && merged[$0].kind != .sidenote }).count <= 8 {
+                let q = merged[j]
+                if !(q.text.hasSuffix(".") || q.text.hasSuffix("?") || q.text.hasSuffix("!") || q.text.hasSuffix(":")) {
+                    q.lines += p.lines
+                    continue
+                }
+            }
+            // (past a figure's own text too, its title and legend set as text, when the paragraph before
+            // stops in the middle of a word: "… and possi-" / "bility of …")
+            if p.kind == .text, let k = brokenWordBefore(merged, p) {
+                merged[k].lines += p.lines
+                continue
+            }
+            merged.append(p)
+        }
+        return merged
+    }
+
     static func build(_ data: Data, meta extra: PaperMeta, log: @escaping (String) -> Void) async throws -> Book {
         guard let doc = PDFDocument(data: data) else { throw fail("Could not open the PDF.") }
         if doc.isLocked && !doc.unlock(withPassword: "") { throw fail("The PDF is password-protected.") }
@@ -2776,45 +2863,7 @@ enum PDFBook {
                              p.level, p.size, p.lines.first?.bold ?? 0, b.x0, b.y0, b.x1, b.y1) + String(p.text.prefix(70)))
             }
         }
-        // merge paragraphs split across columns/pages
-        var merged: [Para] = []
-        for p in paras {
-            // (past figures, legends, front matter, notes and boxes set between the columns)
-            // (and past a figure's legend set as text in smaller type right after its caption, as many
-            // lines as it has: "… at a" / [Figure 2, its caption, (A–D) …, (E) …] / "range of …"; not
-            // smaller text that follows no caption, a box's first line in smaller type: "▲ Caution …")
-            // (one figure after another: each caption with the legend after it)
-            var legends = Set<Int>()
-            if p.kind == .text {
-                var k = merged.count - 1
-                while k >= 0 {
-                    var small: [Int] = []
-                    while k >= 0, merged[k].kind == .text, merged[k].size > 0, merged[k].size < p.size - 0.8 { small.append(k); k -= 1 }
-                    guard k >= 0, merged[k].kind == .caption || merged[k].kind == .figure else { break }
-                    legends.formUnion(small)
-                    while k >= 0, merged[k].kind == .caption || merged[k].kind == .figure { k -= 1 }
-                }
-            }
-            if p.kind == .text, p.text.first?.isLowercase == true,
-               // (and a piece of a line cropped as a formula, a lone "∗")
-               let j = merged.indices.last(where: { i in let q = merged[i]
-                   return !legends.contains(i) && ![.figure, .table, .caption, .front, .footnote, .sidenote, .code].contains(q.kind) && q.boxed == p.boxed
-                   && !(q.kind == .equation && q.eqLabel == nil && q.text.trimmingCharacters(in: .whitespaces).count <= 3) }),
-               merged[j].kind == .text, merged.indices[(j + 1)...].filter({ !legends.contains($0) && merged[$0].boxed == p.boxed && merged[$0].kind != .footnote && merged[$0].kind != .sidenote }).count <= 8 {
-                let q = merged[j]
-                if !(q.text.hasSuffix(".") || q.text.hasSuffix("?") || q.text.hasSuffix("!") || q.text.hasSuffix(":")) {
-                    q.lines += p.lines
-                    continue
-                }
-            }
-            // (past a figure's own text too, its title and legend set as text, when the paragraph before
-            // stops in the middle of a word: "… and possi-" / "bility of …")
-            if p.kind == .text, let k = brokenWordBefore(merged, p) {
-                merged[k].lines += p.lines
-                continue
-            }
-            merged.append(p)
-        }
+        var merged = mergeContinuations(paras)
         // figure legends continue after the caption title in smaller type: fold them into the caption
         // (in a book only what follows right below it: its exercises and notes are set in that type too)
         func adjacent(_ p: Para, _ c: Para) -> Bool {

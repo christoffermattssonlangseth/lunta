@@ -450,6 +450,7 @@ pub struct Analyzer<'a> {
     /// bottom fifth of the page, whatever their type size (SportRxiv's foot in body type, at 84% of
     /// the page)
     pub running_same: HashSet<String>,
+    running_short_heads: HashSet<String>,
     /// Paper or book (decided in `analyze`), with a book's outline and index; the outline and the
     /// work type the library knows are set before `analyze`.
     pub book: super::book::BookInfo,
@@ -488,6 +489,7 @@ impl<'a> Analyzer<'a> {
             running: HashSet::new(),
             running_inner: HashSet::new(),
             running_same: HashSet::new(),
+            running_short_heads: HashSet::new(),
             book: Default::default(),
             work_type: String::new(),
             renderer,
@@ -565,12 +567,21 @@ impl<'a> Analyzer<'a> {
         }
         self.running_inner = at.into_iter().filter(|(_, (v, lo, hi))| *v as f64 >= min.max(3.0) && hi - lo <= 3.0).map(|(k, _)| k).collect();
         let mut same: HashMap<String, (usize, f64, f64)> = HashMap::new();
+        let mut short_heads: HashMap<String, (usize, f64, f64)> = HashMap::new();
         for p in &self.pages {
             let h = p.height;
             let mut seen = HashSet::new();
+            let mut seen_short = HashSet::new();
             for l in p.lines.iter().filter(|l| l.bbox.y0 < 0.14 * h || l.bbox.y1 > 0.80 * h) {
                 let k = Self::same_key(&l.text);
-                if k.chars().filter(|c| c.is_alphabetic()).count() < 3 || !seen.insert(k.clone()) {
+                if k.chars().filter(|c| c.is_alphabetic()).count() < 3 {
+                    continue;
+                }
+                if l.bbox.y0 < 0.06 * h && l.size <= self.body_size - 1.0 && count(&k) <= 30 && seen_short.insert(k.clone()) {
+                    let e = short_heads.entry(k.clone()).or_insert((0, l.bbox.y0, l.bbox.y0));
+                    *e = (e.0 + 1, e.1.min(l.bbox.y0), e.2.max(l.bbox.y0));
+                }
+                if !seen.insert(k.clone()) {
                     continue;
                 }
                 let e = same.entry(k).or_insert((0, f64::MAX, f64::MIN));
@@ -579,11 +590,17 @@ impl<'a> Analyzer<'a> {
         }
         let half = 3f64.max(0.5 * n as f64);
         self.running_same = same.into_iter().filter(|(_, (v, lo, hi))| *v as f64 >= half && hi - lo <= 2.0).map(|(k, _)| k).collect();
+        self.running_short_heads = short_heads.into_iter().filter(|(_, (v, lo, hi))| *v >= 2 && hi - lo <= 4.0).map(|(k, _)| k).collect();
     }
 
     pub fn is_noise(&self, l: &PLine) -> bool {
         let t = trim(&l.text);
         let h = self.pages[l.page].height;
+        // Nature Publishing Group's logo runs down the outer margin, level with the body text.
+        let w = self.pages[l.page].width;
+        if t == "npg" && (l.bbox.x1 < 0.05 * w || l.bbox.x0 > 0.95 * w) {
+            return true;
+        }
         let in_margin = l.bbox.y0 < 0.09 * h || l.bbox.y1 > 0.91 * h;
         if in_margin && (self.running.contains(&Self::norm(t)) || re!(r"^[\divxlcIVXLC\s\-–/of|]+$").is_match(t)) {
             return true;
@@ -592,6 +609,9 @@ impl<'a> Analyzer<'a> {
             return true;
         }
         if (l.bbox.y0 < 0.14 * h || l.bbox.y1 > 0.80 * h) && !self.running_same.is_empty() && self.running_same.contains(&Self::same_key(t)) {
+            return true;
+        }
+        if l.bbox.y0 < 0.06 * h && l.size <= self.body_size - 1.0 && self.running_short_heads.contains(&Self::same_key(t)) {
             return true;
         }
         // the first page's fuller version of a running foot: "Chemistry – A European Journal, 2026;
@@ -658,6 +678,10 @@ impl<'a> Analyzer<'a> {
         let mut rects: Vec<(bool, R)> = Vec::new();
         for r in &g.images {
             if (r.w() < 1.0 && r.h() < 1.0) || r.area() > 0.95 * parea {
+                continue;
+            }
+            // a rule or column divider drawn as a thin strip image (e.g. Science's gutter rules) is not a picture
+            if (r.w() < 20.0 && r.h() > 0.4 * page.height) || (r.h() < 20.0 && r.w() > 0.4 * page.width) {
                 continue;
             }
             // a band behind a line of text ("Published online: …" on a shaded strip) is not a picture

@@ -608,10 +608,43 @@ pub fn assemble_book(
         debug_dump(&paras);
     }
     let ends_sentence = |t: &str| t.ends_with('.') || t.ends_with('?') || t.ends_with('!') || t.ends_with(':');
+    let caption_pages: HashSet<_> = paras
+        .iter()
+        .filter(|p| p.kind == Kind::Caption)
+        .flat_map(|p| [p.page.saturating_sub(1), p.page, p.page + 1])
+        .collect();
+    // A short sequence of letters can also be part of a formula on a page without figures.
+    let is_detached_label = |p: &Para| {
+        if p.lines.len() > 4 {
+            return false;
+        }
+        let text = p.text();
+        let text = text.trim();
+        text == "npg" || (caption_pages.contains(&p.page) && re!(r"^[A-Za-z](?:\s+[A-Za-z]){0,3}$").is_match(text))
+    };
     // merge paragraphs split across columns/pages
     let mut merged: Vec<Para> = Vec::new();
     for p in paras {
         let text = p.text();
+        if p.kind == Kind::Text && is_detached_label(&p) {
+            merged.push(p);
+            continue;
+        }
+        // A caption can wrap into a separate block with a slight font-size change.
+        if p.kind == Kind::Text && text.starts_with(|c: char| c.is_lowercase()) {
+            if let Some(caption) = merged.last_mut().filter(|q| q.kind == Kind::Caption && q.page == p.page && !ends_sentence(&q.text())) {
+                if let (Some(last), Some(first)) = (caption.lines.last(), p.lines.first()) {
+                    if first.size <= caption.size() + 0.1
+                        && (first.size - last.size).abs() <= 1.0
+                        && (first.bbox.x0 - last.bbox.x0).abs() < 2.0
+                        && (first.bbox.y0 - last.bbox.y1).abs() <= 0.4 * first.size
+                    {
+                        caption.lines.extend(p.lines);
+                        continue;
+                    }
+                }
+            }
+        }
         // (a caption's bold title going on on the line right under it: "Figure 3. Boxes drawn in" / "grey")
         if p.kind == Kind::Text && p.lines.len() == 1 && text.chars().next().is_some_and(|c| c.is_lowercase()) {
             if let Some(c) = merged.last_mut().filter(|c| c.kind == Kind::Caption && c.page == p.page) {
@@ -637,7 +670,9 @@ pub fn assemble_book(
             let mut k = merged.len();
             loop {
                 let mut small = Vec::new();
-                while k > 0 && merged[k - 1].kind == Kind::Text && merged[k - 1].size() > 0.0 && merged[k - 1].size() < ps - 0.8 {
+                while k > 0 && merged[k - 1].kind == Kind::Text
+                    && (is_detached_label(&merged[k - 1]) || (merged[k - 1].size() > 0.0 && merged[k - 1].size() < ps - 0.8))
+                {
                     small.push(k - 1);
                     k -= 1;
                 }
@@ -651,18 +686,26 @@ pub fn assemble_book(
             }
             // (past figures, legends, front matter, notes and boxes set between the columns)
             let skip = |i: usize, q: &Para| {
+                let short_label = q.kind == Kind::Text
+                    && q.page != p.page
+                    && q.lines.len() == 1
+                    && q.size() < ps - 0.8
+                    && layout::count(&q.text()) < 40;
                 matches!(q.kind, Kind::Figure | Kind::Table | Kind::Caption | Kind::Front | Kind::Footnote | Kind::Sidenote | Kind::Code)
                     || q.boxed != p.boxed
                     // (and a piece of a line cropped as a formula, a lone "∗")
                     || (q.kind == Kind::Equation && q.eq_label.is_none() && layout::count(layout::trim(&q.text())) <= 3)
                     || legends.contains(&i)
+                    || (q.kind == Kind::Text && is_detached_label(q))
+                    || short_label
             };
             if let Some(j) = merged.iter().enumerate().rposition(|(i, q)| !skip(i, q)) {
                 let between = (j + 1..merged.len())
                     .filter(|&i| !legends.contains(&i) && merged[i].boxed == p.boxed && !matches!(merged[i].kind, Kind::Footnote | Kind::Sidenote))
                     .count();
-                if merged[j].kind == Kind::Text && between <= 8 && !ends_sentence(&merged[j].text()) {
-                    merged[j].lines.extend(p.lines);
+                let q = &mut merged[j];
+                if q.kind == Kind::Text && between <= 8 && !ends_sentence(&q.text()) {
+                    q.lines.extend(p.lines);
                     continue;
                 }
                 // (past a figure's own text too, its title and legend set as text, when the paragraph

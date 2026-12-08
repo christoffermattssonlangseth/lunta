@@ -199,9 +199,10 @@ final class PDFContentScanner {
     private func paint(fillOnly: Bool = false) {
         if var p = path {
             if let c = gstack.last?.clip { p = p.intersection(c) }
-            // (a white band a line high, not a white rule; a chart's white plot area or box is part of its figure)
-            let band = fillOnly && gstack.last?.whiteFill == true && (6...30).contains(p.h) && p.w >= 5 * p.h
-            if p.w >= 0, p.h >= 0, !band { out.drawings.append(p) }
+            // (an unstroked white fill — Word's line shading, or Science's white knockout rectangles over
+            // column rules — is invisible on a white page, not a figure; keep thin white rules)
+            let whiteFill = fillOnly && gstack.last?.whiteFill == true && p.w >= 2.5 && p.h >= 2.5
+            if p.w >= 0, p.h >= 0, !whiteFill { out.drawings.append(p) }
         }
         path = nil
     }
