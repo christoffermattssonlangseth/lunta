@@ -685,6 +685,20 @@ impl Library {
         v
     }
 
+    /// The whole-paper summaries in the library: paper id → the newest summary's text, for the
+    /// papers that have one. One call, so an app can show them for many papers at once (the
+    /// iPhone's Home Screen widget) without asking paper by paper.
+    pub fn paper_summaries(&self) -> std::collections::HashMap<String, String> {
+        let g = self.inner.lock().unwrap();
+        let mut out = std::collections::HashMap::new();
+        for (paper, anns) in g.state.annotations.iter() {
+            if let Some(a) = anns.values().filter(|a| summary::is_paper_summary(a)).max_by_key(|a| a.created) {
+                out.insert(paper.clone(), a.note.clone());
+            }
+        }
+        out
+    }
+
     /// Creates or updates an annotation. Leave `id` empty to create; timestamps are set here.
     pub fn save_annotation(&self, mut a: Annotation) -> Result<Annotation> {
         // a figure mark stays one, whatever an editor made of its kind from its note

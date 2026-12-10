@@ -74,6 +74,11 @@ struct iPadLibrary: View {
             // (from New for You's or Discover's Read: the reader, in All Papers)
             if let id = n.object as? String, model.paper(id) != nil { open(id) }
         }
+        // the Home Screen widget was tapped while Lunta was already running (a tap that launched
+        // it is honoured in onAppear, as the screen comes up)
+        .onReceive(OpenFromOutside.shared.$paperID.compactMap { $0 }) { id in
+            if opened { OpenFromOutside.shared.take(id, model) { open($0) } }
+        }
         .onReceive(MorningNotice.shared.$openForYou) { open in
             // the morning notification was tapped
             guard open else { return }
@@ -85,8 +90,10 @@ struct iPadLibrary: View {
         .onAppear {
             guard !opened else { return }
             opened = true
-            // the paper you were reading when iOS closed Lunta in the background
-            if let id = OpenReader.pending, model.paper(id) != nil { selected = id }
+            // the widget that launched the app comes first; otherwise the paper you were reading
+            // when iOS closed Lunta in the background
+            if let id = OpenFromOutside.shared.paperID { OpenFromOutside.shared.take(id, model) { open($0) } }
+            else if let id = OpenReader.pending, model.paper(id) != nil { selected = id }
         }
         #if DEBUG
         .task { await debugLaunch() }

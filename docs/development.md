@@ -28,6 +28,7 @@ apple/Mac/             macOS app (SwiftUI): library, reader, browser-extension a
 apple/iOS/             iPhone app
 apple/ShareExtension/  iPhone share extension (PDFs, links, DOIs → the app via an App Group inbox)
 apple/SafariExtension/ Safari extension targets (Mac, iPhone/iPad): extension/ as is, plus the native handler
+apple/Widget/          Home Screen widget (iPhone, iPad): a paper you choose, a tap away
 apple/Shared/          code shared by the Mac and iPhone apps (reader, Ask, highlights, folders, …)
 apple/citations/       Word add-in, Google Docs Apps Script and the formatting code they share
 tts/                   Kokoro narration helper for the Mac (mlx-audio)
@@ -1193,6 +1194,35 @@ iPhone and iPad (allow it on all websites).
   `Lunta -testLibrary <dir> -extensionPort 47498 -testSafariInbox <script.jsonl>` (answers in
   `<script.jsonl>.out`; the line format is described at `runSafariInboxScript`). The messages can be
   recorded from the real `background.js` in node with a stand-in for `browser.runtime.sendNativeMessage`.
+
+### Home Screen widget (iPhone and iPad)
+
+**Paper**, in the widget gallery: one paper from the library, in the small, medium and large sizes
+and on the Lock Screen (`accessoryRectangular`). Which paper is the widget's own setting — touch and
+hold it, or pick it as you add it — and tapping it opens that paper: `lunta://open?id=<paper id>`,
+which `apple/iOS/OpenFromOutside.swift` holds until the library screen is up (a tap on the widget
+may be what launched the app) and `LibraryView` / `iPadLibrary` then open, the reading view when
+there is one and the paper's page when there isn't.
+
+A widget runs in its own small process, woken for a moment at a time, and it cannot open the
+library: the library may be in iCloud or Google Drive, and replaying its change log costs seconds.
+So the app leaves it a small file in the App Group instead — a line per paper (title, authors,
+year, journal, how many notes, read/starred/to-read, and the opening of the paper's summary or
+abstract for the large size) — and the widget reads only that:
+
+- `apple/Shared/WidgetLibrary.swift` — the file's format, compiled into the app and the widget.
+- `apple/Shared/WidgetPublish.swift` — writes it from `LibraryModel.reload()`, so it follows every
+  change in the library, and asks the widgets to draw again when what they show has changed.
+  Summaries come from `Library::paper_summaries()`, one call for the whole library.
+- `apple/Widget/PaperWidget.swift` — the widget: the paper picker (an `AppEntity` and its
+  `EntityStringQuery`, both answered from that file), the configuration intent and the timeline,
+  which is a single entry with policy `.never` — the app reloads it when there is something new.
+- `apple/Widget/PaperWidgetView.swift` — what it looks like. Compiled into the app as well, because
+  nothing else can photograph it: a UI test cannot reach the real Home Screen, so the layout check
+  draws the four sizes in the app (`iOS/WidgetPreviewScreen.swift`, launched with `-widgetPreview`;
+  the `widget` screens of [UI checks](#ui-checks-iphone-and-ipad)).
+
+Nothing in the file leaves the device.
 
 ## Google Drive sync
 

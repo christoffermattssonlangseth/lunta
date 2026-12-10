@@ -38,6 +38,11 @@ struct LibraryView: View {
             model.source = .alerts
             var p = NavigationPath(); p.append(SidebarItem.alerts); path = p
         }
+        // the Home Screen widget was tapped while Lunta was already running (a tap that launched
+        // it is honoured in onAppear, as the screen comes up)
+        .onReceive(OpenFromOutside.shared.$paperID.compactMap { $0 }) { id in
+            if opened { openFromOutside(id) }
+        }
         .environment(\.showInLibrary) { id in
             // back to All Papers, scrolled to the paper and briefly highlighted
             model.query = ""
@@ -50,8 +55,10 @@ struct LibraryView: View {
             guard !opened else { return }
             opened = true
             path.append(model.source)
-            // the paper you were reading when iOS closed Lunta in the background
-            if let id = OpenReader.pending, model.paper(id) != nil { path.append(ReadTarget(id: id)) }
+            // the widget that launched the app comes first; otherwise the paper you were reading
+            // when iOS closed Lunta in the background
+            if let id = OpenFromOutside.shared.paperID { openFromOutside(id) }
+            else if let id = OpenReader.pending, model.paper(id) != nil { path.append(ReadTarget(id: id)) }
         }
         #if DEBUG
         .task {
@@ -95,6 +102,17 @@ struct LibraryView: View {
                     .background(.bar)
                 }
             }
+        }
+    }
+
+    /// Opens a paper asked for from outside the app (the Home Screen widget): its reading view, or
+    /// its page when there is no reading view to open.
+    private func openFromOutside(_ id: String) {
+        OpenFromOutside.shared.take(id, model) { id in
+            var p = NavigationPath()
+            p.append(model.source)
+            if model.paper(id)?.hasEpub == true { p.append(ReadTarget(id: id)) } else { p.append(id) }
+            path = p
         }
     }
 

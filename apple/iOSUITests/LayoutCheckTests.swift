@@ -462,6 +462,16 @@ final class LayoutCheckTests: XCTestCase {
         shot("library-empty", settle: 2.5)
     }
 
+    /// The Home Screen widget's sizes, drawn in the app (iOS/WidgetPreviewScreen.swift): a widget
+    /// runs on the real Home Screen, where a UI test can't reach it.
+    func test11bPaperWidget() {
+        guard wants("widget") else { return }
+        launch(["-widgetPreview"], waitFor: nil)
+        shot("widget", settle: 2.5)
+        scroll(2); shot("widget-2")
+        scroll(3); shot("widget-3")
+    }
+
     func test12Onboarding() {
         guard wants("onboarding") else { return }
         launch(["-uiTestOnboarding"], waitFor: nil)

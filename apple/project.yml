@@ -121,10 +121,13 @@ targets:
   LuntaiOS:
     type: application
     platform: iOS
-    sources: [iOS, Shared, Assets.xcassets, ShareExtension/ShareInbox.swift]
+    # Widget/PaperWidgetView.swift: the widget's own look, drawn in the app too, for the layout
+    # check's -widgetPreview screen (the rest of Widget/ is the extension's)
+    sources: [iOS, Shared, Assets.xcassets, ShareExtension/ShareInbox.swift, Widget/PaperWidgetView.swift]
     dependencies:
       - target: LuntaShare
       - target: LuntaSafari
+      - target: LuntaWidget
       - package: LuntaCore
         product: LuntaCore
       - package: Paper2EpubKit
@@ -208,6 +211,37 @@ targets:
         TEST_TARGET_NAME: LuntaiOS
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+
+  # Home Screen widget (iPhone, iPad): a paper you choose, a tap away. It can't open the library
+  # (Widget/PaperWidget.swift says why), so it reads the small file the app leaves in the App
+  # Group: Shared/WidgetLibrary.swift, written by Shared/WidgetPublish.swift.
+  LuntaWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Widget
+      - Shared/WidgetLibrary.swift
+      - Shared/Theme.swift
+      - Assets.xcassets
+    info:
+      path: Widget/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleDisplayName: Lunta
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: Widget/LuntaWidget.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.cmlangseth.margins]
+    settings:
+      base:
+        PRODUCT_NAME: LuntaWidget
+        PRODUCT_BUNDLE_IDENTIFIER: com.cmlangseth.margins.ios.widget
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES
         EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
 
   LuntaShare:

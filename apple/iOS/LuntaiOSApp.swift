@@ -15,7 +15,7 @@ struct LuntaiOSApp: App {
         WindowGroup {
             Group {
                 if let model = holder.model {
-                    AdaptiveLibrary().environmentObject(model)
+                    RootScreen().environmentObject(model)
                         .alert(FoundInICloud.title, isPresented: $holder.foundInICloud) {
                             Button(FoundInICloud.switchButton) { holder.showStorage = true }
                             Button("OK", role: .cancel) {}
@@ -40,7 +40,11 @@ struct LuntaiOSApp: App {
             .preferredColorScheme((AppAppearance(rawValue: appearance) ?? .system).scheme)
             // lunta://safari (the Safari extension's "Open Lunta"), lunta://open?id=…: do what
             // Safari sent (also done whenever the app becomes active)
-            .onOpenURL { _ in if let m = holder.model { Task { await m.importShared() } } }
+            // lunta://open?id=… (the Home Screen widget): the library screen opens that paper
+            .onOpenURL { url in
+                OpenFromOutside.shared.handle(url)
+                if let m = holder.model { Task { await m.importShared() } }
+            }
         }
         .onChange(of: phase) { _, p in
             if p == .active, let m = holder.model {
@@ -54,6 +58,18 @@ struct LuntaiOSApp: App {
 
     init() {
         MorningNotice.shared.install()
+    }
+}
+
+/// The library, in whatever shape the device wants it (iPadLibrary.swift). In a DEBUG build
+/// `-widgetPreview` shows the Home Screen widget's sizes instead, for the layout check.
+struct RootScreen: View {
+    var body: some View {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-widgetPreview") { WidgetPreviewScreen() } else { AdaptiveLibrary() }
+        #else
+        AdaptiveLibrary()
+        #endif
     }
 }
 
