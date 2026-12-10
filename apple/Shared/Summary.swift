@@ -125,13 +125,24 @@ final class SummaryMaker: ObservableObject {
     /// What the card shows (put back when the page reloads).
     private var shown: (state: String, text: String, note: String)?
 
+    private var watching: NSObjectProtocol?
+
     func pageReady(_ id: String, model: LibraryModel, controller: ReaderController) {
         if paperID != id { stop(); shown = nil }
+        if watching == nil {
+            watching = NotificationCenter.default.addObserver(forName: .luntaPaperSummaryChanged, object: nil, queue: .main) { [weak self] n in
+                let paper = n.object as? String
+                Task { @MainActor in
+                    guard let self, paper == self.paperID else { return }
+                    self.wholePaperSummaryChanged()
+                }
+            }
+        }
         paperID = id
         self.model = model
         self.controller = controller
         controller.onSummary = { [weak self] action in self?.menu(action) }
-        guard Self.enabled else { hide(); return }
+        guard Self.enabled, !Self.hasWholePaperSummary(id, model) else { hide(); return }
         if let s = shown { show(s.state, s.text, note: s.note) }
         if job == nil { start(force: false) }
     }
@@ -139,6 +150,19 @@ final class SummaryMaker: ObservableObject {
     func stop() {
         job?.cancel()
         job = nil
+    }
+
+    /// A summary of the whole paper, written for this reader and kept in the paper
+    /// (PaperSummary.swift). It says all this card would, at length, so the card gives way to it.
+    static func hasWholePaperSummary(_ id: String, _ model: LibraryModel) -> Bool {
+        model.annotations(id).contains { $0.isPaperSummary }
+    }
+
+    /// One was written, or taken away, while the reader is open.
+    func wholePaperSummaryChanged() {
+        guard let model, let controller, !paperID.isEmpty else { return }
+        if Self.hasWholePaperSummary(paperID, model) { stop(); shown = nil; hide() }
+        else if Self.enabled, job == nil { pageReady(paperID, model: model, controller: controller) }
     }
 
     /// The setting changed while the reader is open.

@@ -255,6 +255,8 @@ import UIKit
 /// seconds, and the passage may be out of view), then "Explanation added", with Show.
 struct ExplainingBanner: View {
     @ObservedObject var controller: ReaderController
+    /// The Ask panel's engine, which writes a summary of the whole paper (PaperSummary.swift).
+    var ask: AskEngine?
 
     var body: some View {
         // (a view that is always there, so the sheet below can be shown with no note showing)
@@ -299,6 +301,40 @@ struct ExplainingBanner: View {
             case nil:
                 EmptyView()
             }
+            switch controller.summaryStatus {
+            case .working(let who):
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Summarising with \(who)…")
+                }
+                .modifier(Pill())
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("summary-working")
+            case .done(let id):
+                HStack(spacing: 10) {
+                    Label("Summary added", systemImage: "text.alignleft")
+                    Button("Show") {
+                        controller.shownSummary = controller.paperSummaries().first { $0.id == id }
+                        controller.summaryStatus = nil
+                    }
+                    .buttonStyle(.borderless).fontWeight(.semibold)
+                }
+                .modifier(Pill())
+                .accessibilityIdentifier("summary-done")
+            case .failed(let why):
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Text(why).fixedSize(horizontal: false, vertical: true)
+                    Button { controller.summaryStatus = nil } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.borderless).accessibilityLabel("Close")
+                }
+                .frame(maxWidth: 460)
+                .modifier(Pill())
+                .padding(.horizontal, 16)
+                .accessibilityIdentifier("summary-failed")
+            case nil:
+                EmptyView()
+            }
         }
         .padding(.top, 10)
         .transition(.move(edge: .top).combined(with: .opacity))
@@ -311,6 +347,17 @@ struct ExplainingBanner: View {
             Button("Cancel", role: .cancel) { controller.answerConsent(nil) }
         } message: { p in
             Text("The passage, the text around it, and the paper's title and abstract are sent to \(p.company). Lunta remembers your answer for this paper. For a manuscript under confidential review, use Lunta's model, which runs on this device.")
+        }
+        .sheet(isPresented: $controller.askingSummary) {
+            if let ask {
+                SummaryAskSheet(controller: controller, engine: ask)
+            }
+        }
+        .sheet(item: $controller.shownSummary) { a in
+            PaperSummarySheet(annotation: a) {
+                controller.shownSummary = nil
+                controller.removeSummary(a.id)
+            }
         }
         .sheet(item: $controller.shownExplanation) { a in
             ExplanationSheet(annotation: a) {

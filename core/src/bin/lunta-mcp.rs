@@ -554,6 +554,11 @@ fn tools() -> Value {
           json!({"ids": ids, "read": {"type": "boolean"}, "starred": {"type": "boolean"}, "must_read": {"type": "boolean"}}), &["ids"], false),
         t("add_note", "Attach a note to a paper (shown in Lunta on Mac and iPhone). Optionally quote the passage it refers to.",
           json!({"id": {"type": "string"}, "note": {"type": "string"}, "quote": {"type": "string"}}), &["id", "note"], false),
+        t("write_summary", "Write a summary of a whole paper into the paper itself: Lunta shows it folded at the top of the reading view, on the Mac and on the iPhone, so the user can read it where they read the paper. Read the paper first (read_paper) and summarise only what it says. Plain prose in short paragraphs under a few headings written as \"## Heading\"; no bullet points, and don't open by repeating the title. Say what the paper asked, how, what it found and what the findings do and don't support, keeping every number and direction as the paper states them. One summary is kept per paper: this replaces an earlier one unless `keep_existing`.",
+          json!({"id": {"type": "string", "description": "Paper id"}, "summary": {"type": "string", "description": "The summary, in Markdown-style \"## Heading\" sections"},
+                 "focus": {"type": "string", "description": "What the user wants it for, shown with the summary (e.g. \"Presenting Figure 7 at a journal club\")"},
+                 "by": {"type": "string", "description": "Who wrote it, shown with the summary (e.g. \"Claude Opus 5\")"},
+                 "keep_existing": {"type": "boolean", "default": false, "description": "Keep any earlier summary of this paper instead of replacing it"}}), &["id", "summary"], false),
         t("list_highlights", "The user's highlights and notes across the library, newest first, with the paper each is in. Figure marks (kind figure_mark: a region the user marked on a figure's image, with the figure's label, the region and the start of the caption) are listed too; they can't be added here. Filter by paper, colour, tag, collection, or words in the highlighted text or note (e.g. to find papers where the user highlighted something).",
           json!({"paper_id": {"type": "string"}, "color": {"type": "string", "enum": ["yellow", "green", "blue", "pink"]},
                  "tag": {"type": "string"}, "collection": {"type": "string", "description": "Collection name"},
@@ -818,6 +823,32 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
             };
             let saved = lib.save_annotation(ann).map_err(|e| e.to_string())?;
             Ok(json!({"note_id": saved.id}))
+        }
+        "write_summary" => {
+            let id = arg_str(a, "id").ok_or("id is required")?;
+            let p = need(&id)?;
+            let text = arg_str(a, "summary").ok_or("summary is required")?;
+            if text.trim().is_empty() {
+                return Err("the summary is empty".into());
+            }
+            // one summary per paper: the earlier one goes, unless the caller keeps it
+            let mut replaced = 0;
+            if !arg_bool(a, "keep_existing").unwrap_or(false) {
+                for old in lib.annotations(id.clone()).iter().filter(|x| lunta_core::summary::is_paper_summary(x)) {
+                    lib.delete_annotation(id.clone(), old.id.clone()).map_err(|e| e.to_string())?;
+                    replaced += 1;
+                }
+            }
+            let ann = Annotation {
+                id: String::new(), paper_id: id, kind: AnnotationKind::Explanation,
+                color: arg_str(a, "by").unwrap_or_else(|| "an AI assistant".into()),
+                location: "paper".into(), position: String::new(),
+                quote: String::new(), prefix: arg_str(a, "focus").unwrap_or_default(), suffix: String::new(),
+                note: text, created: 0, modified: 0,
+            };
+            let saved = lib.save_annotation(ann).map_err(|e| e.to_string())?;
+            Ok(json!({"summary_id": saved.id, "paper": p.meta.title, "replaced": replaced,
+                      "shown": "folded at the top of the paper's reading view in Lunta (Mac and iPhone)"}))
         }
         "list_highlights" => {
             let collection = match arg_str(a, "collection") { Some(c) => Some(collection_id(lib, &c, false)?), None => None };

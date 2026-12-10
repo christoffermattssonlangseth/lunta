@@ -42,7 +42,8 @@ enum UITestFixture {
 
     /// A paper of fixture.json: its details (PaperMeta's names, "abstract" for abstractText), and
     /// "epub"/"fulltext" (files beside it), "pdf" (one drawn here), "tags", "collections",
-    /// "starred", "mustRead", "read", "highlights" ([{quote, color, note}]), "summary" (summary.json's
+    /// "starred", "mustRead", "read", "highlights" ([{quote, color, note}]), "paperSummary" ({focus, by, text}: a
+    /// model's summary of the whole paper), "summary" (summary.json's
     /// text, shown whatever it was made from: UI tests only), "updates" (PaperUpdates as the change
     /// log keeps them).
     struct FixturePaper {
@@ -92,6 +93,13 @@ enum UITestFixture {
             try library.setRead(id: paper.id, read: p.flag("read"))
             for h in p.d["highlights"] as? [[String: String]] ?? [] {
                 _ = try library.addHighlight(paper: paper.id, quote: h["quote"] ?? "", before: nil, color: h["color"] ?? "yellow", note: h["note"] ?? "")
+            }
+            // a model's summary of the whole paper, on the paper's page and in the reading view
+            if let sum = p.d["paperSummary"] as? [String: String], let text = sum["text"] {
+                _ = try library.saveAnnotation(a: Annotation(
+                    id: "", paperId: paper.id, kind: .explanation, color: sum["by"] ?? "a language model",
+                    location: "paper", position: "", quote: "", prefix: sum["focus"] ?? "", suffix: "",
+                    note: text, created: 0, modified: 0))
             }
             if !p.s("summary").isEmpty, epub != nil {
                 let u = URL(fileURLWithPath: library.expectedFilePath(id: paper.id, kind: .epub)).deletingLastPathComponent()

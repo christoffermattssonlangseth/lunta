@@ -47,6 +47,12 @@ final class ReaderController: ObservableObject {
     @Published var explainStatus: ExplainStatus?
     /// The explanation shown in its sheet (an explained passage tapped, or Show).
     @Published var shownExplanation: Annotation?
+    /// A summary of the whole paper being written, or one just added (PaperSummary.swift).
+    @Published var summaryStatus: SummaryStatus?
+    /// Asking for a summary: the sheet where the reader says what they want it for.
+    @Published var askingSummary = false
+    /// The summary shown in its sheet (Show, or one opened from Highlights & Notes).
+    @Published var shownSummary: Annotation?
     /// An author's name tapped on the title page (AuthorSheet.swift).
     @Published var shownAuthor: AuthorQuery?
     /// Explain asks whether this paper's text may go to Claude or ChatGPT (ExplainingBanner's alert).

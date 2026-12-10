@@ -94,7 +94,12 @@
     "llm",
     "scaling"
    ],
-   "read": true
+   "read": true,
+   "paperSummary": {
+    "focus": "Presenting the scaling curves at a reading group",
+    "by": "Lunta\u2019s model",
+    "text": "## What the paper asks\n\nFor a fixed compute budget, how large should a transformer language model be and how many tokens should it see? The paper treats the two as one choice rather than as separate ones.\n\n## How\n\nOver 400 models, from 70 million to 16 billion parameters, trained on 5 to 500 billion tokens; three ways of fitting the relation between compute, model size and tokens, each giving the same answer.\n\n## What it found\n\nModel size and training tokens should grow in equal measure: double the compute and both should roughly double. The large models of the day had been trained on far too little data for their size.\n\n## What it does and doesn't support\n\nThe curves are fitted on this family of models and this data, at a fixed learning-rate schedule, so they say where the optimum sits under those conditions rather than for every architecture."
+   }
   },
   {
    "key": "pnas",

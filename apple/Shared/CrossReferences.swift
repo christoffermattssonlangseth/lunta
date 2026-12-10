@@ -211,7 +211,9 @@ extension ReaderAssets {
         }
         return here[key] ? show(here[key], true) : false;
       }
-      window.luntaXrefs = { count: function(){ return count; }, keys: function(){ return Object.keys(here); }, go: go };
+      // link(root) again for text added to the page later: the paper's summary card (PaperSummary.swift)
+      window.luntaXrefs = { count: function(){ return count; }, keys: function(){ return Object.keys(here); }, go: go,
+                            link: function(root){ if (root) link(root); return count; } };
       // the target `key` in this page, arriving from another part
       window.luntaXrefGo = function(key){ return here[key] ? show(here[key], false) : false; };
 

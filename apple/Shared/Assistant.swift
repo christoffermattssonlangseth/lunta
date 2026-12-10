@@ -650,6 +650,9 @@ final class AskEngine: ObservableObject {
     /// The reading view's Explain (Explain.swift), which keeps the explanation in the paper:
     /// "Explain the text I've selected" uses it when it's there (false: not in the reading view).
     var explainInPaper: (() -> Bool)?
+    /// Set by the reader: summarise the whole paper and keep the summary in it (PaperSummary.swift)
+    /// instead of answering in the panel. False when there is no paper open.
+    var summarizeInPaper: (() -> Bool)?
 
     /// The model session (a LanguageModelSession; kept untyped because FoundationModels only exists from macOS/iOS 26).
     private var sessionBox: AnyObject?
@@ -1212,6 +1215,10 @@ final class AskEngine: ObservableObject {
     // MARK: quick actions
 
     func summarize() {
+        if summarizeInPaper?() == true {
+            messages.append(AskMessage(role: .notice, text: "Summarising the paper: the summary is kept in the paper, folded at the top of the reading view, and goes to your other devices."))
+            return
+        }
         Task {
             guard let digest = await digest() else { return ask("Summarize this paper.") }
             ask("Here are excerpts from the paper, in order:\n\n\(digest)\n\nSummarize the paper for a researcher in 5–7 bullet points: the question, the data and methods, the main findings with key numbers, and the main limitation. Cite excerpts by number.",

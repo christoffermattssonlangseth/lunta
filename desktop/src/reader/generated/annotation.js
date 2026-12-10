@@ -10,6 +10,15 @@ mark.m-ex { background: rgba(130,110,230,.07); border-bottom: 1.5px dotted rgba(
 mark.m-ex-end::after { content: "✦"; margin-left: .15em; padding: 0 .1em; color: rgba(115,95,215,.85);
   font: .7em -apple-system, system-ui, sans-serif; vertical-align: .35em; line-height: 1; text-indent: 0; }
 mark.m-ex-pending::after { content: "✦…"; opacity: .6; }
+/* the paper's summary (PaperSummary.swift): real text in the page, so it can be highlighted */
+#lunta-summary { display: block; margin: 1.6em 0 2em; }
+#lunta-summary details { border: 1px solid rgba(127,127,127,.3); border-radius: 12px; padding: .2em .95em; background: rgba(127,127,127,.05); }
+#lunta-summary summary.m-sum-head { cursor: pointer; padding: .55em 0; font: 600 .85rem -apple-system, "Helvetica Neue", sans-serif; color: rgba(115,95,215,.95); }
+#lunta-summary .m-sum-sub { display: block; margin-top: .25em; font-weight: 400; opacity: .7; color: inherit; }
+#lunta-summary .m-sum-h { font: 600 .95rem -apple-system, "Helvetica Neue", sans-serif; margin: 1.1em 0 .3em; }
+#lunta-summary .m-sum-p { margin: .55em 0; line-height: 1.5; font-size: .95rem; overflow-wrap: anywhere; }
+#lunta-summary .m-sum-by { margin: 1em 0 .6em; font-size: .78rem; opacity: .6; }
+@media (prefers-color-scheme: dark) { #lunta-summary summary.m-sum-head { color: rgba(175,155,255,.95); } }
 .lunta-author { cursor: pointer; border-radius: 3px; }
 .lunta-author:hover { text-decoration: underline dotted; text-underline-offset: 3px; }
 @media (prefers-color-scheme: dark) { mark.m-ex { background: rgba(160,140,255,.08); } mark.m-ex-end::after { color: rgba(175,155,255,.9); } }
@@ -30,13 +39,34 @@ mark.m-hl.m-flash { box-shadow: 0 0 0 4px rgba(242,180,90,.55); }
     var m = document.querySelector('meta[name="lunta-text-base"]');
     return m ? (parseInt(m.getAttribute('content'), 10) || 0) : 0;
   }
+  // The paper's text. The summary card (luntaShowSummary) is real text in the page, so it can
+  // be selected, highlighted and read aloud, but it is not the paper's: it is left out here, so
+  // every highlight, reading place and offset in the paper is exactly where it was before a
+  // summary was written. The card's own text is its own space (sumNodes).
   function textNodes(){
     var out = [], w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode: function(n){
-      var p = n.parentNode && n.parentNode.nodeName.toLowerCase();
-      return (p === 'script' || p === 'style') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT; } });
+      var p = n.parentNode, nm = p && p.nodeName.toLowerCase();
+      if (nm === 'script' || nm === 'style') return NodeFilter.FILTER_REJECT;
+      if (p && p.closest && p.closest('#lunta-summary')) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT; } });
     var n; while ((n = w.nextNode())) out.push(n);
     return out;
   }
+  // The summary's own text: its prose only, not the card's heading or the line saying who wrote
+  // it. A highlight made here is stored against the summary, not the paper.
+  function sumNodes(){
+    var body = document.querySelector('.m-sum-body');
+    if (!body) return [];
+    var out = [], w = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, null), n;
+    while ((n = w.nextNode())) out.push(n);
+    return out;
+  }
+  // Which text a node is in: the summary's or the paper's.
+  function inSummary(node){
+    var el = node && (node.nodeType === 1 ? node : node.parentNode);
+    return !!(el && el.closest && el.closest('.m-sum-body'));
+  }
+  function nodesFor(space){ return space === 'summary' ? sumNodes() : textNodes(); }
   function fullText(nodes){ var s = ''; for (var i = 0; i < nodes.length; i++) s += nodes[i].nodeValue; return s; }
   function offsetOf(nodes, node, off){
     var pos = 0;
@@ -59,14 +89,20 @@ mark.m-hl.m-flash { box-shadow: 0 0 0 4px rgba(242,180,90,.55); }
   }
   window.luntaSelection = function(){
     var sel = window.getSelection(); if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return '';
-    var r = sel.getRangeAt(0), nodes = textNodes();
+    var r = sel.getRangeAt(0);
+    // a passage of the summary is measured in the summary's text, a passage of the paper in the paper's
+    var space = inSummary(r.startContainer) ? 'summary' : '';
+    var nodes = nodesFor(space);
     var s = pointOffset(nodes, r.startContainer, r.startOffset);
     var e = pointOffset(nodes, r.endContainer, r.endOffset);
     var text = fullText(nodes);
     if (s < 0 || e < 0) { var q0 = sel.toString(); s = text.indexOf(q0); e = s + q0.length; if (s < 0) return ''; }
     var quote = text.slice(s, e);
     if (!quote.trim()) return '';
-    return JSON.stringify({ quote: quote, prefix: text.slice(Math.max(0, s - 40), s), suffix: text.slice(e, e + 40), start: s + base() });
+    var out = { quote: quote, prefix: text.slice(Math.max(0, s - 40), s), suffix: text.slice(e, e + 40),
+                start: s + (space ? 0 : base()) };
+    if (space) out.space = space;   // a passage of the paper looks exactly as it did before
+    return JSON.stringify(out);
   };
   function unwrapAll(){
     document.querySelectorAll('mark.m-hl').forEach(function(m){
@@ -159,11 +195,11 @@ mark.m-hl.m-flash { box-shadow: 0 0 0 4px rgba(242,180,90,.55); }
     }
     return first;
   }
-  window.luntaApplyAnnotations = function(json){
-    unwrapAll();
-    var list = JSON.parse(json), missing = [], found = [];
+  // Draws one text's highlights (the paper's, or the summary's) and returns the ids it couldn't place.
+  function drawInto(list, space){
+    var missing = [], found = [];
     // marks add no text, so every highlight is found in the same page text (built once) …
-    var text = fullText(textNodes());
+    var text = fullText(nodesFor(space));
     for (var i = 0; i < list.length; i++) {
       var at = locate(text, list[i]);
       if (at) found.push([at[0], at[1], list[i]]); else missing.push(list[i].id);
@@ -171,11 +207,19 @@ mark.m-hl.m-flash { box-shadow: 0 0 0 4px rgba(242,180,90,.55); }
     // … then drawn last first (splitting text nodes keeps the earlier offsets valid)
     found.sort(function(x, y){ return y[0] - x[0]; });
     for (var j = 0; j < found.length; j++) {
-      if (!wrap(textNodes(), found[j][0], found[j][1], found[j][2])) missing.push(found[j][2].id);
+      if (!wrap(nodesFor(space), found[j][0], found[j][1], found[j][2])) missing.push(found[j][2].id);
     }
     // explanations: a tag after the passage ("✦ Explained", drawn by the stylesheet, so not page text),
     // tapped to read it
     for (var k = 0; k < found.length; k++) if (found[k][2].ex) explainTag(found[k][2].id, false);
+    return missing;
+  }
+  window.luntaApplyAnnotations = function(json){
+    unwrapAll();
+    var list = JSON.parse(json), paper = [], sum = [];
+    for (var i = 0; i < list.length; i++) (list[i].space === 'summary' ? sum : paper).push(list[i]);
+    var missing = drawInto(paper, '');
+    if (sum.length) missing = missing.concat(drawInto(sum, 'summary'));
     return JSON.stringify(missing);
   };
   // Equations (Explain): a selection inside one equation grows to the whole of it (a long press
@@ -298,8 +342,8 @@ mark.m-hl.m-flash { box-shadow: 0 0 0 4px rgba(242,180,90,.55); }
     // coloured here and now; the app saves it and redraws (which replaces this mark with the real one)
     try {
       var o = JSON.parse(j);
-      var s0 = o.start - base();
-      if (s0 >= 0) wrap(textNodes(), s0, s0 + o.quote.length, { id: '__pending', color: window.luntaHLColor || 'yellow' });
+      var s0 = o.start - (o.space ? 0 : base());
+      if (s0 >= 0) wrap(nodesFor(o.space || ''), s0, s0 + o.quote.length, { id: '__pending', color: window.luntaHLColor || 'yellow' });
     } catch (x) {}
     s.removeAllRanges();
     try { window.webkit.messageHandlers.ann.postMessage('__hl__:' + j); } catch (x) {}
@@ -460,5 +504,51 @@ mark.m-hl.m-flash { box-shadow: 0 0 0 4px rgba(242,180,90,.55); }
   } else {
     document.addEventListener('mouseup', function(){ if (window.luntaHLMode) setTimeout(hlFire, 0); });
   }
+  // The paper's own summary, written by a language model (PaperSummary.swift): a folded card
+  // at the top of the reading view. Its words are real text in the page, so they can be
+  // selected, highlighted and read; they are not the paper's text, though (textNodes leaves the
+  // card out), so every highlight and reading place in the paper stays where it was. Mentions
+  // of a figure, a table or a section in it become links into the paper, with Back to return
+  // (FigureViewer.swift, CrossReferences.swift, JumpBack.swift). '' takes the card away.
+  window.luntaShowSummary = function(json){
+    var host = document.getElementById('lunta-summary');
+    if (!json) { if (host) host.remove(); return false; }
+    var a;
+    try { a = JSON.parse(json); } catch (x) { return false; }
+    if (!host) {
+      host = document.createElement('aside');
+      host.id = 'lunta-summary';
+      host.setAttribute('role', 'complementary');
+      var body = document.body;
+      var title = body.querySelector('.titlepage, h1');
+      var after = title && title.closest('section, div, header');
+      if (after && after.parentNode === body) after.parentNode.insertBefore(host, after.nextSibling);
+      else if (title && title.parentNode === body) title.parentNode.insertBefore(host, title.nextSibling);
+      else body.insertBefore(host, body.firstChild);
+    }
+    var open = false;
+    var old = host.querySelector('details');
+    if (old) open = old.open;
+    var esc = function(t){ var d = document.createElement('div'); d.textContent = t == null ? '' : String(t); return d.innerHTML; };
+    // the model writes "## Heading" and blank-line paragraphs
+    var blocks = String(a.text || '').split(/\n\s*\n/).map(function(p){
+      p = p.trim(); if (!p) return '';
+      var h = p.match(/^#{2,3}\s+(.*)$/);
+      return h ? '<h3 class="m-sum-h">' + esc(h[1]) + '</h3>' : '<p class="m-sum-p">' + esc(p) + '</p>';
+    }).join('');
+    var head = 'Summary written by ' + esc(a.who || 'a language model');
+    var sub = esc(a.when || '') + (a.focus ? ' · ' + esc(a.focus) : '');
+    host.innerHTML =
+      '<details class="m-sum"' + (open ? ' open' : '') + '><summary class="m-sum-head">' + head +
+      '<span class="m-sum-sub">' + sub + '</span></summary>' +
+      '<div class="m-sum-body">' + blocks + '</div>' +
+      '<p class="m-sum-by">Written by ' + esc(a.who || 'a language model') + ', a language model, from this paper. It can be wrong: check it against the paper.</p>' +
+      '</details>';
+    // "Figure 7", "Table 2", "section 3" in the summary: links to the paper's own
+    var sb = host.querySelector('.m-sum-body');
+    try { if (sb && window.luntaFigures && luntaFigures.link) luntaFigures.link(sb); } catch (x) {}
+    try { if (sb && window.luntaXrefs && luntaXrefs.link) luntaXrefs.link(sb); } catch (x) {}
+    return true;
+  };
   try { window.webkit.messageHandlers.ann.postMessage('__ready__'); } catch (x) {}
 })();

@@ -142,6 +142,26 @@ class Element extends Node {
   }
   querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null; }
   scrollIntoView(o) { this.ownerDocument.scrolledTo = this; this.ownerDocument.scrollOptions = o; }
+  // a shadow root: its own tree, no part of the page's. Only what the reader scripts use:
+  // innerHTML, and the selectors to look inside it.
+  attachShadow() { return (this.shadowRoot = new Element(this.ownerDocument, '#shadow-root')); }
+  get innerHTML() { return this.childNodes.map(serialize).join(''); }
+  set innerHTML(html) {
+    this.childNodes = [];
+    const d = parse(`<html><body>${html}</body></html>`);
+    for (const c of [...d.body.childNodes]) this.appendChild(c);
+  }
+}
+
+function escapeText(t) { return t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+function serialize(n) {
+  if (n.nodeType === 3) return escapeText(n.data);
+  if (n.nodeType !== 1) return '';
+  let out = '<' + n.localName;
+  for (const [k, v] of n.attrs) out += ` ${k}="${String(v).replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"`;
+  out += '>';
+  if (VOID.has(n.localName)) return out;
+  return out + n.childNodes.map(serialize).join('') + '</' + n.localName + '>';
 }
 
 // "a.b#c[x], [y*="z"]": a list of compound selectors

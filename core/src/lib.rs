@@ -68,6 +68,8 @@ pub mod refcite;
 #[cfg(feature = "convert")]
 pub mod pagetext;
 pub mod store;
+/// A summary of a whole paper, written by a language model and kept in the paper.
+pub mod summary;
 /// Tidy the Library: duplicates, missing details, tags and folders to suggest.
 pub mod tidy;
 #[cfg(feature = "tts")]

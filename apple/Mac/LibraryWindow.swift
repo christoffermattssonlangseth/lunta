@@ -646,6 +646,8 @@ struct PaperDetail: View {
                         Text(paper.meta.abstractText).textSelection(.enabled).lineSpacing(4)
                     }
                 }
+                // a model's summary of this paper, if one was written (PaperSummary.swift)
+                PaperSummarySection(paperID: paper.id)
                 Card(title: "Folders & Tags") {
                     PaperFolders(paper: paper)
                     FlowTags(paper: paper, newTag: $newTag)

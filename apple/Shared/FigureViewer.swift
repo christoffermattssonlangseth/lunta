@@ -371,10 +371,11 @@ extension ReaderAssets {
         return r;
       }
 
-      // mentions in the text
+      // mentions in the text, in the paper's own and in anything added to the page later (the
+      // summary card: PaperSummary.swift calls luntaFigures.link for it)
       var SKIP = 'a, script, style, .m-figref, .references, ol.refs, .refs, nav, math, h1, h2, h3, h4, title, button';
-      if (figs.length) {
-        var w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null), t, list = [];
+      function linkMentions(root){
+        var w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null), t, list = [];
         while ((t = w.nextNode())) if (/fig/i.test(t.nodeValue)) list.push(t);
         list.forEach(function(n){
           var p = n.parentNode; if (!p || !p.closest || p.closest(SKIP)) return;
@@ -410,6 +411,9 @@ extension ReaderAssets {
           if (cur < s.length) frag.appendChild(document.createTextNode(s.slice(cur)));
           p.replaceChild(frag, n);
         });
+      }
+      if (figs.length) {
+        linkMentions(document.body);
         // the paper's own links to figures (JATS cross-references, arXiv): open the figure instead of jumping to it
         document.querySelectorAll('a[href^="#"]').forEach(function(a){
           var id = a.getAttribute('href').slice(1); try { id = decodeURIComponent(id); } catch (x) {}
@@ -455,6 +459,8 @@ extension ReaderAssets {
       }
       window.luntaFigures = {
         count: figs.length,
+        // text added to the page later (the summary card): its mentions of a figure become links too
+        link: function(root){ if (root && figs.length) linkMentions(root); },
         open: function(i, panel){ return figs[i] ? openFig(i, panel, null) : false; },
         data: function(i){ return JSON.stringify({ all: all(), index: i }); },
         // the viewer's caption: a selection in it as the page's passage, and the highlights in it now

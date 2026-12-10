@@ -178,3 +178,15 @@ test('a page without any targets is left as it was', () => {
   assert.deepEqual(p.links, []);
   assert.equal(p.doc.querySelectorAll('span').length, 0);
 });
+
+// The same for text put into the page later: the paper's summary card (PaperSummary.swift).
+test('text added later is linked too (the summary card)', () => {
+  const p = page('<section><h1>3 Methods</h1><p>The method.</p></section>');
+  const card = p.doc.createElement('div');
+  card.innerHTML = '<p>As section 3 explains, the cords were imaged whole.</p>';
+  p.doc.body.appendChild(card);
+  p.win.luntaXrefs.link(card);
+  const links = card.querySelectorAll('span.m-xref');
+  assert.equal(links.length, 1);
+  assert.equal(links[0].textContent, 'section 3');
+});

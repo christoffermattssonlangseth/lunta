@@ -129,7 +129,7 @@ struct ReaderView: View {
                             VStack(spacing: 0) {
                                 if extending != nil { ExtendHint { cancelExtend() } }
                                 ResumeNote(text: position.note).animation(.easeOut, value: position.note)
-                                ExplainingBanner(controller: controller)   // Explain.swift
+                                ExplainingBanner(controller: controller, ask: ask)   // Explain.swift
                             }
                             .animation(.easeOut(duration: 0.2), value: extending)
                         }
@@ -486,11 +486,7 @@ struct ReaderView: View {
         ask.model = model
         ask.passages = { [weak controller] in await controller?.narrationItems(includeCaptions: true) ?? [] }
         ask.selection = { [weak controller] in await controller?.selectedText() }
-        ask.explainInPaper = { [weak controller, weak ask] in
-            guard mode == .reading, let controller, let ask else { return false }
-            controller.explainSelection(with: ask)
-            return true
-        }
+        wireAskToPaper(ask, controller, inReadingView: mode == .reading)
         pdfFinder.highlighter = pdfHighlights
         position.onSettled = { [weak find] in find?.pageSettled() }
         await load()

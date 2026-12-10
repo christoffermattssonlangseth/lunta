@@ -27,6 +27,12 @@ struct PageSelection: Codable {
     let prefix: String
     let suffix: String
     let start: Int
+    /// "summary" when the passage is in the paper's summary card (PaperSummary.swift), which has a
+    /// text of its own; "" (left out) for the paper's own text.
+    var space: String?
+
+    /// Where a highlight of this passage belongs: the summary's text, or the reading view's.
+    var location: String { space == Annotation.summaryLocation ? Annotation.summaryLocation : "epub" }
 }
 
 extension ReaderAssets {
@@ -41,6 +47,15 @@ extension ReaderAssets {
     mark.m-ex-end::after { content: "✦"; margin-left: .15em; padding: 0 .1em; color: rgba(115,95,215,.85);
       font: .7em -apple-system, system-ui, sans-serif; vertical-align: .35em; line-height: 1; text-indent: 0; }
     mark.m-ex-pending::after { content: "✦…"; opacity: .6; }
+    /* the paper's summary (PaperSummary.swift): real text in the page, so it can be highlighted */
+    #lunta-summary { display: block; margin: 1.6em 0 2em; }
+    #lunta-summary details { border: 1px solid rgba(127,127,127,.3); border-radius: 12px; padding: .2em .95em; background: rgba(127,127,127,.05); }
+    #lunta-summary summary.m-sum-head { cursor: pointer; padding: .55em 0; font: 600 .85rem -apple-system, "Helvetica Neue", sans-serif; color: rgba(115,95,215,.95); }
+    #lunta-summary .m-sum-sub { display: block; margin-top: .25em; font-weight: 400; opacity: .7; color: inherit; }
+    #lunta-summary .m-sum-h { font: 600 .95rem -apple-system, "Helvetica Neue", sans-serif; margin: 1.1em 0 .3em; }
+    #lunta-summary .m-sum-p { margin: .55em 0; line-height: 1.5; font-size: .95rem; overflow-wrap: anywhere; }
+    #lunta-summary .m-sum-by { margin: 1em 0 .6em; font-size: .78rem; opacity: .6; }
+    @media (prefers-color-scheme: dark) { #lunta-summary summary.m-sum-head { color: rgba(175,155,255,.95); } }
     .lunta-author { cursor: pointer; border-radius: 3px; }
     .lunta-author:hover { text-decoration: underline dotted; text-underline-offset: 3px; }
     @media (prefers-color-scheme: dark) { mark.m-ex { background: rgba(160,140,255,.08); } mark.m-ex-end::after { color: rgba(175,155,255,.9); } }
@@ -66,13 +81,34 @@ extension ReaderAssets {
         var m = document.querySelector('meta[name="lunta-text-base"]');
         return m ? (parseInt(m.getAttribute('content'), 10) || 0) : 0;
       }
+      // The paper's text. The summary card (luntaShowSummary) is real text in the page, so it can
+      // be selected, highlighted and read aloud, but it is not the paper's: it is left out here, so
+      // every highlight, reading place and offset in the paper is exactly where it was before a
+      // summary was written. The card's own text is its own space (sumNodes).
       function textNodes(){
         var out = [], w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode: function(n){
-          var p = n.parentNode && n.parentNode.nodeName.toLowerCase();
-          return (p === 'script' || p === 'style') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT; } });
+          var p = n.parentNode, nm = p && p.nodeName.toLowerCase();
+          if (nm === 'script' || nm === 'style') return NodeFilter.FILTER_REJECT;
+          if (p && p.closest && p.closest('#lunta-summary')) return NodeFilter.FILTER_REJECT;
+          return NodeFilter.FILTER_ACCEPT; } });
         var n; while ((n = w.nextNode())) out.push(n);
         return out;
       }
+      // The summary's own text: its prose only, not the card's heading or the line saying who wrote
+      // it. A highlight made here is stored against the summary, not the paper.
+      function sumNodes(){
+        var body = document.querySelector('.m-sum-body');
+        if (!body) return [];
+        var out = [], w = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, null), n;
+        while ((n = w.nextNode())) out.push(n);
+        return out;
+      }
+      // Which text a node is in: the summary's or the paper's.
+      function inSummary(node){
+        var el = node && (node.nodeType === 1 ? node : node.parentNode);
+        return !!(el && el.closest && el.closest('.m-sum-body'));
+      }
+      function nodesFor(space){ return space === 'summary' ? sumNodes() : textNodes(); }
       function fullText(nodes){ var s = ''; for (var i = 0; i < nodes.length; i++) s += nodes[i].nodeValue; return s; }
       function offsetOf(nodes, node, off){
         var pos = 0;
@@ -95,14 +131,20 @@ extension ReaderAssets {
       }
       window.luntaSelection = function(){
         var sel = window.getSelection(); if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return '';
-        var r = sel.getRangeAt(0), nodes = textNodes();
+        var r = sel.getRangeAt(0);
+        // a passage of the summary is measured in the summary's text, a passage of the paper in the paper's
+        var space = inSummary(r.startContainer) ? 'summary' : '';
+        var nodes = nodesFor(space);
         var s = pointOffset(nodes, r.startContainer, r.startOffset);
         var e = pointOffset(nodes, r.endContainer, r.endOffset);
         var text = fullText(nodes);
         if (s < 0 || e < 0) { var q0 = sel.toString(); s = text.indexOf(q0); e = s + q0.length; if (s < 0) return ''; }
         var quote = text.slice(s, e);
         if (!quote.trim()) return '';
-        return JSON.stringify({ quote: quote, prefix: text.slice(Math.max(0, s - 40), s), suffix: text.slice(e, e + 40), start: s + base() });
+        var out = { quote: quote, prefix: text.slice(Math.max(0, s - 40), s), suffix: text.slice(e, e + 40),
+                    start: s + (space ? 0 : base()) };
+        if (space) out.space = space;   // a passage of the paper looks exactly as it did before
+        return JSON.stringify(out);
       };
       function unwrapAll(){
         document.querySelectorAll('mark.m-hl').forEach(function(m){
@@ -195,11 +237,11 @@ extension ReaderAssets {
         }
         return first;
       }
-      window.luntaApplyAnnotations = function(json){
-        unwrapAll();
-        var list = JSON.parse(json), missing = [], found = [];
+      // Draws one text's highlights (the paper's, or the summary's) and returns the ids it couldn't place.
+      function drawInto(list, space){
+        var missing = [], found = [];
         // marks add no text, so every highlight is found in the same page text (built once) …
-        var text = fullText(textNodes());
+        var text = fullText(nodesFor(space));
         for (var i = 0; i < list.length; i++) {
           var at = locate(text, list[i]);
           if (at) found.push([at[0], at[1], list[i]]); else missing.push(list[i].id);
@@ -207,11 +249,19 @@ extension ReaderAssets {
         // … then drawn last first (splitting text nodes keeps the earlier offsets valid)
         found.sort(function(x, y){ return y[0] - x[0]; });
         for (var j = 0; j < found.length; j++) {
-          if (!wrap(textNodes(), found[j][0], found[j][1], found[j][2])) missing.push(found[j][2].id);
+          if (!wrap(nodesFor(space), found[j][0], found[j][1], found[j][2])) missing.push(found[j][2].id);
         }
         // explanations: a tag after the passage ("✦ Explained", drawn by the stylesheet, so not page text),
         // tapped to read it
         for (var k = 0; k < found.length; k++) if (found[k][2].ex) explainTag(found[k][2].id, false);
+        return missing;
+      }
+      window.luntaApplyAnnotations = function(json){
+        unwrapAll();
+        var list = JSON.parse(json), paper = [], sum = [];
+        for (var i = 0; i < list.length; i++) (list[i].space === 'summary' ? sum : paper).push(list[i]);
+        var missing = drawInto(paper, '');
+        if (sum.length) missing = missing.concat(drawInto(sum, 'summary'));
         return JSON.stringify(missing);
       };
       // Equations (Explain): a selection inside one equation grows to the whole of it (a long press
@@ -334,8 +384,8 @@ extension ReaderAssets {
         // coloured here and now; the app saves it and redraws (which replaces this mark with the real one)
         try {
           var o = JSON.parse(j);
-          var s0 = o.start - base();
-          if (s0 >= 0) wrap(textNodes(), s0, s0 + o.quote.length, { id: '__pending', color: window.luntaHLColor || 'yellow' });
+          var s0 = o.start - (o.space ? 0 : base());
+          if (s0 >= 0) wrap(nodesFor(o.space || ''), s0, s0 + o.quote.length, { id: '__pending', color: window.luntaHLColor || 'yellow' });
         } catch (x) {}
         s.removeAllRanges();
         try { window.webkit.messageHandlers.ann.postMessage('__hl__:' + j); } catch (x) {}
@@ -496,6 +546,52 @@ extension ReaderAssets {
       } else {
         document.addEventListener('mouseup', function(){ if (window.luntaHLMode) setTimeout(hlFire, 0); });
       }
+      // The paper's own summary, written by a language model (PaperSummary.swift): a folded card
+      // at the top of the reading view. Its words are real text in the page, so they can be
+      // selected, highlighted and read; they are not the paper's text, though (textNodes leaves the
+      // card out), so every highlight and reading place in the paper stays where it was. Mentions
+      // of a figure, a table or a section in it become links into the paper, with Back to return
+      // (FigureViewer.swift, CrossReferences.swift, JumpBack.swift). '' takes the card away.
+      window.luntaShowSummary = function(json){
+        var host = document.getElementById('lunta-summary');
+        if (!json) { if (host) host.remove(); return false; }
+        var a;
+        try { a = JSON.parse(json); } catch (x) { return false; }
+        if (!host) {
+          host = document.createElement('aside');
+          host.id = 'lunta-summary';
+          host.setAttribute('role', 'complementary');
+          var body = document.body;
+          var title = body.querySelector('.titlepage, h1');
+          var after = title && title.closest('section, div, header');
+          if (after && after.parentNode === body) after.parentNode.insertBefore(host, after.nextSibling);
+          else if (title && title.parentNode === body) title.parentNode.insertBefore(host, title.nextSibling);
+          else body.insertBefore(host, body.firstChild);
+        }
+        var open = false;
+        var old = host.querySelector('details');
+        if (old) open = old.open;
+        var esc = function(t){ var d = document.createElement('div'); d.textContent = t == null ? '' : String(t); return d.innerHTML; };
+        // the model writes "## Heading" and blank-line paragraphs
+        var blocks = String(a.text || '').split(/\n\s*\n/).map(function(p){
+          p = p.trim(); if (!p) return '';
+          var h = p.match(/^#{2,3}\s+(.*)$/);
+          return h ? '<h3 class="m-sum-h">' + esc(h[1]) + '</h3>' : '<p class="m-sum-p">' + esc(p) + '</p>';
+        }).join('');
+        var head = 'Summary written by ' + esc(a.who || 'a language model');
+        var sub = esc(a.when || '') + (a.focus ? ' · ' + esc(a.focus) : '');
+        host.innerHTML =
+          '<details class="m-sum"' + (open ? ' open' : '') + '><summary class="m-sum-head">' + head +
+          '<span class="m-sum-sub">' + sub + '</span></summary>' +
+          '<div class="m-sum-body">' + blocks + '</div>' +
+          '<p class="m-sum-by">Written by ' + esc(a.who || 'a language model') + ', a language model, from this paper. It can be wrong: check it against the paper.</p>' +
+          '</details>';
+        // "Figure 7", "Table 2", "section 3" in the summary: links to the paper's own
+        var sb = host.querySelector('.m-sum-body');
+        try { if (sb && window.luntaFigures && luntaFigures.link) luntaFigures.link(sb); } catch (x) {}
+        try { if (sb && window.luntaXrefs && luntaXrefs.link) luntaXrefs.link(sb); } catch (x) {}
+        return true;
+      };
       try { window.webkit.messageHandlers.ann.postMessage('__ready__'); } catch (x) {}
     })();
     """#.replacingOccurrences(of: "CSS", with: annotationCSS.replacingOccurrences(of: "`", with: ""))
@@ -567,10 +663,16 @@ extension ReaderController {
     func showAnnotations(_ all: [Annotation]) {
         // regions marked on figures aren't in the text: their figures' cards show them (FigureMarks.swift)
         showFigureMarkBadges(all)
+        // the paper's own summary sits at the top of the reading view, in a shadow root of its own
+        showPaperSummary(all)
         // a book read chapter by chapter: the highlights in the part shown; those found in no part
         // are missing (ChapterReader.split)
-        var list = all.filter { !$0.isFigureMark }, unplaced = Set<String>()
-        if let ch = chapters { (list, unplaced) = ch.split(all) }
+        // highlights made in the summary card belong to the card, not to the paper's text: they are
+        // not placed in a chapter (the card is on the first part, with the summary itself)
+        let inSummary = all.filter { $0.isInSummary }
+        var list = all.filter { !$0.isFigureMark && !$0.isInSummary }, unplaced = Set<String>()
+        if let ch = chapters { (list, unplaced) = ch.split(all.filter { !$0.isInSummary }) }
+        if chapters == nil || part == 0 { list += inSummary }
         // a note on the whole paper (no passage quoted, e.g. one an agent added) has nothing to find in the text:
         // it's not "missing"
         let paperNotes = Set(all.filter(\.isPaperNote).map(\.id))
@@ -578,7 +680,9 @@ extension ReaderController {
         unplaced.subtract(paperNotes)
         let items: [[String: Any]] = list.map { a in
             ["id": a.id, "quote": a.quote, "prefix": a.prefix, "suffix": a.suffix, "color": a.color, "note": a.note,
-             "start": a.location == "epub" ? Int(a.position) ?? 0 : 0,
+             "start": a.location == "epub" || a.isInSummary ? Int(a.position) ?? 0 : 0,
+             // a highlight made in the summary card is found in the summary's own text
+             "space": a.isInSummary ? Annotation.summaryLocation : "",
              "ex": a.isExplanation]
         }
         guard let data = try? JSONSerialization.data(withJSONObject: items), let json = String(data: data, encoding: .utf8) else { return }
@@ -605,6 +709,11 @@ extension ReaderController {
     }
 
     func showAnnotation(_ id: String) {
+        // the paper's own summary: read in its sheet (its card in the page is folded)
+        if let a = model?.annotations(paperID).first(where: { $0.id == id && $0.isPaperSummary }) {
+            shownSummary = a
+            return
+        }
         // a region marked on a figure: the figure viewer, at the mark
         if let model, model.annotations(paperID).contains(where: { $0.id == id && $0.isFigureMark }) {
             showFigureMark(id)
@@ -649,10 +758,11 @@ extension LibraryModel {
     func annotations(_ paper: String) -> [Annotation] { lib.annotations(paper: paper) }
 
     @discardableResult
+    /// `location`: nil (the usual) takes it from the passage — the paper's text, or the summary card's.
     func addHighlight(_ paper: String, _ s: PageSelection, color: HighlightColor = .yellow, note: String = "",
-                      location: String = "epub", undo: UndoManager? = nil) -> Annotation? {
+                      location: String? = nil, undo: UndoManager? = nil) -> Annotation? {
         let a = Annotation(id: "", paperId: paper, kind: note.isEmpty ? .highlight : .note, color: color.rawValue,
-                           location: location, position: String(s.start), quote: s.quote, prefix: s.prefix, suffix: s.suffix,
+                           location: location ?? s.location, position: String(s.start), quote: s.quote, prefix: s.prefix, suffix: s.suffix,
                            note: note, created: 0, modified: 0)
         do {
             let saved = try lib.saveAnnotation(a: a)
@@ -884,7 +994,9 @@ struct AnnotationsList: View {
     @State private var exportingComments = false
 
     var body: some View {
-        let list = model.annotations(paperID).sorted { Self.order($0) < Self.order($1) }
+        // the paper's own summary has its place on the paper's page, not among the reader's own
+        // highlights and notes (SummaryViews.swift)
+        let list = model.annotations(paperID).filter { !$0.isPaperSummary }.sorted { Self.order($0) < Self.order($1) }
         let lost = list.filter { missing.contains($0.id) }.count
         List {
             if list.isEmpty {

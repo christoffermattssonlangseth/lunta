@@ -59,6 +59,8 @@ struct PaperInfoView: View {
                     if !p.meta.abstractText.isEmpty {
                         Card(title: "Abstract") { Text(p.meta.abstractText).font(.callout).lineSpacing(3).textSelection(.enabled) }
                     }
+                    // a model's summary of this paper, if one was written (PaperSummary.swift)
+                    PaperSummarySection(paperID: p.id)
                     Card(title: "Folders & Tags") {
                         PaperFolders(paper: p)
                         if !p.tags.isEmpty {

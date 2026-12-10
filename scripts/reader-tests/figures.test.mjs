@@ -71,3 +71,19 @@ test('a paper: labels, panels, ranges and lists as before', () => {
     ['Figs. 2', 'Fig. 2', ''], ['3', 'Figure 3', ''], ['Figure S1', 'Figure S1', ''],
   ]);
 });
+
+// Text put into the page after it loaded — the paper's summary card (PaperSummary.swift) — gets the
+// same links: "Figure 7" in the summary opens figure 7 of the paper.
+test('text added later is linked too (the summary card)', () => {
+  const p = figures(`
+    ${fig(1, '<strong>Figure 1.</strong> Overview.')}${fig(2, 'Figure 2. The spinal cord.')}
+    <p>The paper's own text mentions nothing.</p>`);
+  const card = p.win.document.createElement('div');
+  card.innerHTML = '<p>The point of Figure 2 is the regional loss.</p>';
+  p.win.document.body.appendChild(card);
+  p.win.luntaFigures.link(card);
+  const refs = card.querySelectorAll('span.m-figref');
+  assert.equal(refs.length, 1);
+  assert.equal(refs[0].textContent, 'Figure 2');
+  assert.equal(p.list[+refs[0].getAttribute('data-fig-ref')].label, 'Figure 2');
+});

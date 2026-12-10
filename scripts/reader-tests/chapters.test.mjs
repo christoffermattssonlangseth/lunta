@@ -27,6 +27,9 @@ const citationJS = literal('apple/Shared/CitationPopover.swift', 'citationJS');
 const referencesJS = literal('apple/Shared/References.swift', 'referencesJS');
 const pagedJS = literal('apple/Shared/PageTurn.swift', 'pagedJS');
 globalThis.Element = Element;
+// mini-dom's own innerHTML, kept before citePage simplifies it for the citation card's pages: the
+// patch is on the shared prototype, so without this every later test would get the simple one.
+const realInnerHTML = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
 
 const BASE = 975505;   // where "Bibliography" starts in the textbook's whole reading view
 const part = (body, base = BASE) =>
@@ -131,6 +134,8 @@ const BIB = part('\n<div class="section-start" id="section-28"></div>\n<section>
 const noChild = (doc) => { const q = doc.querySelectorAll.bind(doc); doc.querySelectorAll = (sel) => (sel.includes('>') ? [] : q(sel)); return doc; };
 function citePage(html) {
   const doc = noChild(parse(html));
+  // this page's documents (its own and those its DOMParser makes): their elements get the simple innerHTML
+  const mine = new Set([doc]);
   const El = doc.createElement('x').constructor;
   const listeners = [];
   const on = function (type, fn) { listeners.push({ node: this, type, fn }); };
@@ -140,9 +145,12 @@ function citePage(html) {
   Object.defineProperty(El.prototype, 'style', { configurable: true, get() { return (this._style ??= {}); } });
   Object.defineProperty(El.prototype, 'offsetWidth', { configurable: true, get: () => 300 });
   Object.defineProperty(El.prototype, 'offsetHeight', { configurable: true, get: () => 100 });
-  Object.defineProperty(El.prototype, 'innerHTML', { configurable: true, get() { return this.textContent; }, set(t) { this.textContent = t; } });
+  // only for this page's own elements: other tests keep mini-dom's innerHTML (which parses)
+  Object.defineProperty(El.prototype, 'innerHTML', { configurable: true,
+    get() { return mine.has(this.ownerDocument) ? this.textContent : realInnerHTML.get.call(this); },
+    set(t) { if (mine.has(this.ownerDocument)) this.textContent = t; else realInnerHTML.set.call(this, t); } });
   // the page's DOMParser: the reference list's chapter, parsed (mini-dom)
-  class DOMParser { parseFromString(s) { return noChild(parse(s)); } }
+  class DOMParser { parseFromString(s) { const d = noChild(parse(s)); mine.add(d); return d; } }
   const location = { href: 'file:///book/lunta-part-6.xhtml' };
   const win = run(citationJS, doc, {
     innerWidth: 800, innerHeight: 600, DOMParser, location,
@@ -254,4 +262,70 @@ test('a paper\'s last page stays the last page', () => {
   for (let i = 0; i < 4; i++) p.win.luntaTurn(1);
   assert.ok(!p.posted.includes('partNext'));
   assert.equal(p.win.scrollX, 2 * 390);
+});
+
+// The paper's own summary, written by a language model (PaperSummary.swift): a folded card at the
+// top of the reading view. Its words are real text in the page, so they can be selected and
+// highlighted, but they are not the paper's text: every highlight in the paper keeps its place.
+test("the paper's summary is a folded card of real text", () => {
+  const p = highlights(part('<section class="titlepage"><h1>A paper</h1></section><p id="b">The body of the paper, long enough to hold a highlight.</p>', 0));
+  const shown = p.win.luntaShowSummary(JSON.stringify({
+    id: 's1', who: 'Qwen3 4B', when: '9 Dec 2026', focus: 'presenting Figure 7',
+    text: '## What it asked\n\nWhether Tregs reach oligodendrocytes.\n\n## What it found\n\nThey do.',
+  }));
+  assert.equal(shown, true);
+  const host = p.doc.getElementById('lunta-summary');
+  assert.ok(host, 'the card is in the page');
+  assert.ok(host.textContent.includes('Whether Tregs reach oligodendrocytes'), 'its words are real text');
+  const html = host.innerHTML;
+  assert.ok(html.includes('Summary written by Qwen3 4B'), html.slice(0, 160));
+  assert.ok(html.includes('presenting Figure 7'));
+  assert.ok(html.includes('What it asked</h3>'), 'headings are headings');
+  assert.ok(html.includes('a language model'), 'it says a model wrote it');
+  assert.ok(html.includes('<details'), 'folded');
+});
+
+test("the summary's words are no part of the paper's text", () => {
+  const p = highlights(part('<section class="titlepage"><h1>A paper</h1></section><p id="b">The body of the paper, long enough to hold a highlight.</p>', 0));
+  p.win.luntaShowSummary(JSON.stringify({ id: 's1', who: 'm', when: 'today', focus: '', text: 'A summary with words of its own.' }));
+  // the passage the app would store for a selection in the paper is measured in the paper's text only
+  const b = p.doc.getElementById('b').childNodes[0];
+  p.select(b, 4, 8);
+  const sel = JSON.parse(p.win.luntaSelection());
+  assert.equal(sel.quote, p.text.slice(p.text.indexOf('The body of the paper') + 4, p.text.indexOf('The body of the paper') + 8));
+  assert.ok(!sel.space, 'a passage of the paper is not in the summary');
+});
+
+test("a highlight is found in the same place after the summary is shown", () => {
+  const p = highlights(part('<section class="titlepage"><h1>A paper</h1></section><p id="b">The body of the paper, long enough to hold a highlight.</p>', 0));
+  p.win.luntaShowSummary(JSON.stringify({ id: 's1', who: 'Qwen3 4B', when: '9 Dec 2026', focus: '', text: 'A summary with words of its own.' }));
+  const missing = p.apply([{ id: 'h1', quote: 'long enough to hold a highlight', prefix: '', suffix: '', color: 'yellow', note: '', start: p.text.indexOf('long enough') }]);
+  assert.deepEqual(missing, [], 'the highlight is placed');
+  assert.equal(p.marks().length, 1);
+});
+
+test('the summary itself can be highlighted, in its own text', () => {
+  const p = highlights(part('<section class="titlepage"><h1>A paper</h1></section><p id="b">The body of the paper.</p>', 0));
+  p.win.luntaShowSummary(JSON.stringify({ id: 's1', who: 'm', when: 'today', focus: '', text: 'The summary says the Tregs arrive late.' }));
+  const sb = p.doc.querySelector('.m-sum-body');
+  assert.ok(sb, 'the card has a body of its own');
+  const node = sb.querySelectorAll('p')[0].childNodes[0];
+  p.select(node, 4, 11);
+  const sel = JSON.parse(p.win.luntaSelection());
+  assert.equal(sel.space, 'summary', 'the passage belongs to the summary');
+  assert.equal(sel.quote, 'summary');
+  // and it is drawn back into the card, not into the paper
+  const missing = p.apply([{ id: 'h1', quote: sel.quote, prefix: sel.prefix, suffix: sel.suffix, color: 'yellow', note: '', start: sel.start, space: 'summary' }]);
+  assert.deepEqual(missing, []);
+  const marks = p.marks();
+  assert.equal(marks.length, 1);
+  assert.ok(marks[0].closest('#lunta-summary'), 'the mark is in the card');
+});
+
+test("a summary is taken away when there is none", () => {
+  const p = highlights(part('<p id="b">The body.</p>', 0));
+  p.win.luntaShowSummary(JSON.stringify({ id: 's1', who: 'm', when: 'today', focus: '', text: 'Text.' }));
+  assert.ok(p.doc.getElementById('lunta-summary'));
+  p.win.luntaShowSummary('');
+  assert.equal(p.doc.getElementById('lunta-summary'), null);
 });
