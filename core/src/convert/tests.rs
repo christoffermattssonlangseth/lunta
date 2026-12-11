@@ -271,6 +271,61 @@ fn arxiv_html_to_chapters() {
     assert_eq!(conv.missing_figures, 1);
 }
 
+#[test]
+fn arxiv_keywords_leave_the_text_for_the_details() {
+    // LaTeXML puts the keyword line in a block of its own before the first section, with
+    // "keywords" as a heading of its own. Rendered as text it became a heading at the top of the
+    // main text, competing with the paper's real ones; it belongs in the paper's details.
+    let html = r##"<!DOCTYPE html><html><body><article class="ltx_document">
+<h1 class="ltx_title ltx_title_document">A Paper</h1>
+<div class="ltx_abstract"><h6 class="ltx_title">Abstract</h6><p class="ltx_p">We do things.</p></div>
+<div class="ltx_classification"><h6 class="ltx_title ltx_title_classification">keywords</h6>spatial omics, causal inference; double machine learning
+</div>
+<div id="p1" class="ltx_para"><p class="ltx_p">PADDING.</p></div>
+<section id="S1" class="ltx_section"><h2 class="ltx_title">Intro</h2>
+<div id="S1.p1" class="ltx_para"><p class="ltx_p">Body.</p></div></section></article></body></html>"##;
+    let doc = arxiv::parse(html).unwrap();
+    let mut conv = arxiv::ArxivConverter::new(&doc, url::Url::parse("https://arxiv.org/html/0000.00000/").unwrap());
+    let chs = conv.chapters(&PaperMeta::default());
+    let all: String = chs.iter().map(|c| c.html.as_str()).collect();
+    assert!(!all.contains("keywords"), "the keyword block is still in the text: {all}");
+    assert!(!all.contains("spatial omics"));
+    assert_eq!(conv.keywords, vec!["spatial omics", "causal inference", "double machine learning"]);
+}
+
+#[test]
+fn arxiv_keyword_label_in_the_text_is_dropped_too() {
+    // some papers write the label in the text itself ("Keywords: a, b"), with no heading
+    let html = r##"<!DOCTYPE html><html><body><article class="ltx_document">
+<div class="ltx_abstract"><p class="ltx_p">We do things.</p></div>
+<div class="ltx_keywords"><p class="ltx_p">Keywords: one, two</p></div>
+<section id="S1" class="ltx_section"><h2 class="ltx_title">Intro</h2>
+<div id="S1.p1" class="ltx_para"><p class="ltx_p">Body.</p></div></section></article></body></html>"##;
+    let doc = arxiv::parse(html).unwrap();
+    let mut conv = arxiv::ArxivConverter::new(&doc, url::Url::parse("https://arxiv.org/html/0000.00000/").unwrap());
+    let chs = conv.chapters(&PaperMeta::default());
+    let all: String = chs.iter().map(|c| c.html.as_str()).collect();
+    assert!(!all.to_lowercase().contains("keywords"), "{all}");
+    assert_eq!(conv.keywords, vec!["one", "two"]);
+}
+
+#[test]
+fn arxiv_subject_classification_is_not_taken_for_keywords() {
+    // the same wrapper carries MSC/ACM/PACS classifications: out of the text, but not keywords
+    let html = r##"<!DOCTYPE html><html><body><article class="ltx_document">
+<div class="ltx_abstract"><p class="ltx_p">We do things.</p></div>
+<div class="ltx_classification"><h6 class="ltx_title ltx_title_classification">MSC classification</h6>68T07, 62H35
+</div>
+<section id="S1" class="ltx_section"><h2 class="ltx_title">Intro</h2>
+<div id="S1.p1" class="ltx_para"><p class="ltx_p">Body.</p></div></section></article></body></html>"##;
+    let doc = arxiv::parse(html).unwrap();
+    let mut conv = arxiv::ArxivConverter::new(&doc, url::Url::parse("https://arxiv.org/html/0000.00000/").unwrap());
+    let chs = conv.chapters(&PaperMeta::default());
+    let all: String = chs.iter().map(|c| c.html.as_str()).collect();
+    assert!(!all.contains("68T07"), "{all}");
+    assert!(conv.keywords.is_empty(), "{:?}", conv.keywords);
+}
+
 // MARK: - network (cargo test -- --ignored)
 
 #[test]

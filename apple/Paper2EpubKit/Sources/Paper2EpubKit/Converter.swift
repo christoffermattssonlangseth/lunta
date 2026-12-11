@@ -92,7 +92,9 @@ public enum Paper2Epub {
             if conv.missingFigures > 0 { notes.append("\(conv.missingFigures) figure image(s) could not be downloaded.") }
             let allHTML = chapters.map(\.html).joined()
             let imgs = fetched.map(\.1).filter { allHTML.contains("../images/\($0.fileName)\"") }
-            return Book(meta: meta, chapters: chapters, images: imgs, sourceLabel: label, notes: notes)
+            var m = meta
+            if m.keywords.isEmpty { m.keywords = conv.keywords }   // the paper's own, taken out of the text
+            return Book(meta: m, chapters: chapters, images: imgs, sourceLabel: label, notes: notes)
         case .jats(let data, let assets, let extraMeta, let label):
             log("Converting \(label)")
             let root = try XML.parse(data)

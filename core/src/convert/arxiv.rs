@@ -148,6 +148,8 @@ pub struct ArxivConverter<'a> {
     images: HashMap<String, BookImage>,
     headings: Vec<Heading>,
     pub missing_figures: usize,
+    /// The paper's own keywords, taken out of the text (`take_keywords`).
+    pub keywords: Vec<String>,
     auto_id: usize,
     /// footnotes of the chapter being rendered, as asides for its end
     notes: String,
@@ -155,7 +157,16 @@ pub struct ArxivConverter<'a> {
 
 impl<'a> ArxivConverter<'a> {
     pub fn new(doc: &'a Doc, base: Url) -> Self {
-        ArxivConverter { root: doc.root(), base, images: HashMap::new(), headings: vec![], missing_figures: 0, auto_id: 0, notes: String::new() }
+        ArxivConverter {
+            root: doc.root(),
+            base,
+            images: HashMap::new(),
+            headings: vec![],
+            missing_figures: 0,
+            keywords: vec![],
+            auto_id: 0,
+            notes: String::new(),
+        }
     }
 
     fn resolve(&self, src: &str) -> Option<Url> {
@@ -250,6 +261,9 @@ impl<'a> ArxivConverter<'a> {
                 }
                 let html = self.with_notes(html);
                 out.push(Chapter { title, html, headings: std::mem::take(&mut self.headings) });
+            } else if c.has_class("ltx_classification") || c.has_class("ltx_keywords") {
+                self.take_keywords(c);
+                continue;
             } else if skip_block(c) || (c.name() == "div" && c.has_class("ltx_abstract")) || c.name().starts_with('h') {
                 continue;
             } else {
@@ -257,6 +271,43 @@ impl<'a> ArxivConverter<'a> {
             }
         }
         out
+    }
+
+    /// The terms of a front-matter block, for the paper's details: the "keywords" heading
+    /// dropped, and the label that sometimes stands in the text itself ("Keywords:") too, then
+    /// split on commas, semicolons or the middle dots some papers separate them with.
+    fn take_keywords(&mut self, n: Node<'a>) {
+        if !self.keywords.is_empty() {
+            return; // the first keyword block only
+        }
+        // only a keyword block gives keywords: the same wrapper carries subject classifications
+        // (its heading says which), and "68T07" is no keyword
+        let heading: String = n
+            .children()
+            .filter(|c| c.name().starts_with('h') && c.has_class("ltx_title"))
+            .map(|c| c.plain())
+            .collect::<Vec<_>>()
+            .join(" ");
+        static KIND: OnceLock<Regex> = OnceLock::new();
+        let kind = KIND.get_or_init(|| Regex::new(r"(?i)^(key\s*words|index terms)\b").unwrap());
+        if !heading.trim().is_empty() && !kind.is_match(heading.trim()) {
+            return;
+        }
+        let text: String = n
+            .children()
+            .filter(|c| !(c.name().starts_with('h') && c.has_class("ltx_title")))
+            .map(|c| c.plain())
+            .collect::<Vec<_>>()
+            .join(" ");
+        static LABEL: OnceLock<Regex> = OnceLock::new();
+        let label = LABEL.get_or_init(|| Regex::new(r"(?i)^\s*(key\s*words|index terms)\s*[:.\u{2014}\u{2013}-]?\s*").unwrap());
+        self.keywords = label
+            .replace(&text, "")
+            .split([',', ';', '\u{00b7}', '\u{2022}'])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s.chars().count() <= 80)
+            .take(15)
+            .collect();
     }
 
     fn next_id(&mut self) -> String {
@@ -280,6 +331,10 @@ impl<'a> ArxivConverter<'a> {
     pub fn render(&mut self, n: Node<'a>, depth: usize) -> String {
         if n.is_text() {
             return esc(n.text());
+        }
+        if n.has_class("ltx_classification") || n.has_class("ltx_keywords") {
+            self.take_keywords(n);
+            return String::new();
         }
         if skip_block(n) {
             return String::new();

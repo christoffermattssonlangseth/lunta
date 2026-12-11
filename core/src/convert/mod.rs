@@ -355,6 +355,10 @@ fn build(src: Source, pdf: Option<&[u8]>, opts: &Options, earlier: &[String]) ->
                 .map(|x| x.1)
                 .filter(|i| all.contains(&format!("../images/{}\"", i.file_name)))
                 .collect();
+            let mut meta = meta;
+            if meta.keywords.is_empty() {
+                meta.keywords = std::mem::take(&mut conv.keywords); // the paper's own, taken out of the text
+            }
             Ok(Book { meta, chapters, images: imgs, source_label: label, notes, ..Default::default() })
         }
         Source::Jats { data, assets, meta: extra, label } => {

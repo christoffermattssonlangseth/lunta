@@ -82,6 +82,8 @@ final class ArxivConverter {
     private var imageOrder: [String] = []
     private var headings: [Heading] = []
     private(set) var missingFigures = 0
+    /// The paper's own keywords, taken out of the text (`takeKeywords`).
+    private(set) var keywords: [String] = []
     private var autoID = 0
     /// footnotes of the chapter being rendered, as asides for its end
     private var notes = ""
@@ -162,9 +164,37 @@ final class ArxivConverter {
     }
 
     private func skipBlock(_ n: XNode) -> Bool {
-        ["ltx_authors", "ltx_dates", "ltx_page_footer", "ltx_page_header", "ltx_pagination", "ltx_keywords_hidden",
-         "ltx_title_document", "ltx_role_affiliationtext", "ltx_TOC"].contains { n.hasClass($0) }
+        // The keyword line, and the subject classifications some papers add (MSC, ACM, PACS):
+        // front matter, which belongs in the paper's details and not in its text. LaTeXML puts each
+        // in a block of its own before the first section, with its label ("keywords") as a heading;
+        // rendered as text that label became a heading of its own at the top of the main text,
+        // competing with the paper's real ones. (A publisher's page is treated the same way:
+        // WebPage.infoLabels.)
+        if n.hasClass("ltx_classification") || n.hasClass("ltx_keywords") { takeKeywords(n); return true }
+        return ["ltx_authors", "ltx_dates", "ltx_page_footer", "ltx_page_header", "ltx_pagination", "ltx_keywords_hidden",
+                "ltx_title_document", "ltx_role_affiliationtext", "ltx_TOC"].contains { n.hasClass($0) }
             || ["nav", "footer", "header", "form", "input", "script", "style", "button"].contains(n.name)
+    }
+
+    /// The terms of a front-matter block, for the paper's details. Only a keyword block gives
+    /// keywords: the same wrapper carries subject classifications (its heading says which), and
+    /// "68T07" is no keyword. The heading is dropped, and so is the label when it stands in the
+    /// text itself ("Keywords: a, b"); then the terms are split on commas, semicolons or the
+    /// middle dots some papers separate them with.
+    private func takeKeywords(_ n: XNode) {
+        guard keywords.isEmpty else { return }   // the first keyword block only
+        let label = n.children.filter { $0.name.hasPrefix("h") && $0.hasClass("ltx_title") }
+            .map(\.plain).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard label.isEmpty || label.range(of: #"^(key\s*words|index terms)\b"#,
+                                           options: [.regularExpression, .caseInsensitive]) != nil else { return }
+        var text = n.children.filter { !($0.name.hasPrefix("h") && $0.hasClass("ltx_title")) }
+            .map(\.plain).joined(separator: " ")
+        text = text.replacingOccurrences(of: #"^\s*(key\s*words|index terms)\s*[:.—–-]?\s*"#,
+                                         with: "", options: [.regularExpression, .caseInsensitive])
+        keywords = text.components(separatedBy: CharacterSet(charactersIn: ",;·•"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0.count <= 80 }
+            .prefix(15).map { $0 }
     }
 
     private static let passthrough: Set<String> = ["p", "div", "span", "em", "i", "b", "strong", "sup", "sub", "ul", "ol", "li",
