@@ -321,8 +321,11 @@ final class LayoutCheckTests: XCTestCase {
                 // at the largest text sizes the button is below the highlights: scroll the list to it
                 // (an iPad's sheet at AXL takes more than six slow swipes, each note's row taller with its
                 // edit button)
+                // (swiped on the list itself: the iPad's half-height sheet has its title bar at the
+                // screen's middle, where app.swipeUp() lands, and the list never moved)
+                let list = app.collectionViews.containing(.button, identifier: "annotation-edit").firstMatch
                 for _ in 0..<14 where !(export.exists && export.isHittable) {
-                    app.swipeUp()
+                    if list.exists { list.swipeUp() } else { app.swipeUp() }
                     _ = export.waitForExistence(timeout: 1)
                 }
                 if tap(export) {
