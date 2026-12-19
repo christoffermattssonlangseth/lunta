@@ -23,7 +23,12 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
     init(_ v: ReaderWebView) {
         webView = v
         super.init()
-        let pencil = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        var pencil = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        #if DEBUG
+        // UI tests (PencilReadingTests): `-pencilAnyInput` lets a finger stroke as the Pencil does (the
+        // simulator has no Pencil); scrolling is then left to the test's code
+        if Self.anyInput { pencil.append(NSNumber(value: UITouch.TouchType.direct.rawValue)) }
+        #endif
         let stroke = UIPanGestureRecognizer(target: self, action: #selector(stroked(_:)))
         stroke.allowedTouchTypes = pencil
         stroke.maximumNumberOfTouches = 1
@@ -42,6 +47,9 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
         // the Pencil marks text instead of scrolling or turning pages
         v.scrollView.panGestureRecognizer.allowedTouchTypes = [UITouch.TouchType.direct, .indirect, .indirectPointer]
             .map { NSNumber(value: $0.rawValue) }
+        #if DEBUG
+        if Self.anyInput { v.scrollView.panGestureRecognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)] }
+        #endif
 
         trail.fillColor = nil
         trail.lineCap = .round
@@ -53,6 +61,10 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
         pencilTest()
         #endif
     }
+
+    #if DEBUG
+    static let anyInput = ProcessInfo.processInfo.arguments.contains("-pencilAnyInput")
+    #endif
 
     private var color: HighlightColor {
         HighlightColor(rawValue: UserDefaults.standard.string(forKey: "highlightModeColor") ?? "") ?? .yellow

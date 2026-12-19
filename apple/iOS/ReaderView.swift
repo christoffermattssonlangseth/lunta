@@ -7,6 +7,10 @@ import LuntaCore
 struct ReaderView: View {
     @EnvironmentObject var model: LibraryModel
     @Environment(\.undoManager) private var undoManager
+    /// Undo and Redo in the bar (iPad) or the ⋯ menu (iPhone): ReaderUndo.swift
+    @StateObject private var undoButtons = ReaderUndo()
+    /// This paper's reader has started its undo history (not again when it comes back from a figure).
+    @State private var undoStarted = false
     let paperID: String
     @State private var mode: Mode = .reading
     @State private var book: EpubBook?
@@ -214,6 +218,10 @@ struct ReaderView: View {
                 }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
+                // iPad: Undo and Redo first (highlights, notes, explanations, Pencil strokes)
+                if sizeClass == .regular, (mode == .reading && book != nil) || (mode == .pdf && pdfURL != nil) {
+                    ReaderUndoButtons(undo: undoButtons)
+                }
                 // iPad: draw on the PDF's pages with Apple Pencil (PencilInk.swift)
                 if mode == .pdf, pdfURL != nil, UIDevice.current.userInterfaceIdiom == .pad { PDFMarkupButton(ink: pdfHighlights.ink) }
                 if mode == .reading, book != nil {
@@ -248,6 +256,8 @@ struct ReaderView: View {
                     }
                 }
                 Menu {
+                    // iPhone: Undo / Redo (the bar has no room for them)
+                    if sizeClass != .regular { ReaderUndoMenuItems(undo: undoButtons) }
                     // every item works with one tap (appearance settings are in Text & Theme)
                     if canSwitchView && sizeClass != .regular { ViewSwitchButton(mode: $mode) }
                     if mode == .reading, book != nil, sizeClass != .regular {
@@ -294,6 +304,8 @@ struct ReaderView: View {
         .sheet(item: $editingAnnotation) { a in
             AnnotationEditor(annotation: a, onExtend: mode == .reading && a.location == "epub" ? { startExtend(a.id) } : nil) { refreshHighlights() }
                 .environmentObject(model)
+                // a sheet doesn't get the reader's environment: Delete Highlight is undone from the reader
+                .environment(\.highlightUndo, undoManager)
         }
         .sheet(isPresented: $showHighlights) {
             NavigationStack {
@@ -308,6 +320,7 @@ struct ReaderView: View {
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showHighlights = false } } }
             }
             .environmentObject(model)
+            .environment(\.highlightUndo, undoManager)   // (as for the editor: a swiped Delete is undone)
             .presentationDetents([.medium, .large])
         }
         .onChange(of: paper?.annotationCount) { refreshHighlights() }
@@ -357,7 +370,12 @@ struct ReaderView: View {
         // scrolling, the bars stay
         .onChange(of: find.shown) { _, shown in withAnimation { chromeHidden = shown && paged && mode == .reading } }
         .task { await setUp() }
-        .onAppear { OpenReader.set(paperID); model.reading.insert(paperID); position.resume(); NowPlaying.shared.readerAppeared() }
+        .onAppear {
+            OpenReader.set(paperID); model.reading.insert(paperID); position.resume(); NowPlaying.shared.readerAppeared()
+            undoButtons.watch(undoManager)
+            if !undoStarted { undoButtons.clear(); undoStarted = true }
+        }
+        .onChange(of: undoManager) { _, u in undoButtons.watch(u) }
         .showsPendingHighlight(paperID) { pdfOnly, delay in if !pdfOnly || mode == .pdf { showPendingHighlight(after: delay) } }
         .onDisappear {
             model.reading.remove(paperID)
@@ -368,6 +386,8 @@ struct ReaderView: View {
             position.stop(paperID, model: model, controller: controller)
             summary.stop()
             OpenReader.clear(paperID)
+            // what was done in this paper can't be undone from the library or another paper
+            undoButtons.clear()
         }
         .onChange(of: summariesOn) { _, on in summary.setEnabled(on) }
         // stopped from the Now Playing bar, or another paper is read aloud now

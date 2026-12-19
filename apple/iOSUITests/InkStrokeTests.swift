@@ -6,6 +6,7 @@ import XCTest
 /// `_canvasViewWillBeginDrawing:` called itself until the stack ran out. Run alone:
 ///   xcodebuild test … -only-testing:LuntaiOSUITests/InkStrokeTests
 final class InkStrokeTests: XCTestCase {
+    /// Also the reader's Undo and Redo buttons, for strokes (they go to the window's undo manager).
     func testStrokesOnAPDFPage() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .pad, "drawing on PDFs is iPad only")
         // landscape: the list beside the PDF (in portrait an iPad mini's list lies over it)
@@ -42,5 +43,18 @@ final class InkStrokeTests: XCTestCase {
             guard app.state == .runningForeground else { return }
             XCTAssertEqual(markup.value as? String, "\(k + 1) strokes on page 1", "the stroke didn't land on the page")
         }
+
+        // the bar's Undo takes the last stroke away, Redo puts it back (the drawing is saved each time)
+        let undo = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Undo'")).firstMatch
+        let redo = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Redo'")).firstMatch
+        XCTAssertTrue(undo.waitForExistence(timeout: 5), "no Undo button in the reader's bar")
+        XCTAssertTrue(undo.isEnabled, "Undo is dimmed after two strokes")
+        undo.tap()
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertEqual(markup.value as? String, "1 strokes on page 1", "Undo didn't take the last stroke away")
+        XCTAssertTrue(redo.isEnabled, "Redo is dimmed after an undo")
+        redo.tap()
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertEqual(markup.value as? String, "2 strokes on page 1", "Redo didn't put the stroke back")
     }
 }

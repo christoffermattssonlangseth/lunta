@@ -151,7 +151,8 @@ extension ReaderController {
             return nil
         }
         model.reload()
-        undo?.registerUndo(withTarget: model) { m in MainActor.assumeIsolated { m.deleteAnnotation(saved, undo: nil) } }
+        // (deleting with the undo manager: Redo puts it back)
+        undo?.registerUndo(withTarget: model) { [undo] m in MainActor.assumeIsolated { m.deleteAnnotation(saved, undo: undo) } }
         undo?.setActionName("Explanation")
         showAnnotations(model.annotations(paperID))
         explainStatus = .done(saved.id)

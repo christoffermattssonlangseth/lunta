@@ -90,7 +90,8 @@ extension ReaderController {
             return nil
         }
         model.reload()
-        undo?.registerUndo(withTarget: model) { m in MainActor.assumeIsolated { m.deleteAnnotation(saved, undo: nil) } }
+        // (deleting with the undo manager: Redo puts it back)
+        undo?.registerUndo(withTarget: model) { [undo] m in MainActor.assumeIsolated { m.deleteAnnotation(saved, undo: undo) } }
         undo?.setActionName("Summary")
         showAnnotations(model.annotations(paperID))
         NotificationCenter.default.post(name: .luntaPaperSummaryChanged, object: paperID)
