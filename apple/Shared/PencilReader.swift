@@ -17,6 +17,8 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
     private var points: [CGPoint] = []
     /// Where the Pencil last was (hovering or touching), for a double-tap.
     private var lastPencil: CGPoint?
+    /// Where the Pencil touched down (the stroke recognizer begins only after it has moved a little).
+    private var touchedDown: CGPoint?
     /// A long press made a note: the rest of that touch draws nothing.
     private var pressed = false
 
@@ -44,12 +46,7 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
         v.addGestureRecognizer(hover)
         let interaction = UIPencilInteraction(delegate: self)
         v.addInteraction(interaction)
-        // the Pencil marks text instead of scrolling or turning pages
-        v.scrollView.panGestureRecognizer.allowedTouchTypes = [UITouch.TouchType.direct, .indirect, .indirectPointer]
-            .map { NSNumber(value: $0.rawValue) }
-        #if DEBUG
-        if Self.anyInput { v.scrollView.panGestureRecognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)] }
-        #endif
+        keepScrollingFromPencil()
 
         trail.fillColor = nil
         trail.lineCap = .round
@@ -62,12 +59,31 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
         #endif
     }
 
+    /// The Pencil marks text instead of scrolling or turning pages: the scroll view's swipe leaves its
+    /// touches alone. WebKit sets that swipe's touch types back to its own (the Pencil among them) after
+    /// this is first set, so the page scrolled or turned under a stroke (a sideways stroke in pages
+    /// went back a page and highlighted nothing); the web view calls this again as each touch begins.
+    func keepScrollingFromPencil() {
+        guard let pan = webView?.scrollView.panGestureRecognizer else { return }
+        var types: [UITouch.TouchType] = [.direct, .indirect, .indirectPointer]
+        #if DEBUG
+        if Self.anyInput { types = [.indirectPointer] }
+        #endif
+        let want = types.map { NSNumber(value: $0.rawValue) }
+        if pan.allowedTouchTypes != want { pan.allowedTouchTypes = want }
+    }
+
     #if DEBUG
     static let anyInput = ProcessInfo.processInfo.arguments.contains("-pencilAnyInput")
     #endif
 
     private var color: HighlightColor {
         HighlightColor(rawValue: UserDefaults.standard.string(forKey: "highlightModeColor") ?? "") ?? .yellow
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if g is UIPanGestureRecognizer, let v = webView { touchedDown = touch.location(in: v) }
+        return true
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
@@ -84,8 +100,10 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
         switch g.state {
         case .began:
             guard !pressed else { return }
+            // from where it touched down: worked back from the translation instead, the start can land a
+            // word late when the first moves come in together (a quick stroke), missing the first word
             let t = g.translation(in: v)
-            points = [CGPoint(x: p.x - t.x, y: p.y - t.y), p]
+            points = [touchedDown ?? CGPoint(x: p.x - t.x, y: p.y - t.y), p]
             trail.strokeColor = UIColor(color.color).withAlphaComponent(0.45).cgColor
             trail.opacity = 1
             drawTrail()

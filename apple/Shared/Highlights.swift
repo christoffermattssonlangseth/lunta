@@ -1191,6 +1191,13 @@ final class ReaderWebView: WKWebView {
         if window != nil, pencil == nil, UIDevice.current.userInterfaceIdiom == .pad { pencil = PencilReader(self) }
     }
 
+    /// Every touch comes here first, before the gestures that may take it are chosen: the scroll view's
+    /// swipe is kept from the Pencil by then (see keepScrollingFromPencil).
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if event?.type == .touches { pencil?.keepScrollingFromPencil() }
+        return super.hitTest(point, with: event)
+    }
+
     override func buildMenu(with builder: UIMenuBuilder) {
         super.buildMenu(with: builder)
         guard controller?.onMenu != nil else { return }
