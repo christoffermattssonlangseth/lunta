@@ -68,6 +68,27 @@ mark.m-hl.m-flash { box-shadow: 0 0 0 4px rgba(242,180,90,.55); }
   }
   function nodesFor(space){ return space === 'summary' ? sumNodes() : textNodes(); }
   function fullText(nodes){ var s = ''; for (var i = 0; i < nodes.length; i++) s += nodes[i].nodeValue; return s; }
+  // The offsets in the page text where a new block (paragraph, heading, list item, cell, …)
+  // starts. The text nodes are joined with nothing between them, so a heading's last word and the
+  // next paragraph's first ("Abstract" + "Cells") read as one word: widening a passage to whole
+  // words must stop at these, or a Pencil stroke from a paragraph's first word took in the
+  // heading above (a user's report of strokes highlighting the wrong lines).
+  var blockSel = 'p, li, dt, dd, td, th, caption, figcaption, blockquote, pre, h1, h2, h3, h4, h5, h6, div, section, article, aside, header, footer, nav, figure, table, tr, ul, ol, dl';
+  function blockStarts(nodes){
+    var starts = {}, pos = 0, prev = null;
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i].parentNode, b = el && el.closest ? el.closest(blockSel) : null;
+      if (i > 0 && b !== prev) starts[pos] = true;
+      prev = b; pos += nodes[i].nodeValue.length;
+    }
+    return starts;
+  }
+  // [s, e) widened to whole words, within the blocks s and e are in
+  function wholeWords(text, starts, s, e){
+    if (s < text.length && wordChar.test(text[s])) { while (s > 0 && !starts[s] && wordChar.test(text[s - 1])) s--; }
+    if (e > 0 && wordChar.test(text[e - 1])) { while (e < text.length && !starts[e] && wordChar.test(text[e])) e++; }
+    return [s, e];
+  }
   function offsetOf(nodes, node, off){
     var pos = 0;
     for (var i = 0; i < nodes.length; i++) { if (nodes[i] === node) return pos + off; pos += nodes[i].nodeValue.length; }
@@ -371,11 +392,9 @@ mark.m-hl.m-flash { box-shadow: 0 0 0 4px rgba(242,180,90,.55); }
     var nodes = textNodes(), text = fullText(nodes);
     var a = caretOffset(nodes, x1, y1), b = caretOffset(nodes, x2, y2);
     if (a < 0 || b < 0) return '';
-    var s = Math.min(a, b), e = Math.max(a, b);
-    // whole words at both ends
-    if (s < text.length && wordChar.test(text[s])) { while (s > 0 && wordChar.test(text[s - 1])) s--; }
-    if (e > 0 && wordChar.test(text[e - 1])) { while (e < text.length && wordChar.test(text[e])) e++; }
-    return selectionJSON(text, s, e);
+    // whole words at both ends (not into the block before or after)
+    var w = wholeWords(text, blockStarts(nodes), Math.min(a, b), Math.max(a, b));
+    return selectionJSON(text, w[0], w[1]);
   };
   // the stroke's passage coloured at once (as in highlight mode); the app saves it and redraws
   window.luntaPencilHighlight = function(x1, y1, x2, y2, color){
@@ -475,9 +494,9 @@ mark.m-hl.m-flash { box-shadow: 0 0 0 4px rgba(242,180,90,.55); }
   // the passage when the text at offset `a` is tapped (whole words)
   window.luntaExtendToOffset = function(a){
     if (!ext || a < 0) return '';
-    var text = fullText(textNodes()), s = ext.s, e = ext.e;
-    if (a >= ext.s) { e = a; while (e < text.length && wordChar.test(text[e])) e++; }
-    else { s = a; while (s > 0 && wordChar.test(text[s - 1])) s--; }
+    var nodes = textNodes(), text = fullText(nodes), starts = blockStarts(nodes), s = ext.s, e = ext.e;
+    if (a >= ext.s) { e = a; while (e < text.length && !starts[e] && wordChar.test(text[e])) e++; }
+    else { s = a; while (s > 0 && !starts[s] && wordChar.test(text[s - 1])) s--; }
     var j = selectionJSON(text, s, e); if (!j) return '';
     var o = JSON.parse(j); o.id = ext.id;
     return JSON.stringify(o);
