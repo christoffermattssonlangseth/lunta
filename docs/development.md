@@ -254,11 +254,15 @@ paper after all and is added by that DOI.
 ## AI agents (MCP)
 
 Lunta ships an [MCP](https://modelcontextprotocol.io) server, `lunta-mcp`, inside the Mac app, so AI agents can work with
-your library: Claude Code, Claude Desktop, Cursor or any MCP client. Connect one with **Lunta › Connect AI Agents…**, or by hand:
+your library: Claude Code, Claude Desktop, Codex, Cursor or any MCP client. Connect one with **Lunta › Connect AI Agents…**, or by hand:
 
 ```sh
 claude mcp add --scope user lunta -- /Applications/Lunta.app/Contents/MacOS/lunta-mcp
+codex mcp add lunta -- /Applications/Lunta.app/Contents/MacOS/lunta-mcp
 ```
+
+Codex keeps the server in `~/.codex/config.toml` (`[mcp_servers.lunta]`), read by the Codex app, its command-line tool
+and its editor extensions alike; the Mac app edits that table and leaves the rest of the file as it is.
 
 Tools: `search_papers`, `list_papers`, `get_paper`, `read_paper` (full text, or the passages matching a query; with `source: "pdf"` the PDF's own text layer page by page, under the printed page number and the PDF's, a page or range with `pages`, for checking a suspected typo or garbled passage against the PDF rather than Lunta's conversion; PDFKit through `osascript` on the Mac, PDFium elsewhere), `cite`
 (APA, Vancouver, Nature, …, BibTeX with the fixed keys, `latex` for `\cite{…}`, RIS), `library_overview`, `find_new_papers` (OpenAlex), `add_paper` (also a web page or blog post by its link), `find_pdf`,

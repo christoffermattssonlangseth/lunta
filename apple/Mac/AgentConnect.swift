@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-/// Lets AI agents (Claude Code, Claude Desktop, Cursor, any MCP client) work with the library through
+/// Lets AI agents (Claude Code, Claude Desktop, Codex, Cursor, any MCP client) work with the library through
 /// the bundled `lunta-mcp` server, and installs the `lunta` command-line tool.
 struct AgentConnectView: View {
     @State private var status: [Client: Bool] = [:]
@@ -10,16 +10,20 @@ struct AgentConnectView: View {
     @State private var working: Client?
 
     enum Client: String, CaseIterable, Identifiable {
-        case claudeCode = "Claude Code", claudeDesktop = "Claude Desktop", cursor = "Cursor"
+        case claudeCode = "Claude Code", claudeDesktop = "Claude Desktop", codex = "Codex", cursor = "Cursor"
         var id: String { rawValue }
         var icon: String {
-            switch self { case .claudeCode: return "terminal"; case .claudeDesktop: return "bubble.left.and.text.bubble.right"; case .cursor: return "cursorarrow.rays" }
+            switch self { case .claudeCode: return "terminal"; case .claudeDesktop: return "bubble.left.and.text.bubble.right"
+            case .codex: return "curlybraces"; case .cursor: return "cursorarrow.rays"
+            }
         }
         var configFile: URL? {
             let home = FileManager.default.homeDirectoryForCurrentUser
             switch self {
             case .claudeCode: return nil
             case .claudeDesktop: return home.appendingPathComponent("Library/Application Support/Claude/claude_desktop_config.json")
+            // shared by the Codex app, its command-line tool and its editor extensions (TOML, not JSON)
+            case .codex: return home.appendingPathComponent(".codex/config.toml")
             case .cursor: return home.appendingPathComponent(".cursor/mcp.json")
             }
         }
@@ -122,6 +126,10 @@ struct AgentConnectView: View {
             guard let claude = Self.claudeCLI else { return false }
             return (try? await Self.run(claude, ["mcp", "get", "lunta"])) != nil
         }
+        if c == .codex {
+            guard let f = c.configFile, let toml = try? String(contentsOf: f, encoding: .utf8) else { return false }
+            return Self.codexHasServer(toml)
+        }
         guard let f = c.configFile, let d = try? Data(contentsOf: f),
               let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
               let servers = j["mcpServers"] as? [String: Any] else { return false }
@@ -146,6 +154,15 @@ struct AgentConnectView: View {
                 } else {
                     try await Self.run(claude, ["mcp", "remove", "--scope", "user", "lunta"])
                 }
+            } else if c == .codex, let f = c.configFile {
+                let old = (try? String(contentsOf: f, encoding: .utf8)) ?? ""
+                try FileManager.default.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if FileManager.default.fileExists(atPath: f.path) {
+                    try? FileManager.default.removeItem(at: f.appendingPathExtension("lunta-backup"))
+                    try? FileManager.default.copyItem(at: f, to: f.appendingPathExtension("lunta-backup"))
+                }
+                try Self.codexConfig(old, server: on ? Self.server.path : nil).write(to: f, atomically: true, encoding: .utf8)
+                if on { message = "Start a new Codex session to load Lunta." }
             } else if let f = c.configFile {
                 var j: [String: Any] = [:]
                 if let d = try? Data(contentsOf: f) {
@@ -189,6 +206,42 @@ struct AgentConnectView: View {
         } catch {
             message = error.readable
         }
+    }
+
+    // MARK: Codex (~/.codex/config.toml)
+
+    /// The header of a table in a TOML line, unquoted: "[mcp_servers.lunta]" or
+    /// `[ mcp_servers."lunta".env ]` → "mcp_servers.lunta(.env)"; nil for any other line.
+    static func tomlTable(_ line: String) -> String? {
+        let t = line.trimmingCharacters(in: .whitespaces)
+        guard t.hasPrefix("["), !t.hasPrefix("[["), let end = t.firstIndex(of: "]") else { return nil }
+        return t[t.index(after: t.startIndex)..<end].filter { $0 != " " && $0 != "\"" }
+    }
+
+    static func isLuntaTable(_ name: String) -> Bool {
+        name == "mcp_servers.lunta" || name.hasPrefix("mcp_servers.lunta.")
+    }
+
+    static func codexHasServer(_ toml: String) -> Bool {
+        toml.split(separator: "\n", omittingEmptySubsequences: false)
+            .contains { tomlTable(String($0)).map(isLuntaTable) == true }
+    }
+
+    /// The config with Lunta's server table (and any of its subtables) taken out, and, given a
+    /// server, put back at the end; the rest of the file is kept as it is.
+    static func codexConfig(_ toml: String, server: String?) -> String {
+        var kept: [Substring] = [], inLunta = false
+        for line in toml.split(separator: "\n", omittingEmptySubsequences: false) {
+            if let name = tomlTable(String(line)) { inLunta = isLuntaTable(name) }
+            if !inLunta { kept.append(line) }
+        }
+        var out = kept.joined(separator: "\n")
+        while out.hasSuffix("\n\n") { out.removeLast() }
+        guard let server else { return out }
+        if !out.isEmpty && !out.hasSuffix("\n") { out += "\n" }
+        if !out.isEmpty { out += "\n" }
+        let quoted = server.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        return out + "[mcp_servers.lunta]\ncommand = \"\(quoted)\"\n"
     }
 
     // MARK: helpers
