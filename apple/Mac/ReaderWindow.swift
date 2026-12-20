@@ -391,7 +391,8 @@ struct ReaderWindow: View {
     @ViewBuilder
     private var pdfPane: some View {
         if let url = model.fileURL(paperID, .pdf) {
-            PDFReader(url: url, paperID: paperID, highlighter: pdfHighlights) { a in editingAnnotation = a }
+            PDFReader(url: url, paperID: paperID, highlighter: pdfHighlights, onEdit: { editingAnnotation = $0 },
+                      highlightModeColor: highlightMode ? hlColor : nil, onExitHighlightMode: { highlightMode = false })
                 .id(pdfArrived)
         } else if model.paper(paperID)?.hasPdf == true, let pdfProblem {
             ContentUnavailableView {
@@ -500,7 +501,7 @@ struct ReaderWindow: View {
     private var highlightMenu: some View {
         let inPDF = mode == .pdf
         return Menu {
-            if !inPDF { Toggle("Highlight Mode", systemImage: "highlighter", isOn: $highlightMode) }
+            Toggle("Highlight Mode", systemImage: "highlighter", isOn: $highlightMode)
             Button("Highlight Selection") { highlightSelection(hlColor) }
             Divider()
             Picker("Color for New Highlights", selection: $highlightModeColor) {
@@ -511,20 +512,20 @@ struct ReaderWindow: View {
             .pickerStyle(.inline)
         } label: {
             Image(systemName: "highlighter")
-                .foregroundStyle(highlightMode && !inPDF ? hlColor.color : Color.primary)
+                .foregroundStyle(highlightMode ? hlColor.color : Color.primary)
                 .overlay(alignment: .bottomTrailing) {
                     Circle().fill(hlColor.color).frame(width: 7, height: 7)
                         .overlay(Circle().strokeBorder(.black.opacity(0.25), lineWidth: 0.5))
                         .offset(x: 3, y: 2)
                 }
         } primaryAction: {
-            if inPDF { highlightSelection(hlColor) } else { highlightMode.toggle() }
+            highlightMode.toggle()
         }
-        .help(inPDF ? "Highlight the selected text (⇧⌘H). The arrow has the color for new highlights: \(hlColor.name.lowercased())."
+        .help(inPDF && highlightMode ? "Highlight mode is on: a selection is highlighted when you let go (Esc ends it). The arrow has the color: \(hlColor.name.lowercased())."
               : highlightMode ? "Highlight mode is on: selections are highlighted at once (⌃⌘H). The arrow has the color: \(hlColor.name.lowercased())."
               : "Highlight mode: highlight every selection at once (⌃⌘H). The arrow has the color for new highlights: \(hlColor.name.lowercased()); ⇧⌘H highlights one selection.")
-        .accessibilityLabel(inPDF ? "Highlight" : highlightMode ? "Highlight mode on" : "Highlight mode off")
-        .disabled(book == nil && !inPDF)
+        .accessibilityLabel(highlightMode ? "Highlight mode on" : "Highlight mode off")
+        .disabled(inPDF ? model.fileURL(paperID, .pdf) == nil : book == nil)
         .background {
             // keyboard shortcuts for the two actions above
             Group {
