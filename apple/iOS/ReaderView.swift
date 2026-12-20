@@ -296,6 +296,9 @@ struct ReaderView: View {
             }
         }
         .environment(\.highlightUndo, undoManager)
+        #if DEBUG
+        .modifier(ShakeProbe(reader: undoManager))
+        #endif
         // the theme's light/dark (reading view only; the PDF keeps the system's)
         // (iPhone only: on iPad the reader shares the window with the library, so only the page changes)
         .preferredColorScheme(mode == .reading && UIDevice.current.userInterfaceIdiom == .phone ? theme.scheme : nil)

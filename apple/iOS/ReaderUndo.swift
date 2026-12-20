@@ -78,3 +78,45 @@ struct ReaderUndoMenuItems: View {
         }
     }
 }
+
+#if DEBUG
+/// UI tests (`-shakeProbe`): what a shake would reach. A shake goes to the first responder's undo
+/// manager (up its responder chain), so this reports that manager's state: "shake:<undo>:<redo>:<first responder>".
+/// The simulators here have no Device › Shake, so the test reads this instead.
+struct ShakeProbe: ViewModifier {
+    /// The reader's undo manager: a shake must reach this one.
+    let reader: UndoManager?
+    @State private var text = "shake:?"
+    func body(content: Content) -> some View {
+        if ProcessInfo.processInfo.arguments.contains("-shakeProbe") {
+            content.overlay(alignment: .bottomLeading) {
+                Text(text).font(.system(size: 9)).foregroundStyle(.clear)
+                    .accessibilityIdentifier("reader.shakeProbe").accessibilityLabel(text)
+                    .allowsHitTesting(false)
+            }
+            .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in text = ShakeProbe.describe(reader) }
+        } else { content }
+    }
+
+    @MainActor static func describe(_ reader: UndoManager?) -> String {
+        guard let target = ShakeTarget.current() else { return "shake:none" }
+        let m = target.undoManager
+        return "shake:\(m?.canUndo == true ? "undo" : "none"):\(m?.canRedo == true ? "redo" : "none"):\(type(of: target)):\(m === reader ? "reader" : "other")"
+    }
+}
+
+/// The first responder, found as UIKit's own `sendAction(to: nil)` does.
+enum ShakeTarget {
+    private static weak var found: UIResponder?
+    @MainActor static func current() -> UIResponder? {
+        found = nil
+        UIApplication.shared.sendAction(#selector(UIResponder.luntaGrabFirstResponder), to: nil, from: nil, for: nil)
+        return found
+    }
+    static func set(_ r: UIResponder) { found = r }
+}
+
+extension UIResponder {
+    @objc func luntaGrabFirstResponder() { ShakeTarget.set(self) }
+}
+#endif

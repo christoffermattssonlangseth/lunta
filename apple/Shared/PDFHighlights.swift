@@ -261,6 +261,7 @@ struct HighlightablePDFView: UIViewRepresentable {
     var citations: PDFCitations?
     func makeUIView(context: Context) -> PDFView {
         let v = CitingPDFView()
+        v.readerUndo = context.environment.undoManager
         v.autoScales = true
         v.displayMode = .singlePageContinuous
         highlighter.ink.attach(v, folder: url.deletingLastPathComponent())   // (before the document)
@@ -283,7 +284,7 @@ struct HighlightablePDFView: UIViewRepresentable {
         citations?.attach(v)
         return v
     }
-    func updateUIView(_ v: PDFView, context: Context) {}
+    func updateUIView(_ v: PDFView, context: Context) { (v as? CitingPDFView)?.readerUndo = context.environment.undoManager }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {

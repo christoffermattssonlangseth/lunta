@@ -1186,6 +1186,13 @@ final class ReaderWebView: WKWebView {
     /// Apple Pencil highlighting and notes (iPad).
     private var pencil: PencilReader?
 
+    /// The reader's undo manager (the one highlights, notes and figure marks register with), for a
+    /// shake. Shaking the device undoes through the first responder's undoManager, and a tap or a
+    /// selection in the text makes the web view that: WebKit's own is for editing text in the page
+    /// (this page has none), so a shake found nothing to undo here, though the three-finger swipe
+    /// (which asks up the responder chain for an Undo action) worked.
+    override var undoManager: UndoManager? { controller?.undo ?? super.undoManager }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil, pencil == nil, UIDevice.current.userInterfaceIdiom == .pad { pencil = PencilReader(self) }

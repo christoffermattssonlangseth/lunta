@@ -171,6 +171,10 @@ final class CitingPDFView: PDFView {
     /// the last touch and when, from the tap recogniser (a jump right after it is a tapped link)
     var lastTouch: (point: CGPoint, time: Date)?
     var onLink: ((PDFDestination, CGPoint) -> Bool)?
+    /// The reader's undo manager, for a shake (as ReaderWebView's: PDFKit's own view answers with
+    /// one of its own, with nothing of the reader's highlights in it).
+    weak var readerUndo: UndoManager?
+    override var undoManager: UndoManager? { readerUndo ?? super.undoManager }
 
     override func go(to destination: PDFDestination) {
         if let t = lastTouch, Date().timeIntervalSince(t.time) < 1, let onLink {

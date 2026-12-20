@@ -11,12 +11,44 @@ final class ReaderUndoTests: XCTestCase {
     override func tearDown() { app?.terminate(); XCUIDevice.shared.orientation = .portrait }
 
     func testUndoAndRedoADeletedHighlight() throws {
+        try openReader(extra: [])
+        try deleteFirstHighlightAndCheckUndoRedo()
+    }
+
+    /// Shaking the device (or the three-finger swipe) undoes through the first responder's undo manager.
+    /// There is no shake in the simulators here, so the app's `-shakeProbe` (DEBUG) reports what the
+    /// first responder's undo manager has: after a highlight is deleted, a shake must find it to undo
+    /// (and, after Undo, to redo).
+    func testShakeReachesTheReadersUndo() throws {
+        try openReader(extra: ["-shakeProbe"])
+        let probe = app.descendants(matching: .any)["reader.shakeProbe"].firstMatch
+        XCTAssertTrue(probe.waitForExistence(timeout: 10), "no shake probe")
+        func state(_ want: String, _ why: String) {
+            let ok = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label BEGINSWITH %@", want), object: probe)
+            XCTAssertEqual(XCTWaiter().wait(for: [ok], timeout: 6), .completed, "\(why): a shake would reach “\(probe.label)”, not “\(want)”")
+        }
+        state("shake:none:none", "in a reader just opened")
+        openHighlights()
+        app.buttons["annotation-edit"].firstMatch.tap()
+        app.buttons["Delete Highlight"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 1.5)
+        state("shake:undo", "after a highlight is deleted (reading view)")
+        // a double tap selects a word: the web view is the first responder then (its own undo manager,
+        // WebKit's, was what a shake reached before ReaderWebView.undoManager)
+        let text = app.webViews.firstMatch
+        text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).doubleTap()
+        Thread.sleep(forTimeInterval: 1.5)
+        state("shake:undo", "with text selected in the reading view")
+        XCTAssertTrue(probe.label.hasSuffix(":reader"), "a shake reaches another undo manager than the reader's: “\(probe.label)”")
+    }
+
+    func openReader(extra: [String]) throws {
         if pad { XCUIDevice.shared.orientation = .landscapeLeft }
         let fixture = Bundle(for: ReaderUndoTests.self).url(forResource: "Fixture", withExtension: nil)!.path
         app = XCUIApplication()
         app.launchArguments = ["-uiTestFixture", fixture, "-libraryStorage", "device", "-noNotificationPrompt",
                                "-highlightMode", "NO", "-readerPaged", "NO",
-                               "-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-openPaper", "fx:reading"]
+                               "-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-openPaper", "fx:reading"] + extra
         for k in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"] {
             app.launchEnvironment[k] = "http://127.0.0.1:9"
         }
@@ -30,7 +62,10 @@ final class ReaderUndoTests: XCTestCase {
                                              object: app.descendants(matching: .any)["reader.opening"].firstMatch)
         XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: 25), .completed, "the reading view's page didn't draw itself")
         Thread.sleep(forTimeInterval: 2)
+    }
 
+    func deleteFirstHighlightAndCheckUndoRedo() throws {
+        let more = app.buttons["reader.more"].firstMatch
         // nothing to undo in a reader just opened
         if pad {
             XCTAssertFalse(undoButton.isEnabled, "Undo isn't dimmed in a reader just opened")
