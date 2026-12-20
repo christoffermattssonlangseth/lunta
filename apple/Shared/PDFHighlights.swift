@@ -410,19 +410,22 @@ struct PDFReader: View {
 /// Highlight colours and Note, shown while text in the PDF is selected.
 struct PDFHighlightBar: View {
     let action: (HighlightColor, Bool) -> Void
+    /// The colour new highlights get (the toolbar's, the iPad's): ringed here, and a colour chosen here becomes it.
+    @AppStorage("highlightModeColor") private var remembered = HighlightColor.yellow.rawValue
     var body: some View {
         HStack(spacing: 12) {
             ForEach(HighlightColor.allCases) { c in
-                Button { action(c, false) } label: {
+                Button { remembered = c.rawValue; action(c, false) } label: {
                     Circle().fill(c.color).frame(width: 24, height: 24)
                         .overlay(Circle().strokeBorder(.black.opacity(0.12)))
+                        .overlay(Circle().strokeBorder(Color.primary, lineWidth: 2).padding(-3).opacity(remembered == c.rawValue ? 1 : 0))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Highlight \(c.name)")
                 .help("Highlight (\(c.name.lowercased()))")
             }
             Divider().frame(height: 22)
-            Button { action(.yellow, true) } label: { Label("Note", systemImage: "note.text") }
+            Button { action(HighlightColor(rawValue: remembered) ?? .yellow, true) } label: { Label("Note", systemImage: "note.text") }
                 .buttonStyle(.plain).font(.callout.weight(.medium))
                 .help("Highlight and add a note")
         }
