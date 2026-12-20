@@ -43,13 +43,23 @@ final class PDFHighlighter: ObservableObject {
         ]
     }
 
-    /// Taps and clicks on a highlight open it.
-    func handleTap(at point: CGPoint) -> Bool {
-        guard let v = view, let page = v.page(for: point, nearest: false) else { return false }
+    /// Right-click ▸ Change Color (Mac): the highlight's current colour (nil: unknown), and the change.
+    var currentColor: (String) -> HighlightColor? = { _ in nil }
+    var onRecolor: (String, HighlightColor) -> Void = { _, _ in }
+
+    /// The highlight drawn at a point in the view (its id).
+    func highlightID(at point: CGPoint) -> String? {
+        guard let v = view, let page = v.page(for: point, nearest: false) else { return nil }
         let p = v.convert(point, to: page)
         guard let hit = page.annotations.last(where: { ($0.userName ?? "").hasPrefix("lunta:") && $0.bounds.insetBy(dx: -2, dy: -2).contains(p) }),
-              let name = hit.userName, v.currentSelection?.string?.isEmpty ?? true else { return false }
-        onTap(String(name.dropFirst(6)))
+              let name = hit.userName else { return nil }
+        return String(name.dropFirst(6))
+    }
+
+    /// Taps and clicks on a highlight open it.
+    func handleTap(at point: CGPoint) -> Bool {
+        guard let v = view, let id = highlightID(at: point), v.currentSelection?.string?.isEmpty ?? true else { return false }
+        onTap(id)
         return true
     }
 
@@ -207,6 +217,33 @@ private final class ClickablePDFView: PDFView {
     /// it was handled (the citation card) and the PDF shouldn't jump.
     var onLink: ((PDFDestination, CGRect, PDFPage) -> Bool)?
     private var swallowUp = false
+    weak var highlighter: PDFHighlighter?
+
+    /// Right-click on a highlight: Change Color for it.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event)
+        guard let h = highlighter, let id = MainActor.assumeIsolated({ h.highlightID(at: convert(event.locationInWindow, from: nil)) }) else { return menu }
+        let menu2 = menu ?? NSMenu()
+        let current = MainActor.assumeIsolated { h.currentColor(id) }
+        let sub = NSMenu()
+        for c in HighlightColor.allCases {
+            let i = NSMenuItem(title: c.name, action: #selector(recolor(_:)), keyEquivalent: "")
+            i.target = self; i.representedObject = [id, c.rawValue]
+            i.image = MainActor.assumeIsolated { ColorSwatch.image(c) }
+            i.state = current == c ? .on : .off
+            sub.addItem(i)
+        }
+        let item = NSMenuItem(title: "Change Highlight Color", action: nil, keyEquivalent: "")
+        item.submenu = sub
+        menu2.insertItem(.separator(), at: 0)
+        menu2.insertItem(item, at: 0)
+        return menu2
+    }
+
+    @objc private func recolor(_ sender: NSMenuItem) {
+        guard let p = sender.representedObject as? [String], p.count == 2, let c = HighlightColor(rawValue: p[1]) else { return }
+        MainActor.assumeIsolated { highlighter?.onRecolor(p[0], c) }
+    }
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
@@ -233,6 +270,7 @@ struct HighlightablePDFView: NSViewRepresentable {
     var citations: PDFCitations?
     func makeNSView(context: Context) -> PDFView {
         let v = ClickablePDFView()
+        v.highlighter = highlighter
         v.autoScales = true
         v.displayMode = .singlePageContinuous
         highlighter.ink.attach(v, folder: url.deletingLastPathComponent())   // (before the document)
@@ -345,6 +383,12 @@ struct PDFReader: View {
             .animation(.easeOut(duration: 0.15), value: highlighter.hasSelection)
             .onAppear {
                 highlighter.onTap = { id in if let a = model.annotations(paperID).first(where: { $0.id == id }) { onEdit(a) } }
+                highlighter.currentColor = { id in model.annotations(paperID).first { $0.id == id }.flatMap { HighlightColor(rawValue: $0.color) } }
+                highlighter.onRecolor = { [weak highlighter] id, c in
+                    guard let a = model.annotations(paperID).first(where: { $0.id == id }) else { return }
+                    model.recolorHighlight(a, to: c, undo: undo)
+                    highlighter?.apply(model.annotations(paperID))
+                }
                 // after the document has loaded its pages
                 DispatchQueue.main.async { highlighter.apply(model.annotations(paperID)) }
             }
