@@ -28,17 +28,29 @@ final class ReaderUndoTests: XCTestCase {
             XCTAssertEqual(XCTWaiter().wait(for: [ok], timeout: 6), .completed, "\(why): a shake would reach “\(probe.label)”, not “\(want)”")
         }
         state("shake:none:none", "in a reader just opened")
+        let text = app.webViews.firstMatch
+        text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).doubleTap()
+        Thread.sleep(forTimeInterval: 1)
+        text.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.6)).press(forDuration: 1.5)
+        Thread.sleep(forTimeInterval: 1)
+        // a highlight deleted from the editor leaves something to undo; a long press on a word then gives the
+        // text the focus (WebKit's web view is the first responder: on a device, maybe its content view)
         openHighlights()
         app.buttons["annotation-edit"].firstMatch.tap()
         app.buttons["Delete Highlight"].firstMatch.tap()
         Thread.sleep(forTimeInterval: 1.5)
-        state("shake:undo", "after a highlight is deleted (reading view)")
-        // a double tap selects a word: the web view is the first responder then (its own undo manager,
-        // WebKit's, was what a shake reached before ReaderWebView.undoManager)
-        let text = app.webViews.firstMatch
-        text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).doubleTap()
-        Thread.sleep(forTimeInterval: 1.5)
-        state("shake:undo", "with text selected in the reading view")
+        // (the first press can be taken by the closing sheet: press again until the web view has it)
+        for _ in 0..<3 {
+            text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).doubleTap()
+            Thread.sleep(forTimeInterval: 1)
+            text.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.6)).press(forDuration: 1.5)
+            Thread.sleep(forTimeInterval: 1.5)
+            if probe.label.contains("WebView") || probe.label.contains("WKContent") { break }
+        }
+        print("SHAKEPROBE after delete and long press:", probe.label)
+        XCTAssertTrue(probe.label.contains("WebView") || probe.label.contains("WKContent"),
+                      "the web view isn't the first responder, so this isn't testing it: “\(probe.label)”")
+        state("shake:undo", "with the web view first responder, after a highlight is deleted")
         XCTAssertTrue(probe.label.hasSuffix(":reader"), "a shake reaches another undo manager than the reader's: “\(probe.label)”")
     }
 
