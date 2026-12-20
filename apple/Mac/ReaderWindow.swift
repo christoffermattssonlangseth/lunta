@@ -274,6 +274,16 @@ struct ReaderWindow: View {
                         Button { fontScale = ReaderTextSize.step(fontScale, by: 1) } label: { Image(systemName: "textformat.size.larger") }
                             .help("Larger text")
                             .disabled(ReaderTextSize.atLargest(fontScale))
+                    } else {
+                        Toggle(isOn: $highlightMode) {
+                            Image(systemName: "highlighter")
+                                .foregroundStyle(highlightMode ? hlColor.color : Color.primary)
+                        }
+                        .toggleStyle(.button)
+                        .accessibilityLabel("Highlight Mode")
+                        .help(highlightMode ? "Highlight mode is on: selections are highlighted at once. Press Esc to turn it off."
+                                            : "Highlight mode: highlight every selection at once.")
+                        .disabled(model.fileURL(paperID, .pdf) == nil)
                     }
                 }
                 // the paper's actions (both views)
@@ -404,7 +414,8 @@ struct ReaderWindow: View {
     @ViewBuilder
     private var pdfPane: some View {
         if let url = model.fileURL(paperID, .pdf) {
-            PDFReader(url: url, paperID: paperID, highlighter: pdfHighlights) { a in editingAnnotation = a }
+            PDFReader(url: url, paperID: paperID, highlighter: pdfHighlights, onEdit: { editingAnnotation = $0 },
+                      highlightModeColor: highlightMode ? hlColor : nil, onExitHighlightMode: { highlightMode = false })
                 .id(pdfArrived)
         } else if model.paper(paperID)?.hasPdf == true, let pdfProblem {
             ContentUnavailableView {
