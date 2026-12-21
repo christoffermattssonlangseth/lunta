@@ -4,10 +4,29 @@ version = "1.4.2"
 description = "Lunta for Windows and Linux: the library and reader on top of the Rust core"
 edition = "2021"
 license = "MIT"
+default-run = "lunta-desktop"
 
 [lib]
 name = "lunta_desktop_lib"
 crate-type = ["rlib"]
+
+[[bin]]
+name = "lunta-desktop"
+path = "src/main.rs"
+
+# Lunta's MCP server for AI agents (core/src/bin/lunta-mcp.rs, also the `lunta` command-line tool):
+# a second program of this package, so the installers put it beside the app (src/agents.rs).
+# Its own tests run with the core's.
+[[bin]]
+name = "lunta-mcp"
+path = "../../core/src/bin/lunta-mcp.rs"
+test = false
+
+# lunta-mcp's `cfg(feature = …)`: the core here has both (it is built with its default features)
+[features]
+default = ["convert", "pdf"]
+convert = []
+pdf = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

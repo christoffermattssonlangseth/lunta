@@ -253,16 +253,28 @@ paper after all and is added by that DOI.
 
 ## AI agents (MCP)
 
-Lunta ships an [MCP](https://modelcontextprotocol.io) server, `lunta-mcp`, inside the Mac app, so AI agents can work with
-your library: Claude Code, Claude Desktop, Codex, Cursor or any MCP client. Connect one with **Lunta › Connect AI Agents…**, or by hand:
+Lunta ships an [MCP](https://modelcontextprotocol.io) server, `lunta-mcp`, with the Mac app and with Lunta for Windows and
+Linux, so AI agents can work with your library: Claude Code, Claude Desktop, Codex, Cursor or any MCP client. Connect one
+with **Connect AI Agents…** (Mac: the Lunta menu; Windows, Linux: Settings ▾), or by hand:
 
 ```sh
 claude mcp add --scope user lunta -- /Applications/Lunta.app/Contents/MacOS/lunta-mcp
 codex mcp add lunta -- /Applications/Lunta.app/Contents/MacOS/lunta-mcp
 ```
 
+On Windows and Linux the server is installed beside the app (`lunta-mcp.exe` in Lunta's install folder; `/usr/bin/lunta-mcp`
+from the .deb; from the AppImage, copied to `~/.local/share/Lunta/bin/lunta-mcp` at each start, since the AppImage's own
+folder changes every time); the window shows its path and the JSON for other MCP clients. It is a second `[[bin]]` of
+`desktop/src-tauri/Cargo.toml`, so it is built with the app and the installers include it.
+
+How the server finds the library (`core/src/agent_home.rs`): the app writes the open library's folder to `library-root`, and
+the paper files that are only in Google Drive to `remote-files.json`, in `~/Library/Application Support/Lunta` (Mac),
+`%APPDATA%\Lunta` (Windows) or `~/.config/Lunta` (Linux). The agent keeps its index and device id in
+`~/Library/Caches/Lunta/agent`, `%LOCALAPPDATA%\Lunta\agent` or `~/.cache/Lunta/agent`; the app makes that id up front, and
+when the library is synced through Google Drive it uploads the agent's change log (`ops/agent-….jsonl`) with its own.
+
 Codex keeps the server in `~/.codex/config.toml` (`[mcp_servers.lunta]`), read by the Codex app, its command-line tool
-and its editor extensions alike; the Mac app edits that table and leaves the rest of the file as it is.
+and its editor extensions alike; the apps edit that table and leave the rest of the file as it is.
 
 Tools: `search_papers`, `list_papers`, `get_paper`, `read_paper` (full text, or the passages matching a query; with `source: "pdf"` the PDF's own text layer page by page, under the printed page number and the PDF's, a page or range with `pages`, for checking a suspected typo or garbled passage against the PDF rather than Lunta's conversion; PDFKit through `osascript` on the Mac, PDFium elsewhere), `cite`
 (APA, Vancouver, Nature, …, BibTeX with the fixed keys, `latex` for `\cite{…}`, RIS), `library_overview`, `find_new_papers` (OpenAlex), `add_paper` (also a web page or blog post by its link), `find_pdf`,

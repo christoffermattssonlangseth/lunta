@@ -20,6 +20,7 @@ import { loadUpdates, updatesBadge, updatesBanner, checkMenuItems, paperCheckIte
 import { openTidy, setTidyReload } from './tidy';
 import { outlineDialog, setOutlineOpener } from './outline';
 import { citationsDialog } from './citations';
+import { agentsDialog } from './agents';
 import { startDrive, syncLine, cloudMark, paperDriveItems, storageDialog } from './drive';
 import { showWelcome, checklistAfterStart } from './welcome';
 
@@ -706,6 +707,7 @@ $('#settings').onclick = async () => {
     { label: 'Citations in Word & Google Docs…', action: citationsDialog },
     '-',
     { label: 'On-Device AI…', action: aiSettingsDialog },
+    { label: 'Connect AI Agents…', action: agentsDialog },
     { label: 'Check for Updates…', action: checkNow },
     { label: 'Check for Updates Automatically', checked: autoUpdate, action: () => {
       updatesApi.setAuto(!autoUpdate).catch((e) => status(String(e), 'error'));

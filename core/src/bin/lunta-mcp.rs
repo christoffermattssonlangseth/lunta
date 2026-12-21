@@ -9,7 +9,7 @@
 //!   lunta-mcp path <id> [pdf|epub|text]
 //!
 //! The agent writes through its own change log (ops/agent-….jsonl), exactly like another device,
-//! so it can work while the Mac and iPhone apps are open, and its changes sync everywhere.
+//! so it can work while the apps are open, and its changes sync everywhere.
 
 use lunta_core::model::*;
 use lunta_core::refcite::TextLine;
@@ -23,22 +23,25 @@ use std::result::Result;
 
 const PROTOCOL: &str = "2025-06-18";
 
-fn home() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()))
-}
+use lunta_core::agent_home::{self, home};
 
 fn library_root() -> PathBuf {
     if let Ok(p) = std::env::var("LUNTA_LIBRARY") {
         return PathBuf::from(p);
     }
-    // where the Mac app has its library (iCloud, Google Drive, only on this Mac or a folder the user
-    // chose, e.g. in OneDrive or on a network drive). Followed even when it isn't there right now (a
-    // share not connected): falling back to iCloud or the local folder would read and write an old copy
-    if let Ok(p) = std::fs::read_to_string(home().join("Library/Application Support/Lunta/library-root")) {
+    // where the app has its library (iCloud, Google Drive, only on this computer or a folder the user
+    // chose, e.g. in OneDrive or on a network drive): the Mac app, or Lunta for Windows and Linux,
+    // writes it (core/src/agent_home.rs). Followed even when it isn't there right now (a share not
+    // connected): falling back to iCloud or the local folder would read and write an old copy
+    if let Ok(p) = std::fs::read_to_string(agent_home::library_root_file()) {
         let p = PathBuf::from(p.trim());
         if !p.as_os_str().is_empty() {
             return p;
         }
+    }
+    if !cfg!(target_os = "macos") {
+        // Lunta for Windows and Linux writes library-root whenever it opens a library
+        return agent_home::handoff_dir().join("no-library-yet");
     }
     let cloud = home().join("Library/Mobile Documents/iCloud~com~cmlangseth~margins/Documents/Library");
     if cloud.exists() {
@@ -53,7 +56,7 @@ fn open() -> Result<Arc<Library>, String> {
 
 fn open_at(root: &std::path::Path) -> Result<Arc<Library>, String> {
     if !root.exists() {
-        if std::fs::read_to_string(home().join("Library/Application Support/Lunta/library-root"))
+        if std::fs::read_to_string(agent_home::library_root_file())
             .is_ok_and(|p| std::path::Path::new(p.trim()) == root)
         {
             return Err(format!(
@@ -62,9 +65,12 @@ fn open_at(root: &std::path::Path) -> Result<Arc<Library>, String> {
                 root.display()
             ));
         }
+        if root.ends_with("no-library-yet") {
+            return Err("Lunta hasn't told the agent where its library is yet: open the Lunta app on this computer once.".into());
+        }
         return Err(format!("No Lunta library at {} (open the Lunta app once first)", root.display()));
     }
-    let cache = home().join("Library/Caches/Lunta/agent");
+    let cache = agent_home::agent_cache_dir();
     std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
     // one stable id per machine, so the agent's changes form one log
     let idf = cache.join("device-id");
@@ -91,7 +97,7 @@ fn open_at(root: &std::path::Path) -> Result<Arc<Library>, String> {
 fn apply_remote_files(lib: &Library, root: &std::path::Path) {
     #[allow(clippy::type_complexity)]
     static SEEN: std::sync::Mutex<Option<(Option<std::time::SystemTime>, PathBuf)>> = std::sync::Mutex::new(None);
-    let f = home().join("Library/Application Support/Lunta/remote-files.json");
+    let f = agent_home::remote_files_file();
     let modified = std::fs::metadata(&f).and_then(|m| m.modified()).ok();
     let mut seen = SEEN.lock().unwrap();
     let now = (modified, root.to_path_buf());
@@ -552,7 +558,7 @@ fn tools() -> Value {
           json!({"ids": ids, "collection": {"type": "string"}, "remove": {"type": "boolean", "default": false}}), &["ids", "collection"], false),
         t("set_status", "Mark papers read/unread, starred/unstarred, and/or on/off the Must Read list (the user's reading queue; marking a paper read takes it off).",
           json!({"ids": ids, "read": {"type": "boolean"}, "starred": {"type": "boolean"}, "must_read": {"type": "boolean"}}), &["ids"], false),
-        t("add_note", "Attach a note to a paper (shown in Lunta on Mac and iPhone). Optionally quote the passage it refers to.",
+        t("add_note", "Attach a note to a paper (shown in Lunta on every device). Optionally quote the passage it refers to.",
           json!({"id": {"type": "string"}, "note": {"type": "string"}, "quote": {"type": "string"}}), &["id", "note"], false),
         t("write_summary", "Write a summary of a whole paper into the paper itself: Lunta shows it folded at the top of the reading view, on the Mac and on the iPhone, so the user can read it where they read the paper. Read the paper first (read_paper) and summarise only what it says. Plain prose in short paragraphs under a few headings written as \"## Heading\"; no bullet points, and don't open by repeating the title. Say what the paper asked, how, what it found and what the findings do and don't support, keeping every number and direction as the paper states them. One summary is kept per paper: this replaces an earlier one unless `keep_existing`.",
           json!({"id": {"type": "string", "description": "Paper id"}, "summary": {"type": "string", "description": "The summary, in Markdown-style \"## Heading\" sections"},
@@ -564,7 +570,7 @@ fn tools() -> Value {
                  "tag": {"type": "string"}, "collection": {"type": "string", "description": "Collection name"},
                  "query": {"type": "string", "description": "Words that must all appear in the highlighted text or the note"},
                  "limit": {"type": "integer", "default": 25}, "offset": {"type": "integer", "default": 0}}), &[], true),
-        t("add_highlight", "Highlight a passage in a paper's reading view by quoting it exactly (copy the text from read_paper; a sentence or part of one). Optionally attach a note. Shows in Lunta on Mac and iPhone, in the reading view and the PDF. If the passage occurs more than once, pass `before`: a few words just before it.",
+        t("add_highlight", "Highlight a passage in a paper's reading view by quoting it exactly (copy the text from read_paper; a sentence or part of one). Optionally attach a note. Shows in Lunta on every device, in the reading view and the PDF. If the passage occurs more than once, pass `before`: a few words just before it.",
           json!({"id": {"type": "string", "description": "Paper id"}, "quote": {"type": "string", "description": "The passage, word for word"},
                  "before": {"type": "string", "description": "A few words just before the passage, to tell repeated passages apart"},
                  "note": {"type": "string"}, "color": {"type": "string", "enum": ["yellow", "green", "blue", "pink"], "default": "yellow"}}), &["id", "quote"], false),
@@ -848,7 +854,7 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
             };
             let saved = lib.save_annotation(ann).map_err(|e| e.to_string())?;
             Ok(json!({"summary_id": saved.id, "paper": p.meta.title, "replaced": replaced,
-                      "shown": "folded at the top of the paper's reading view in Lunta (Mac and iPhone)"}))
+                      "shown": "folded at the top of the paper's reading view in Lunta"}))
         }
         "list_highlights" => {
             let collection = match arg_str(a, "collection") { Some(c) => Some(collection_id(lib, &c, false)?), None => None };
@@ -951,7 +957,7 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
         }
         "check_references" => {
             let text = arg_str(a, "bibtex").or_else(|| arg_str(a, "text")).ok_or("text or bibtex is required")?;
-            let cache = home().join("Library/Caches/Lunta/agent");
+            let cache = agent_home::agent_cache_dir();
             let r = lunta_core::checks::refcheck::check_references(text, cache.display().to_string(), None);
             let r = lib.mark_references_in_library(r);
             let items: Vec<Value> = r
@@ -1075,7 +1081,7 @@ fn serve() {
                 "serverInfo": {"name": "lunta", "title": "Lunta", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": "Lunta is the user's reference manager (scientific papers). Search or list papers to get ids, \
                     read_paper to read full texts (use `query` for long papers), cite for references. Prefer reading the paper \
-                    over answering from memory, and quote it. Changes you make sync to the user's Mac and iPhone. \
+                    over answering from memory, and quote it. Changes you make sync to the user's other devices. \
                     read_paper's text is Lunta's reading view, converted from the PDF: it can have conversion mistakes (lost \
                     superscripts, wrapped words or table cells, figure text). Before reporting a typo, a missing or garbled \
                     passage, or a broken reference in a paper, check the PDF's own text (read_paper with source \"pdf\").",

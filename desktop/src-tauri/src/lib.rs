@@ -8,6 +8,7 @@
 //! on 127.0.0.1:47480 (`extension`).
 
 mod add;
+mod agents;
 mod ai;
 mod bibfiles;
 mod checks;
@@ -83,6 +84,13 @@ impl AppState {
         let bg = lib.clone();
         std::thread::spawn(move || while matches!(bg.index_fulltext(20), Ok(n) if n > 0) {});
         *self.open.lock().unwrap() = Some(OpenLibrary { lib, root: root.to_path_buf() });
+        // tells lunta-mcp (the AI agent server shipped with the app) which library is open; on a Mac
+        // the Mac app does this, and this app is only a development build there
+        #[cfg(not(target_os = "macos"))]
+        {
+            lunta_core::agent_home::publish_library_root(root);
+            lunta_core::agent_home::publish_remote_files(root, &[]);
+        }
         self.books.lock().unwrap().clear();
         Ok(())
     }
@@ -957,6 +965,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            agents::agents_status,
+            agents::agents_set,
+            agents::agents_install_cli,
             set_cite_key,
             bib_files,
             set_bib_file,

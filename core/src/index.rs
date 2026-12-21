@@ -114,7 +114,7 @@ pub fn fts_query(input: &str) -> String {
     let mut rest = input.trim();
     // "author:lee", "title:\"cell atlas\"": the next word or phrase in that field only
     let mut column: Option<&'static str> = None;
-    let mut push = |parts: &mut Vec<String>, column: &mut Option<&'static str>, part: String| {
+    let push = |parts: &mut Vec<String>, column: &mut Option<&'static str>, part: String| {
         parts.push(match column.take() {
             Some(c) => format!("{c} : {part}"),
             None => part,

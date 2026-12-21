@@ -14,7 +14,7 @@ Key facts:
 - Adding papers: by DOI, PubMed ID, arXiv link, PDF or the browser extension; finds legal open-access PDFs.
 - New for You: daily recommendations of new papers matching the user's research, with reasons; can learn from the user's ORCID record.
 - AI: Explain a passage, Ask about a paper or the whole library, and summaries, run on device (Apple Intelligence or an open Qwen3 model). Optionally Claude or ChatGPT with the user's own API key on Apple devices; Lunta asks before sending a paper's text.
-- AI agents: the Mac app includes an MCP server (lunta-mcp). Tools include search_papers, read_paper, get_paper, add_paper, find_pdf, add_to_collection, tag_papers, add_highlight, list_highlights, cite, check_references and find_new_papers. Every agent change is logged and can be undone. Setup: Lunta › Connect AI Agents…, or `claude mcp add lunta -- /Applications/Lunta.app/Contents/MacOS/lunta-mcp`.
+- AI agents: Lunta for Mac, Windows and Linux includes an MCP server (lunta-mcp). Tools include search_papers, read_paper, get_paper, add_paper, find_pdf, add_to_collection, tag_papers, add_highlight, list_highlights, cite, check_references and find_new_papers. Every agent change is logged and can be undone. Setup: Connect AI Agents… in the app (Lunta menu on Mac, Settings on Windows and Linux), or on a Mac `claude mcp add lunta -- /Applications/Lunta.app/Contents/MacOS/lunta-mcp`.
 - Listening: papers read aloud with a natural on-device voice.
 - Requirements: macOS 15+ on Apple silicon; iOS/iPadOS 18+; current Windows, Linux and Android.
 

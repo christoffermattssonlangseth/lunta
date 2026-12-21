@@ -157,6 +157,10 @@ impl DriveSync {
     fn make_syncer(&self, app: &AppHandle, root: &Path, device: &str, lazy: bool, folder_id: Option<String>) -> R<Syncer> {
         let mut o = SyncOptions::new(self.state_path());
         o.lazy = lazy;
+        // the AI agent writes its change log (ops/agent-….jsonl) into this folder: only this app can
+        // upload it to Drive, as the Mac app does for the agent there
+        #[cfg(not(target_os = "macos"))]
+        o.also_own.extend(lunta_core::agent_home::agent_device_id());
         let a = app.clone();
         o.progress = Some(Arc::new(move |line: &str| {
             let ds = a.state::<DriveSync>();
@@ -259,7 +263,11 @@ struct SyncEvent {
 
 /// Library-relative paths of the paper files that are only in the remote.
 fn remote_only_paths(s: &Syncer) -> Vec<String> {
-    s.remote_paper_files().into_iter().filter(|(_, _, local)| !local).map(|(p, _, _)| p).collect()
+    let files: Vec<String> = s.remote_paper_files().into_iter().filter(|(_, _, local)| !local).map(|(p, _, _)| p).collect();
+    // the AI agent (lunta-mcp) counts these as present but not downloaded, as the library does
+    #[cfg(not(target_os = "macos"))]
+    lunta_core::agent_home::publish_remote_files(s.root(), &files);
+    files
 }
 
 /// After a sync: reload the library if files changed, and tell it which files are only in Drive.

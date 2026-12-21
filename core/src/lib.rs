@@ -12,6 +12,7 @@ mod tls;
 
 #[cfg(feature = "convert")]
 pub mod adder;
+pub mod agent_home;
 pub mod bibimport;
 /// Checks against the published record: reference lists, retractions, published preprints.
 pub mod checks;
