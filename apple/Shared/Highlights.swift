@@ -391,6 +391,13 @@ extension ReaderAssets {
         try { window.webkit.messageHandlers.ann.postMessage(m.getAttribute('data-ann')); } catch (x) {}
         ev.preventDefault(); ev.stopPropagation();
       }, true);
+      // a right-click: which highlight it is on (the Mac's menu offers Change Color for it), sent
+      // before the menu opens; an empty id when it is on none
+      document.addEventListener('contextmenu', function(ev){
+        var m = ev.target.closest && ev.target.closest('mark.m-hl[data-ann]');
+        var id = m && !m.classList.contains('m-ex') ? m.getAttribute('data-ann') : '';
+        try { window.webkit.messageHandlers.ann.postMessage('__ctx__:' + (id || '')); } catch (x) {}
+      }, true);
       // highlight mode: a finished selection is highlighted at once (the app decides the colour).
       // Mac: when the mouse is released. iPhone: when the selection has stopped changing for a
       // moment (handles can be dragged, so there is no "done" event).
@@ -621,6 +628,12 @@ final class AnnotationMessageHandler: NSObject, WKScriptMessageHandler {
     weak var controller: ReaderController?
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
         guard let id = m.body as? String else { return }
+        if id.hasPrefix("__ctx__:") {
+            // at once (not in the Task below): the menu opens right after this, and reads it
+            let ann = String(id.dropFirst(8))
+            MainActor.assumeIsolated { self.controller?.contextAnnotation = ann.isEmpty ? nil : ann }
+            return
+        }
         Task { @MainActor in
             if id == "__ready__" { self.controller?.onPageReady?() }
             else if id.hasPrefix("__hl__:"), let d = id.dropFirst(7).data(using: .utf8) {
@@ -877,6 +890,19 @@ extension LibraryModel {
         if a.isPaperSummary { NotificationCenter.default.post(name: .luntaPaperSummaryChanged, object: a.paperId) }
         undo?.registerUndo(withTarget: self) { m in MainActor.assumeIsolated { m.restoreAnnotation(a, undo: undo) } }
         undo?.setActionName(Self.undoName(a))
+    }
+
+    /// Right-click ▸ Change Color: this highlight (only) in another colour; Undo gives the old one back.
+    func recolorHighlight(_ a: Annotation, to c: HighlightColor, undo: UndoManager? = nil) {
+        guard a.color != c.rawValue else { return }
+        var n = a
+        n.color = c.rawValue
+        do { _ = try lib.saveAnnotation(a: n) } catch { errorMessage = error.readable; return }
+        reload()
+        undo?.registerUndo(withTarget: self) { m in
+            MainActor.assumeIsolated { m.recolorHighlight(n, to: HighlightColor(rawValue: a.color) ?? .yellow, undo: undo) }
+        }
+        undo?.setActionName("Color")
     }
 
     /// What Undo and Redo call it ("Undo Explanation").
@@ -1145,6 +1171,25 @@ struct AnnotationsList: View {
 enum ReaderMenuAction { case highlight(HighlightColor), note, explain }
 
 #if os(macOS)
+/// A coloured dot for a Mac menu (not a template image, so the menu keeps its colour).
+enum ColorSwatch {
+    @MainActor static var cache: [String: NSImage] = [:]
+    @MainActor static func image(_ c: HighlightColor) -> NSImage {
+        if let i = cache[c.rawValue] { return i }
+        let size = NSSize(width: 12, height: 12)
+        let i = NSImage(size: size, flipped: false) { r in
+            NSColor(c.color).setFill()
+            NSBezierPath(ovalIn: r.insetBy(dx: 0.5, dy: 0.5)).fill()
+            NSColor.black.withAlphaComponent(0.15).setStroke()
+            NSBezierPath(ovalIn: r.insetBy(dx: 0.5, dy: 0.5)).stroke()
+            return true
+        }
+        i.isTemplate = false
+        cache[c.rawValue] = i
+        return i
+    }
+}
+
 final class ReaderWebView: WKWebView {
     weak var controller: ReaderController?
 
@@ -1152,6 +1197,8 @@ final class ReaderWebView: WKWebView {
         super.willOpenMenu(menu, with: event)
         guard controller?.onMenu != nil else { return }
         controller?.captureMenuSelection()
+        // on a highlight: Change Color for that one (it was the right-click's target, not the selection)
+        defer { addChangeColor(to: menu) }
         let hl = NSMenuItem(title: "Highlight", action: #selector(highlightYellow), keyEquivalent: "")
         hl.target = self
         let sub = NSMenu()
@@ -1171,6 +1218,28 @@ final class ReaderWebView: WKWebView {
         menu.insertItem(note, at: 0)
         menu.insertItem(colors, at: 0)
         menu.insertItem(hl, at: 0)
+    }
+
+    private func addChangeColor(to menu: NSMenu) {
+        guard let c = controller, let id = c.contextAnnotation, c.onRecolor != nil,
+              let a = c.model?.annotations(c.paperID).first(where: { $0.id == id }) else { return }
+        let sub = NSMenu()
+        for col in HighlightColor.allCases {
+            let i = NSMenuItem(title: col.name, action: #selector(recolor(_:)), keyEquivalent: "")
+            i.target = self; i.representedObject = [id, col.rawValue]
+            i.image = ColorSwatch.image(col)
+            i.state = a.color == col.rawValue ? .on : .off
+            sub.addItem(i)
+        }
+        let item = NSMenuItem(title: "Change Highlight Color", action: nil, keyEquivalent: "")
+        item.submenu = sub
+        menu.insertItem(.separator(), at: 0)
+        menu.insertItem(item, at: 0)
+    }
+
+    @objc private func recolor(_ sender: NSMenuItem) {
+        guard let p = sender.representedObject as? [String], p.count == 2, let col = HighlightColor(rawValue: p[1]) else { return }
+        controller?.onRecolor?(p[0], col)
     }
 
     @objc private func highlightYellow() { controller?.onMenu?(.highlight(.yellow)) }

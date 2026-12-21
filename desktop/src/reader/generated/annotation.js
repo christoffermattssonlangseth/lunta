@@ -349,6 +349,13 @@ mark.m-hl.m-flash { box-shadow: 0 0 0 4px rgba(242,180,90,.55); }
     try { window.webkit.messageHandlers.ann.postMessage(m.getAttribute('data-ann')); } catch (x) {}
     ev.preventDefault(); ev.stopPropagation();
   }, true);
+  // a right-click: which highlight it is on (the Mac's menu offers Change Color for it), sent
+  // before the menu opens; an empty id when it is on none
+  document.addEventListener('contextmenu', function(ev){
+    var m = ev.target.closest && ev.target.closest('mark.m-hl[data-ann]');
+    var id = m && !m.classList.contains('m-ex') ? m.getAttribute('data-ann') : '';
+    try { window.webkit.messageHandlers.ann.postMessage('__ctx__:' + (id || '')); } catch (x) {}
+  }, true);
   // highlight mode: a finished selection is highlighted at once (the app decides the colour).
   // Mac: when the mouse is released. iPhone: when the selection has stopped changing for a
   // moment (handles can be dragged, so there is no "done" event).

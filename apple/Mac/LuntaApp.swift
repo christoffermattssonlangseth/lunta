@@ -186,6 +186,10 @@ final class ModelHolder: ObservableObject {
         let (url, cloud) = test != nil ? (test!.appendingPathComponent("Library", isDirectory: true), false)
             : await Task.detached { CloudLibrary.resolve() }.value
         if cloud { await CloudLibrary.prepareLogs(url) { line in Task { @MainActor in self.progress = line } } }
+        #if DEBUG
+        // UI checks (`-uiTestFixture <folder>`): a scratch library made afresh from the fixture (Shared/UITestFixture.swift)
+        if test != nil, LibraryModel.uiTesting { _ = try? await Task.detached { try UITestFixture.build(into: test!) }.value }
+        #endif
         do {
             let lib = try await Task.detached { try LibraryModel.openLibrary(root: url) }.value
             if test == nil, !cloud, LibraryStorage.stored == .googleDrive {

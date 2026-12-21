@@ -43,13 +43,23 @@ final class PDFHighlighter: ObservableObject {
         ]
     }
 
-    /// Taps and clicks on a highlight open it.
-    func handleTap(at point: CGPoint) -> Bool {
-        guard let v = view, let page = v.page(for: point, nearest: false) else { return false }
+    /// Right-click ▸ Change Color (Mac): the highlight's current colour (nil: unknown), and the change.
+    var currentColor: (String) -> HighlightColor? = { _ in nil }
+    var onRecolor: (String, HighlightColor) -> Void = { _, _ in }
+
+    /// The highlight drawn at a point in the view (its id).
+    func highlightID(at point: CGPoint) -> String? {
+        guard let v = view, let page = v.page(for: point, nearest: false) else { return nil }
         let p = v.convert(point, to: page)
         guard let hit = page.annotations.last(where: { ($0.userName ?? "").hasPrefix("lunta:") && $0.bounds.insetBy(dx: -2, dy: -2).contains(p) }),
-              let name = hit.userName, v.currentSelection?.string?.isEmpty ?? true else { return false }
-        onTap(String(name.dropFirst(6)))
+              let name = hit.userName else { return nil }
+        return String(name.dropFirst(6))
+    }
+
+    /// Taps and clicks on a highlight open it.
+    func handleTap(at point: CGPoint) -> Bool {
+        guard let v = view, let id = highlightID(at: point), v.currentSelection?.string?.isEmpty ?? true else { return false }
+        onTap(id)
         return true
     }
 
@@ -203,12 +213,64 @@ final class PDFHighlighter: ObservableObject {
 #if os(macOS)
 private final class ClickablePDFView: PDFView {
     var onClick: ((CGPoint) -> Bool)?
+    var onSelectionFinished: (() -> Bool)?
+    var onExitHighlightMode: (() -> Void)?
     /// A click on a link within the PDF (its destination, the link's bounds and page): true when
     /// it was handled (the citation card) and the PDF shouldn't jump.
     var onLink: ((PDFDestination, CGRect, PDFPage) -> Bool)?
     private var swallowUp = false
+    weak var highlighter: PDFHighlighter?
+
+    /// Right-click on a highlight: Change Color for it.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event)
+        guard let h = highlighter, let id = MainActor.assumeIsolated({ h.highlightID(at: convert(event.locationInWindow, from: nil)) }) else { return menu }
+        let menu2 = menu ?? NSMenu()
+        let current = MainActor.assumeIsolated { h.currentColor(id) }
+        let sub = NSMenu()
+        for c in HighlightColor.allCases {
+            let i = NSMenuItem(title: c.name, action: #selector(recolor(_:)), keyEquivalent: "")
+            i.target = self; i.representedObject = [id, c.rawValue]
+            i.image = MainActor.assumeIsolated { ColorSwatch.image(c) }
+            i.state = current == c ? .on : .off
+            sub.addItem(i)
+        }
+        let item = NSMenuItem(title: "Change Highlight Color", action: nil, keyEquivalent: "")
+        item.submenu = sub
+        menu2.insertItem(.separator(), at: 0)
+        menu2.insertItem(item, at: 0)
+        return menu2
+    }
+
+    @objc private func recolor(_ sender: NSMenuItem) {
+        guard let p = sender.representedObject as? [String], p.count == 2, let c = HighlightColor(rawValue: p[1]) else { return }
+        MainActor.assumeIsolated { highlighter?.onRecolor(p[0], c) }
+    }
+
+    private var trackingSelection = false
+    private var selectionChanged = false
+    private var keyMonitor: Any?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
+        guard window != nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            // Handle Escape even with the native PDF view focused. Let the find field handle its own Escape.
+            guard let window = self?.window, event.window === window, event.keyCode == 53,
+                  event.modifierFlags.isDisjoint(with: [.command, .shift, .option, .control]),
+                  let exit = self?.onExitHighlightMode else { return event }
+            if let text = window.firstResponder as? NSTextView, text.isEditable { return event }
+            exit()
+            return nil
+        }
+    }
+
+    deinit { if let keyMonitor { NSEvent.removeMonitor(keyMonitor) } }
 
     override func mouseDown(with event: NSEvent) {
+        trackingSelection = false
+        selectionChanged = false
         let p = convert(event.locationInWindow, from: nil)
         if event.clickCount == 1, let onLink, let page = page(for: p, nearest: false),
            let a = page.link(at: convert(p, to: page)),
@@ -217,22 +279,40 @@ private final class ClickablePDFView: PDFView {
             swallowUp = true
             return
         }
+        trackingSelection = onSelectionFinished != nil
         super.mouseDown(with: event)
+        // PDFKit can track text selection through mouse-up inside mouseDown.
+        if trackingSelection, NSEvent.pressedMouseButtons & 1 == 0 { _ = finishSelection() }
     }
 
     override func mouseUp(with event: NSEvent) {
         if swallowUp { swallowUp = false; return }
         super.mouseUp(with: event)
+        if finishSelection() { return }
         if event.clickCount == 1 { _ = onClick?(convert(event.locationInWindow, from: nil)) }
+    }
+
+    @objc func trackSelectionChange(_ notification: Notification) {
+        if trackingSelection { selectionChanged = true }
+    }
+
+    private func finishSelection() -> Bool {
+        guard trackingSelection else { return false }
+        trackingSelection = false
+        return selectionChanged && (onSelectionFinished?() ?? false)
     }
 }
 
-struct HighlightablePDFView: NSViewRepresentable {
+private struct HighlightablePDFView: NSViewRepresentable {
     let url: URL
     let highlighter: PDFHighlighter
     var citations: PDFCitations?
-    func makeNSView(context: Context) -> PDFView {
+    var onSelectionFinished: (() -> Bool)?
+    var onExitHighlightMode: (() -> Void)?
+
+    func makeNSView(context: Context) -> ClickablePDFView {
         let v = ClickablePDFView()
+        v.highlighter = highlighter
         v.autoScales = true
         v.displayMode = .singlePageContinuous
         highlighter.ink.attach(v, folder: url.deletingLastPathComponent())   // (before the document)
@@ -243,11 +323,17 @@ struct HighlightablePDFView: NSViewRepresentable {
         v.onLink = { [weak citations] dest, rect, page in
             MainActor.assumeIsolated { citations?.showLink(dest, at: rect, on: page) ?? false }
         }
+        v.onSelectionFinished = onSelectionFinished
+        v.onExitHighlightMode = onExitHighlightMode
+        NotificationCenter.default.addObserver(v, selector: #selector(ClickablePDFView.trackSelectionChange(_:)),
+                                               name: .PDFViewSelectionChanged, object: v)
         highlighter.attach(v)
         citations?.attach(v)
         return v
     }
-    func updateNSView(_ v: PDFView, context: Context) {
+    func updateNSView(_ v: ClickablePDFView, context: Context) {
+        v.onSelectionFinished = onSelectionFinished
+        v.onExitHighlightMode = onExitHighlightMode
         if v.document?.documentURL != url {
             highlighter.ink.attach(v, folder: url.deletingLastPathComponent())
             v.document = PDFDocument(url: url)
@@ -255,7 +341,7 @@ struct HighlightablePDFView: NSViewRepresentable {
     }
 }
 #else
-struct HighlightablePDFView: UIViewRepresentable {
+private struct HighlightablePDFView: UIViewRepresentable {
     let url: URL
     let highlighter: PDFHighlighter
     var citations: PDFCitations?
@@ -316,11 +402,14 @@ struct PDFReader: View {
     var onEdit: (Annotation) -> Void
     @StateObject private var citations = PDFCitations()
     #if os(macOS)
+    /// The current highlight colour while highlight mode is on.
+    let highlightModeColor: HighlightColor?
+    let onExitHighlightMode: () -> Void
     @Environment(\.openWindow) private var openWindow
     #endif
 
     var body: some View {
-        HighlightablePDFView(url: url, highlighter: highlighter, citations: citations)
+        pdfView
             // a clicked citation: the reference, in a card at the citation (PDFCitations.swift)
             .popover(item: $citations.card, attachmentAnchor: .rect(.rect(citations.card?.anchor ?? .zero)), arrowEdge: .bottom) { c in
                 PDFCitationCard(card: c, goTo: { citations.goToReference(c) }, open: { id in
@@ -337,15 +426,21 @@ struct PDFReader: View {
                 #endif
             }
             .overlay(alignment: .bottom) {
-                if highlighter.hasSelection {
+                if showsHighlightBar {
                     PDFHighlightBar { color, note in highlight(color, note: note) }
                         .padding(.bottom, 18)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .animation(.easeOut(duration: 0.15), value: highlighter.hasSelection)
+            .animation(.easeOut(duration: 0.15), value: showsHighlightBar)
             .onAppear {
                 highlighter.onTap = { id in if let a = model.annotations(paperID).first(where: { $0.id == id }) { onEdit(a) } }
+                highlighter.currentColor = { id in model.annotations(paperID).first { $0.id == id }.flatMap { HighlightColor(rawValue: $0.color) } }
+                highlighter.onRecolor = { [weak highlighter] id, c in
+                    guard let a = model.annotations(paperID).first(where: { $0.id == id }) else { return }
+                    model.recolorHighlight(a, to: c, undo: undo)
+                    highlighter?.apply(model.annotations(paperID))
+                }
                 // after the document has loaded its pages
                 DispatchQueue.main.async { highlighter.apply(model.annotations(paperID)) }
             }
@@ -355,31 +450,56 @@ struct PDFReader: View {
             .onDisappear { highlighter.ink.detach() }
     }
 
-    private func highlight(_ color: HighlightColor, note: Bool) {
-        guard let sel = highlighter.selection() else { return }
+    private var pdfView: HighlightablePDFView {
+        #if os(macOS)
+        let onSelectionFinished = highlightModeColor.map { color in
+            { highlight(color, note: false) }
+        }
+        return HighlightablePDFView(url: url, highlighter: highlighter, citations: citations,
+                                    onSelectionFinished: onSelectionFinished,
+                                    onExitHighlightMode: highlightModeColor == nil ? nil : onExitHighlightMode)
+        #else
+        return HighlightablePDFView(url: url, highlighter: highlighter, citations: citations)
+        #endif
+    }
+
+    private var showsHighlightBar: Bool {
+        #if os(macOS)
+        if highlightModeColor != nil { return false }
+        #endif
+        return highlighter.hasSelection
+    }
+
+    @discardableResult
+    private func highlight(_ color: HighlightColor, note: Bool) -> Bool {
+        guard let sel = highlighter.selection() else { return false }
         let a = model.addHighlight(paperID, sel, color: color, location: "pdf", undo: undo)
         highlighter.clearSelection()
         highlighter.apply(model.annotations(paperID))
         if note, let a { onEdit(a) }
+        return true
     }
 }
 
 /// Highlight colours and Note, shown while text in the PDF is selected.
 struct PDFHighlightBar: View {
     let action: (HighlightColor, Bool) -> Void
+    /// The colour new highlights get (the toolbar's, the iPad's): ringed here, and a colour chosen here becomes it.
+    @AppStorage("highlightModeColor") private var remembered = HighlightColor.yellow.rawValue
     var body: some View {
         HStack(spacing: 12) {
             ForEach(HighlightColor.allCases) { c in
-                Button { action(c, false) } label: {
+                Button { remembered = c.rawValue; action(c, false) } label: {
                     Circle().fill(c.color).frame(width: 24, height: 24)
                         .overlay(Circle().strokeBorder(.black.opacity(0.12)))
+                        .overlay(Circle().strokeBorder(Color.primary, lineWidth: 2).padding(-3).opacity(remembered == c.rawValue ? 1 : 0))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Highlight \(c.name)")
                 .help("Highlight (\(c.name.lowercased()))")
             }
             Divider().frame(height: 22)
-            Button { action(.yellow, true) } label: { Label("Note", systemImage: "note.text") }
+            Button { action(HighlightColor(rawValue: remembered) ?? .yellow, true) } label: { Label("Note", systemImage: "note.text") }
                 .buttonStyle(.plain).font(.callout.weight(.medium))
                 .help("Highlight and add a note")
         }

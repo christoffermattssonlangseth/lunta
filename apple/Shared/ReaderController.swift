@@ -22,6 +22,11 @@ final class ReaderController: ObservableObject {
     var onTapParagraph: ((String) -> Void)?
     /// Called when the user taps a highlight (its annotation id).
     var onAnnotation: ((String) -> Void)?
+    /// The highlight under the last right-click in the page (nil: none), sent by the page just
+    /// before the menu opens (Mac: Change Color).
+    var contextAnnotation: String?
+    /// Right-click ▸ Change Color: highlight id, its new colour.
+    var onRecolor: ((String, HighlightColor) -> Void)?
     /// Called when the page has loaded (to draw highlights).
     var onPageReady: (() -> Void)?
     /// The Summary card's menu: "regenerate" or "hide" (Summary.swift).

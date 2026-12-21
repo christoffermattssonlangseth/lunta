@@ -140,6 +140,15 @@ struct LibraryWindow: View {
             ask.overview(ids, name: c.name)
         }
         .task { AppAppearance.apply() }
+        #if DEBUG
+        // UI checks: `-uiTestFixture <folder> -openPaper fx:<key> [-openMode pdf]` opens a fixture paper's reader
+        .task {
+            guard LibraryModel.uiTesting, let key = UITestFixture.argument("-openPaper") else { return }
+            try? await Task.sleep(for: .seconds(2))
+            let id = UITestFixture.resolve(key)
+            ReaderWindow.open(id, mode: UITestFixture.argument("-openMode") == "pdf" ? .pdf : .reading, openWindow)
+        }
+        #endif
         .checksSafariExtension()
         .task {
             // the citation card in a reader: open the cited paper if it's in the library, else add

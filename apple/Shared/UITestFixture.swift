@@ -1,6 +1,10 @@
 #if DEBUG
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 import LuntaCore
 
 /// UI tests (apple/iOSUITests, scripts/ui-check.sh): `-uiTestFixture <folder>` opens a scratch
@@ -63,8 +67,11 @@ enum UITestFixture {
         try fm.createDirectory(at: lib, withIntermediateDirectories: true)
         guard let src = folder else { return lib }
         // the app's own New for You pools (Application Support): none from an earlier run
+        // (not on the Mac: there it is the user's own, not a simulator's)
+        #if !os(macOS)
         let pools = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Margins/ForYou", isDirectory: true)
         try? fm.removeItem(at: pools)
+        #endif
         if variant == "empty" { return lib }
 
         let spec = try JSONSerialization.jsonObject(with: Data(contentsOf: src.appendingPathComponent("fixture.json"))) as? [String: Any] ?? [:]
@@ -184,6 +191,7 @@ enum UITestFixture {
 
     /// A small PDF: the title and a few lines on each of three pages.
     static func pdf(_ title: String) -> Data {
+        #if canImport(UIKit)
         let r = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842))
         return r.pdfData { ctx in
             for page in 1...3 {
@@ -193,6 +201,25 @@ enum UITestFixture {
                                         withAttributes: [.font: UIFont.systemFont(ofSize: 12)])
             }
         }
+        #else
+        let data = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 595, height: 842)
+        guard let consumer = CGDataConsumer(data: data as CFMutableData), let ctx = CGContext(consumer: consumer, mediaBox: &box, nil) else { return Data() }
+        for page in 1...3 {
+            ctx.beginPDFPage(nil)
+            let g = NSGraphicsContext(cgContext: ctx, flipped: true)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = g
+            ctx.translateBy(x: 0, y: 842); ctx.scaleBy(x: 1, y: -1)
+            let body = (page == 1 ? title + "\n\n" : "") + String(repeating: "Page \(page) of the fixture PDF. ", count: 40)
+            (body as NSString).draw(in: CGRect(x: 60, y: 60, width: 475, height: 720),
+                                    withAttributes: [.font: NSFont.systemFont(ofSize: 12)])
+            NSGraphicsContext.restoreGraphicsState()
+            ctx.endPDFPage()
+        }
+        ctx.closePDF()
+        return data as Data
+        #endif
     }
 }
 #endif

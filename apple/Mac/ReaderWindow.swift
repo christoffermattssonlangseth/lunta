@@ -52,6 +52,8 @@ struct ReaderWindow: View {
     @Environment(\.openWindow) private var openWindow
     /// Undo for highlights and notes in this window (⌘Z / ⇧⌘Z, see ReaderUndoKeys).
     @State private var undo = UndoManager()
+    /// The toolbar's Undo and Redo: they follow `undo`, as ⌘Z does (ReaderUndo.swift)
+    @StateObject private var undoButtons = ReaderUndo()
     /// Remake Reading View…: waiting for Remake; while it runs, what it is doing; then how it went.
     @State private var remakeRequest: RemakeRequest?
     @State private var remaking: String?
@@ -193,6 +195,10 @@ struct ReaderWindow: View {
                         .pickerStyle(.segmented).frame(width: 180)
                 }
                 ToolbarItemGroup {
+                    // Undo and Redo (highlights, notes, explanations): ⌘Z does the same
+                    if (mode == .reading && book != nil) || mode == .pdf {
+                        ReaderUndoButtons(undo: undoButtons)
+                    }
                     if mode == .reading {
                         Button { listening ? stopListening() : startListening() } label: {
                             Image(systemName: listening ? "headphones.circle.fill" : "headphones")
@@ -206,32 +212,12 @@ struct ReaderWindow: View {
                             .help("Make natural-voice narration (renders on this Mac, syncs to iPhone)")
                             .disabled(book == nil || NarrationRenderer.shared.rendering.contains(paperID))
                         }
-                        // click: highlight mode on/off (every selection is highlighted at once);
-                        // the menu: highlight the selection now, and the colour
-                        // highlight mode as an on/off button (the toolbar shows it filled while on);
-                        // right-click: highlight the selection now, and the colour
-                        Toggle(isOn: $highlightMode) {
-                            Image(systemName: "highlighter")
-                                .foregroundStyle(highlightMode ? hlColor.color : Color.primary)
-                        }
-                        .toggleStyle(.button)
-                        .contextMenu {
-                            Button("Highlight Selection") { highlightSelection(hlColor) }
-                            Picker("Color", selection: $highlightModeColor) {
-                                ForEach(HighlightColor.allCases) { c in Text(c.name).tag(c.rawValue) }
-                            }
-                        }
-                        .help(highlightMode ? "Highlight mode is on: selections are highlighted at once (⌃⌘H). Right-click for the color."
-                                            : "Highlight mode: highlight every selection at once (⌃⌘H). Right-click for the color; ⇧⌘H highlights one selection.")
-                        .disabled(book == nil && mode != .pdf)
-                        .background {
-                            // keyboard shortcuts for the two actions above
-                            Group {
-                                Button("") { highlightSelection(hlColor) }.keyboardShortcut("h", modifiers: [.command, .shift])
-                                Button("") { highlightMode.toggle() }.keyboardShortcut("h", modifiers: [.command, .control])
-                            }
-                            .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
-                        }
+                    }
+                    // the colour and highlight mode (reading view), or highlighting the selection (PDF)
+                    if mode == .reading || mode == .pdf {
+                        highlightMenu
+                    }
+                    if mode == .reading {
                         Button { showHighlights.toggle() } label: {
                             Image(systemName: "list.bullet.rectangle")
                         }
@@ -301,7 +287,7 @@ struct ReaderWindow: View {
         .onChange(of: highlightMode) { _, on in controller.setHighlightMode(on, color: hlColor) }
         .onChange(of: showsFigurePanel, initial: true) { _, on in controller.setFigurePanel(on) }
         .onChange(of: highlightModeColor) { controller.setHighlightMode(highlightMode, color: hlColor) }
-        .onAppear { model.reading.insert(paperID) }
+        .onAppear { model.reading.insert(paperID); undoButtons.watch(undo) }
         .showsPendingHighlight(paperID) { pdfOnly, delay in if !pdfOnly || mode == .pdf { showPendingHighlight(after: delay) } }
         .onDisappear { model.reading.remove(paperID); position.stop(paperID, model: model, controller: controller); summary.stop() }
         .onChange(of: summariesOn) { _, on in summary.setEnabled(on) }
@@ -342,6 +328,7 @@ struct ReaderWindow: View {
                     refreshHighlights()
                 }
             }
+            wireRecolor()
             controller.onAnnotation = { id in editingAnnotation = model.annotations(paperID).first { $0.id == id } }
             controller.onMenu = { action in
                 switch action {
@@ -404,7 +391,8 @@ struct ReaderWindow: View {
     @ViewBuilder
     private var pdfPane: some View {
         if let url = model.fileURL(paperID, .pdf) {
-            PDFReader(url: url, paperID: paperID, highlighter: pdfHighlights) { a in editingAnnotation = a }
+            PDFReader(url: url, paperID: paperID, highlighter: pdfHighlights, onEdit: { editingAnnotation = $0 },
+                      highlightModeColor: highlightMode ? hlColor : nil, onExitHighlightMode: { highlightMode = false })
                 .id(pdfArrived)
         } else if model.paper(paperID)?.hasPdf == true, let pdfProblem {
             ContentUnavailableView {
@@ -507,6 +495,47 @@ struct ReaderWindow: View {
 
     private var hlColor: HighlightColor { HighlightColor(rawValue: highlightModeColor) ?? .yellow }
 
+    /// The highlighter in the toolbar, as on the iPad: click it to turn highlight mode on or off (in the
+    /// PDF: to highlight the selection), and its menu has the colour new highlights get (kept, and
+    /// shared with the iPad's setting; the dot shows it).
+    private var highlightMenu: some View {
+        let inPDF = mode == .pdf
+        return Menu {
+            Toggle("Highlight Mode", systemImage: "highlighter", isOn: $highlightMode)
+            Button("Highlight Selection") { highlightSelection(hlColor) }
+            Divider()
+            Picker("Color for New Highlights", selection: $highlightModeColor) {
+                ForEach(HighlightColor.allCases) { c in
+                    Label { Text(c.name) } icon: { Image(nsImage: ColorSwatch.image(c)) }.tag(c.rawValue)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Image(systemName: "highlighter")
+                .foregroundStyle(highlightMode ? hlColor.color : Color.primary)
+                .overlay(alignment: .bottomTrailing) {
+                    Circle().fill(hlColor.color).frame(width: 7, height: 7)
+                        .overlay(Circle().strokeBorder(.black.opacity(0.25), lineWidth: 0.5))
+                        .offset(x: 3, y: 2)
+                }
+        } primaryAction: {
+            highlightMode.toggle()
+        }
+        .help(inPDF && highlightMode ? "Highlight mode is on: a selection is highlighted when you let go (Esc ends it). The arrow has the color: \(hlColor.name.lowercased())."
+              : highlightMode ? "Highlight mode is on: selections are highlighted at once (⌃⌘H). The arrow has the color: \(hlColor.name.lowercased())."
+              : "Highlight mode: highlight every selection at once (⌃⌘H). The arrow has the color for new highlights: \(hlColor.name.lowercased()); ⇧⌘H highlights one selection.")
+        .accessibilityLabel(highlightMode ? "Highlight mode on" : "Highlight mode off")
+        .disabled(inPDF ? model.fileURL(paperID, .pdf) == nil : book == nil)
+        .background {
+            // keyboard shortcuts for the two actions above
+            Group {
+                Button("") { highlightSelection(hlColor) }.keyboardShortcut("h", modifiers: [.command, .shift])
+                Button("") { highlightMode.toggle() }.keyboardShortcut("h", modifiers: [.command, .control])
+            }
+            .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+        }
+    }
+
     /// A highlight Open in Paper asked for (a summary's citation, HighlightJump): shown once the page is ready.
     private func showPendingHighlight(after delay: Duration = .milliseconds(500)) {
         guard HighlightJump.has(paperID) else { return }
@@ -516,6 +545,15 @@ struct ReaderWindow: View {
             if let words = HighlightJump.takeFind(paperID) { find.open(); find.query = words; return }
             guard let id = HighlightJump.take(paperID), let a = model.annotations(paperID).first(where: { $0.id == id }) else { return }
             if mode == .pdf { pdfHighlights.show(a) } else { controller.showAnnotation(a.id) }
+        }
+    }
+
+    /// Right-click ▸ Change Color on a highlight in the reading view.
+    private func wireRecolor() {
+        controller.onRecolor = { id, c in
+            guard let a = model.annotations(paperID).first(where: { $0.id == id }) else { return }
+            model.recolorHighlight(a, to: c, undo: undo)
+            refreshHighlights()
         }
     }
 
