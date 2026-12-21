@@ -141,6 +141,22 @@ test('a citation that is not a link (a reading view made from a PDF): superscrip
   withGlobals(q, () => assert.equal(click(q, q.doc.getElementById('t')), false));
 });
 
+test('a reference list the PDF broke in two (a box between its entries): citations past the first part still open their card', () => {
+  const p = page(`
+    <p>Muscle mass<sup id="s">3</sup> and strength.</p>
+    <section><h1>References</h1><ol class="refs" style="list-style-type: none">
+      <li>1. Argilés, J. M. et al. Skeletal muscle regulates metabolism. J. Am. Med. Dir. Assoc. 17, 789–796 (2016).</li>
+    </ol><h3>Structure</h3><ul><li>Can robust biomarkers of muscle force production be developed?</li></ul>
+    <ol class="refs" style="list-style-type: none">
+      <li>2. Doe, A. Second reference about muscle. Nature 1, 1–2 (2020).</li>
+      <li>3. Roe, B. Third reference about strength. Cell 2, 3–4 (2021).</li>
+    </ol></section>`);
+  withGlobals(p, () => {
+    assert.equal(click(p, p.doc.getElementById('s')), true, 'the citation past the first part opens nothing');
+    assert.match(card(p).text.trim(), /^Roe, B\. Third reference/);
+  });
+});
+
 test('a reference list cut one line late (the first entry only "1.", each other ending with the next number): the card shows the entry', () => {
   // bioRxiv 10.64898/2026.09.06.749692 read from its Word PDF before the converter joined "1.<tab>Valletta M, …"
   const p = page(`

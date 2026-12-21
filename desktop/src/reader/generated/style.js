@@ -711,11 +711,21 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
     return first;
   }
   // reference n of the paper's numbered list: the entry printed "n." / "[n]" / "n ", else the n-th
-  function refNumbered(n){
+  // the numbered list's entries, from all its parts: a list the PDF broke with a box or a figure
+  // between its entries (as Nature's "Outstanding questions") comes as several lists
+  function refItems(){
     var LISTS = 'ol.refs, ol.references, ul.references';
-    var list = document.querySelector(LISTS) || (shelf() ? shelf().querySelector(LISTS) : null);
-    if (!list) return null;
-    var items = Array.prototype.filter.call(list.children || [], function(x){ return x.tagName && x.tagName.toLowerCase() === 'li'; });
+    var lists = document.querySelectorAll(LISTS);
+    if (!lists.length && shelf()) lists = shelf().querySelectorAll(LISTS);
+    var items = [];
+    Array.prototype.forEach.call(lists, function(list){
+      Array.prototype.forEach.call(list.children || [], function(x){ if (x.tagName && x.tagName.toLowerCase() === 'li') items.push(x); });
+    });
+    return lists.length ? items : null;
+  }
+  function refNumbered(n){
+    var items = refItems();
+    if (!items) return null;
     if (shifted(items)) {
       var it = items[n] || null;
       if (it && n < items.length - 1) it.luntaNextLabel = n + 1;
@@ -749,10 +759,8 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
   }
   // how many references the numbered list has (its highest printed label, else its entries); 0: none
   function refCount(){
-    var LISTS = 'ol.refs, ol.references, ul.references';
-    var list = document.querySelector(LISTS) || (shelf() ? shelf().querySelector(LISTS) : null);
-    if (!list) return 0;
-    var items = Array.prototype.filter.call(list.children || [], function(x){ return x.tagName && x.tagName.toLowerCase() === 'li'; });
+    var items = refItems();
+    if (!items) return 0;
     if (shifted(items)) return items.length - 1;
     var max = 0;
     items.forEach(function(li){ var m = (li.textContent || '').match(/^\s*\[?(\d{1,3})[\].)]?\s/); if (m && +m[1] > max) max = +m[1]; });
