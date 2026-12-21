@@ -101,7 +101,7 @@ final class LayoutCheckTests: XCTestCase {
     func readerMenu(_ item: String) -> Bool {
         let more = element("reader.more")
         let target = button(item)
-        let items = ["Show PDF", "Show Reading View", "Ask about this Paper", "Contents", "References", "Text & Theme…",
+        let items = ["Show PDF", "Show Reading View", "Ask about this Paper", "Contents", "References", "Viewer Options…",
                      "Listen", "Go to Page…", "Highlights & Notes", "Folders & Tags…", "Edit Details…", "Share…",
                      "Outline from Highlights…", "Paper Info"]
         let menu = app.collectionViews.containing(NSPredicate(format: "label IN %@", items)).firstMatch

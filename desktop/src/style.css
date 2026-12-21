@@ -301,7 +301,7 @@ label.check { display: flex; gap: 6px; align-items: center; }
 #figures.theme-black { --bg: #111; --text: #d9d6ce; --dim: #8f8c86; --line: rgba(255,255,255,.14); --hover: rgba(255,255,255,.07); --sel: #3a352d; color-scheme: dark; }
 #figures.theme-quiet .fg-thumb img, #figures.theme-black .fg-thumb img { opacity: .92; }
 
-/* Text & Theme (the "Aa" button) */
+/* Viewer Options (the "Aa" button) */
 #appearance { position: fixed; z-index: 60; width: 300px; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 4px 14px 14px;
   box-shadow: 0 10px 34px rgba(0,0,0,.2); }
 #appearance h4 { margin: 12px 0 6px; }

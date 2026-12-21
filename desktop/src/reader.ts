@@ -418,7 +418,7 @@ function setFigureCards(on: boolean) {
   run(`window.luntaFigureCards && luntaFigureCards(${on})`);
 }
 
-// ---- Text & Theme (the iPhone's ReaderAppearanceSheet): everything about how the paper looks ----
+// ---- Viewer Options (the iPhone's ReaderAppearanceSheet): everything about how the paper looks ----
 
 function closeAppearance(): boolean {
   const p = document.querySelector('#appearance');

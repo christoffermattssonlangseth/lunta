@@ -258,7 +258,7 @@ struct ReaderView: View {
                 Menu {
                     // iPhone: Undo / Redo (the bar has no room for them)
                     if sizeClass != .regular { ReaderUndoMenuItems(undo: undoButtons) }
-                    // every item works with one tap (appearance settings are in Text & Theme)
+                    // every item works with one tap (appearance and layout settings are in Viewer Options)
                     if canSwitchView && sizeClass != .regular { ViewSwitchButton(mode: $mode) }
                     if mode == .reading, book != nil, sizeClass != .regular {
                         Button { asking = true } label: { Label("Ask about this Paper", systemImage: "sparkles") }
@@ -266,7 +266,7 @@ struct ReaderView: View {
                     if mode == .reading, book != nil {
                         Button { showContents = true } label: { Label("Contents", systemImage: "list.bullet") }
                         Button { showReferences = true } label: { Label("References", systemImage: "text.book.closed") }
-                        Button { showAppearance = true } label: { Label("Text & Theme…", systemImage: "textformat.size") }
+                        Button { showAppearance = true } label: { Label("Viewer Options…", systemImage: "textformat.size") }
                         if figurePanelFits {
                             Button { figurePanel.toggle() } label: {
                                 Label(figurePanel ? "Hide Figure Panel" : "Show Figure Panel", systemImage: "sidebar.right")
@@ -544,7 +544,7 @@ struct ReaderView: View {
     }
 
     #if DEBUG
-    /// Screenshots: -pdfMode shows the PDF, -hideChrome hides the bars, -showAppearance opens Text & Theme, -readerJS <js> runs
+    /// Screenshots: -pdfMode shows the PDF, -hideChrome hides the bars, -showAppearance opens Viewer Options, -readerJS <js> runs
     /// in the page after -readerJSDelay <seconds> (default 8).
     private func shotHooks() async {
         let args = ProcessInfo.processInfo.arguments

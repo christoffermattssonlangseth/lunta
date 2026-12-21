@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// "Text & Theme": everything about how the paper looks, in one small sheet with live changes
+/// "Viewer Options": everything about how the paper looks and pages, in one small sheet with live changes
 /// (instead of submenus in the reader's ⋯ menu, where each change took three taps).
 struct ReaderAppearanceSheet: View {
     @Binding var fontScale: Double
@@ -80,7 +80,7 @@ struct ReaderAppearanceSheet: View {
                     }
                 }
             }
-            .navigationTitle("Text & Theme")
+            .navigationTitle("Viewer Options")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }

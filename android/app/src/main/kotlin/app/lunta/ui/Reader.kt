@@ -442,7 +442,7 @@ private fun EpubReader(model: AppModel, paper: Paper) {
         }
 
         // the toolbar: Figures · Find · Highlighter · ⋯ (every ⋯ item works with one tap; how the
-        // paper looks is in Text & Theme), as on the iPhone
+        // paper looks is in Viewer Options), as on the iPhone
         AnimatedVisibility(chrome && !findOn, Modifier.align(Alignment.TopCenter), enter = fadeIn(), exit = fadeOut()) {
             Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = .96f), shadowElevation = 3.dp) {
                 Row(Modifier.statusBarsPadding().height(56.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -494,7 +494,7 @@ private fun EpubReader(model: AppModel, paper: Paper) {
                                 leadingIcon = { Icon(Icons.Outlined.AutoAwesome, null) })
                             DropdownMenuItem({ Text("Go to page…") }, { overflow = false; chrome = false; scope.launch { js("window.luntaShowGoTo && luntaShowGoTo()") } },
                                 leadingIcon = { Icon(Icons.Outlined.Pages, null) })
-                            DropdownMenuItem({ Text("Text & Theme…") }, { overflow = false; showAppearance = true },
+                            DropdownMenuItem({ Text("Viewer Options…") }, { overflow = false; showAppearance = true },
                                 leadingIcon = { Icon(Icons.Filled.FormatSize, null) })
                             DropdownMenuItem({ Text("Listen") }, { overflow = false; listen.start() }, leadingIcon = { Icon(Icons.Outlined.Headphones, null) })
                             if (Narrator.voiceStatus?.installed == true && !paper.hasAudio && Narrator.rendering == null)
@@ -664,11 +664,11 @@ private fun EpubReader(model: AppModel, paper: Paper) {
 
     if (exportingComments) ExportCommentsSheet(model, paper.id) { exportingComments = false }
 
-    // Text & Theme (ReaderAppearanceSheet on the iPhone): how the paper looks, in one sheet, live
+    // Viewer Options (ReaderAppearanceSheet on the iPhone): how the paper looks, in one sheet, live
     if (showAppearance) ModalBottomSheet({ showAppearance = false }) {
         Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 32.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Text & Theme", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                Text("Viewer Options", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 TextButton({ showAppearance = false }) { Text("Done") }
             }
             Spacer(Modifier.height(8.dp))
