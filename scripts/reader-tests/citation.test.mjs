@@ -432,6 +432,19 @@ test('after a short word: "it<sup>4,5</sup>", "in<sup>2</sup>", "it⁴˒⁵" are
   assert.equal(q.textContent, text);
 });
 
+test('superscripts after gene and model names, "H&E", "et al" and a space: citations; units, powers, variables and bylines not', () => {
+  const refs = `<section><h2>References</h2><ol class="refs">` + Array.from({ length: 50 }, (_, i) => `<li id="bib${i + 1}">Author${i + 1} A. Title. J. 2020;1:2.</li>`).join('') + `</ol></section>`;
+  const cites = ['PAX8<sup id="a">35</sup>', 'SLC6A3<sup id="b">45,46</sup>', 'IL-17<sup id="c">9</sup>', 'UNI2-h<sup id="d">42</sup>',
+    'HEST-1k<sup id="e">5</sup>', 'E-MTAB-1980<sup id="f">41</sup>', 'H&amp;E<sup id="g">6</sup>', 'Akbarnejad et al<sup id="h">6</sup>',
+    'in the liver <sup id="i">16–18</sup>', 'loss of VHL <sup id="j">26,27</sup>', '(Fig. 3h; Methods) <sup id="k">31</sup>'];
+  const not = ['10<sup id="n1">3</sup>', '1 cm3<sup id="n2">2</sup>', 'mm2<sup id="n3">4</sup>', 'x<sup id="n4">2</sup>', 'R<sup id="n5">2</sup>',
+    'CD4<sup id="n6">+</sup>', 'Jane Smith <sup id="n7">1,2</sup>', 'F1<sup id="n8">8</sup>'];
+  const p = page(`<p id="q">${cites.join(' and ')}.</p><p>${not.join(' and ')}.</p>` + refs);
+  const sup = (id) => p.doc.getElementById(id);
+  for (const id of 'abcdefghijk') assert.ok(sup(id).classList.contains('m-cite-mark'), id);
+  for (let i = 1; i <= 8; i++) assert.ok(!sup('n' + i).classList.contains('m-cite-mark'), 'n' + i);
+});
+
 // Vancouver style without a space, as in a Word PDF's reading view: the list's entries start "1. "
 const twelveRefs = `<section><h1>References</h1><ol class="refs" style="list-style-type: none; padding-left: 0">` +
   Array.from({ length: 12 }, (_, i) => `<li>${i + 1}. Author${i + 1} A. Title ${i + 1}. J. 2020;1(2):3–4.</li>`).join('') + `</ol></section>`;

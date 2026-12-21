@@ -796,7 +796,7 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
   // common word ("it⁸,⁹", "in¹²"), or a punctuation mark; not a digit ("10³"), a space
   // ("Smith 1,2"), or nothing. A group ("8,9", "10–15") may follow any word: units and
   // variables take one exponent, not a list or a range.
-  var SHORT_WORDS = /^(it|is|as|in|of|to|we|by|on|or|at|an|be|so|us|up|do|if|no|he|me|my|ii|iv|vi)$/i;
+  var SHORT_WORDS = /^(it|is|as|in|of|to|we|by|on|or|at|an|be|so|us|up|do|if|no|he|me|my|ii|iv|vi|al)$/i;
   function citeAfter(before, text){
     var c = before.charAt(before.length - 1);
     if (!c) return false;
@@ -806,6 +806,27 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
     if (run[0].length >= 3 || SHORT_WORDS.test(run[0])) return true;
     var ns = text ? citeNumbers(String(text).replace(/[()\[\]]/g, '')) : null;
     return !!ns && ns.length > 1 && run[0].length >= 2;
+  }
+  // A raised number the paper set as a superscript (a <sup>, not a superscript digit in the text)
+  // is also a citation after a name with digits or hyphens ("PAX8⁴²", "SLC6A3", "IL-17", "UNI2-h",
+  // "HEST-1k", "E-MTAB-1980"), after "H&E", and with a space before it after a lowercase word, an
+  // abbreviation or a bracket ("in the liver ¹⁶⁻¹⁸", "VHL ¹²⁶", "(Fig. 3h) ³¹"). Still not after a
+  // number ("10³"), a unit ("cm²", "mm³"), a letter alone ("x²", "R²") or a name in a byline
+  // ("Ransohoff ¹˒²", its affiliations).
+  var UNIT_POW = /^(?:[a-zµ]{0,2}m|[a-z]{0,2}l|[a-z]?g|s)[23]$/;
+  function citeAfterSup(before, text){
+    if (citeAfter(before, text)) return true;
+    var b = before.replace(/[ \u00a0]+$/, '');
+    if (!b) return false;
+    if (b.length < before.length) {
+      var w = (b.match(/\S+$/) || [''])[0];
+      if (/[)\]]$/.test(w)) return true;
+      return /^[a-z]{3,}[.,;:]?$/.test(w) || /^[A-Z]{2,}[0-9]*$/.test(w);
+    }
+    var tok = (b.match(/\S+$/) || [''])[0].replace(/^[(\[“‘"']+/, '');
+    if (/^[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+$/.test(tok) && tok.length >= 4 && /[A-Za-z]{2}|[0-9]/.test(tok)) return true;
+    if (/^[A-Za-z][A-Za-z0-9]*[0-9]$/.test(tok) && tok.length >= 3 && (tok.match(/[A-Za-z]/g) || []).length >= 2 && !UNIT_POW.test(tok)) return true;
+    return /^[A-Z]+&[A-Z]+$/.test(tok);
   }
   function citeOk(t, max){
     var ns = citeNumbers(t.replace(/[()\[\]]/g, ''));
@@ -864,7 +885,7 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
       var links = (outer ? [outer] : []).concat(Array.prototype.slice.call(inner));
       // linked: only links into the reference list (a footnote's marker is a note, not a citation)
       if (links.length && !links.every(function(a){ return a.getAttribute('href') && refTarget(a); })) return;
-      if (!links.length && !citeAfter(charBefore(sup), t)) return;
+      if (!links.length && !citeAfterSup(charBefore(sup), t)) return;
       sup.classList.add('m-cite-mark');
       links.forEach(function(a){ a.classList.add('m-cite-a'); });
       markNumbers(sup);
