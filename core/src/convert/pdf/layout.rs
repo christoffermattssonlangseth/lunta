@@ -1392,7 +1392,9 @@ impl<'a> Analyzer<'a> {
             .map(|(i, p)| Node { r: p.bbox(), n: count(&p.text()), text: p.kind == Kind::Text, items: vec![i] })
             .collect();
         let mut nodes: Vec<Node> = Vec::new();
-        let panels = self.panels(pno, &singles);
+        // a printed box label ("BOX 4", "Box 2 |"): the frame it opens is a box, however much of the page it holds
+        let labels: Vec<bool> = paras.iter().map(|p| re!(r"(?i)^box\s*\d+\b").is_match(p.text().trim())).collect();
+        let panels = self.panels(pno, &singles, &labels);
         let in_panel: HashSet<usize> = panels.iter().flatten().copied().collect();
         nodes.extend(singles.iter().filter(|s| !in_panel.contains(&s.items[0])).cloned());
         let mut paras = paras;
@@ -1419,7 +1421,7 @@ impl<'a> Analyzer<'a> {
 
     /// Framed or shaded boxes (a drawn rectangle around several lines of text that no line
     /// crosses, holding part of the page's text): the members of each, outermost boxes only.
-    fn panels(&self, pno: usize, nodes: &[Node]) -> Vec<Vec<usize>> {
+    fn panels(&self, pno: usize, nodes: &[Node], labels: &[bool]) -> Vec<Vec<usize>> {
         let page = &self.pages[pno];
         let (w, h) = (page.width, page.height);
         let all_n: usize = nodes.iter().filter(|n| n.text).map(|n| n.n).sum();
@@ -1448,7 +1450,14 @@ impl<'a> Analyzer<'a> {
                 }
             }
             let n: usize = members.iter().map(|&i| nodes[i].n).sum();
-            if !ok || members.len() < 3 || n < 100 || n as f64 > 0.6 * all_n as f64 {
+            // most of the page's text in it: a frame around the page, not a box; unless it opens with a
+            // box's label (Nature's "BOX 4 Outstanding questions" across both columns, over half the page)
+            let top = members.iter().copied().min_by(|&a, &b| {
+                (nodes[a].r.y0, nodes[a].r.x0).partial_cmp(&(nodes[b].r.y0, nodes[b].r.x0)).unwrap_or(std::cmp::Ordering::Equal)
+            });
+            let labelled = top.is_some_and(|i| labels.get(nodes[i].items[0]).copied().unwrap_or(false));
+            let most = if labelled { 0.9 } else { 0.6 };
+            if !ok || members.len() < 3 || n < 100 || n as f64 > most * all_n as f64 {
                 continue;
             }
             if out.iter().any(|m| members.iter().any(|i| m.contains(i))) {

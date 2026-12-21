@@ -476,6 +476,50 @@ fn two_columns_with_full_width_blocks_read_in_bands() {
     assert!(pos("bottom left line 5") < pos("bottom right line 0"));
 }
 
+/// A box across both columns at the top of a page that holds most of its text (Nature Metabolism's
+/// "BOX 4 Outstanding questions", in two columns of its own over the page's columns): it is still a
+/// box, read whole before the columns under it. Read as plain columns instead, its right half came
+/// after the left column's first reference and split the reference list in two.
+#[test]
+fn a_labelled_box_over_most_of_the_page() {
+    let mut lines = Vec::new();
+    let col = |s: &str, x: f64, y: f64, w: f64, size: f64| {
+        let mut l = line(s, 0, x, y, size);
+        l.bbox.x1 = x + w;
+        l.bbox.y1 = y + size;
+        l
+    };
+    lines.push(col("BOX 4", 45.0, 55.0, 28.0, 8.0));
+    for i in 0..36 {
+        let y = 70.0 + 11.0 * i as f64;
+        lines.push(col(&format!("box left {i:02} a question about muscle words words"), 48.0, y, 240.0, 8.0));
+        lines.push(col(&format!("box right {i:02} a question about muscle words words"), 310.0, y, 240.0, 8.0));
+    }
+    for i in 0..12 {
+        lines.push(col(&format!("body {i:02} the conclusions of the review go on here in words"), 40.0, 480.0 + 11.0 * i as f64, 255.0, 8.5));
+    }
+    lines.push(col("References", 40.0, 630.0, 60.0, 8.5));
+    lines.push(col("1. First, A. A reference about muscle health. Nature 1, 1 (2020).", 40.0, 642.0, 255.0, 7.0));
+    for i in 2..15 {
+        lines.push(col(&format!("{i}. Author, B. Reference {i} about muscle. Cell 2, 3 (2021)."), 310.0, 480.0 + 11.0 * (i - 2) as f64, 245.0, 7.0));
+    }
+    let mut graphics = PageGraphics::default();
+    graphics.drawings.push(R::new(39.7, 49.0, 561.3, 470.0)); // the box's shading, across both columns
+    let page = Page { width: 595.0, height: 792.0, lines, graphics };
+    let mut r = White;
+    let log = |_: &str| {};
+    let an = Analyzer::new(vec![page.clone()], &mut r, &log);
+    let units: Vec<Para> = page.lines.iter().map(|l| Para::new(vec![l.clone()], 0, Kind::Text)).collect();
+    let (ordered, _) = an.order_with_columns(0, units);
+    let texts: Vec<String> = ordered.iter().map(|p| p.text()).collect();
+    let pos = |s: &str| texts.iter().position(|t| t.starts_with(s)).unwrap_or_else(|| panic!("{s} missing"));
+    assert!(ordered.iter().filter(|p| p.text().starts_with("box") || p.text() == "BOX 4").all(|p| p.boxed.is_some()), "{texts:?}");
+    assert!(ordered.iter().filter(|p| !p.text().starts_with("box") && p.text() != "BOX 4").all(|p| p.boxed.is_none()));
+    assert!(pos("box left 35") < pos("box right 00"), "{texts:?}");
+    assert!(pos("box right 35") < pos("body 00"), "{texts:?}");
+    assert_eq!(pos("2. Author"), pos("1. First") + 1, "{texts:?}");
+}
+
 /// Three columns with a narrow gutter, a framed box across the first two (with columns of its
 /// own), a full-width figure and a legend in two columns under it: each region is read column by
 /// column, the box as one block.
