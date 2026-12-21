@@ -153,6 +153,15 @@ function namedRanges(list) {
   };
 }
 
+/** Google's getSurroundingText(): the same text, but its parent is the paragraph's parent, which has no such child. */
+function standIn(t) {
+  return new Proxy(t, { get(target, k) {
+    if (k === 'getParent') return () => (target.parent && target.parent.getParent ? target.parent.getParent() : null);
+    const v = target[k];
+    return typeof v === 'function' ? v.bind(target) : v;
+  } });
+}
+
 /** A document: body (or tabs: [{body}]), the cursor {text, offset} and what scripts store. */
 function makeDocument(opts) {
   const tabs = opts.tabs || [{ body: opts.body }];
@@ -162,10 +171,13 @@ function makeDocument(opts) {
     cursor: opts.cursor || null, selection: null,
     getBody: () => tabs[0].body,
     getFootnotes: () => footnotesOf(tabs[0].body),
+    // as in Google Docs: getSurroundingText() is a stand-in for the paragraph's text (edits go through to it), not
+    // the element itself, and the body doesn't know it as a child; getElement() and getOffset() are the real ones
     getCursor: () => doc.cursor && {
-      getSurroundingText: () => doc.cursor.text,
+      getSurroundingText: () => standIn(doc.cursor.text),
       getSurroundingTextOffset: () => doc.cursor.offset,
-      getElement: () => doc.cursor.text
+      getElement: () => doc.cursor.text,
+      getOffset: () => doc.cursor.offset
     },
     getSelection: () => doc.selection,
     setCursor: () => {},

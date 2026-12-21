@@ -479,10 +479,29 @@ function applyAll(texts, superscript, bibliography) {
 }
 
 /** The citation at the cursor (or the selection's start): {index, ids, options (code), text}, or null. */
+/**
+ * The text element the cursor is in, and the offset in it. Not getSurroundingText(): that is a stand-in for the
+ * whole paragraph's text, with no place of its own in the document, so where_() of it failed ("Unexpected error
+ * while getting the method or property getChildIndex on object DocumentApp.Body"). Between two elements the
+ * cursor's element is the paragraph and its offset a child index: the text after it, else the one before.
+ */
+function cursorText_(cursor) {
+  var el = cursor.getElement(), off = cursor.getOffset();
+  if (!el) return null;
+  if (el.getType() === DocumentApp.ElementType.TEXT) return { el: el.asText(), off: off };
+  var n = el.getNumChildren ? el.getNumChildren() : 0;
+  if (off < n && el.getChild(off).getType() === DocumentApp.ElementType.TEXT) return { el: el.getChild(off).asText(), off: 0 };
+  if (off > 0 && off - 1 < n && el.getChild(off - 1).getType() === DocumentApp.ElementType.TEXT) {
+    var t = el.getChild(off - 1).asText();
+    return { el: t, off: t.getText().length };
+  }
+  return null;
+}
+
 function citationAtCursor() {
   var doc = DocumentApp.getActiveDocument();
   var cursor = doc.getCursor(), el = null, off = 0;
-  if (cursor) { el = cursor.getSurroundingText(); off = cursor.getSurroundingTextOffset(); }
+  if (cursor) { var ct = cursorText_(cursor); if (ct) { el = ct.el; off = ct.off; } }
   else if (doc.getSelection()) {
     var re = doc.getSelection().getRangeElements()[0];
     if (re && re.getElement().getType() === DocumentApp.ElementType.TEXT) { el = re.getElement().asText(); off = re.isPartial() ? re.getStartOffset() : 0; }
