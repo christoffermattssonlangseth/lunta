@@ -32,6 +32,7 @@
         <a class="wide" href="./#platforms">Platforms</a>
         <a class="wide" href="./#privacy">Privacy</a>
         <a href="getting-started.html">Getting started</a>
+      <details class="nav-menu"><summary aria-label="Menu">Menu</summary><div class="nav-menu-panel"><a href="features.html">Features</a><a href="./#platforms">Platforms</a><a href="./#privacy">Privacy</a><a href="getting-started.html">Getting started</a><a href="support.html">Support</a></div></details>
         <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch color theme" title="Switch light / dark theme"><span class="t-icon" aria-hidden="true">◐</span></button>
         <a class="btn btn-amber" href="download.html">Download</a>
       </nav>
@@ -43,7 +44,7 @@
     <div class="wrap">
       <p class="kicker">Privacy policy</p>
       <h1>Privacy policy</h1>
-      <p>Lunta for iPhone, iPad, Mac, Android, Windows and Linux · last updated 26 November 2026</p>
+      <p>Lunta for iPhone, iPad, Mac, Android, Windows and Linux · last updated 21 December 2026</p>
     </div>
   </div>
 </div>
@@ -57,6 +58,7 @@
         <li><a href="#in-short">In short</a></li>
         <li><a href="#where-your-library-is-kept">Where your library is kept</a></li>
         <li><a href="#what-lunta-sends-over-the-internet">What Lunta sends over the internet</a></li>
+        <li><a href="#ai">AI: Ask, Explain and summaries</a></li>
         <li><a href="#google-user-data">Google user data</a></li>
         <li><a href="#on-your-device">On your device</a></li>
         <li><a href="#children">Children</a></li>
@@ -66,8 +68,10 @@
     </aside>
     <article class="prose">
 <h2 id="in-short">In short</h2>
-<p>Lunta collects nothing about you. There are no accounts, no analytics, no ads and no trackers. Your library,
-highlights and notes are yours and stay in your own storage.</p>
+<p>Lunta collects nothing about you. There are no Lunta accounts, no analytics, no ads and no trackers. Your
+library, highlights and notes are yours and stay in your own storage. Lunta's AI runs on your device; a paper's
+text goes to Claude or ChatGPT only if you choose one of them, with your own API key, and say yes for that paper
+(see <a href="#ai">AI</a>).</p>
 
 <h2 id="where-your-library-is-kept">Where your library is kept</h2>
 <ul>
@@ -94,9 +98,8 @@ If you choose <em>Get a Free Key</em> in New for You's settings, Lunta sends the
 OpenAlex, and only to OpenAlex, only when you tap Send, so OpenAlex can email you a link to confirm your free
 API key; the key is then kept with New for You's settings in your library.</p>
 <ul>
-  <li><strong>Ask (the assistant)</strong> runs on your device: with Apple Intelligence, or with a free open model
-      that Lunta downloads once (from Hugging Face) and then runs offline. Your questions and papers are not sent
-      to any server.</li>
+  <li><strong>Ask, Explain and summaries</strong> run on your device unless you choose Claude or ChatGPT on the
+      Mac, iPhone or iPad: see <a href="#ai">AI</a>.</li>
   <li><strong>Natural voices</strong> for listening are downloaded once and then run on your device. On Windows, Linux
       and Android the voice (and on Windows and Linux its speech engine) comes from the sherpa-onnx project's releases on
       GitHub; that download is the only request it makes, and nothing you listen to leaves the device.</li>
@@ -107,6 +110,28 @@ API key; the key is then kept with New for You's settings in your library.</p>
   <li><strong>The browser extension and the Word and Google Docs add-ins</strong> talk only to the Lunta app on your
       own computer, and, when you cite in Google Docs with the extension, to Google (see <a href="#google-user-data">Google user data</a>).</li>
 </ul>
+
+<h2 id="ai">AI: Ask, Explain and summaries</h2>
+<p>On the Mac, iPhone and iPad, Lunta's assistant (Ask), Explain (an explanation of a passage you select, kept in
+the paper) and paper summaries use one of these, chosen in Settings:</p>
+<ul>
+  <li><strong>Lunta's model</strong> (the default): Apple Intelligence, or a free open model that Lunta downloads
+      once from Hugging Face and then runs offline. Both run on your device. On macOS 27 and iOS 27, Apple
+      Intelligence may answer with Apple's
+      <a href="https://security.apple.com/blog/private-cloud-compute/">Private Cloud Compute</a>, which Apple
+      designed so that your data is used only for the request and is not stored or accessible to Apple.</li>
+  <li><strong>Claude (Anthropic) or ChatGPT (OpenAI)</strong>, only if you choose one and enter your own API key.
+      The key is kept in your device's Keychain (not synced, not in your library), and the use is billed to your
+      account with that company. Before a paper's text is first sent, Lunta asks you, for that paper; it remembers
+      your answer, and if you say no it uses its own model for that paper. What is sent is what the request needs:
+      your question; the passage you selected and the text around it; the paper's title, abstract and the passages
+      the model reads; for questions about your whole library, the titles, abstracts, notes and passages of the
+      papers it looks at; and the "About me" text you wrote in Settings, if any. It goes straight from your device
+      to Anthropic or OpenAI, under their terms and privacy policies for API use; Lunta has no server in between.
+      For a manuscript under confidential review, answer no, or keep Lunta's model.</li>
+</ul>
+<p>On Windows, Linux and Android, Ask and summaries use only the open model, downloaded once from Hugging Face
+and run on your device; nothing you ask and no paper is sent anywhere.</p>
 
 <h2 id="google-user-data">Google user data</h2>
 <p>Lunta uses Google data in two places, both only if you choose to connect your Google account: citing in
@@ -152,7 +177,8 @@ protected, and how long it is kept.</p>
 
 <h3 id="google-data-sharing">With whom it is shared</h3>
 <ul>
-  <li><strong>Nobody.</strong> Google data goes only between Google and your own device: your browser, or the
+  <li><strong>Nobody</strong>, except the AI service you choose yourself, as described in
+      <a href="#google-data-ai">AI and machine learning</a>. Google data goes only between Google and your own device: your browser, or the
       Lunta app on your own computer or phone. To format citations, the cited papers' ids and details go from the
       document to the Lunta app on your own computer (at <code>https://localhost</code>), never to a server.</li>
   <li>Lunta has no server of its own. Google data is not sent to the developer of Lunta or to any third party,
@@ -161,12 +187,15 @@ protected, and how long it is kept.</p>
 
 <h3 id="google-data-ai">AI and machine learning</h3>
 <ul>
-  <li>Lunta itself does not send Google user data to any AI or machine-learning service, and uses no
-      third-party AI service. Google Docs content is never given to any AI model.</li>
-  <li>Ask, Lunta's assistant, runs entirely on your device: with Apple Intelligence (on the device) or with an
-      open model that Lunta downloads once from Hugging Face and runs offline. It reads papers in your library,
-      which may be stored in your Google Drive, only on your device; nothing is sent to the model's provider or
-      anyone else.</li>
+  <li>Google Docs content is never given to any AI model.</li>
+  <li>Ask, Explain and summaries use Lunta's model by default, which runs on your device (see <a href="#ai">AI</a>);
+      it reads papers in your library, which may be stored in your Google Drive, only on your device.</li>
+  <li>Only if you choose Claude or ChatGPT with your own API key, and say yes for a paper, does Lunta send parts
+      of that paper (and, for a question about your library, details and notes of the papers involved) to
+      Anthropic or OpenAI to answer your request. If your library is kept in Google Drive, this text comes from
+      files in your Drive. It is sent only for the request you made, straight from your device, and Lunta does not
+      send it to the developer of Lunta or anyone else. Lunta never sends Google Drive data to an AI service
+      without that choice and that permission.</li>
   <li><strong>Connecting your own AI assistant (optional).</strong> Lunta includes a local tool (an MCP server)
       that you can choose to connect to an AI app of your own, such as Claude or ChatGPT on your computer. It runs
       only when that app starts it, only on your computer, and reads only your Lunta library (paper details,
@@ -273,7 +302,7 @@ Drive until you delete it there.</p>
   </div>
   <div class="wrap footer-bottom">
     <span>Made by Christoffer Mattsson Langseth · MIT license</span>
-    <span>No cookies, no analytics, no third-party requests on this site.</span>
+    <span>No cookies, no analytics, no trackers on this site.</span>
   </div>
 </footer>
 <script src="js/site.js" defer></script>

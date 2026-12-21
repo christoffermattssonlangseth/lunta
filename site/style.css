@@ -89,7 +89,9 @@ img, svg { display: block; max-width: 100%; }
 img { height: auto; }
 a { color: var(--link); text-decoration-thickness: 1px; text-underline-offset: .18em; }
 a:hover { color: var(--link-hover); text-decoration-thickness: 2px; }
-:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; border-radius: 2px; }
+:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; border-radius: 2px; }
+/* on the dark bands (header, hero, footer, dark cards) the amber ring shows; on the cream pages the teal one */
+.site-header :focus-visible, .band :focus-visible, .site-footer :focus-visible, .dark :focus-visible { outline-color: var(--amber); }
 code { font: .88em/1 var(--font-mono); background: var(--bg-alt); border: 1px solid var(--hairline); padding: .12em .35em; border-radius: var(--radius); }
 strong { font-weight: 650; }
 h1, h2, h3, h4 { font-family: var(--font-display); color: var(--ink); font-weight: 650; letter-spacing: -.022em; line-height: 1.1; margin: 0; text-wrap: balance; }
@@ -127,6 +129,7 @@ p:last-child { margin-bottom: 0; }
 .btn-teal:hover { background: var(--teal-deep); color: #fff; box-shadow: 0 0 0 4px rgba(42, 100, 120, .18), 0 10px 30px -10px rgba(42, 100, 120, .55); }
 .btn-line { border-color: var(--border); color: var(--ink); background: var(--surface); }
 .btn-line:hover { border-color: var(--link); color: var(--ink); box-shadow: 0 0 0 4px rgba(42, 100, 120, .1); }
+.btn-sm { min-height: 2.75rem; padding: .45rem .8rem; font-size: .875rem; white-space: nowrap; }
 @media (prefers-color-scheme: dark) {
   .btn-teal { background: #8ac6d6; color: #0f1e23; }
   .btn-teal:hover { background: #b4dde8; color: #0f1e23; box-shadow: 0 0 0 4px rgba(138, 198, 214, .16), 0 10px 30px -10px rgba(138, 198, 214, .4); }
@@ -158,7 +161,18 @@ p:last-child { margin-bottom: 0; }
 .nav a:not(.btn) { text-decoration: none; color: var(--band-muted); padding: .5rem 0; }
 .nav a:not(.btn):hover, .nav a[aria-current="page"] { color: var(--band-ink); text-decoration: underline; text-decoration-color: var(--amber); text-decoration-thickness: 2px; text-underline-offset: .5em; }
 .nav .btn { min-height: 2.375rem; padding: .4375rem .9375rem; font-size: .9375rem; }
-@media (max-width: 47.99rem) { .nav .wide { display: none; } }
+@media (max-width: 47.99rem) { .nav > .wide { display: none; } }
+/* phones: the links the header has no room for, in a menu */
+.nav-menu { position: relative; }
+.nav-menu summary { list-style: none; cursor: pointer; color: var(--band-muted); padding: .5rem .25rem; min-height: 2.75rem; display: flex; align-items: center; }
+.nav-menu summary::-webkit-details-marker { display: none; }
+.nav-menu summary::after { content: "▾"; margin-left: .3rem; font-size: .8em; }
+.nav-menu[open] summary { color: var(--band-ink); }
+.nav-menu-panel { position: absolute; right: 0; top: calc(100% + .25rem); min-width: 12rem; padding: .5rem; display: flex; flex-direction: column; z-index: 60;
+  background: var(--band); border: 1px solid var(--band-hairline); border-radius: .75rem; box-shadow: 0 12px 32px rgba(0, 0, 0, .3); }
+.nav-menu-panel a { padding: .7rem .75rem !important; border-radius: .5rem; color: var(--band-ink) !important; }
+.nav-menu-panel a:hover { background: rgba(255, 255, 255, .08); text-decoration: none !important; }
+@media (min-width: 48rem) { .nav-menu { display: none; } }
 
 /* ---------- hero ---------- */
 
@@ -301,7 +315,7 @@ p:last-child { margin-bottom: 0; }
 .screen.read { background: #fffdf9; color: #1d1d1d; padding: 0 calc(var(--pw) * .06); font-family: var(--font-read); font-size: calc(var(--pw) * .052); line-height: 1.52; text-align: left; }
 .read .status { display: flex; justify-content: space-between; align-items: center; padding: calc(var(--pw) * .052) calc(var(--pw) * .05) 0; font: 600 calc(var(--pw) * .042)/1 var(--font-body); }
 .read .status i { width: calc(var(--pw) * .1); height: calc(var(--pw) * .04); border-radius: 3px; background: #1d1d1d; }
-.read h4 { font: 700 calc(var(--pw) * .068)/1.2 var(--font-body); letter-spacing: -.01em; color: #111; margin: 0 0 .5em; }
+.read h3 { font: 700 calc(var(--pw) * .068)/1.2 var(--font-body); letter-spacing: -.01em; color: #111; margin: 0 0 .5em; }
 .read p { margin: 0 0 .8em; hyphens: auto; }
 .read sup { font-size: .62em; color: #2a6478; text-decoration: underline; text-underline-offset: 1px; }
 .read mark { background: #f9e3a6; color: inherit; padding: .05em 0; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
@@ -689,7 +703,7 @@ p:last-child { margin-bottom: 0; }
 .read[data-theme="quiet"] { background: #262c30; color: #dde3e6; }
 .read[data-theme="black"] { background: #0c0e10; color: #d7dce0; }
 
-.read[data-theme="quiet"] h4, .read[data-theme="black"] h4 { color: #f4f6f7; }
+.read[data-theme="quiet"] h3, .read[data-theme="black"] h3 { color: #f4f6f7; }
 .read[data-theme="quiet"] .status i, .read[data-theme="black"] .status i { background: #dde3e6; }
 .read[data-theme="quiet"] .cite-sup, .read[data-theme="black"] .cite-sup { color: #8ac6d6; }
 .read[data-theme="quiet"] mark, .read[data-theme="black"] mark { background: rgba(242, 180, 90, .32); color: #fff; }
@@ -706,6 +720,9 @@ p:last-child { margin-bottom: 0; }
   cursor: pointer; border-radius: 2px; transition: background-color .15s;
 }
 .cite-sup:hover, .cite-sup[aria-expanded="true"] { background: rgba(42, 100, 120, .14); }
+/* a bigger place to tap than the small raised number */
+.cite-sup { position: relative; }
+.cite-sup::after { content: ""; position: absolute; inset: -12px -5px; }
 .read .figcard {
   width: 100%; text-align: left; cursor: pointer;
   transition: border-color .2s, transform .2s var(--ease), box-shadow .2s;
@@ -989,7 +1006,7 @@ html[data-color-scheme="light"] .hl mark[data-color="pink"] { background-image: 
    download buttons too. */
 .nav a, .nav .btn { white-space: nowrap; }
 @media (max-width: 29.99rem) {
-  .nav a[href="getting-started.html"]:not(.btn) { display: none; }
+  .nav > a[href="getting-started.html"]:not(.btn) { display: none; }
 }
 
 /* The Read card spans two rows: its figure (an iPhone screen, framed at the top and running off the card's

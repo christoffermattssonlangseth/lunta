@@ -7,8 +7,11 @@ name: Pages
 on:
   push:
     branches: [main]
-    paths: ['apple/citations/**', 'site/**', '.github/workflows/pages.yml']
+    paths: ['apple/citations/**', 'site/**', '.github/workflows/pages.yml', 'scripts/site-release-links.py']
   workflow_dispatch:
+  # daily, so the download buttons follow a new release (the release workflow's own events start no workflow)
+  schedule:
+    - cron: '17 6 * * *'
 
 permissions:
   contents: read
@@ -33,6 +36,15 @@ jobs:
           cp -R apple/citations/. _site/
           cp -R site/. _site/
           rm -rf _site/gdocs        # the Google Docs script is pasted from Lunta, not hosted
+      # the download buttons straight to the latest release's files (scripts/site-release-links.py); if
+      # GitHub doesn't answer, they keep going to the release page
+      - name: Point the download buttons at the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/${{ github.repository }}/releases/latest > release.json \
+            && python3 scripts/site-release-links.py _site release.json \
+            || echo "Latest release not read: the download buttons go to the release page"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
