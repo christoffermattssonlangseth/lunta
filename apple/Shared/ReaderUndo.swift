@@ -79,7 +79,7 @@ struct ReaderUndoMenuItems: View {
     }
 }
 
-#if DEBUG
+#if DEBUG && os(iOS)
 /// UI tests (`-shakeProbe`): what a shake would reach. A shake goes to the first responder's undo
 /// manager (up its responder chain), so this reports that manager's state: "shake:<undo>:<redo>:<first responder>".
 /// The simulators here have no Device › Shake, so the test reads this instead.
