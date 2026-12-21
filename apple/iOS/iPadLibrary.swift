@@ -33,6 +33,7 @@ struct iPadLibrary: View {
     @State private var reveal: String?
     @State private var opened = false
     @State private var narrow = false
+    @State private var detailWidth: CGFloat = 0
     @State private var adding = false
     @State private var input = ""
     @State private var asking = false
@@ -261,17 +262,24 @@ struct iPadLibrary: View {
 
     /// The detail column's placeholders: in portrait the list lies over the detail's left side
     /// (the split view's overlay), so they keep to the part beside it.
-    private var placeholderInset: CGFloat { narrow && columns != .detailOnly ? 380 : 0 }
+    /// The placeholder's room from the list lying over the detail (an iPad mini in portrait): only when the detail
+    /// column is wide enough to keep the text readable beside it. On a 13-inch in portrait or a mid-size Stage Manager
+    /// window the list sits beside the detail instead, and the inset squeezed the text to one letter per line.
+    private var placeholderInset: CGFloat { narrow && columns != .detailOnly && detailWidth >= 380 + 320 ? 380 : 0 }
 
     @ViewBuilder private var detail: some View {
         if model.source == .alerts {
             ContentUnavailableView("New for You", systemImage: "sparkles",
                                    description: Text("Pick a paper to see what it's about and why it fits your research."))
                 .padding(.leading, placeholderInset)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detailWidth = $0 }
         } else if model.source == .discover {
             ContentUnavailableView("Discover New Papers", systemImage: "globe.europe.africa",
                                    description: Text("Search for papers beyond your library, then pick one."))
                 .padding(.leading, placeholderInset)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detailWidth = $0 }
         } else if let id = selected, model.paper(id) != nil {
             ReaderView(paperID: id)
                 .id(id)
@@ -288,6 +296,8 @@ struct iPadLibrary: View {
             ContentUnavailableView("No paper selected", systemImage: "doc.text",
                                    description: Text("Pick a paper to read it here. Add papers with ⌘N, or drop PDFs on the list."))
                 .padding(.leading, placeholderInset)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detailWidth = $0 }
         }
     }
 
