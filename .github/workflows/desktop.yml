@@ -82,7 +82,7 @@ jobs:
           plat=${{ runner.os == 'Windows' && 'win-x64' || 'linux-x64' }}
           mkdir -p desktop/src-tauri/pdfium
           curl -fsSL "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8152/pdfium-$plat.tgz" | tar xz -C desktop/src-tauri/pdfium
-          ls desktop/src-tauri/pdfium/bin desktop/src-tauri/pdfium/lib 2>/dev/null
+          find desktop/src-tauri/pdfium -name "*pdfium*"
 
       - name: Install frontend dependencies
         working-directory: desktop
