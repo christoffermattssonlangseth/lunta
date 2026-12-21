@@ -45,7 +45,7 @@ extension ReaderController {
                 return
             }
             if provider != .lunta, provider.apiKey == nil {
-                explainStatus = .failed("Add your \(provider.company) API key in Settings › Explanations to explain with \(provider.name).")
+                explainStatus = .failed((provider.missingSetup ?? "Set up \(provider.name) in Settings › Explanations.") + " Then explain with \(provider.name).")
                 return
             }
             let who = provider == .lunta ? engine.modelLabel : provider.label

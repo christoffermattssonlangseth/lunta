@@ -1,5 +1,5 @@
-// Ask with Claude or ChatGPT: the Ask panel's conversation (Assistant.swift) on the reader's own
-// API key (ExplainModels.swift), with the same tools Apple's model gets (find in the paper, read a
+// Ask with Claude or ChatGPT, or another service with an API like theirs: the Ask panel's
+// conversation (Assistant.swift) on the reader's own API key (ExplainModels.swift), with the same tools Apple's model gets (find in the paper, read a
 // section, search the library, propose a change…). Each tool's FoundationModels schema is sent as
 // JSON schema; the model's tool calls are run through the tool itself, and its answer streams in.
 // The conversation is kept here, in each API's own form, for the next question.
@@ -48,7 +48,8 @@ final class CloudChat {
     private let key: String
     private let instructions: String
     private let tools: [CloudTool]
-    /// Claude: the messages so far. ChatGPT: the input items so far.
+    /// Claude (and Messages-format services): the messages so far. ChatGPT: the input items so far.
+    /// Chat Completions services: the messages so far, without the system message.
     private var history: [[String: Any]] = []
     /// Tool rounds in one answer, at most.
     private let maxRounds = 10
@@ -62,16 +63,18 @@ final class CloudChat {
 
     /// Asks `q`; `onText` gets the answer so far as it streams (all rounds' text, in order).
     func send(_ q: String, onText: @escaping @MainActor (String) -> Void) async throws {
-        history.append(provider == .claude ? ["role": "user", "content": q] : ["role": "user", "content": q])
+        history.append(["role": "user", "content": q])
         var shown = ""
         for _ in 0..<maxRounds {
             try Task.checkCancellation()
             let prefix = shown.isEmpty ? "" : shown + "\n\n"
             let round: (text: String, calls: [(id: String, name: String, json: String)])
-            if provider == .claude {
+            if provider.speaksMessages {
                 round = try await claudeRound { t in await onText(prefix + t) }
-            } else {
+            } else if provider == .chatgpt {
                 round = try await openAIRound { t in await onText(prefix + t) }
+            } else {
+                round = try await chatRound { t in await onText(prefix + t) }
             }
             if !round.text.isEmpty { shown = prefix + round.text }
             if round.calls.isEmpty { return }
@@ -84,13 +87,15 @@ final class CloudChat {
                 } else {
                     out = "There is no tool called \(c.name)."
                 }
-                if provider == .claude {
+                if provider.speaksMessages {
                     results.append(["type": "tool_result", "tool_use_id": c.id, "content": out])
-                } else {
+                } else if provider == .chatgpt {
                     results.append(["type": "function_call_output", "call_id": c.id, "output": out])
+                } else {
+                    results.append(["role": "tool", "tool_call_id": c.id, "content": out])
                 }
             }
-            if provider == .claude {
+            if provider.speaksMessages {
                 history.append(["role": "user", "content": results])
             } else {
                 history.append(contentsOf: results)
@@ -108,11 +113,11 @@ final class CloudChat {
     // MARK: Claude (Messages API, streamed)
 
     private func claudeRound(_ onText: @escaping (String) async -> Void) async throws -> (text: String, calls: [(id: String, name: String, json: String)]) {
-        var r = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
-        r.setValue(key, forHTTPHeaderField: "x-api-key")
-        r.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version")
+        var r = try request()
+        provider.authorize(&r, key: key)
         var body: [String: Any] = ["model": provider.model, "max_tokens": 16000, "stream": true,
-                                   "thinking": ["type": "adaptive"], "system": instructions, "messages": history]
+                                   "system": instructions, "messages": history]
+        if provider == .claude { body["thinking"] = ["type": "adaptive"] }
         if !tools.isEmpty {
             body["tools"] = tools.map { ["name": $0.name, "description": $0.description, "input_schema": $0.schema] as [String: Any] }
         }
@@ -144,7 +149,7 @@ final class CloudChat {
             case "message_delta":
                 if let s = (event["delta"] as? [String: Any])?["stop_reason"] as? String { stop = s }
             case "error":
-                throw CloudExplainer.Failure(message: "Anthropic: " + (((event["error"] as? [String: Any])?["message"] as? String) ?? "the answer stopped."))
+                throw CloudExplainer.Failure(message: "\(provider.company): " + (((event["error"] as? [String: Any])?["message"] as? String) ?? "the answer stopped."))
             default: break
             }
         }
@@ -161,7 +166,7 @@ final class CloudChat {
         }
         if !content.isEmpty { history.append(["role": "assistant", "content": content]) }
         if stop == "refusal" && text.isEmpty {
-            throw CloudExplainer.Failure(message: "Claude declined to answer that.")
+            throw CloudExplainer.Failure(message: "\(provider.name) declined to answer that.")
         }
         return (text, stop == "tool_use" ? calls : [])
     }
@@ -169,8 +174,8 @@ final class CloudChat {
     // MARK: ChatGPT (Responses API, streamed)
 
     private func openAIRound(_ onText: @escaping (String) async -> Void) async throws -> (text: String, calls: [(id: String, name: String, json: String)]) {
-        var r = URLRequest(url: URL(string: "https://api.openai.com/v1/responses")!)
-        r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        var r = try request()
+        provider.authorize(&r, key: key)
         var body: [String: Any] = ["model": provider.model, "instructions": instructions, "input": history,
                                    "stream": true, "max_output_tokens": 16000]
         if !tools.isEmpty {
@@ -201,6 +206,58 @@ final class CloudChat {
         return (text, calls)
     }
 
+    // MARK: another service (Chat Completions, streamed)
+
+    private func chatRound(_ onText: @escaping (String) async -> Void) async throws -> (text: String, calls: [(id: String, name: String, json: String)]) {
+        var r = try request()
+        provider.authorize(&r, key: key)
+        var body: [String: Any] = ["model": provider.model, "stream": true,
+                                   "messages": [["role": "system", "content": instructions]] + history]
+        if !tools.isEmpty {
+            body["tools"] = tools.map { ["type": "function", "function": ["name": $0.name, "description": $0.description,
+                                                                          "parameters": $0.schema] as [String: Any]] as [String: Any] }
+        }
+        var text = ""
+        var calls: [Int: (id: String, name: String, json: String)] = [:]
+        for try await event in try await events(r, body) {
+            if let e = event["error"] {
+                let m = ((e as? [String: Any])?["message"] as? String) ?? (e as? String) ?? "the answer stopped."
+                throw CloudExplainer.Failure(message: "\(provider.company): \(m)")
+            }
+            guard let delta = (event["choices"] as? [[String: Any]])?.first?["delta"] as? [String: Any] else { continue }
+            if let t = delta["content"] as? String, !t.isEmpty {
+                text += t
+                await onText(text)
+            }
+            for (n, c) in ((delta["tool_calls"] as? [[String: Any]]) ?? []).enumerated() {
+                let i = c["index"] as? Int ?? n
+                var call = calls[i] ?? (id: "", name: "", json: "")
+                if let id = c["id"] as? String, !id.isEmpty { call.id = id }
+                let f = c["function"] as? [String: Any] ?? [:]
+                if let name = f["name"] as? String, !name.isEmpty { call.name = name }
+                call.json += f["arguments"] as? String ?? ""
+                calls[i] = call
+            }
+        }
+        let made = calls.keys.sorted().compactMap { calls[$0] }.enumerated().map { n, c in
+            (id: c.id.isEmpty ? "call_\(history.count)_\(n)" : c.id, name: c.name, json: c.json.isEmpty ? "{}" : c.json)
+        }
+        var message: [String: Any] = ["role": "assistant", "content": text]
+        if !made.isEmpty {
+            message["tool_calls"] = made.map { ["id": $0.id, "type": "function", "function": ["name": $0.name, "arguments": $0.json]] as [String: Any] }
+        }
+        history.append(message)
+        return (text, made)
+    }
+
+    /// A request to the chosen model's API.
+    private func request() throws -> URLRequest {
+        guard let url = provider.endpoint else {
+            throw CloudExplainer.Failure(message: provider.missingSetup ?? "Set up \(provider.name) in Settings › Explanations.")
+        }
+        return URLRequest(url: url)
+    }
+
     // MARK: server-sent events
 
     /// The request's server-sent events, as JSON objects (an error status is thrown, with the API's message).
@@ -217,15 +274,7 @@ final class CloudChat {
             var raw = Data()
             for try await b in bytes { raw.append(b); if raw.count > 20_000 { break } }
             let json = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any] ?? [:]
-            let said = ((json["error"] as? [String: Any])?["message"] as? String) ?? ""
-            let who = provider.company
-            switch status {
-            case 401, 403: throw CloudExplainer.Failure(message: "\(who) refused the API key. Check it in Settings › Explanations.")
-            case 404 where provider == .chatgpt:
-                throw CloudExplainer.Failure(message: "OpenAI doesn't know the model “\(provider.model)”. Set another in Settings › Explanations. \(said)")
-            case 429: throw CloudExplainer.Failure(message: "\(who) says too many requests, or the account is out of credit. \(said)")
-            default: throw CloudExplainer.Failure(message: "\(who) couldn't answer (\(status)). \(said)")
-            }
+            throw CloudExplainer.failure(provider, status, json)
         }
         return AsyncThrowingStream { cont in
             let t = Task {
