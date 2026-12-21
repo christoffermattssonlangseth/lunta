@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "resources": {
+      "pdfium/lib/libpdfium.so": "libpdfium.so",
+      "pdfium/LICENSE": "PDFium-LICENSE.txt"
+    }
+  }
+}

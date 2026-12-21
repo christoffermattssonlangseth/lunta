@@ -19,3 +19,6 @@ android/.cache/
 android/.gradle/
 android/local.properties
 android/screenshots/
+
+# PDFium for the Windows/Linux installers (downloaded by the Desktop app workflow)
+desktop/src-tauri/pdfium/

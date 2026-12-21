@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 /// Where PDFium is looked for, in order: `$PDFIUM_PATH` (the library file or its folder), next
-/// to the executable (and in `../lib`, `../Frameworks`, `../Resources` from it), then the
+/// to the executable (and in `../lib`, `../lib/Lunta`, `../Frameworks`, `../Resources` from it), then the
 /// system library search path.
 pub fn pdfium() -> Result<&'static Pdfium> {
     static P: OnceLock<std::result::Result<Pdfium, String>> = OnceLock::new();
@@ -45,7 +45,8 @@ fn candidate_paths() -> Vec<PathBuf> {
     }
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) {
         out.push(dir.join(&name));
-        for sub in ["../lib", "../Frameworks", "../Resources", "lib"] {
+        // ../lib/Lunta: the Linux app's resources (.deb, AppImage), for lunta-mcp beside it in bin/
+        for sub in ["../lib", "../lib/Lunta", "../Frameworks", "../Resources", "lib"] {
             out.push(dir.join(sub).join(&name));
         }
     }

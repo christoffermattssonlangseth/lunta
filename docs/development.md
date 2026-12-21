@@ -1155,6 +1155,12 @@ mkdir -p ~/pdfium && curl -L https://github.com/bblanchon/pdfium-binaries/releas
 PDFIUM_PATH=~/pdfium/lib cargo run --release --bin paper2epub -- --offline paper.pdf out/
 ```
 
+Lunta for Windows and Linux ships it: the Desktop app workflow downloads it into `desktop/src-tauri/pdfium/`
+(ignored by git) and `tauri.windows.conf.json` / `tauri.linux.conf.json` bundle it as a resource, beside the
+`.exe` on Windows and in `/usr/lib/Lunta/` in the .deb and AppImage; the app points `PDFIUM_PATH` there at start,
+and `lunta-mcp` finds it in `../lib/Lunta`. To build the installers by hand, put the release's files in
+`desktop/src-tauri/pdfium/` first.
+
 How apps should ship it (include PDFium's `LICENSE`, BSD-3-Clause, and its `licenses/`):
 
 - **Windows:** `pdfium-win-x64.tgz` (or `-arm64`); put `bin/pdfium.dll` next to the app's `.exe`.

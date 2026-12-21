@@ -915,6 +915,14 @@ pub fn run() {
             std::thread::spawn(move || responder.respond(serve(&app, &path)));
         })
         .setup(|app| {
+            // PDFium (the PDF's own text, reading views from PDFs) comes with the Windows and Linux
+            // installers, beside the app's resources (tauri.windows/linux.conf.json)
+            #[cfg(not(target_os = "macos"))]
+            if std::env::var_os("PDFIUM_PATH").is_none() {
+                if let Ok(dir) = app.path().resource_dir() {
+                    std::env::set_var("PDFIUM_PATH", dir);
+                }
+            }
             let config_dir = app.path().app_config_dir()?;
             let cache_root = app.path().app_cache_dir()?;
             let s = settings::load(&config_dir);
