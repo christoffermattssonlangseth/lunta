@@ -555,6 +555,7 @@ p:last-child { margin-bottom: 0; }
 .prose li { margin-bottom: .5rem; }
 .prose li::marker { color: var(--kicker); }
 .prose .muted { color: var(--muted); }
+.table-wrap { overflow-x: auto; }
 .prose table { width: 100%; border-collapse: collapse; font-size: .9375rem; }
 .prose .table-scroll { margin: 1.5rem 0; }
 .prose .table-scroll table { min-width: 34rem; }

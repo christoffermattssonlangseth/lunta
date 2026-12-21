@@ -1,0 +1,36 @@
+# Lunta
+
+> Lunta is a free, open-source (MIT) reader and reference manager for scientific papers, for Mac, iPhone, iPad, Windows, Linux and Android, with a browser extension for Chrome, Edge, Firefox and Safari. It turns each paper into a reflowable reading view that fits the screen, keeps highlights and notes in sync through the user's own iCloud Drive or Google Drive (no Lunta account or server), and cites in Word, Google Docs and LaTeX.
+
+Good fit for: researchers, students and clinicians who read many journal articles and preprints, especially on a phone or iPad; people looking for a free alternative to Zotero, Mendeley, Paperpile, ReadCube Papers or EndNote; people who want AI help with papers that runs on their own device; people who want an AI agent (Claude, Codex, Cursor or any MCP client) to work with their reference library.
+
+Key facts:
+- Price: free on every platform. No subscription, no account, no ads, no analytics.
+- Reading view: made from the paper's best source (publisher's open XML, arXiv, bioRxiv, medRxiv, the journal's web page, or the PDF). Figures open large, citations are tappable, equations render. From the PDF alone it keeps 99% of the text (median over 200 PubMed Central papers; 0.95 token F1 against the publisher's XML). The PDF is always one tap away.
+- iPad: Apple Pencil highlighting in the reading view and the PDF, scroll or turn pages, the figure being discussed shown beside the text in landscape.
+- Highlights and notes: four colours, sync everywhere, searchable, and re-anchor when a paper's reading view is rebuilt.
+- Citing: Lunta Citations for Word (Mac, Windows, Word on the web); Google Docs through the browser extension; LaTeX/Overleaf with fixed citation keys and a self-updating .bib file. 12 built-in styles (APA, Vancouver, Nature, Cell, IEEE, Harvard, Chicago, MLA, AMA, Science, PNAS, ACS) and about 10,000 CSL journal styles.
+- Switching: imports BibTeX and RIS exports from Zotero, Mendeley, EndNote, ReadCube and others, with PDFs, tags and notes; duplicates are merged.
+- Adding papers: by DOI, PubMed ID, arXiv link, PDF or the browser extension; finds legal open-access PDFs.
+- New for You: daily recommendations of new papers matching the user's research, with reasons; can learn from the user's ORCID record.
+- AI: Explain a passage, Ask about a paper or the whole library, and summaries, run on device (Apple Intelligence or an open Qwen3 model). Optionally Claude or ChatGPT with the user's own API key on Apple devices; Lunta asks before sending a paper's text.
+- AI agents: the Mac app includes an MCP server (lunta-mcp). Tools include search_papers, read_paper, get_paper, add_paper, find_pdf, add_to_collection, tag_papers, add_highlight, list_highlights, cite, check_references and find_new_papers. Every agent change is logged and can be undone. Setup: Lunta › Connect AI Agents…, or `claude mcp add lunta -- /Applications/Lunta.app/Contents/MacOS/lunta-mcp`.
+- Listening: papers read aloud with a natural on-device voice.
+- Requirements: macOS 15+ on Apple silicon; iOS/iPadOS 18+; current Windows, Linux and Android.
+
+## Pages
+
+- [Home](https://getlunta.app/): overview
+- [Features](https://getlunta.app/features.html): every feature in detail
+- [Questions and answers](https://getlunta.app/faq.html): short answers on price, platforms, sync, switching, citing, AI and agents
+- [Compared with Zotero, Mendeley and Paperpile](https://getlunta.app/compare.html): an honest comparison
+- [Download](https://getlunta.app/download.html): Mac, Windows, Linux, Android, browser extension
+- [Getting started](https://getlunta.app/getting-started.html): setup, sync, importing, citing
+- [Privacy policy](https://getlunta.app/app-privacy.html)
+
+## Links
+
+- [App Store (iPhone, iPad)](https://apps.apple.com/app/lunta/id6835403752)
+- [Source code and releases on GitHub](https://github.com/christoffermattssonlangseth/lunta)
+- [Chrome Web Store](https://chromewebstore.google.com/detail/hdgaobkaokmnkeckgebkbnflfgighipi)
+- [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/lunta/)
