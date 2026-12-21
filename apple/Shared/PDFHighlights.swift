@@ -345,6 +345,8 @@ private struct HighlightablePDFView: UIViewRepresentable {
     let url: URL
     let highlighter: PDFHighlighter
     var citations: PDFCitations?
+    /// A Pencil stroke has selected a passage (PDFPencil.swift): highlight it.
+    var onPencilStroke: () -> Void = {}
     func makeUIView(context: Context) -> PDFView {
         let v = CitingPDFView()
         v.readerUndo = context.environment.undoManager
@@ -368,9 +370,18 @@ private struct HighlightablePDFView: UIViewRepresentable {
         }
         highlighter.attach(v)
         citations?.attach(v)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            let pencil = PDFPencil(v, ink: highlighter.ink)
+            pencil.onStroke = onPencilStroke
+            v.pencil = pencil
+        }
         return v
     }
-    func updateUIView(_ v: PDFView, context: Context) { (v as? CitingPDFView)?.readerUndo = context.environment.undoManager }
+    func updateUIView(_ v: PDFView, context: Context) {
+        guard let v = v as? CitingPDFView else { return }
+        v.readerUndo = context.environment.undoManager
+        v.pencil?.onStroke = onPencilStroke
+    }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
@@ -459,7 +470,10 @@ struct PDFReader: View {
                                     onSelectionFinished: onSelectionFinished,
                                     onExitHighlightMode: highlightModeColor == nil ? nil : onExitHighlightMode)
         #else
-        return HighlightablePDFView(url: url, highlighter: highlighter, citations: citations)
+        return HighlightablePDFView(url: url, highlighter: highlighter, citations: citations) {
+            // the colour new highlights get (the highlighter button's, as in the reading view)
+            highlight(HighlightColor(rawValue: UserDefaults.standard.string(forKey: "highlightModeColor") ?? "") ?? .yellow, note: false)
+        }
         #endif
     }
 

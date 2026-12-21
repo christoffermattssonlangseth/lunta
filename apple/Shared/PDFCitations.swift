@@ -175,6 +175,13 @@ final class CitingPDFView: PDFView {
     /// one of its own, with nothing of the reader's highlights in it).
     weak var readerUndo: UndoManager?
     override var undoManager: UndoManager? { readerUndo ?? super.undoManager }
+    /// The Pencil's highlighting (PDFPencil.swift): kept out of the scroll view as PDFKit lays out.
+    var pencil: PDFPencil?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        pencil?.keepScrollingFromPencil()
+    }
 
     override func go(to destination: PDFDestination) {
         if let t = lastTouch, Date().timeIntervalSince(t.time) < 1, let onLink {

@@ -223,7 +223,12 @@ struct ReaderView: View {
                     ReaderUndoButtons(undo: undoButtons)
                 }
                 // iPad: draw on the PDF's pages with Apple Pencil (PencilInk.swift)
-                if mode == .pdf, pdfURL != nil, UIDevice.current.userInterfaceIdiom == .pad { PDFMarkupButton(ink: pdfHighlights.ink) }
+                if mode == .pdf, pdfURL != nil, UIDevice.current.userInterfaceIdiom == .pad {
+                    // the Pencil's two modes: Lunta's highlights (PDFPencil.swift; shown in both views)
+                    // or Apple's drawing tools (Markup). Tap to choose; hold for the colour.
+                    PDFPencilHighlightButton(ink: pdfHighlights.ink, color: $highlightModeColor)
+                    PDFMarkupButton(ink: pdfHighlights.ink)
+                }
                 if mode == .reading, book != nil {
                     // figures up front; listening is in the … menu (the narration bar has its stop button)
                     FiguresButton(controller: controller) { showFigures = true }
