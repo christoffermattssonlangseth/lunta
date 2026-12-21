@@ -1002,6 +1002,8 @@ struct EpubWebViewIOS: UIViewRepresentable {
         sv.alwaysBounceVertical = !paged
         sv.showsVerticalScrollIndicator = !paged
         sv.isDirectionalLockEnabled = paged
+        // three fingers are iPadOS's undo and redo swipes: in pages a sideways one turned the page instead
+        sv.panGestureRecognizer.maximumNumberOfTouches = paged ? 2 : Int.max
     }
 
     static func style(_ t: ReaderTheme) -> UIUserInterfaceStyle {
