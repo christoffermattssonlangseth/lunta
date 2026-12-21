@@ -265,3 +265,24 @@ fn unknown_doi() {
     assert_eq!(e.to_string(), "bioRxiv and medRxiv don't know 10.1101/2099.01.01.000001");
     assert_eq!(asked.lock().unwrap().len(), 2);
 }
+
+/// A new preprint whose XML body is only an empty "Main text" section is abstract-only, so Lunta makes the reading
+/// view from the PDF (a user's 70-page preprint got a reading view with the abstract alone).
+#[test]
+fn an_empty_main_text_is_only_the_abstract() {
+    let empty = r#"<article><front><article-meta><abstract><p>Tissues are organized across spatial scales.</p></abstract></article-meta></front><body><sec id="s1"><title>Main text</title></sec><sec id="s2"><title>Supplementary Material</title><supplementary-material><media xlink:href="media-1.pdf"/></supplementary-material></sec></body></article>"#;
+    assert_eq!(body_words(empty), 0);
+    assert_eq!(body_words("<article><front/></article>"), 0);
+    let full = String::from_utf8(fixture("biorxiv-657197v1.source.xml")).unwrap();
+    assert!(body_words(&full) > 2000, "{}", body_words(&full));
+
+    let fetch = |u: &str| -> Result<Response> {
+        match u {
+            "https://api.biorxiv.org/details/biorxiv/10.1101/657197" => ok(fixture("biorxiv-657197-details.json")),
+            "https://www.biorxiv.org/content/biorxiv/early/2019/06/03/657197.source.xml" => ok(empty.as_bytes().to_vec()),
+            _ => status(404),
+        }
+    };
+    let e = source_with("10.1101/657197", None, &fetch, &no_epmc, &Options::default()).err().unwrap();
+    assert!(e.to_string().contains("has only the abstract"), "{e}");
+}

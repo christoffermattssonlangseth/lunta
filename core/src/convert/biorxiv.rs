@@ -261,6 +261,17 @@ pub fn mark_missing(xml: &str, list: &[(String, Kind, String)], got: &HashMap<St
 /// version's JATS XML with its images; when the site stops answering for images, Europe PMC's
 /// copy of that version if it has one (its figures come without a limit), else the XML with the
 /// images it got.
+/// Words in the XML's body, without its headings: a new preprint's XML can have a body with nothing but an empty
+/// "Main text" section (and a supplementary-material pointer) until bioRxiv has its full text.
+pub fn body_words(xml: &str) -> usize {
+    static TAG: OnceLock<Regex> = OnceLock::new();
+    static TITLE: OnceLock<Regex> = OnceLock::new();
+    let Some(start) = xml.find("<body") else { return 0 };
+    let end = xml[start..].find("</body>").map_or(xml.len(), |e| start + e);
+    let body = TITLE.get_or_init(|| Regex::new(r"(?s)<title\b[^>]*>.*?</title>").unwrap()).replace_all(&xml[start..end], " ");
+    super::webpage::words(&TAG.get_or_init(|| Regex::new(r"<[^>]*>").unwrap()).replace_all(&body, " "))
+}
+
 pub fn source(doi: &str, version: Option<u32>, o: &Options) -> Result<Source> {
     let d = doi.to_string();
     let epmc = move |o: &Options| super::resolver::europe_pmc_by_query(&format!("DOI:\"{d}\""), &d, true, o);
@@ -324,7 +335,8 @@ pub fn source_with(doi: &str, version: Option<u32>, fetch: Fetch, epmc: &dyn Fn(
     }
     let Some(xml) = xml else { return Err(fail(format!("{server} returned no XML for {doi}"))) };
     let text = String::from_utf8_lossy(&xml).into_owned();
-    if !text.contains("<body") {
+    if body_words(&text) < 250 {
+        // a new preprint's XML can have a body with only an empty "Main text" section: then the PDF is used
         return Err(fail(format!("{server}'s XML of {doi} has only the abstract")));
     }
     let list = graphics(&text, &base);
