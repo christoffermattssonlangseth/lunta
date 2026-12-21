@@ -34,7 +34,15 @@ struct CitationsView: View {
                 GroupBox {
                     VStack(alignment: .leading, spacing: 10) {
                         Label("Google Docs", systemImage: "doc.text").font(.headline)
+                        Text("Easiest: Lunta’s browser extension adds **Lunta** to every Google Docs document, once installed, with nothing to copy into each document. It comes with Lunta for Safari; for Chrome and Firefox it is in their stores.")
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 12) {
+                            Link("Chrome Web Store", destination: URL(string: "https://chromewebstore.google.com/detail/hdgaobkaokmnkeckgebkbnflfgighipi")!)
+                            Link("Firefox Add-ons", destination: URL(string: "https://addons.mozilla.org/firefox/addon/lunta/")!)
+                        }
                         step(1, "Do step 1 above (Chrome and Safari use the same certificate).", done: trusted) { EmptyView() }
+                        Text("Without the extension, add Lunta’s Apps Script to each document:")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         step(2, "In your document: Extensions › Apps Script. Replace the code in Code.gs with this:", done: false) {
                             Button(copied == "code" ? "Copied" : "Copy Code.gs") { copy(CitationsSetup.googleCode(), "code") }
                         }
@@ -47,7 +55,7 @@ struct CitationsView: View {
                             Text(CitationServer.token).font(.body.monospaced()).textSelection(.enabled)
                             Button(copied == "key" ? "Copied" : "Copy") { copy(CitationServer.token, "key") }
                         }
-                        Text("A co-author with Lunta on their own Mac enters their key when the sidebar asks for it. After updating Lunta, copy both files again if Lunta’s release notes say the add-in changed.")
+                        Text("A co-author with Lunta on their own Mac enters their key when the sidebar asks for it. After updating Lunta, copy both files again if Lunta’s release notes say the add-in changed. A citation’s link (margins.local) is how Lunta finds it in the document; it isn’t a page to open.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(6)
