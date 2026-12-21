@@ -183,6 +183,17 @@
             }
           }
         });
+        // one button for this device's file, above the table (its first row: Linux has two, the .deb first)
+        var mine = document.querySelector("[data-download-mine]");
+        var row = document.querySelector('tr[data-os="' + key + '"]');
+        var file = row && row.querySelector("a[data-asset]");
+        if (mine && file && /\/releases\/download\//.test(file.href)) {
+          var link = mine.querySelector("a");
+          link.href = file.href;
+          var names = { mac: "Mac", win: "Windows", linux: "Linux (.deb)", android: "Android" };
+          mine.querySelector("[data-download-mine-label]").textContent = "Download for " + names[key];
+          mine.hidden = false;
+        }
       }
     }
   })();

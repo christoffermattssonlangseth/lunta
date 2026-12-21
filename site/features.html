@@ -68,6 +68,7 @@
       <a class="wide" href="#platforms">Platforms</a>
       <a class="wide" href="#privacy">Privacy</a>
       <a href="getting-started.html">Getting started</a>
+      <details class="nav-menu"><summary aria-label="Menu">Menu</summary><div class="nav-menu-panel"><a href="features.html">Features</a><a href="#platforms">Platforms</a><a href="#privacy">Privacy</a><a href="getting-started.html">Getting started</a><a href="support.html">Support</a></div></details>
       <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch color theme" title="Switch light / dark theme"><span class="t-icon" aria-hidden="true">◐</span></button>
       <a class="btn btn-amber" href="download.html">Download</a>
     </nav>
@@ -95,7 +96,7 @@
           <div class="txt">
             <p class="kicker"><svg aria-hidden="true"><use href="#i-read"/></svg>Read</p>
             <h3>Figures, citations and equations that work on a phone</h3>
-            <p>Tap a figure, or “Fig. 2” in the text, to see it large with its caption, then swipe through the paper's figures. Tap a citation to see the reference and add it to your library. Scroll or turn pages in Light, Paper, Quiet or Black.</p>
+            <p>Tap a figure, or “Fig. 2” in the text, to see it large with its caption, then swipe through the paper's figures. Tap a citation to see the reference and add it to your library, or an author's name for their other papers. On an iPad in landscape, the figure the text is talking about shows beside it. Scroll or turn pages in Light, Paper, Quiet or Black.</p>
           </div>
           <p class="credit">Figure from Kukanja et al., <em>Cell</em> 2024, <a href="https://doi.org/10.1016/j.cell.2024.02.030">CC BY 4.0</a></p>
           <div class="art"><div class="shot-crop"><img src="images/kukanja-figure-900.webp" width="900" height="913" loading="lazy" alt="The figure viewer on iPhone: Fig. 1 of the paper, all its panels, shown large over the text with the start of its caption."></div></div>
@@ -105,7 +106,7 @@
           <div class="txt">
             <p class="kicker"><svg aria-hidden="true"><use href="#i-highlight"/></svg>Highlight</p>
             <h3>Highlights that last</h3>
-            <p>Four colors and notes, in the reading view or the PDF, and Apple Pencil on iPad. They sync everywhere and are searchable, and they find their place again when a paper gets a better reading view.</p>
+            <p>Four colors and notes, in the reading view or the PDF. On iPad, stroke along a line with Apple Pencil to highlight it, and undo with a tap. They sync everywhere and are searchable, and nearly all find their place again when a paper gets a better reading view.</p>
           </div>
           <div class="vg" data-hl-demo>
             <p class="hl">We demonstrated that <mark data-color="yellow">disease-associated (DA)-glia arise independently of lesions and are dynamically induced and resolved</mark> over the disease course.</p>
@@ -125,9 +126,9 @@
 
         <article class="cell c-ai reveal" id="ai">
           <div class="txt">
-            <p class="kicker"><svg aria-hidden="true"><use href="#i-chip"/></svg>On-device AI</p>
-            <h3>A summary on top, and answers from the paper</h3>
-            <p>Ask about a paper or your whole library. It runs on your device, with Apple Intelligence or an open Qwen3 model downloaded once. Nothing is sent to a server.</p>
+            <p class="kicker"><svg aria-hidden="true"><use href="#i-chip"/></svg>AI</p>
+            <h3>Explain a passage, ask the paper</h3>
+            <p>Select a passage and <strong>Explain</strong> says what it means for you, defines its terms and takes equations symbol by symbol; the explanation is kept in the paper. Ask about a paper or your whole library, and get a summary on top. It runs on your device, with Apple Intelligence or an open Qwen3 model downloaded once. On Mac, iPhone and iPad you can use Claude or ChatGPT with your own API key instead; Lunta asks before a paper's text is sent.</p>
           </div>
           <div class="vg summary" data-ai-demo>
             <div class="ai-head">
@@ -193,7 +194,7 @@
         <article class="cell c-sync reveal" id="library">
           <div class="txt">
             <p class="kicker"><svg aria-hidden="true"><use href="#i-cloud"/></svg>Library and sync</p>
-            <h3>In your own cloud. No account.</h3>
+            <h3>In your own cloud. No Lunta account.</h3>
             <p>Add papers by DOI, PubMed ID, arXiv link or PDF; Lunta finds legal open-access PDFs. Bring your library from Zotero, Mendeley, ReadCube or EndNote.</p>
           </div>
           <div class="vg sync" aria-hidden="true">
@@ -207,7 +208,7 @@
           <div class="txt">
             <p class="kicker"><svg aria-hidden="true"><use href="#i-sun"/></svg>New for You</p>
             <h3>New papers, every morning</h3>
-            <p>Picks that match your research, with why each one is there. Add your ORCID iD and Lunta also learns from your own papers.</p>
+            <p>Picks that match your research, with why each one is there. Add your ORCID iD and Lunta also learns from your own papers, and follow the authors you read.</p>
           </div>
           <div class="art"><div class="shot-crop"><img src="images/new-for-you-900.webp" width="900" height="837" loading="lazy" alt="New for You on iPhone: when today's picks were made, and a card for a new preprint with a one-line description and an Add button."></div></div>
         </article>
@@ -225,7 +226,7 @@
           <div class="txt">
             <p class="kicker"><svg aria-hidden="true"><use href="#i-agent"/></svg>AI agents</p>
             <h3>Hand the legwork to an agent. Keep the final say.</h3>
-            <p>Connect Claude, Cursor or any MCP client to Lunta for Mac (<strong>Lunta › Connect AI Agents…</strong>). An agent can look up papers, add them with their open-access PDF, file them in folders, highlight passages and format citations. Every change it makes goes into its own change log, so you can see it and undo it.</p>
+            <p>Connect Claude, Codex, Cursor or any MCP client to Lunta for Mac (<strong>Lunta › Connect AI Agents…</strong>). An agent can look up papers, add them with their open-access PDF, file them in folders, highlight passages and format citations. Every change it makes goes into its own change log, so you can see it and undo it.</p>
           </div>
           <div class="agent-side">
             <div class="chips" role="group" aria-label="Preview an agent tool">
@@ -259,7 +260,7 @@
       <div class="section-head reveal">
         <p class="kicker">From PDF to reading view</p>
         <h2 id="numbers-title">The paper, made for your screen</h2>
-        <p class="lead">Lunta builds a reading view from each paper's best source: the open XML version, arXiv, the journal's web page, or the PDF itself. Text that fits the screen, figures you can open, citations you can tap. The PDF stays one tap away.</p>
+        <p class="lead">Lunta builds a reading view from each paper's best source: the open XML version, arXiv, bioRxiv and medRxiv, the journal's web page, or the PDF itself. Text that fits the screen, figures you can open, citations you can tap. The PDF stays one tap away.</p>
       </div>
       <div class="proof">
         <div class="reveal"><b data-count-to="99" data-count-suffix="%" data-count-decimals="0">99%</b><div class="proof-meter" aria-hidden="true"><i></i></div><span>of the text kept (median) when the reading view is made from the PDF</span></div>
@@ -345,36 +346,36 @@
       <div class="section-head reveal">
         <p class="kicker">Platforms</p>
         <h2 id="platforms-title">One library on all your devices</h2>
-        <p class="lead">A native app on each platform, on one shared core. A Mac keeps iCloud Drive and Google Drive in sync, so one library can span all of them.</p>
+        <p class="lead">A native app on each platform, on one shared core. Keep your library in your own Google Drive and it is the same on every device, no Mac needed. On Apple devices iCloud Drive works too, and a Mac can keep the two in sync.</p>
       </div>
       <div class="plats">
         <article class="plat reveal">
           <div class="glyph"><svg aria-hidden="true"><use href="#i-laptop"/></svg></div>
           <h3>Mac</h3>
-          <p class="sync-tag">iCloud Drive</p>
+          <p class="sync-tag">iCloud Drive or Google Drive</p>
           <p>Everything, including citing in Word and Google Docs, a .bib file that keeps itself up to date, the Safari extension and AI agents. Apple silicon.</p>
-          <a class="btn btn-teal" href="https://github.com/christoffermattssonlangseth/lunta/releases/latest">Download for Mac</a>
+          <a class="btn btn-teal" data-asset="Mac-AppleSilicon.zip" href="download.html#files">Download for Mac</a>
         </article>
         <article class="plat reveal">
           <div class="glyph"><svg aria-hidden="true"><use href="#i-devices"/></svg></div>
           <h3>iPhone and iPad</h3>
-          <p class="sync-tag">iCloud Drive</p>
-          <p>Reading, highlights in the reading view and the PDF, Apple Pencil, New for You, Listen, Ask and the Safari extension.</p>
+          <p class="sync-tag">iCloud Drive or Google Drive</p>
+          <p>Reading, highlights in the reading view and the PDF, Apple Pencil, Explain and Ask, New for You, Listen, a Home and Lock Screen widget and the Safari extension.</p>
           <a class="btn btn-teal" href="https://apps.apple.com/app/lunta/id6835403752">App Store</a>
         </article>
         <article class="plat reveal">
           <div class="glyph"><svg aria-hidden="true"><use href="#i-monitor"/></svg></div>
           <h3>Windows and Linux</h3>
           <p class="sync-tag">Google Drive</p>
-          <p>Reading, highlights, Listen, on-device AI, New for You, citing in Google Docs and a .bib file kept up to date.</p>
-          <a class="btn btn-teal" href="https://github.com/christoffermattssonlangseth/lunta/releases/latest">Download</a>
+          <p>Reading, highlights, Listen, on-device AI, New for You, citing in Word (Windows) and Google Docs, and a .bib file kept up to date.</p>
+          <a class="btn btn-teal" href="download.html#files">Download</a>
         </article>
         <article class="plat reveal">
           <div class="glyph"><svg aria-hidden="true"><use href="#i-handset"/></svg></div>
           <h3>Android</h3>
           <p class="sync-tag">Google Drive</p>
           <p>Reading, highlights, Listen, on-device AI on phones with 6 GB of memory, New for You, and the journal's page for full text.</p>
-          <a class="btn btn-teal" href="https://github.com/christoffermattssonlangseth/lunta/releases/latest">Download the APK</a>
+          <a class="btn btn-teal" data-asset="Android.apk" href="download.html#files">Download the APK</a>
         </article>
       </div>
       <p class="footnote"><a href="download.html">Which file do I need, and how do I install it?</a></p>
@@ -394,6 +395,8 @@
             <tr><th scope="row">Highlights and notes, synced</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td></tr>
             <tr><th scope="row">Highlighting in the PDF</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td>Yes<small>and Apple Pencil</small></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">Not yet</span></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">Not yet</span></td></tr>
             <tr><th scope="row">Listen in a natural voice</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td></tr>
+            <tr><th scope="row">Explain a passage</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td></tr>
+            <tr><th scope="row">Claude or ChatGPT, with your own key</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td></tr>
             <tr><th scope="row">Summary and Ask, on the device</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td>Yes<small>phones with 6 GB</small></td></tr>
             <tr class="group"><th scope="rowgroup" colspan="5">Library</th></tr>
             <tr><th scope="row">Sync</th><td>iCloud Drive<small>or Google Drive</small></td><td>iCloud Drive<small>or Google Drive</small></td><td>A synced folder<small>such as Google Drive</small></td><td>Google Drive</td></tr>
@@ -506,7 +509,7 @@
   </div>
   <div class="wrap footer-bottom">
     <span>Made by Christoffer Mattsson Langseth · Free and <a href="https://github.com/christoffermattssonlangseth/lunta">open source</a>, MIT license</span>
-    <span>No cookies, no analytics, no third-party requests on this site.</span>
+    <span>No cookies, no analytics, no trackers on this site.</span>
   </div>
 </footer>
 <script src="js/gsap.min.js" defer></script>
