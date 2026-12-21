@@ -106,14 +106,38 @@ const SNIPPETS: usize = 40;
 /// A word with punctuation inside (a DOI, "single-cell") is a phrase of its parts.
 /// A single letter matches only itself (as a prefix it matched nearly every word, and was slow).
 pub fn fts_query(input: &str) -> String {
+    use regex::Regex;
+    use std::sync::OnceLock;
+    static FIELD: OnceLock<Regex> = OnceLock::new();
+    let field = FIELD.get_or_init(|| Regex::new(r"(?i)^(title|authors?|abstract|journal|notes?|text|fulltext):").unwrap());
     let mut parts = Vec::new();
     let mut rest = input.trim();
+    // "author:lee", "title:\"cell atlas\"": the next word or phrase in that field only
+    let mut column: Option<&'static str> = None;
+    let mut push = |parts: &mut Vec<String>, column: &mut Option<&'static str>, part: String| {
+        parts.push(match column.take() {
+            Some(c) => format!("{c} : {part}"),
+            None => part,
+        });
+    };
     while !rest.is_empty() {
+        if let Some(m) = field.captures(rest) {
+            column = Some(match m[1].to_lowercase().as_str() {
+                "title" => "title",
+                "author" | "authors" => "authors",
+                "abstract" => "abstract",
+                "journal" => "journal",
+                "note" | "notes" => "notes",
+                _ => "fulltext",
+            });
+            rest = rest[m[0].len()..].trim_start();
+            continue;
+        }
         if let Some(stripped) = rest.strip_prefix('"') {
             let end = stripped.find('"').unwrap_or(stripped.len());
             let phrase: String = stripped[..end].chars().filter(|c| *c != '"').collect();
             if !phrase.trim().is_empty() {
-                parts.push(format!("\"{}\"", phrase.trim()));
+                push(&mut parts, &mut column, format!("\"{}\"", phrase.trim()));
             }
             rest = stripped.get(end + 1..).unwrap_or("").trim_start();
         } else {
@@ -123,14 +147,65 @@ pub fn fts_query(input: &str) -> String {
             // "Hebb's" → hebb s). Taken out, the parts ran together into a word found nowhere.
             let word = rest[..end].trim_matches(|c: char| !c.is_alphanumeric()).to_string();
             if word.chars().filter(|c| c.is_alphanumeric()).count() == 1 {
-                parts.push(format!("\"{}\"", word));
+                push(&mut parts, &mut column, format!("\"{}\"", word));
             } else if !word.is_empty() {
-                parts.push(format!("\"{}\"*", word));
+                push(&mut parts, &mut column, format!("\"{}\"*", word));
             }
             rest = rest[end..].trim_start();
         }
     }
     parts.join(" AND ")
+}
+
+/// Search filters that aren't words in the text: `year:2021`, `year:2018-2021`, `tag:atlas`, `tag:"cell types"`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QueryFilters {
+    /// Inclusive range of publication years.
+    pub years: Option<(i32, i32)>,
+    /// Tags the paper must have (each), compared without case.
+    pub tags: Vec<String>,
+}
+
+impl QueryFilters {
+    pub fn is_empty(&self) -> bool {
+        self.years.is_none() && self.tags.is_empty()
+    }
+
+    pub fn allows(&self, year: &str, tags: &std::collections::BTreeSet<String>) -> bool {
+        if let Some((a, b)) = self.years {
+            match year.trim().parse::<i32>() {
+                Ok(y) if y >= a && y <= b => {}
+                _ => return false,
+            }
+        }
+        self.tags.iter().all(|t| tags.iter().any(|x| x.to_lowercase() == *t))
+    }
+}
+
+/// Takes the filters out of a search: (filters, the rest of the query).
+pub fn query_filters(input: &str) -> (QueryFilters, String) {
+    use regex::Regex;
+    use std::sync::OnceLock;
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r#"(?i)(?:^|\s)(year|tag):\s*(?:"([^"]*)"?|(\S+))"#).unwrap()
+    });
+    let mut f = QueryFilters::default();
+    let rest = re.replace_all(input, |c: &regex::Captures| {
+        let value = c.get(2).or(c.get(3)).map_or("", |m| m.as_str()).trim();
+        if c[1].eq_ignore_ascii_case("year") {
+            let ys: Vec<i32> = value.split(['-', '–']).filter_map(|y| y.trim().parse().ok()).collect();
+            match ys.as_slice() {
+                [y] => f.years = Some((*y, *y)),
+                [a, b] => f.years = Some(((*a).min(*b), (*a).max(*b))),
+                _ => return c[0].to_string(),
+            }
+        } else if !value.is_empty() {
+            f.tags.push(value.to_lowercase());
+        }
+        " ".to_string()
+    });
+    (f, rest.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 /// A paper's identifier typed into the search field: a DOI (lower case), PubMed ID, PMCID

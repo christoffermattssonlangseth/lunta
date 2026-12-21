@@ -2140,3 +2140,52 @@ fn an_explanation_stays_one_and_is_exported_marked_as_a_models() {
     assert_eq!(doc.comments, 1, "{}", doc.markdown);
     assert!(!doc.markdown.contains("Washing"));
 }
+
+/// Field search, as in ReadCube Papers (a user's request, issue #1): author:, title:, abstract:, journal:, notes:,
+/// text: search one field; year: and tag: filter.
+#[test]
+fn search_by_field_year_and_tag() {
+    assert_eq!(index::fts_query("author:lee spatial"), "authors : \"lee\"* AND \"spatial\"*");
+    assert_eq!(index::fts_query("title:\"cell atlas\" Abstract: mouse"), "title : \"cell atlas\" AND abstract : \"mouse\"*");
+    assert_eq!(index::fts_query("notes:x journal:cell text:moscot"), "notes : \"x\" AND journal : \"cell\"* AND fulltext : \"moscot\"*");
+    let (f, rest) = index::query_filters("tag:\"cell types\" atlas year:2018-2021 TAG:Brain");
+    assert_eq!(rest, "atlas");
+    assert_eq!(f.years, Some((2018, 2021)));
+    assert_eq!(f.tags, vec!["cell types".to_string(), "brain".to_string()]);
+    assert_eq!(index::query_filters("year:soon").1, "year:soon", "not a year: left as words");
+
+    let root = tmp().join("lib");
+    let lib = open(&root, "mac");
+    let a = lib.add_paper(sample(), None, None, None).unwrap();
+    let b = lib
+        .add_paper(
+            PaperMeta {
+                title: "Langseth in the title: a spatial atlas".into(),
+                authors: vec!["Jane Lee".into()],
+                date: "2019-02-01".into(),
+                journal: "Nature".into(),
+                doi: "10.1038/x-1".into(),
+                ..Default::default()
+            },
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    lib.set_tag(b.id.clone(), "Atlas".into(), true).unwrap();
+    let ids = |q: &str| lib.search(q.into(), 10).unwrap().into_iter().map(|h| h.paper.id).collect::<Vec<_>>();
+    // the word is in both papers; the field picks one
+    let mut both = ids("langseth");
+    both.sort();
+    let mut want = vec![a.id.clone(), b.id.clone()];
+    want.sort();
+    assert_eq!(both, want);
+    assert_eq!(ids("author:langseth"), vec![a.id.clone()]);
+    assert_eq!(ids("title:langseth"), vec![b.id.clone()]);
+    assert_eq!(ids("journal:nature"), vec![b.id.clone()]);
+    assert_eq!(ids("langseth year:2024"), vec![a.id.clone()]);
+    assert_eq!(ids("langseth year:2015-2020"), vec![b.id.clone()]);
+    assert_eq!(ids("tag:atlas"), vec![b.id.clone()]);
+    assert_eq!(ids("year:2024"), vec![a.id.clone()]);
+    assert!(ids("tag:atlas year:2024").is_empty());
+}

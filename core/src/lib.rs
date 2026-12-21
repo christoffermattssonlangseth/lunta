@@ -802,7 +802,25 @@ impl Library {
     /// the query's other words are searched as usual (with only identifiers: the full texts that
     /// mention them, after).
     pub fn search(&self, query: String, limit: u32) -> Result<Vec<SearchHit>> {
+        let (filters, query) = index::query_filters(&query);
         let g = self.inner.lock().unwrap();
+        // only filters ("tag:atlas year:2021"): every paper they allow, newest first
+        if query.trim().is_empty() {
+            if filters.is_empty() {
+                return Ok(vec![]);
+            }
+            let mut ps: Vec<(&String, &store::PaperState)> =
+                g.state.papers.iter().filter(|(_, p)| p.adding.is_none() && filters.allows(&p.meta.year(), &p.tags)).collect();
+            ps.sort_by(|a, b| b.1.added.cmp(&a.1.added));
+            return Ok(ps
+                .into_iter()
+                .take(limit as usize)
+                .map(|(id, _)| SearchHit { paper: paper_of(&g, id), snippet: String::new(), score: 0.0 })
+                .collect());
+        }
+        let allowed = |id: &str| g.state.papers.get(id).is_some_and(|p| filters.allows(&p.meta.year(), &p.tags));
+        // with filters, the text search looks further down its ranking for papers they allow
+        let wide = if filters.is_empty() { limit } else { limit.saturating_mul(20).max(500) };
         let (ids, rest) = index::query_ids(&query);
         let mut out: Vec<SearchHit> = Vec::new();
         let mut words = rest;
@@ -810,7 +828,7 @@ impl Library {
         for (qid, word) in &ids {
             let mut found = false;
             for (pid, p) in &g.state.papers {
-                if qid.matches(&p.meta) {
+                if qid.matches(&p.meta) && allowed(pid) {
                     found = true;
                     if !out.iter().any(|h| h.paper.id == *pid) {
                         let snippet = format!("{} [{}]", id_label(qid), qid.text());
@@ -831,12 +849,12 @@ impl Library {
         out.truncate(limit as usize);
         let left = limit.saturating_sub(out.len() as u32);
         if left > 0 && !words.is_empty() {
-            let hits = g.index.search(&words.join(" "), limit)?;
+            let hits = g.index.search(&words.join(" "), wide)?;
             for (id, snippet, score) in hits {
                 if out.len() >= limit as usize {
                     break;
                 }
-                if g.state.papers.contains_key(&id) && !out.iter().any(|h| h.paper.id == id) {
+                if g.state.papers.contains_key(&id) && allowed(&id) && !out.iter().any(|h| h.paper.id == id) {
                     out.push(SearchHit { paper: paper_of(&g, &id), snippet, score });
                 }
             }
