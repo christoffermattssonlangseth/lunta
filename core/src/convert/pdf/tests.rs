@@ -3150,3 +3150,13 @@ fn summary_page_gutter_rule_images_do_not_swallow_the_figure() {
     assert!(text.contains("Single-cell profiling of myeloid cells"), "{text}");
     assert!(!text.contains("Arachnoid mater") && !text.contains("Pia mater") && !text.contains("Microglia"), "{text}");
 }
+
+/// A preprint's long author list on page 1 is not its abstract (it became a first "Abstract" chapter, before the real
+/// one); a summary paragraph, which has commas too, still is.
+#[test]
+fn a_long_author_list_is_not_the_abstract() {
+    use super::layout::name_list;
+    assert!(name_list("Dabin Jeong1+, Carlo Leonardi1+, Marta Rosa Sallese1,2+, Zichen He1,3+, James J. Sun3-6+, Shadi Shafighi1+, Yinshui Chang1+, Amirhossein Vahidi1+, Adam Boxall1+, Kevin Ly1, Marie Moullet1, Sevda Öğüt14, Liying Jin1, Kangjie Zheng1, Jonas Maaskola1, Mohammad Vali Sanian1,15,16, Sebastian Birk1, Yoh Zen5,6, Vijaya Baskar MS1, Ciro Ramírez-Suástegui1, Cecilia Kyany’a1, Foad J Rouhani3,5,6*, Thomas Mitchell10,11,20* and Mo Lotfollahi1,12,13*"));
+    assert!(!name_list("Tissues are organized across spatial scales, from cell-to-cell contacts to multicellular niches and anatomical structures, and disease acts across these levels simultaneously. Routine histology captures tissue morphology, yet decisive molecular states often remain visually hidden, while single-scale models either dilute sparse cellular interactions at coarse scales or lose anatomical context at fine scales. Here, we present SIGMMA, a framework, linking morphology, molecular states, micro-, meso-, and macro-scales."));
+    assert!(!name_list("Alpha, Beta, Gamma"));
+}

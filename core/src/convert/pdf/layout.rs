@@ -2087,7 +2087,7 @@ impl<'a> Analyzer<'a> {
             if abstract_started && p.kind == Kind::Text {
                 continue;
             }
-            if re!(r"(?i)^abstract\b").is_match(trim(&text)) || (count(&text) >= 500 && affil < 2) {
+            if re!(r"(?i)^abstract\b").is_match(trim(&text)) || (count(&text) >= 500 && affil < 2 && !name_list(&text)) {
                 p.kind = Kind::Abstract;
                 abstract_started = true;
             } else if p.kind == Kind::Text || p.kind == Kind::Heading {
@@ -2408,6 +2408,23 @@ pub fn mark_hard_hyphens(pages: &mut [Page]) {
 /// or names that are all among `authors` (with their affiliation numbers and marks, "&", "and").
 /// `after_names`: right after author names, a line of nothing but affiliation numbers and separators
 /// ("2,4,5 &") is one too, whatever its length.
+/// A list of names, "Dabin Jeong1+, Carlo Leonardi1+, Marta Rosa Sallese1,2+, …": a long author list on the first
+/// page is not the abstract, even without the metadata's authors (a preprint's 60 authors were its "Abstract").
+pub(crate) fn name_list(text: &str) -> bool {
+    let cleaned = re!(r"[\d*∗†‡§¶#✉+]+").replace_all(text, " ");
+    let cleaned = re!(r"\s(&|and)\s").replace_all(&cleaned, ",");
+    let pieces: Vec<&str> = cleaned.split(',').map(|p| p.trim()).filter(|p| !p.is_empty()).collect();
+    if pieces.len() < 8 {
+        return false;
+    }
+    let name = |p: &&&str| {
+        let w: Vec<&str> = p.split_whitespace().collect();
+        (1..=5).contains(&w.len())
+            && w.iter().all(|w| w.chars().next().is_some_and(|c| c.is_uppercase()) || matches!(*w, "de" | "van" | "von" | "der" | "da" | "del" | "la" | "le" | "di" | "dos" | "du"))
+    };
+    pieces.iter().filter(name).count() * 10 >= pieces.len() * 9
+}
+
 pub fn is_author_list_piece(text: &str, authors: &[String], after_names: bool) -> bool {
     fn fold(s: &str) -> String {
         let s: String = s
