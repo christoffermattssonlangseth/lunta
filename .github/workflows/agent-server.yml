@@ -1,0 +1,121 @@
+# Lunta's agent server (lunta-mcp) on its own, for Linux servers where the Lunta app isn't
+# installed (docs/agent-server.md): x86-64 and ARM64, built with cargo-zigbuild against glibc 2.28
+# so it runs on RHEL/Rocky 8 and newer, Debian 10+, Ubuntu 20.04+. Each tarball holds lunta-mcp,
+# PDFium (libpdfium.so, found next to the binary) with its licences, Lunta's LICENSE and the guide
+# as README.md. release.yml runs this for a version tag and attaches the tarballs to the release.
+name: Agent server
+
+on:
+  # a change to this workflow builds and tests it (on any branch)
+  push:
+    paths: ['.github/workflows/agent-server.yml']
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Attach to this release (e.g. v1.4.3); empty for a plain build'
+        required: false
+        default: ''
+  workflow_call:
+    inputs:
+      release_tag:
+        type: string
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  # the PDFium release Lunta is tested with (docs/development.md, PDFium)
+  PDFIUM_TAG: chromium/8152
+  GLIBC: '2.28'
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            pdfium: linux-x64
+          - arch: arm64
+            triple: aarch64-unknown-linux-gnu
+            pdfium: linux-arm64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core -> target
+          key: agent-server-${{ matrix.arch }}
+
+      - name: Zig and cargo-zigbuild
+        run: |
+          pip install ziglang
+          cargo install --locked cargo-zigbuild
+
+      - name: Build lunta-mcp
+        working-directory: core
+        run: |
+          triple="${{ matrix.triple || 'x86_64-unknown-linux-gnu' }}"
+          cargo zigbuild --release --bin lunta-mcp --target "$triple.$GLIBC"
+          echo "BIN=core/target/$triple/release/lunta-mcp" >> "$GITHUB_ENV"
+
+      - name: Package
+        shell: bash
+        run: |
+          v="${{ inputs.release_tag }}"; v="${v#v}"; [ -n "$v" ] || v="$(git rev-parse --short HEAD)"
+          name="lunta-mcp-$v-linux-${{ matrix.arch }}"
+          mkdir -p "$name" pdfium
+          curl -fsSL "https://github.com/bblanchon/pdfium-binaries/releases/download/$PDFIUM_TAG/pdfium-${{ matrix.pdfium }}.tgz" | tar xz -C pdfium
+          cp "$BIN" "$name/lunta-mcp"
+          cp pdfium/lib/libpdfium.so "$name/"
+          cp pdfium/LICENSE "$name/PDFIUM-LICENSE"
+          cp -r pdfium/licenses "$name/pdfium-licenses"
+          cp LICENSE "$name/LICENSE"
+          sed "s/VERSION/$v/g" docs/agent-server.md > "$name/README.md"
+          tar czf "$name.tar.gz" "$name"
+          echo "NAME=$name" >> "$GITHUB_ENV"
+
+      # the x86-64 build, tried where it is meant to run: the oldest supported system (Rocky 8,
+      # glibc 2.28) and a current one; it answers an MCP handshake, lists its tools, opens an empty
+      # library and loads PDFium
+      - name: Smoke test
+        if: matrix.arch == 'x86_64'
+        shell: bash
+        run: |
+          cat > smoke.sh <<'EOF'
+          set -e
+          cd /pkg/$NAME
+          export HOME=/tmp/home LUNTA_LIBRARY=/tmp/lib; mkdir -p $HOME $LUNTA_LIBRARY
+          ./lunta-mcp --help | head -1
+          out=$(printf '%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}' \
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+            '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_papers","arguments":{}}}' | ./lunta-mcp)
+          echo "$out" | grep -q '"search_papers"'
+          echo "$out" | grep '"id":3' | grep -vq '"isError":true'
+          ldd ./libpdfium.so | grep -q "not found" && { echo "PDFium is missing a library"; exit 1; }
+          echo ok
+          EOF
+          for img in rockylinux:8 ubuntu:24.04; do
+            echo "== $img"
+            docker run --rm -e NAME="$NAME" -v "$PWD:/pkg:ro" "$img" bash /pkg/smoke.sh
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: ${{ env.NAME }}.tar.gz
+          if-no-files-found: error
+
+      - name: Attach to the release
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ inputs.release_tag }}" --clobber -R "${{ github.repository }}" "$NAME.tar.gz"

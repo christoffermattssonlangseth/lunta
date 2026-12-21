@@ -1,5 +1,5 @@
 # Pushing a version tag (git tag v0.1.0 && git push origin v0.1.0) makes a GitHub release and
-# attaches the Windows and Linux installers, the Android APK and Google Play bundle (AAB) and the
+# attaches the Windows and Linux installers, the agent server for Linux servers, the Android APK and Google Play bundle (AAB) and the
 # Chrome extension (zip), built by desktop.yml and android.yml. The Mac app is built on a Mac and
 # added with scripts/release-mac.sh.
 #
@@ -67,6 +67,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/update-feeds.sh desktop "$GITHUB_REF_NAME"
+
+  # lunta-mcp on its own for Linux servers (docs/agent-server.md)
+  agent-server:
+    needs: release
+    uses: ./.github/workflows/agent-server.yml
+    with:
+      release_tag: ${{ github.ref_name }}
 
   android:
     needs: release

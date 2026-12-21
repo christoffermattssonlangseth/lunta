@@ -273,6 +273,10 @@ the paper files that are only in Google Drive to `remote-files.json`, in `~/Libr
 `~/Library/Caches/Lunta/agent`, `%LOCALAPPDATA%\Lunta\agent` or `~/.cache/Lunta/agent`; the app makes that id up front, and
 when the library is synced through Google Drive it uploads the agent's change log (`ops/agent-….jsonl`) with its own.
 
+On a Linux server with no Lunta app (a research platform that runs agents), the server runs on its own from a
+release tarball (`.github/workflows/agent-server.yml`; glibc 2.28, PDFium beside it) with `LUNTA_LIBRARY` set to a
+synced library folder: see [agent-server.md](agent-server.md).
+
 Codex keeps the server in `~/.codex/config.toml` (`[mcp_servers.lunta]`), read by the Codex app, its command-line tool
 and its editor extensions alike; the apps edit that table and leave the rest of the file as it is.
 
