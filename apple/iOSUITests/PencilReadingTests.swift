@@ -31,6 +31,69 @@ final class PencilReadingTests: XCTestCase {
         try stroke(opening: "Cells in the developing cortex", expect: "Cells in", paged: true)
     }
 
+    /// In pages, strokes over several paragraphs: both columns, two pages on, each stroke along a
+    /// paragraph's first line. A user saw the Pencil highlight the wrong lines in pages only.
+    /// Each highlight must start with the paragraph's first words.
+    func testStrokesAcrossPages() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .pad, "the Pencil in the reading view is iPad only")
+        XCUIDevice.shared.orientation = .portrait
+        let fixture = Bundle(for: PencilReadingTests.self).url(forResource: "Fixture", withExtension: nil)!.path
+        app = XCUIApplication()
+        app.launchArguments = ["-uiTestFixture", fixture, "-libraryStorage", "device", "-noNotificationPrompt",
+                               "-highlightMode", "NO", "-readerPaged", "YES", "-readerFontScale", "1",
+                               "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+                               "-openPaper", "fx:reading", "-pencilAnyInput"]
+        for k in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"] {
+            app.launchEnvironment[k] = "http://127.0.0.1:9"
+        }
+        app.launch()
+        try XCTSkipIf(app.windows.firstMatch.frame.width < 1000, "needs a full-width iPad (an iPad mini is narrower)")
+        XCTAssertTrue(app.buttons["Figures"].firstMatch.waitForExistence(timeout: 40), "the reading view didn't open")
+        Thread.sleep(forTimeInterval: 5)
+        let page = app.webViews.firstMatch.frame
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        var report: [String] = [], wrong: [String] = []
+        for turn in 0..<3 {
+            origin.withOffset(CGVector(dx: page.maxX - 30, dy: page.midY)).tap()
+            Thread.sleep(forTimeInterval: 2)
+            let screen = page.insetBy(dx: 10, dy: 70)
+            let paras = app.webViews.firstMatch.staticTexts.allElementsBoundByIndex
+                // whole paragraphs (a text that starts with a capital: one that starts after a link starts
+                // mid-line, and its frame's corner isn't its first word)
+                .filter { $0.label.count > 80 && screen.contains(CGPoint(x: $0.frame.minX + 4, y: $0.frame.minY + 4))
+                          && $0.frame.width > 200 && ($0.label.first?.isUppercase ?? false) }
+            // one in each column (left and right half), the lowest on the page in each
+            // body text only: not a figure's card (its caption, or its thin label)
+            let body = paras.filter { $0.frame.height >= 20 && !$0.label.hasPrefix("Figure") && !$0.label.hasPrefix("Timing") }
+            var picked: [XCUIElement] = []
+            for half in [page.minX..<page.midX, page.midX..<page.maxX] {
+                let inHalf = body.filter { half.contains($0.frame.minX) }
+                if let p = inHalf.max(by: { $0.frame.minY < $1.frame.minY }) { picked.append(p) }
+                if let p = inHalf.min(by: { $0.frame.minY < $1.frame.minY }), !picked.contains(p) { picked.append(p) }
+            }
+            for p in picked {
+                let f = p.frame, label = p.label
+                let before = quoteList()
+                let y = f.minY + min(10, f.height / 2)
+                origin.withOffset(CGVector(dx: f.minX + 4, dy: y))
+                    .press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: f.minX + min(110, f.width - 4), dy: y)))
+                Thread.sleep(forTimeInterval: 2)
+                // (the fixture repeats a paragraph, so the same quote can be saved twice: counted, not set apart)
+                var after = quoteList()
+                for b in before { if let i = after.firstIndex(of: b) { after.remove(at: i) } }
+                let q = after.first ?? "(nothing)"
+                let first = String(label.prefix(6))
+                let line = "page+\(turn + 1) \(f): expected “\(label.prefix(40))…” got “\(q.prefix(60))”"
+                report.append(line)
+                if !q.hasPrefix(first) { wrong.append(line); shot("wrong \(turn) \(first)") }
+            }
+        }
+        let r = XCTAttachment(string: report.joined(separator: "\n")); r.name = "strokes"; r.lifetime = .keepAlways; add(r)
+        print("STROKES\n" + report.joined(separator: "\n"))
+        XCTAssertTrue(wrong.isEmpty, "wrong highlights:\n" + wrong.joined(separator: "\n"))
+        XCTAssertGreaterThan(report.count, 3, "too few paragraphs stroked")
+    }
+
     // MARK: -
 
     func stroke(opening: String, expect: String, find: String? = nil, paged: Bool = false) throws {
@@ -100,6 +163,21 @@ final class PencilReadingTests: XCTestCase {
 
     func shot(_ name: String) {
         let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a)
+    }
+
+    func quoteList() -> [String] {
+        app.buttons["reader.more"].firstMatch.tap()
+        let item = app.buttons["Highlights & Notes"].firstMatch
+        guard item.waitForExistence(timeout: 5) else { XCTFail("no Highlights & Notes"); return [] }
+        item.tap()
+        _ = app.navigationBars["Highlights & Notes"].firstMatch.waitForExistence(timeout: 5)
+        Thread.sleep(forTimeInterval: 1)
+        let list = app.collectionViews.containing(.button, identifier: "annotation-edit").firstMatch
+        let labels = list.descendants(matching: .any).allElementsBoundByIndex.map(\.label)
+            .filter { $0.count > 8 && !$0.contains("scroll bar") }
+        app.buttons["Done"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 1)
+        return labels
     }
 
     /// The quotes listed in Highlights & Notes (its sheet opened, read, closed).
