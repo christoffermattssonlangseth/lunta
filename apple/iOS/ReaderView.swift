@@ -6,7 +6,12 @@ import LuntaCore
 /// Full-screen reader: the continuous reading view (reflowed text) or the original PDF.
 struct ReaderView: View {
     @EnvironmentObject var model: LibraryModel
-    @Environment(\.undoManager) private var undoManager
+    /// The reader's own undo history: highlights, notes, explanations, figure marks and Pencil
+    /// strokes register here (the page and the PDF hand it to the responder chain, for ⌘Z and a
+    /// shake). Its own rather than SwiftUI's environment one, which can be another object once the
+    /// window is made narrow and its columns fold into one: what was done before couldn't be
+    /// undone after. Each reader its own, so another paper's highlight can't be undone from this one.
+    @State private var undoManager: UndoManager? = UndoManager()
     /// Undo and Redo in the bar (iPad) or the ⋯ menu (iPhone): ReaderUndo.swift
     @StateObject private var undoButtons = ReaderUndo()
     /// This paper's reader has started its undo history (not again when it comes back from a figure).
@@ -404,7 +409,6 @@ struct ReaderView: View {
             undoButtons.watch(undoManager)
             if !undoStarted { undoButtons.clear(); undoStarted = true }
         }
-        .onChange(of: undoManager) { _, u in undoButtons.watch(u) }
         .showsPendingHighlight(paperID) { pdfOnly, delay in if !pdfOnly || mode == .pdf { showPendingHighlight(after: delay) } }
         .onDisappear {
             shown.on = false

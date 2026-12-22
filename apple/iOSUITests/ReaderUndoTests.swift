@@ -27,7 +27,8 @@ final class ReaderUndoTests: XCTestCase {
             let ok = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label BEGINSWITH %@", want), object: probe)
             XCTAssertEqual(XCTWaiter().wait(for: [ok], timeout: 6), .completed, "\(why): a shake would reach “\(probe.label)”, not “\(want)”")
         }
-        state("shake:none:none", "in a reader just opened")
+        // (nothing to undo: no first responder yet, or one with an empty history)
+        state("shake:none", "in a reader just opened")
         let text = app.webViews.firstMatch
         text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).doubleTap()
         Thread.sleep(forTimeInterval: 1)
@@ -37,7 +38,7 @@ final class ReaderUndoTests: XCTestCase {
         // text the focus (WebKit's web view is the first responder: on a device, maybe its content view)
         openHighlights()
         app.buttons["annotation-edit"].firstMatch.tap()
-        app.buttons["Delete Highlight"].firstMatch.tap()
+        deleteButton().tap()
         Thread.sleep(forTimeInterval: 1.5)
         // (the first press can be taken by the closing sheet: press again until the web view has it)
         for _ in 0..<3 {
@@ -52,6 +53,19 @@ final class ReaderUndoTests: XCTestCase {
                       "the web view isn't the first responder, so this isn't testing it: “\(probe.label)”")
         state("shake:undo", "with the web view first responder, after a highlight is deleted")
         XCTAssertTrue(probe.label.hasSuffix(":reader"), "a shake reaches another undo manager than the reader's: “\(probe.label)”")
+    }
+
+    /// The editor's Delete Highlight, scrolled to: on the iPad the note's field is tall (room to write by
+    /// hand), so it can start below the sheet's bottom edge.
+    func deleteButton() -> XCUIElement {
+        let delete = app.buttons["Delete Highlight"].firstMatch
+        let copy = app.buttons["Copy Quote"].firstMatch
+        _ = copy.waitForExistence(timeout: 5)
+        for _ in 0..<4 where !(delete.exists && delete.isHittable) {
+            (copy.exists ? copy : app.collectionViews.firstMatch).swipeUp()
+            Thread.sleep(forTimeInterval: 0.6)
+        }
+        return delete
     }
 
     func openReader(extra: [String]) throws {
@@ -94,8 +108,8 @@ final class ReaderUndoTests: XCTestCase {
         // delete the first one in its editor
         openHighlights()
         app.buttons["annotation-edit"].firstMatch.tap()
-        let delete = app.buttons["Delete Highlight"].firstMatch
-        XCTAssertTrue(delete.waitForExistence(timeout: 5), "no Delete Highlight in the editor")
+        let delete = deleteButton()
+        XCTAssertTrue(delete.exists, "no Delete Highlight in the editor")
         delete.tap()
         Thread.sleep(forTimeInterval: 1.5)
         XCTAssertEqual(highlightCount(), before - 1, "the highlight wasn't deleted")

@@ -57,11 +57,18 @@ final class ResizeTests: XCTestCase {
         XCTAssertEqual(markup.value as? String, "1 strokes on page 1", "the stroke is gone in a narrow window")
         XCTAssertFalse(app.buttons["Show Library"].exists || app.buttons["Read Full Screen"].exists,
                        "a narrow window shows one column: no Read Full Screen")
-        let undo = undoInMenu()
-        XCTAssertTrue(undo.waitForExistence(timeout: 5), "nothing to undo in a narrow window: the reader's Undo history was lost")
-        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
-        if undo.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap() }
-        Thread.sleep(forTimeInterval: 1)
+        // (the simulated narrow window keeps its full width, so Undo may still be in the bar; in a
+        // narrower reader it is in the ⋯ menu)
+        let undo = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Undo'")).firstMatch
+        if undo.waitForExistence(timeout: 3) {
+            XCTAssertTrue(undo.isEnabled, "Undo is dimmed in a narrow window: the reader's Undo history was lost")
+        } else {
+            let item = undoInMenu()
+            XCTAssertTrue(item.waitForExistence(timeout: 5), "nothing to undo in a narrow window: the reader's Undo history was lost")
+            app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+            if item.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap() }
+            Thread.sleep(forTimeInterval: 1)
+        }
 
         toggleNarrow("wide again")
         XCTAssertTrue(markup.waitForExistence(timeout: 5), "the PDF's Markup is gone when the window is wide again")

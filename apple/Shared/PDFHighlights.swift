@@ -496,7 +496,7 @@ private struct HighlightablePDFView: UIViewRepresentable {
     var onPencilStroke: () -> Void = {}
     func makeUIView(context: Context) -> PDFView {
         let v = CitingPDFView()
-        v.readerUndo = context.environment.undoManager
+        v.readerUndo = context.environment.highlightUndo ?? context.environment.undoManager   // (the reader's own)
         v.autoScales = true
         v.displayMode = .singlePageContinuous
         highlighter.ink.attach(v, folder: url.deletingLastPathComponent())   // (before the document)
@@ -526,7 +526,7 @@ private struct HighlightablePDFView: UIViewRepresentable {
     }
     func updateUIView(_ v: PDFView, context: Context) {
         guard let v = v as? CitingPDFView else { return }
-        v.readerUndo = context.environment.undoManager
+        v.readerUndo = context.environment.highlightUndo ?? context.environment.undoManager   // (the reader's own)
         v.pencil?.onStroke = onPencilStroke
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
