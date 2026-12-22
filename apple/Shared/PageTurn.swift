@@ -598,6 +598,8 @@ final class SelectionDragWatcher: UIGestureRecognizer, UIGestureRecognizerDelega
     static let edge: CGFloat = 24
     static let hold: TimeInterval = 0.75
     static let repeatHold: TimeInterval = 1.45
+    /// How far a resting finger may wander (points) without restarting the wait.
+    static let still: CGFloat = 4
 
     init(handler: PageMessageHandler) {
         self.handler = handler
@@ -624,9 +626,11 @@ final class SelectionDragWatcher: UIGestureRecognizer, UIGestureRecognizerDelega
             h.dragChanged(true)
         }
         let side = p.x > v.bounds.width - Self.edge ? 1 : (p.x < Self.edge ? -1 : 0)
-        // Count only a still finger. Even a small step across the boundary starts a fresh
-        // rest, so time spent picking a word beside the edge never counts towards the turn.
-        if side == zone, let r = restPoint, hypot(p.x - r.x, p.y - r.y) < 1 { return }
+        // Count only a resting finger: a real finger on glass wanders a few points even when
+        // held still, so moves within `still` don't restart the wait. Crossing into or out of
+        // the edge always starts a fresh rest, so time spent picking a word beside the edge
+        // never counts towards the turn.
+        if side == zone, let r = restPoint, hypot(p.x - r.x, p.y - r.y) < Self.still { return }
         if continuing && side != zone { returned = true }
         zone = side
         restPoint = p
