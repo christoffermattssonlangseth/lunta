@@ -256,13 +256,22 @@ extension ReaderAssets {
         }
         return null;
       }
-      window.luntaSelectionEdgeTurn = function(zone){
-        if (!on || !W || Date.now() - edgeAt < 900) return 0;
+      window.luntaSelectionEdgeTurn = function(zone, continuing, returned){
+        if (!on || !W || (!returned && Date.now() - edgeAt < 1400)) return 0;
+        var p = page();
+        // After the first turn the handles are gone. Only the same finger still at a screen
+        // edge can carry on, and the passage already coloured must keep its original start.
+        if (continuing) {
+          if (!zone || !window.luntaDragging || !window.luntaExtending || !window.luntaExtending()) return 0;
+          if (p + zone < 0 || p + zone >= pages()) return 0;
+          edgeAt = Date.now();
+          window.luntaGoToPage(p + zone, true, true);
+          return zone;
+        }
         var s = window.getSelection(); if (!s || !s.rangeCount || s.isCollapsed) return 0;
         var r = s.getRangeAt(0), box = lineBox(r, moving);
         var dir = zone || (box ? window.luntaEdgeDirection({ left: box.left, right: box.right, top: box.top, bottom: box.bottom, height: box.height,
                                    scrollX: window.scrollX, W: W, H: Hh, cols: cols(), pad: pad, top0: top, bottom0: bottom, end: moving }) : 0);
-        var p = page();
         if (!dir || p + dir < 0 || p + dir > pages() - 1) return 0;
         // The selection doesn't go over: iOS WebKit re-anchors a handle drag at what is on the
         // screen (on the device the start jumped to the new page's top and the part on the page
@@ -349,7 +358,7 @@ final class PageMessageHandler: NSObject, WKScriptMessageHandler {
     #if os(iOS)
     /// Text is selected in the page (the page is then held still, see `moved`).
     fileprivate var selecting = false
-    /// Where the page is held while text is selected.
+    /// Where the page is held while text is selected and while the dragging finger stays down.
     fileprivate var held: CGFloat?
     fileprivate weak var watched: UIScrollView?
     fileprivate weak var webView: WKWebView?
@@ -411,7 +420,11 @@ extension PageMessageHandler {
         let h = handlers.object(forKey: v)
         h?.held = x
         let animate = animated && (h?.selecting != true || keep)
-        if keep, animate { h?.turningUntil = Date().addingTimeInterval(0.5) }
+        if keep, let h {
+            h.sync?.cancel()
+            h.turningUntil = Date().addingTimeInterval(0.5)
+            h.dragWatcher?.turned()
+        }
         sv.setContentOffset(CGPoint(x: x, y: 0), animated: animate)
     }
     @MainActor private static var latest: [ObjectIdentifier: Int] = [:]
@@ -455,7 +468,7 @@ extension PageMessageHandler {
     @MainActor private func moved(_ sv: UIScrollView) {
         guard state?.on == true else { return }
         snapLater(sv)
-        guard selecting, Date() >= turningUntil else { return }
+        guard selecting || swipeLocked, Date() >= turningUntil else { return }
         let x = sv.contentOffset.x
         if sv.isDragging || sv.isDecelerating {
             // a swipe turns the page as usual, and the selection (with its Copy/Highlight menu) is
@@ -485,7 +498,7 @@ extension PageMessageHandler {
         snap?.cancel()
         let item = DispatchWorkItem { [weak self, weak sv] in
             MainActor.assumeIsolated {
-                guard let self, let sv, let v = self.webView, self.state?.on == true, !self.selecting,
+                guard let self, let sv, let v = self.webView, self.state?.on == true, !self.selecting, !self.swipeLocked,
                       !sv.isDragging, !sv.isDecelerating, !sv.isTracking else { return }
                 let w = sv.bounds.width
                 guard w > 0 else { return }
@@ -518,18 +531,16 @@ extension PageMessageHandler {
 
     /// The finger has rested at `zone` (1 the right edge, -1 the left, 0 elsewhere): the page
     /// decides whether to turn.
-    @MainActor fileprivate func edgeRest(zone: Int) {
-        guard canEdgeTurn else { return }
-        webView?.evaluateJavaScript("window.luntaSelectionEdgeTurn ? luntaSelectionEdgeTurn(\(zone)) : 0") { [weak self] result, _ in
-            MainActor.assumeIsolated {
-                // turned: the finger is still down at the page's edge, and with the selection gone
-                // the scroll view would take its next move as a swipe and turn again; no swiping
-                // until the finger is lifted (and a moment after)
-                guard let self, let d = result as? Int, d != 0, let sv = self.webView?.scrollView else { return }
-                self.swipeLocked = true
-                sv.panGestureRecognizer.isEnabled = false
-            }
-        }
+    @MainActor fileprivate func edgeRest(zone: Int, continuing: Bool, returned: Bool) {
+        guard state?.on == true, continuing ? swipeLocked : canEdgeTurn else { return }
+        webView?.evaluateJavaScript("window.luntaSelectionEdgeTurn ? luntaSelectionEdgeTurn(\(zone), \(continuing), \(returned)) : 0")
+    }
+
+    // Lock as soon as the page asks to move. Waiting for the script's reply leaves a gap
+    // where the selection has gone and the same finger can swipe the new page away.
+    @MainActor fileprivate func lockSwipe() {
+        swipeLocked = true
+        webView?.scrollView.panGestureRecognizer.isEnabled = false
     }
 
     /// The finger that dragged the selection is lifted.
@@ -545,7 +556,7 @@ extension PageMessageHandler {
     }
 
     @MainActor private func syncPage() {
-        guard selecting, let h = held, let v = webView else { return }
+        guard selecting || swipeLocked, Date() >= turningUntil, let h = held, let v = webView else { return }
         v.evaluateJavaScript("if (Math.abs(window.scrollX - \(h)) > 0.5) window.scrollTo(\(h), 0)")
     }
 
@@ -553,6 +564,9 @@ extension PageMessageHandler {
         watch(v)
         let sv = v.scrollView
         selecting = on
+        // The selection disappears as the turn starts. Keep holding the destination,
+        // even if WebKit reports that change halfway through the animation.
+        if swipeLocked { return }
         guard state?.on == true else { return }
         let w = sv.bounds.width
         guard w > 0, !sv.isDragging, !sv.isDecelerating else { held = nil; return }
@@ -570,26 +584,20 @@ extension PageMessageHandler {
 }
 
 /// Watches a finger dragging a selection handle in pages, without taking part in any gesture
-/// (WebKit's handles, swipes and taps work as before): where it is, and when it has rested for
-/// 0.7 s (then, before the next rest counts, 1.5 s must pass and the finger must move well away; at the
-/// screen's side it must also leave the side first, so a finger held there turns one page).
+/// (WebKit's handles, swipes and taps work as before). Give the reader longer to lift the
+/// finger on the new page. Leaving the edge and coming back starts an ordinary rest again.
 final class SelectionDragWatcher: UIGestureRecognizer, UIGestureRecognizerDelegate {
     private weak var handler: PageMessageHandler?
     private var start: CGPoint?
     private var restPoint: CGPoint?
     private var dragging = false
     private var rest: DispatchWorkItem?
-    /// Where and when the last rest asked for a turn, and whether the finger has left the screen's
-    /// side since: a finger kept at the side (it is never quite still) must not flip page after page.
-    private var lastAsk: (point: CGPoint, at: Date)?
-    private var leftSide = true
-    /// How close to the screen's side the finger counts as at its edge (points).
+    private var zone = 0
+    private var continuing = false
+    private var returned = false
     static let edge: CGFloat = 24
-    /// How long the finger rests before a turn, and the least time between two turns.
-    static let hold: TimeInterval = 0.7
-    static let between: TimeInterval = 1.5
-    /// How far the finger must move after a turn (points), or leave the side, before the next rest counts.
-    static let moveAgain: CGFloat = 44
+    static let hold: TimeInterval = 0.75
+    static let repeatHold: TimeInterval = 1.45
 
     init(handler: PageMessageHandler) {
         self.handler = handler
@@ -610,35 +618,43 @@ final class SelectionDragWatcher: UIGestureRecognizer, UIGestureRecognizerDelega
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
         guard let t = touches.first, let v = view, let s = start, let h = handler else { return }
         let p = t.location(in: v)
-        guard h.canEdgeTurn else { return }
         if !dragging {
-            guard hypot(p.x - s.x, p.y - s.y) > 8 else { return }
+            guard h.canEdgeTurn, hypot(p.x - s.x, p.y - s.y) > 8 else { return }
             dragging = true
             h.dragChanged(true)
         }
-        // still resting (a finger is never quite still)
-        if let r = restPoint, hypot(p.x - r.x, p.y - r.y) < 6 { return }
+        let side = p.x > v.bounds.width - Self.edge ? 1 : (p.x < Self.edge ? -1 : 0)
+        // Count only a still finger. Even a small step across the boundary starts a fresh
+        // rest, so time spent picking a word beside the edge never counts towards the turn.
+        if side == zone, let r = restPoint, hypot(p.x - r.x, p.y - r.y) < 1 { return }
+        if continuing && side != zone { returned = true }
+        zone = side
         restPoint = p
+        waitForRest()
+    }
+
+    // Only a page that actually turned earns a repeat. A rest in the middle of a line
+    // shouldn't delay the first turn, and the old line box belongs to the page we left.
+    fileprivate func turned() {
+        guard dragging else { return }
+        handler?.lockSwipe()
+        continuing = true
+        returned = false
+        waitForRest()
+    }
+
+    private func waitForRest() {
         rest?.cancel()
-        let w = v.bounds.width
-        let zone = p.x > w - Self.edge ? 1 : (p.x < Self.edge ? -1 : 0)
-        // well away from both sides again: the next rest at a side may turn
-        if p.x < w - 3 * Self.edge && p.x > 3 * Self.edge { leftSide = true }
+        if continuing && zone == 0 { return }
         let item = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.dragging else { return }
-                if let last = self.lastAsk {
-                    if Date().timeIntervalSince(last.at) < Self.between { return }
-                    if hypot(p.x - last.point.x, p.y - last.point.y) < Self.moveAgain { return }
-                }
-                if zone != 0 && !self.leftSide { return }
-                self.lastAsk = (p, Date())
-                if zone != 0 { self.leftSide = false }
-                self.handler?.edgeRest(zone: zone)
+                self.handler?.edgeRest(zone: self.zone, continuing: self.continuing, returned: self.returned)
             }
         }
         rest = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.hold, execute: item)
+        let delay = continuing && !returned ? Self.repeatHold : Self.hold
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { finish() }
@@ -649,7 +665,7 @@ final class SelectionDragWatcher: UIGestureRecognizer, UIGestureRecognizerDelega
         rest?.cancel(); rest = nil
         if dragging { handler?.dragChanged(false) }
         handler?.fingerLifted()
-        dragging = false; start = nil; restPoint = nil; lastAsk = nil; leftSide = true
+        dragging = false; start = nil; restPoint = nil; zone = 0; continuing = false; returned = false
         // never recognized: it only watches
         if recognizerState, state == .possible { state = .failed }
     }

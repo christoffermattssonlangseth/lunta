@@ -31,6 +31,24 @@ final class PencilReadingTests: XCTestCase {
         try stroke(opening: "Cells in the developing cortex", expect: "Cells in", paged: true)
     }
 
+    /// A finger, without the Pencil stand-in. Hold long enough for one turn and leave
+    /// the finger there well into the next rest before lifting it.
+    func testSelectionRestsAtEdge() throws {
+        let f = try openParagraph(opening: "Cells in the developing cortex", paged: true, pencil: false)
+        let page = app.webViews.firstMatch
+        let label = page.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[0-9]+(–[0-9]+)? of [0-9]+")).firstMatch
+        XCTAssertTrue(label.waitForExistence(timeout: 5))
+        let before = label.label
+        let first = try XCTUnwrap(Int(before.prefix(while: { $0.isNumber })))
+        let next = first + (before.contains("–") ? 2 : 1)
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let word = origin.withOffset(CGVector(dx: f.minX + 10, dy: f.minY + 10))
+        let edge = origin.withOffset(CGVector(dx: page.frame.maxX - 10, dy: f.minY + 50))
+        word.press(forDuration: 1, thenDragTo: edge, withVelocity: .slow, thenHoldForDuration: 1.8)
+        XCTAssertTrue(app.staticTexts["Tap where the highlight should end"].firstMatch.waitForExistence(timeout: 4))
+        XCTAssertEqual(Int(label.label.prefix(while: { $0.isNumber })), next)
+    }
+
     /// In pages, strokes over several paragraphs: both columns, two pages on, each stroke along a
     /// paragraph's first line. A user saw the Pencil highlight the wrong lines in pages only.
     /// Each highlight must start with the paragraph's first words.
@@ -96,7 +114,9 @@ final class PencilReadingTests: XCTestCase {
 
     // MARK: -
 
-    func stroke(opening: String, expect: String, find: String? = nil, paged: Bool = false) throws {
+    private enum TestError: Error { case offscreen }
+
+    private func openParagraph(opening: String, find: String? = nil, paged: Bool, pencil: Bool) throws -> CGRect {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .pad, "the Pencil in the reading view is iPad only")
         // portrait: the reader has the whole width, and the abstract is on screen as the paper opens
         XCUIDevice.shared.orientation = .portrait
@@ -105,7 +125,8 @@ final class PencilReadingTests: XCTestCase {
         app.launchArguments = ["-uiTestFixture", fixture, "-libraryStorage", "device", "-noNotificationPrompt",
                                "-highlightMode", "NO", "-readerPaged", paged ? "YES" : "NO", "-readerFontScale", "1",
                                "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
-                               "-openPaper", "fx:reading", "-pencilAnyInput"]
+                               "-openPaper", "fx:reading"]
+        if pencil { app.launchArguments.append("-pencilAnyInput") }
         for k in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"] {
             app.launchEnvironment[k] = "http://127.0.0.1:9"
         }
@@ -140,8 +161,13 @@ final class PencilReadingTests: XCTestCase {
         let w = XCTAttachment(string: "window \(app.windows.firstMatch.frame)\nparagraph \(f)\n\n" + app.webViews.firstMatch.debugDescription.prefix(6000))
         w.name = "reading view"; w.lifetime = .keepAlways; add(w)
         guard screen.contains(CGPoint(x: f.minX + 10, y: f.minY + 10)) else {
-            shot("not on screen"); XCTFail("“\(opening)…” isn't on screen: \(f)"); return
+            shot("not on screen"); XCTFail("“\(opening)…” isn't on screen: \(f)"); throw TestError.offscreen
         }
+        return f
+    }
+
+    func stroke(opening: String, expect: String, find: String? = nil, paged: Bool = false) throws {
+        let f = try openParagraph(opening: opening, find: find, paged: paged, pencil: true)
         let before = quotes()
 
         // along its first line: from inside the first word to ~3 words on

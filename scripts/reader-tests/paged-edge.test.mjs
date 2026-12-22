@@ -160,3 +160,27 @@ test('dragging the start handle backwards: the end stays, the page turns back', 
   assert.equal(b.win.luntaSelectionEdgeTurn(0), -1);
   assert.deepEqual(b.turns().at(-1), { page: 0, smooth: true, keep: true });
 });
+
+test('a longer rest carries the same pending highlight on, until the finger lifts', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 10000 });
+  const b = book(4), a = b.t('a');
+  b.win.luntaSetDragging(true);
+  b.select(a, 4, a, 10, { width: 180, height: 22 });
+  assert.equal(b.win.luntaSelectionEdgeTurn(1), 1);
+  b.win.scrollX = PHONE.W;
+  t.mock.timers.tick(1300);
+  assert.equal(b.win.luntaSelectionEdgeTurn(1, true, false), 0);
+  t.mock.timers.tick(150);
+  assert.equal(b.win.luntaSelectionEdgeTurn(0, true, false), 0);
+  assert.equal(b.win.luntaSelectionEdgeTurn(1, true, false), 1);
+  b.win.scrollX += PHONE.W;
+  t.mock.timers.tick(750);
+  // Leaving the side and resting there again needn't wait out the longer interval.
+  assert.equal(b.win.luntaSelectionEdgeTurn(-1, true, true), -1);
+  assert.deepEqual(b.turns().map(x => x.page), [1, 2, 1]);
+  assert.deepEqual(b.ann.filter(x => x.startsWith('__extendstart__')), ['__extendstart__:yellow']);
+  assert.equal(JSON.parse(b.win.luntaExtendToOffset(15)).start, 4);
+  b.win.luntaSetDragging(false);
+  t.mock.timers.tick(1500);
+  assert.equal(b.win.luntaSelectionEdgeTurn(1, true, false), 0);
+});

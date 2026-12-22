@@ -240,13 +240,22 @@
     }
     return null;
   }
-  window.luntaSelectionEdgeTurn = function(zone){
-    if (!on || !W || Date.now() - edgeAt < 900) return 0;
+  window.luntaSelectionEdgeTurn = function(zone, continuing, returned){
+    if (!on || !W || (!returned && Date.now() - edgeAt < 1400)) return 0;
+    var p = page();
+    // After the first turn the handles are gone. Only the same finger still at a screen
+    // edge can carry on, and the passage already coloured must keep its original start.
+    if (continuing) {
+      if (!zone || !window.luntaDragging || !window.luntaExtending || !window.luntaExtending()) return 0;
+      if (p + zone < 0 || p + zone >= pages()) return 0;
+      edgeAt = Date.now();
+      window.luntaGoToPage(p + zone, true, true);
+      return zone;
+    }
     var s = window.getSelection(); if (!s || !s.rangeCount || s.isCollapsed) return 0;
     var r = s.getRangeAt(0), box = lineBox(r, moving);
     var dir = zone || (box ? window.luntaEdgeDirection({ left: box.left, right: box.right, top: box.top, bottom: box.bottom, height: box.height,
                                scrollX: window.scrollX, W: W, H: Hh, cols: cols(), pad: pad, top0: top, bottom0: bottom, end: moving }) : 0);
-    var p = page();
     if (!dir || p + dir < 0 || p + dir > pages() - 1) return 0;
     // The selection doesn't go over: iOS WebKit re-anchors a handle drag at what is on the
     // screen (on the device the start jumped to the new page's top and the part on the page
