@@ -321,7 +321,12 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
             guard let o = overlayView as? InkOverlay else { return }
             if overlays[o.page] === o { overlays[o.page] = nil }
             #if os(iOS)
+            // a page scrolled away with the tool picker (it had been made first responder): the picker
+            // went with it, Markup still on; the responder takes it back
+            let had = o.isFirstResponder
+            toolPicker.setVisible(false, forFirstResponder: o)
             toolPicker.removeObserver(o)
+            if had { pickerFollows() }
             #endif
         }
     }
@@ -344,6 +349,16 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
         toolPicker.setVisible(markup, forFirstResponder: o)
         if let t = pickedTool { o.tool = t }
         o.isUserInteractionEnabled = markup
+    }
+
+    /// Markup is on but the tool picker isn't showing (a sheet's text field took the first responder and
+    /// let it go as it closed, or the canvas holding it went away): the responder takes it back, so the
+    /// picker is there for the canvas being drawn on. Only while nothing else holds it.
+    fileprivate func pickerFollows() {
+        guard markup, !toolPicker.isVisible, let r = responder, r.window != nil else { return }
+        if let t = pickedTool { overlays.values.forEach { $0.tool = t } }
+        toolPicker.setVisible(true, forFirstResponder: r)
+        r.becomeFirstResponder()
     }
 
     private func applyMarkup() {
@@ -425,6 +440,11 @@ final class InkOverlay: PKCanvasView {
         super.layoutSubviews()
         // the page was laid out at a new size (zoom, rotation): the strokes follow it
         if bounds.width > 0, abs(bounds.width - shownWidth) > 0.5 { show(pageDrawing) }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        owner?.pickerFollows()
     }
 
     fileprivate func drawingDidChange() {
