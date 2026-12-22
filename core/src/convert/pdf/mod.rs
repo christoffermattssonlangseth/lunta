@@ -1198,7 +1198,35 @@ pub fn assemble_book(
                 }
             }
             Kind::Caption => {
-                append!(format!("<p class=\"caption\">{}</p>", styled(p)));
+                let cap = styled(p);
+                // A figure's legend that wasn't paired with it (on the next page, or too far below
+                // it) but comes right after it and says it is a figure's: into that figure, so the
+                // reader knows the figure by its number ("Fig. 2b" links to it).
+                let plain: String = {
+                    let mut out = String::new();
+                    let mut tag = false;
+                    for ch in cap.chars() {
+                        match ch {
+                            '<' => tag = true,
+                            '>' => tag = false,
+                            c if !tag => out.push(c),
+                            _ => {}
+                        }
+                    }
+                    out
+                };
+                let figure_legend = plain.trim_start().starts_with("Fig") || plain.trim_start().starts_with("FIG");
+                let into = cur.as_mut().filter(|_| figure_legend).and_then(|c| {
+                    let start = c.html.rfind("<figure")?;
+                    (c.html.ends_with("</figure>") && !c.html[start..].contains("<figcaption>")).then_some(c)
+                });
+                match into {
+                    Some(c) => {
+                        let at = c.html.len() - "</figure>".len();
+                        c.html.insert_str(at, &format!("<figcaption>{cap}</figcaption>"));
+                    }
+                    None => append!(format!("<p class=\"caption\">{cap}</p>")),
+                }
             }
             Kind::Footnote | Kind::Sidenote => {}
             Kind::Text => {

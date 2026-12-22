@@ -87,3 +87,14 @@ test('text added later is linked too (the summary card)', () => {
   assert.equal(refs[0].textContent, 'Figure 2');
   assert.equal(p.list[+refs[0].getAttribute('data-fig-ref')].label, 'Figure 2');
 });
+
+test('a legend written just after its figure (an older PDF conversion) is that figure\'s', () => {
+  const { list, refs } = figures(`
+    <figure><img src="../images/p7-figure1.jpg" alt="Figure"/><figcaption><strong>Fig. 1 | A framework.</strong> Overview.</figcaption></figure>
+    <p>Correlation r = 0.87 (Fig. 2b). Quantification (Fig. 1a).</p>
+    <figure><img src="../images/p10-figure1.jpg" alt="Figure"/></figure><p class="caption"><strong>Fig. 2 | Benchmarking. a,</strong> Retrieval.</p>
+    <figure><img src="../images/p12-figure1.jpg" alt="Figure"/></figure><p class="caption">Table 3 is not a figure's legend.</p>
+  `);
+  assert.deepEqual(list.map((f) => f.label), ['Fig. 1', 'Fig. 2', 'Figure']);
+  assert.deepEqual(refs, [['Fig. 2b', 'Fig. 2', 'b'], ['Fig. 1a', 'Fig. 1', 'a']]);
+});

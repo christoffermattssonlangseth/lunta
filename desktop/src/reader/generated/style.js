@@ -69,7 +69,12 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
   }
   function captionOf(box){
     for (var c = box.firstElementChild; c; c = c.nextElementSibling) if (/^figcaption$/i.test(c.nodeName) || c.classList.contains('caption')) return c;
-    return box.querySelector('figcaption, .caption');
+    var inner = box.querySelector('figcaption, .caption');
+    if (inner) return inner;
+    // a legend written just after its figure (an older PDF conversion: "<figure>…</figure><p
+    // class="caption">Fig. 2 | …</p>") is that figure's
+    var next = box.nextElementSibling;
+    return next && next.classList.contains('caption') && /^\s*(Supplementa(ry|l)\s+|Extended\s+Data\s+)?Fig/i.test(next.textContent || '') ? next : null;
   }
 
   // tables stay in the text as they are (LaTeXML puts them in <figure class="ltx_table">)
@@ -220,7 +225,12 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
     while ((t = w.nextNode())) if (/fig/i.test(t.nodeValue)) list.push(t);
     list.forEach(function(n){
       var p = n.parentNode; if (!p || !p.closest || p.closest(SKIP)) return;
-      var own = outer(p), ownIdx = own ? own.getAttribute('data-m-fig') : null;
+      var own = outer(p);
+      if (!own) {   // a legend just after its figure (captionOf) is the figure's own text too
+        var lc = p.closest('.caption'), prev = lc && lc.previousElementSibling;
+        if (prev && prev.hasAttribute && prev.hasAttribute('data-m-fig') && captionOf(prev) === lc) own = prev;
+      }
+      var ownIdx = own ? own.getAttribute('data-m-fig') : null;
       var s = n.nodeValue, out = [], m;
       MENTION.lastIndex = 0;
       while ((m = MENTION.exec(s))) {
