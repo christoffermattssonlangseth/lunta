@@ -42,6 +42,14 @@ interface Across {
   digest: { field_label: string; text: string; cites: { number: number; key: string }[] }[]; digest_share: string;
   quiet_fields: string[]; last_run: number | null; next_run: number; problem: string | null;
 }
+interface FLPaper {
+  key: string; title: string; authors: string[]; byline: string; journal: string; date: string; doi: string; link: string;
+  abstract_text: string; line: string; reason: string; cited_by_yours: number; cites_yours: number; in_library: string | null;
+}
+interface FromLibrary {
+  on: boolean; subtitle: string; papers: FLPaper[]; last_run: number | null; next_run: number; problem: string | null;
+  running: boolean;
+}
 interface FieldChoice { id: string; label: string; on: boolean; }
 interface WatchView { id: string; kind: string; value: string; label: string; describe: string; }
 interface Coauthor { name: string; author: string; orcid: string; shared: number; following: boolean; }
@@ -89,6 +97,11 @@ const fy = {
   aDismiss: (key: string) => invoke<void>('foryou_across_dismiss', { key }),
   aAdd: (key: string, mustRead: boolean) => invoke<string>('foryou_across_add', { key, mustRead }),
   hAdd: (key: string, mustRead: boolean) => invoke<string>('foryou_highlight_add', { key, mustRead }),
+  fromLib: () => invoke<FromLibrary>('foryou_fromlib', { tz: tz() }),
+  fromLibOn: (on: boolean) => invoke<void>('foryou_fromlib_set_on', { on }),
+  runFromLib: () => invoke<void>('foryou_fromlib_run'),
+  flDismiss: (key: string) => invoke<void>('foryou_fromlib_dismiss', { key }),
+  flAdd: (key: string, mustRead: boolean) => invoke<string>('foryou_fromlib_add', { key, mustRead }),
 };
 
 // ---- the app around it (set by main.ts) ----
@@ -98,6 +111,7 @@ let feed: Feed | null = null;
 let hl: Highlights | null = null;
 let showAllHighlights = false;
 let across: Across | null = null;
+let fromLib: FromLibrary | null = null;
 let selected: string | null = null;
 let showEarlier = false;
 let stage: string | null = null;
@@ -171,6 +185,7 @@ async function reloadFeed() {
   const f = await fy.feed().catch((e) => { status(String(e), 'error'); return null; });
   hl = await fy.highlights().catch(() => null);
   across = await fy.across().catch(() => null);
+  fromLib = await fy.fromLib().catch(() => null);
   if (!f || !showing) return;
   feed = f;
   // a run that is still loading the model isn't running in the core yet: keep the event's word
@@ -179,7 +194,8 @@ async function reloadFeed() {
   const all = [...f.latest, ...f.earlier];
   // the detail pane always shows a paper: the first one, or the next after one is turned down
   const inHighlights = (selected?.startsWith('hl:') && hl?.papers.some((p) => 'hl:' + p.key === selected))
-    || (selected?.startsWith('as:') && across?.papers.some((p) => 'as:' + p.key === selected));
+    || (selected?.startsWith('as:') && across?.papers.some((p) => 'as:' + p.key === selected))
+    || (selected?.startsWith('fl:') && fromLib?.papers.some((p) => 'fl:' + p.key === selected));
   if (!selected || (!inHighlights && !all.some((x) => x.key === selected))) selected = f.latest[0]?.key ?? (showEarlier ? f.earlier[0]?.key : null) ?? null;
   paintList();
   paintDetail();
@@ -239,7 +255,7 @@ function paintList() {
   else if (f.has_interests && !running && style !== 'limit' && style !== 'error') {
     kids.push(h('p.fy-empty', { text: (f.earlier.length ? 'Nothing new today.' : 'Nothing yet.') + ' New papers are picked once a day; ↻ looks now.' }));
   }
-  if (f.has_setup) kids.push(...highlightsSection(), ...acrossSection());
+  if (f.has_setup) kids.push(...fromLibSection(), ...highlightsSection(), ...acrossSection());
   if (f.earlier.length) {
     kids.push(h('button.fy-earlier', { onclick: () => { showEarlier = !showEarlier; paintList(); } },
       `${showEarlier ? '▾' : '▸'} Earlier (${f.earlier.length})`));
@@ -394,6 +410,122 @@ async function hDismiss(p: HPaper) {
     const i = hl?.papers.findIndex((x) => x.key === p.key) ?? -1;
     const next = hl?.papers[i + 1] ?? hl?.papers[i - 1];
     selected = next ? 'hl:' + next.key : null;
+  }
+  await reloadFeed();
+}
+
+// ---- From your library ----
+
+const FROM_LIBRARY_NOTE = 'This sends the DOIs of your papers to OpenAlex.';
+
+/** ↻ and Retry: running from the click (the run's event reloads the feed when it is done). */
+function runFromLib() {
+  if (fromLib) { fromLib.running = true; fromLib.problem = null; }
+  paintList();
+  fy.runFromLib().catch((e) => { if (fromLib) fromLib.running = false; status(String(e), 'error'); paintList(); });
+}
+
+function fromLibSection(): HTMLElement[] {
+  const l = fromLib;
+  if (!l) return [];
+  if (!l.on) {
+    return [h('div.fy-hl-intro', {},
+      h('div.fy-hl-head', { text: 'FROM YOUR LIBRARY' }),
+      h('p', { text: 'Papers your library is built on but that you don’t have yet, old or new: the ones several of your papers cite, or that cite several of them. Updated once a week.' }),
+      h('div.row', {},
+        h('button.primary', { text: 'Show From Your Library', disabled: l.running, onclick: async () => {
+          l.running = true; paintList();
+          try { await fy.fromLibOn(true); } catch (e) { status(String(e), 'error'); }
+          reloadFeed();
+        } })),
+      h('p.fy-dim', { text: FROM_LIBRARY_NOTE }))];
+  }
+  const out: HTMLElement[] = [h('div.fy-hl-title', {},
+    h('div', {}, h('div.fy-hl-head', { text: 'FROM YOUR LIBRARY' }), l.subtitle ? h('div.fy-dim', { text: l.subtitle }) : null),
+    h('div.spacer'),
+    l.running ? h('span.fy-spin', { title: 'Looking through your library…' })
+      : h('button.icon', { text: '↻', title: 'Look through your library again', onclick: runFromLib }))];
+  if (l.problem && !l.running) {
+    out.push(h('div.fy-problem', {}, h('div.fy-problem-head', { text: '⚠ Couldn’t get papers from your library' }), h('p', { text: l.problem }),
+      h('div.row', {}, h('button', { text: '↻ Retry', onclick: runFromLib }))));
+  }
+  if (!l.papers.length && (!l.problem || l.running)) {
+    out.push(h('p.fy-empty', { text: l.running || !l.last_run ? 'Looking through your library…' : 'No new suggestions this week.' }));
+  }
+  out.push(...l.papers.map(flRow));
+  return out;
+}
+
+function flRow(p: FLPaper): HTMLElement {
+  const id = 'fl:' + p.key;
+  return h('div.fy-row' + (id === selected ? '.on' : ''), {
+    'data-key': id,
+    onclick: () => select(id),
+    oncontextmenu: (e: MouseEvent) => {
+      e.preventDefault();
+      select(id);
+      menu(e.clientX, e.clientY, [
+        ...(p.in_library ? [{ label: 'Show in Library', action: () => onOpenPaper(p.in_library!) }]
+          : [{ label: 'Add to Library', action: () => flAdd(p, false) }, { label: 'Add as Must Read', action: () => flAdd(p, true) }]),
+        '-',
+        { label: 'Not for Me', action: () => flDismiss(p) },
+        '-',
+        { label: 'Copy Link', action: () => copy(p.link, 'link'), disabled: !p.link },
+      ]);
+    },
+  },
+    h('div.fy-title', { text: p.title }),
+    h('div.fy-byline', { text: p.byline }),
+    p.reason ? h('div.fy-why', { text: p.reason }) : null,
+    p.line ? h('div.fy-abstract', { text: p.line }) : null,
+    h('div.fy-actions', { onclick: (e: Event) => e.stopPropagation() },
+      p.in_library ? h('button', { text: 'Open', title: 'Show it in the library', onclick: () => onOpenPaper(p.in_library!) })
+        : h('button.primary', { text: adding.has(id) ? 'Adding…' : '＋ Add', disabled: adding.has(id), onclick: () => flAdd(p, false) }),
+      h('div.spacer'),
+      h('button.icon', { text: '👎', title: 'Not for me: hides it (your feed isn’t affected)', onclick: () => flDismiss(p) })));
+}
+
+function flDetail(p: FLPaper): HTMLElement {
+  const busy = adding.has('fl:' + p.key);
+  return h('div.detail.fy-detail', {},
+    h('div.fy-beyond', { text: '📚 From your library: a paper your library is built on that isn’t in it yet.' }),
+    h('div.actions', {},
+      p.in_library ? h('button.primary', { text: 'Show in Library', onclick: () => onOpenPaper(p.in_library!) })
+        : h('button.primary', { text: busy ? 'Adding…' : 'Add to Library', disabled: busy, onclick: () => flAdd(p, false) }),
+      p.in_library ? null : h('button', { text: '🔖 Add as Must Read', disabled: busy, onclick: () => flAdd(p, true) }),
+      h('div.spacer'),
+      h('button.icon', { text: '👎', title: 'Not for Me', onclick: () => flDismiss(p) })),
+    h('h2', { text: p.title }),
+    h('p.authors', { text: p.authors.join(', ') }),
+    h('p.venue', { text: [p.journal, p.date].filter(Boolean).join(' · ') }),
+    p.link ? h('p.ids', {}, h('a', { href: '#', text: p.doi ? `DOI ${p.doi}` : p.link, onclick: (e: Event) => { e.preventDefault(); openUrl(p.link); } })) : null,
+    p.reason ? h('h4', { text: 'Why it’s here' }) : null,
+    p.reason ? h('p.fy-why', { text: p.reason }) : null,
+    p.abstract_text ? h('h4', { text: 'Abstract' }) : null,
+    p.abstract_text ? h('p.abstract', { text: p.abstract_text }) : h('p.hint', { text: 'No abstract yet.' }));
+}
+
+async function flAdd(p: FLPaper, mustRead: boolean) {
+  const id = 'fl:' + p.key;
+  if (adding.has(id)) return;
+  adding.add(id);
+  paintList(); paintDetail();
+  status(`Adding “${p.title}”…`, 'busy');
+  try {
+    await fy.flAdd(p.key, mustRead);
+    status(mustRead ? `Added “${p.title}” to Must Read` : `Added “${p.title}”`);
+    onLibraryChanged();
+  } catch (e) { status(String(e), 'error'); }
+  adding.delete(id);
+  await reloadFeed();
+}
+
+async function flDismiss(p: FLPaper) {
+  try { await fy.flDismiss(p.key); status('Not for you: hidden (your feed isn’t affected)'); } catch (e) { status(String(e), 'error'); }
+  if (selected === 'fl:' + p.key) {
+    const i = fromLib?.papers.findIndex((x) => x.key === p.key) ?? -1;
+    const next = fromLib?.papers[i + 1] ?? fromLib?.papers[i - 1];
+    selected = next ? 'fl:' + next.key : null;
   }
   await reloadFeed();
 }
@@ -554,6 +686,8 @@ function paintDetail() {
   const box = $('#detail');
   const hp = selected?.startsWith('hl:') ? hl?.papers.find((p) => 'hl:' + p.key === selected) : undefined;
   if (hp) { box.replaceChildren(hDetail(hp)); return; }
+  const lp = selected?.startsWith('fl:') ? fromLib?.papers.find((p) => 'fl:' + p.key === selected) : undefined;
+  if (lp) { box.replaceChildren(flDetail(lp)); return; }
   const ap = selected?.startsWith('as:') ? across?.papers.find((p) => 'as:' + p.key === selected) : undefined;
   if (ap) { box.replaceChildren(aDetail(ap)); return; }
   const f = feed && [...feed.latest, ...feed.earlier].find((x) => x.key === selected);
@@ -639,6 +773,7 @@ export async function settingsDialog() {
   const watchBox = h('div');
   const hlBox = h('div');
   const asBox = h('div');
+  const flBox = h('div');
   let changedFollows = false;
 
   const draftBtn = h('button', {
@@ -744,7 +879,17 @@ export async function settingsDialog() {
       h('p.hint', { text: 'Each morning the standout new research paper in each field, from the top journals (by journal and early citations), leaving out your own topics: they are in your feed. One OpenAlex request a day. Not for Me here doesn’t change your feed.' }));
   }
 
-  paintOrcid(); paintWatches(); paintHighlights(); paintAcross();
+  async function paintFromLib() {
+    const l = await fy.fromLib().catch(() => null);
+    fill(flBox,
+      h('label.fy-hl-choice', {}, h('input', { type: 'checkbox', checked: !!l?.on, onchange: async (e: Event) => {
+        try { await fy.fromLibOn((e.target as HTMLInputElement).checked); } catch (err) { status(String(err), 'error'); }
+        paintFromLib();
+      } }), h('span', { text: 'Show From your library' })),
+      h('p.hint', { text: 'Once a week, papers that several of your papers cite, or that cite several of them, and that aren’t in your library. ' + FROM_LIBRARY_NOTE }));
+  }
+
+  paintOrcid(); paintWatches(); paintFromLib(); paintHighlights(); paintAcross();
   const done = () => back.remove();
   const save = async () => {
     const [hh, mm] = (morning.value || '07:00').split(':').map(Number);
@@ -795,6 +940,7 @@ export async function settingsDialog() {
         h('label', { text: 'Papers from' }), preprints),
       h('p.hint', { text: 'The day’s papers are picked at this time on whichever device runs Lunta first (or as soon as Lunta opens after it). “Mostly journals” allows about one preprint in four.' }),
       h('h4', { text: 'Also follow' }), watchBox,
+      h('h4', { text: 'From your library' }), flBox,
       h('h4', { text: 'From the journals you follow' }), hlBox,
       h('h4', { text: 'Across science' }), asBox,
       h('h4', { text: 'OpenAlex' }),

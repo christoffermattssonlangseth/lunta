@@ -12,6 +12,7 @@
 //! Events: `foryou` {running, stage, finished, found, error}.
 
 use lunta_core::foryou::across::{AcrossScience, AcrossView, FieldChoice};
+use lunta_core::foryou::fromlib::{FromLibraryView, FromYourLibrary};
 use lunta_core::foryou::journals::{HighlightsView, JournalChoice, JournalHighlights};
 use lunta_core::foryou::run::{NetFinder, Writer};
 use lunta_core::foryou::view::{FeedView, SettingsView};
@@ -19,6 +20,7 @@ use lunta_core::foryou::ForYou;
 use lunta_core::model::PaperMeta;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -40,6 +42,10 @@ pub struct Feed {
     across: Mutex<Option<(PathBuf, Arc<AcrossScience>)>>,
     /// its digest last tried (once per set of papers and session)
     across_digested: Mutex<Option<String>>,
+    /// From your library for the open library
+    fromlib: Mutex<Option<(PathBuf, Arc<FromYourLibrary>)>>,
+    /// its weekly run is going on (in the background)
+    fromlib_running: AtomicBool,
 }
 
 fn now() -> i64 {
@@ -95,6 +101,23 @@ fn across(app: &AppHandle) -> R<Arc<AcrossScience>> {
     let a = AcrossScience::new(lib, root.to_string_lossy().into(), local.to_string_lossy().into());
     *open = Some((root, a.clone()));
     Ok(a)
+}
+
+/// From your library for the open library (made when the library changes).
+fn fromlib(app: &AppHandle) -> R<Arc<FromYourLibrary>> {
+    let state = app.state::<AppState>();
+    let (lib, root) = (state.lib()?, state.root()?);
+    let feed = app.state::<Feed>();
+    let mut open = feed.fromlib.lock().unwrap();
+    if let Some((r, f)) = open.as_ref() {
+        if *r == root {
+            return Ok(f.clone());
+        }
+    }
+    let local = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("foryou").join(folder_name(&root));
+    let f = FromYourLibrary::new(lib, root.to_string_lossy().into(), local.to_string_lossy().into());
+    *open = Some((root, f.clone()));
+    Ok(f)
 }
 
 /// A stable folder name for a library path (FNV-1a, as the search index's cache folder).
@@ -553,12 +576,112 @@ fn digest_across(app: &AppHandle, a: &Arc<AcrossScience>) {
     }
 }
 
+// ---- From your library ----
+
+#[derive(Serialize)]
+pub struct FromLibraryish {
+    #[serde(flatten)]
+    view: FromLibraryView,
+    /// the week's run is going on
+    running: bool,
+}
+
+#[tauri::command]
+pub async fn foryou_fromlib(app: AppHandle, tz: i32) -> R<FromLibraryish> {
+    let f = fromlib(&app)?;
+    let view = tauri::async_runtime::spawn_blocking(move || f.view(now(), tz)).await.map_err(|e| e.to_string())?;
+    Ok(FromLibraryish { view, running: app.state::<Feed>().fromlib_running.load(Ordering::SeqCst) })
+}
+
+/// On (the week's papers are looked for at once) or off.
+#[tauri::command]
+pub async fn foryou_fromlib_set_on(app: AppHandle, on: bool) -> R<()> {
+    fromlib(&app)?.set_on(on).map_err(|e| e.to_string())?;
+    if on {
+        start_fromlib(&app);
+    }
+    Ok(())
+}
+
+/// Looks through the library again now (↻, Retry).
+#[tauri::command]
+pub async fn foryou_fromlib_run(app: AppHandle) -> R<()> {
+    fromlib(&app)?;
+    start_fromlib(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn foryou_fromlib_dismiss(app: AppHandle, key: String) -> R<()> {
+    fromlib(&app)?.dismiss(key).map_err(|e| e.to_string())
+}
+
+/// A paper of the list was added to the library some other way.
+#[tauri::command]
+pub async fn foryou_fromlib_added(app: AppHandle, key: String, id: String) -> R<()> {
+    fromlib(&app)?.added(key, id).map_err(|e| e.to_string())
+}
+
+/// Adds a paper from From your library (as foryou_across_add does). The library's id.
+#[tauri::command]
+pub async fn foryou_fromlib_add(app: AppHandle, state: State<'_, AppState>, key: String, must_read: bool) -> R<String> {
+    let f = fromlib(&app)?;
+    let lib = state.lib()?;
+    tauri::async_runtime::spawn_blocking(move || -> R<String> {
+        let meta: PaperMeta = f.find_meta(key.clone()).ok_or("That paper is no longer in From your library.")?;
+        let existing = (!meta.doi.is_empty()).then(|| lib.find_by_doi(meta.doi.clone())).flatten();
+        let id = match existing {
+            Some(p) => p.id,
+            None => {
+                // in the library at once with the list's details; its own, its PDF and reading view after
+                let by_doi = if meta.doi.is_empty() { None } else { crate::add::start(&app, &lib, &meta.doi, Some(meta.clone())).ok().flatten().map(|(p, _)| p.id) };
+                match by_doi {
+                    Some(id) => id,
+                    None => lib.add_paper(meta, None, None, None).map_err(|e| e.to_string())?.id,
+                }
+            }
+        };
+        if must_read {
+            lib.set_must_read(id.clone(), true).map_err(|e| e.to_string())?;
+        }
+        f.added(key, id.clone()).map_err(|e| e.to_string())?;
+        Ok(id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The week's papers in the background (some OpenAlex requests, seconds), one run at a time.
+fn start_fromlib(app: &AppHandle) {
+    let Ok(f) = fromlib(app) else { return };
+    if app.state::<Feed>().fromlib_running.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let r = f.run(now());
+        app.state::<Feed>().fromlib_running.store(false, Ordering::SeqCst);
+        let error = match &r {
+            // (OpenAlex's daily limit isn't an error to flash: the section says it)
+            Ok(r) if r.failed && !r.problem.as_deref().unwrap_or("").contains(lunta_core::metadata::OPENALEX_ALLOWANCE) => r.problem.clone(),
+            Err(e) => Some(e.to_string()),
+            _ => None,
+        };
+        let _ = app.emit("foryou", Event { running: false, stage: None, finished: true, found: 0, error });
+    });
+}
+
 /// Every ten minutes and at start: the day's run when it is due; otherwise summaries for a feed
 /// another device made without them (once per feed). The notice for a new feed, once (the
 /// frontend shows it in the status bar: there is no system notification here).
 #[tauri::command]
 pub async fn foryou_tick(app: AppHandle, tz: i32) -> R<Option<(String, String)>> {
     let f = handle(&app)?;
+    if let Ok(l) = fromlib(&app) {
+        if l.is_due(now(), false) {
+            start_fromlib(&app);
+        }
+    }
     if let Ok(a) = across(&app) {
         if a.is_due(now(), tz, false) {
             start_across(&app, tz);

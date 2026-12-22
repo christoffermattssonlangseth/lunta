@@ -1143,6 +1143,12 @@ pub fn run() {
             foryou::foryou_across_run,
             foryou::foryou_across_dismiss,
             foryou::foryou_across_add,
+            foryou::foryou_fromlib,
+            foryou::foryou_fromlib_set_on,
+            foryou::foryou_fromlib_run,
+            foryou::foryou_fromlib_dismiss,
+            foryou::foryou_fromlib_added,
+            foryou::foryou_fromlib_add,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Lunta");

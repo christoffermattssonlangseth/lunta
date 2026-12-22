@@ -57,6 +57,13 @@ class ForYouWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 withContext(Dispatchers.IO) { runCatching { a.run(t3, ForYouModel.tz(t3)) } }
                 model.syncNow()
             }
+            // From your library: weekly, about 20 OpenAlex requests
+            val l = model.forYou.fromLibraryCore()
+            val t4 = System.currentTimeMillis()
+            if (l != null && withContext(Dispatchers.IO) { l.isDue(t4, true) }) {
+                withContext(Dispatchers.IO) { runCatching { l.run(t4) } }
+                model.syncNow()
+            }
             notify(applicationContext, model.forYou)
             model.forYou.refresh()
             Result.success()

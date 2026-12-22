@@ -67,6 +67,24 @@ class ForYouModel(private val model: AppModel) {
     private var asLib: Library? = null
     private var acrossDigestTried: String? = null
 
+    // "From your library" (the core's FromYourLibrary, from-your-library.json): weekly, off until turned on
+    var fromLib by mutableStateOf<FromLibraryView?>(null)
+        private set
+    var fromLibRunning by mutableStateOf(false)
+        private set
+    private var flCore: FromYourLibrary? = null
+    private var flLib: Library? = null
+
+    @Synchronized
+    fun fromLibraryCore(): FromYourLibrary? {
+        val lib = model.library ?: return null
+        if (flCore == null || flLib !== lib) {
+            flCore = FromYourLibrary(lib, model.libraryDir().absolutePath, File(model.app.filesDir, "foryou").also { it.mkdirs() }.absolutePath)
+            flLib = lib
+        }
+        return flCore
+    }
+
     @Synchronized
     fun acrossCore(): AcrossScience? {
         val lib = model.library ?: return null
@@ -118,6 +136,7 @@ class ForYouModel(private val model: AppModel) {
             val (v, c) = withContext(Dispatchers.IO) { a.view(now, tz(now)) to a.fields() }
             across = v; acrossFields = c
         }
+        fromLibraryCore()?.let { l -> fromLib = withContext(Dispatchers.IO) { l.view(now, tz(now)) } }
     }
 
     /** The feed was looked at: the badge counts from now. */
@@ -137,6 +156,70 @@ class ForYouModel(private val model: AppModel) {
             if (h != null && withContext(Dispatchers.IO) { h.isDue(now, tz(now), true) }) runHighlights() else writeHighlightsDigest()
             val a = acrossCore()
             if (a != null && withContext(Dispatchers.IO) { a.isDue(now, tz(now), true) }) runAcross() else writeAcrossDigest()
+            val l = fromLibraryCore()
+            if (l != null && withContext(Dispatchers.IO) { l.isDue(now, true) }) runFromLibrary()
+        }
+    }
+
+    // ---- From your library ----
+
+    /** Looks for the week's papers from your library now (about 20 OpenAlex requests, some seconds). */
+    fun runFromLibrary() {
+        val l = fromLibraryCore() ?: return
+        if (fromLibRunning) return
+        fromLibRunning = true
+        model.scope.launch {
+            try {
+                withContext(Dispatchers.IO) { l.run(System.currentTimeMillis()) }
+                reload()
+                model.syncNow()
+            } catch (e: Exception) {
+                model.error = "Couldn't get papers from your library: ${e.message ?: e}"
+            } finally {
+                fromLibRunning = false
+            }
+        }
+    }
+
+    fun setFromLibraryOn(on: Boolean) {
+        val l = fromLibraryCore() ?: return
+        model.scope.launch {
+            withContext(Dispatchers.IO) { runCatching { l.setOn(on) } }
+            reload()
+            if (fromLib?.on == true) runFromLibrary()
+        }
+    }
+
+    fun dismissFromLibrary(key: String) {
+        val l = fromLibraryCore() ?: return
+        model.scope.launch { withContext(Dispatchers.IO) { runCatching { l.dismiss(key) } }; reload() }
+    }
+
+    /** Add to Library, as for a find. */
+    fun addFromLibrary(p: FromLibraryPaper) {
+        val l = fromLibraryCore() ?: return
+        val lib = model.library ?: return
+        val busy = "fl:" + p.key
+        if (busy in adding) return
+        adding = adding + busy
+        model.scope.launch {
+            try {
+                val id = withContext(Dispatchers.IO) {
+                    p.inLibrary
+                        ?: p.doi.takeIf { it.isNotBlank() }?.let { lib.findByDoi(it)?.id }
+                        ?: p.doi.takeIf { it.isNotBlank() }?.let { model.addQuickly(it, l.findMeta(p.key)) }   // in the library at once, the rest after
+                        ?: l.findMeta(p.key)?.let { lib.addPaper(it, null, null, null).id }
+                } ?: throw IllegalStateException("Couldn't add “${p.title}”.")
+                withContext(Dispatchers.IO) { l.added(p.key, id) }
+                model.status = null
+                model.reload()
+                reload()
+            } catch (e: Exception) {
+                model.status = null
+                model.error = e.message ?: e.toString()
+            } finally {
+                adding = adding - busy
+            }
         }
     }
 

@@ -315,6 +315,7 @@ final class WatchCenter: ObservableObject {
         load()
         HighlightsCenter.shared.start(model)
         AcrossCenter.shared.start(model)
+        FromLibraryCenter.shared.start(model)
         #if DEBUG
         // UI tests: the fixture's feeds as they are (no runs, timers or notification prompt)
         if LibraryModel.uiTesting {
@@ -1437,6 +1438,7 @@ struct WatchInbox: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
             if !center.interests.isEmpty || !center.watches.isEmpty || center.state.orcid != nil {
+                FromLibrarySection(selection: $selection, push: { pushed = FeedKey(id: $0.id) })
                 JournalHighlightsSection(selection: $selection, push: { pushed = FeedKey(id: $0.id) }, openSettings: { settings = true })
                 AcrossScienceSection(selection: $selection, push: { pushed = FeedKey(id: $0.id) })
             }
@@ -1465,9 +1467,10 @@ struct WatchInbox: View {
             if let f = center.finds.first(where: { $0.id == k.id }) { DiscoverDetail(hit: f.hit) }
             else if k.id.hasPrefix("hl:"), let p = HighlightsCenter.shared.paper(String(k.id.dropFirst(3))) { DiscoverDetail(hit: p.hit) }
             else if k.id.hasPrefix("as:"), let p = AcrossCenter.shared.paper(String(k.id.dropFirst(3))) { DiscoverDetail(hit: p.hit) }
+            else if k.id.hasPrefix("fl:"), let p = FromLibraryCenter.shared.paper(String(k.id.dropFirst(3))) { DiscoverDetail(hit: p.hit) }
         }
         #endif
-        .onAppear { center.load(); center.markOpened(); HighlightsCenter.shared.reload(); AcrossCenter.shared.reload() }
+        .onAppear { center.load(); center.markOpened(); HighlightsCenter.shared.reload(); AcrossCenter.shared.reload(); FromLibraryCenter.shared.reload() }
         #if os(macOS)
         // the detail pane always shows a paper: the first one, or the next after one is turned down
         .onChange(of: center.finds.map(\.id), initial: true) { _, ids in
@@ -1818,6 +1821,7 @@ struct ForYouSettings: View {
                 } header: { Text("Also follow") } footer: {
                     Text("New papers by authors you follow, and papers citing ones you watch, always show up. Papers in journals you follow come first and pass at a lower bar, so the ones near your research make it in.")
                 }
+                FromLibrarySettings()
                 JournalHighlightsSettings()
                 AcrossScienceSettings()
                 Section {

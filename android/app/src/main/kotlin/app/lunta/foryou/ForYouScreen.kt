@@ -107,6 +107,7 @@ fun ForYouScreen(model: AppModel) {
                     )
                 }
             }
+            if (feed.hasSetup) fromYourLibrary(model)
             if (feed.hasSetup) journalHighlights(model, highlightsAll, { highlightsAll = !highlightsAll }) { settingsOpen = true }
             if (feed.hasSetup) acrossScience(model)
             if (feed.earlier.isNotEmpty()) {
@@ -542,6 +543,7 @@ fun ForYouSettingsSheet(model: AppModel, onDismiss: () -> Unit, onSaved: () -> U
             TextButton({ following = true }) { Icon(Icons.Filled.Add, null); Spacer(Modifier.width(6.dp)); Text("Follow a Journal, Author, Paper or Topic…") }
             Hint("New papers by authors you follow, and papers citing ones you watch, always show up. Papers in journals you follow come first and pass at a lower bar.")
 
+            FromLibrarySettings(fy)
             JournalHighlightsSettings(fy)
             AcrossScienceSettings(fy)
 
