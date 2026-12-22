@@ -114,7 +114,7 @@ final class PencilReadingTests: XCTestCase {
 
     /// A double-tap on the Pencil set to "Switch between current tool and eraser": a stroke then rubs out
     /// the highlight it crosses, Undo gives it back, and another double-tap brings the highlighter back.
-    /// (The simulator has no Pencil: a two-finger double tap stands in for the double-tap, and
+    /// (The simulator has no Pencil: a Darwin notification stands in for the double-tap, and
     /// `-pencilTapAction` for the setting.)
     func testDoubleTapEraser() throws {
         let f = try openParagraph(opening: "Cells in the developing cortex", paged: false, pencil: true,
@@ -128,7 +128,7 @@ final class PencilReadingTests: XCTestCase {
         let added = quotes().subtracting(before)
         XCTAssertEqual(added.count, 1, "the stroke didn't highlight: \(added)")
 
-        app.webViews.firstMatch.tap(withNumberOfTaps: 2, numberOfTouches: 2)   // the eraser
+        pencilDoubleTap("Cells in the developing cortex")   // the eraser
         Thread.sleep(forTimeInterval: 1)
         a.press(forDuration: 0.05, thenDragTo: b)
         Thread.sleep(forTimeInterval: 2)
@@ -141,7 +141,7 @@ final class PencilReadingTests: XCTestCase {
         XCTAssertEqual(quotes().subtracting(before), added, "Undo didn't bring the erased highlight back")
 
         // the highlighter again: a stroke along another line highlights
-        app.webViews.firstMatch.tap(withNumberOfTaps: 2, numberOfTouches: 2)
+        pencilDoubleTap("Cells in the developing cortex")
         Thread.sleep(forTimeInterval: 1)
         let y2 = y + 24
         origin.withOffset(CGVector(dx: f.minX + 4, dy: y2)).press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: f.minX + min(110, f.width - 4), dy: y2)))
@@ -156,21 +156,32 @@ final class PencilReadingTests: XCTestCase {
                                   extra: ["-pencilTapAction", "showColorPalette"])
         let origin = app.coordinate(withNormalizedOffset: .zero)
         let p = origin.withOffset(CGVector(dx: f.midX, dy: f.minY + min(10, f.height / 2)))
-        // (the stand-in double tap is at the middle of the web view: the paragraph is the abstract, near it)
-        app.webViews.firstMatch.tap(withNumberOfTaps: 2, numberOfTouches: 2)
-        let addNote = app.buttons["Add Note"].firstMatch
-        XCTAssertTrue(addNote.waitForExistence(timeout: 4), "no palette")
-        XCTAssertTrue(app.buttons["Eraser"].firstMatch.exists, "no Eraser in the palette")
+        pencilDoubleTap("Cells in the developing cortex")
+        // (an edit menu's items: buttons or menu items, depending on the system)
+        let item = { (name: String) in self.app.descendants(matching: .any).matching(identifier: name).firstMatch }
+        let addNote = item("Add Note")
         shot("palette")
-        app.buttons["Green"].firstMatch.tap()
+        XCTAssertTrue(addNote.waitForExistence(timeout: 6), "no palette:\n\(app.debugDescription.prefix(4000))")
+        XCTAssertTrue(item("Eraser").exists, "no Eraser in the palette")
+        item("Green").tap()
         Thread.sleep(forTimeInterval: 0.5)
 
         p.press(forDuration: 0.8)
         try assertNoteReadyForHandwriting("long press")
     }
 
+    /// The stand-in for a double-tap on the Pencil (the simulator has none): a Darwin notification the
+    /// app's debug build takes for one (PencilReader.testTapped). Hovering is unknown there, so the
+    /// palette shows at the Pencil's last point, or the page's middle.
+    private func pencilDoubleTap(_ opening: String) {
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                             CFNotificationName("com.lunta.test.pencilTap" as CFString), nil, nil, true)
+        Thread.sleep(forTimeInterval: 1)
+    }
+
     private func assertNoteReadyForHandwriting(_ how: String) throws {
-        let nav = app.navigationBars["Highlight"].firstMatch
+        // (a new note is a draft until Save: "New Note")
+        let nav = app.navigationBars.matching(NSPredicate(format: "identifier IN %@", ["New Note", "Highlight"])).firstMatch
         XCTAssertTrue(nav.waitForExistence(timeout: 5), "\(how): the note editor didn't open")
         Thread.sleep(forTimeInterval: 1.5)
         let field = app.descendants(matching: .any).matching(NSPredicate(format: "placeholderValue == %@", "Add a note")).firstMatch

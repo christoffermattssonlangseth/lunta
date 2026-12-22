@@ -40,6 +40,9 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
     private var previousTool = Tool.eraser
     private var palette: UIEditMenuInteraction?
     private var toolNotice: UILabel?
+    #if DEBUG
+    private var testTap: NSObjectProtocol?
+    #endif
 
     init(_ v: ReaderWebView) {
         webView = v
@@ -84,12 +87,14 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
         v.layer.addSublayer(hoverMark)
         #if DEBUG
         if Self.anyInput {
-            // the simulator has no Pencil to double-tap: a two-finger double tap stands in for it, with
-            // `-pencilTapAction` (switchEraser, switchPrevious, showColorPalette, ignore) as the setting
-            let tap = UITapGestureRecognizer(target: self, action: #selector(testTapped(_:)))
-            tap.numberOfTouchesRequired = 2
-            tap.numberOfTapsRequired = 2
-            v.addGestureRecognizer(tap)
+            // the simulator has no Pencil to double-tap: the UI tests post a Darwin notification instead,
+            // with `-pencilTapAction` (switchEraser, switchPrevious, showColorPalette, ignore) as the setting.
+            // (A two-finger double tap couldn't be placed reliably by XCTest, and a link made the app
+            // inactive and active again, which moved the page.)
+            Self.listenForTestTaps()
+            testTap = NotificationCenter.default.addObserver(forName: Self.testTapNote, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.testTapped() }
+            }
         }
         pencilTest()
         #endif
@@ -239,10 +244,10 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
             let gone = model.annotations(paper).filter { ids.contains($0.id) && !$0.isExplanation }
             guard !gone.isEmpty else { return }
             let undo = controller.undo
-            undo?.beginUndoGrouping()
+            // one step for Undo: deleted in one go, they fall in the same event's undo group (a group of
+            // our own inside it took the step's name with it: Undo was left nameless)
             for a in gone { model.deleteAnnotation(a, undo: undo) }
             undo?.setActionName(gone.count == 1 ? LibraryModel.undoName(gone[0]) : "Highlights")
-            undo?.endUndoGrouping()
             controller.showAnnotations(model.annotations(paper))
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
@@ -497,14 +502,27 @@ extension PencilReader {
     }
 
     /// The UI tests' stand-in for a double-tap on the Pencil (see init).
-    @objc func testTapped(_ g: UITapGestureRecognizer) {
+    static let testTapNote = Notification.Name("LuntaTestPencilTap")
+    private static var listening = false
+
+    /// The UI tests' Darwin notification (`com.lunta.test.pencilTap`) as `testTapNote` in this process.
+    static func listenForTestTaps() {
+        guard !listening else { return }
+        listening = true
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), nil, { _, _, _, _, _ in
+            DispatchQueue.main.async { NotificationCenter.default.post(name: PencilReader.testTapNote, object: nil) }
+        }, "com.lunta.test.pencilTap" as CFString, nil, .deliverImmediately)
+    }
+
+    func testTapped() {
+        guard webView?.window != nil else { return }
         let names: [String: UIPencilPreferredAction] = ["ignore": .ignore, "switchEraser": .switchEraser,
                                                        "switchPrevious": .switchPrevious, "showColorPalette": .showColorPalette]
         let a = ProcessInfo.processInfo.arguments
         let i = a.firstIndex(of: "-pencilTapAction")
         let action = i.flatMap { a.indices.contains($0 + 1) ? names[a[$0 + 1]] : nil } ?? UIPencilInteraction.preferredTapAction
         print("PENCIL tap: \(action.rawValue)"); fflush(stdout)
-        perform(action, at: g.location(in: webView))
+        perform(action, at: nil)
     }
 }
 #endif
