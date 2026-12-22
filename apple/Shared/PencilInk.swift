@@ -88,6 +88,7 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
             #endif
         }
         v.pageOverlayViewProvider = self
+        Self.live.add(self)
         if folder != self.folder {
             flush()
             self.folder = folder
@@ -148,6 +149,42 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
     #endif
 
     private func url(_ page: Int) -> URL? { folder?.appendingPathComponent(InkFiles.name(page: page)) }
+
+    // MARK: the drawings as they are now (Annotated PDF)
+
+    /// The PDFInks of the readers open now (each window's reader has its own).
+    private static let live = NSHashTable<PDFInk>.weakObjects()
+
+    /// Every page's drawing in a paper's folder as it is now: what an open reader shows (with
+    /// strokes not yet in their files: they are saved a moment after the last one), and the files
+    /// for the other pages. Files still in iCloud are downloaded first (for a while: a page that
+    /// doesn't come is left out). Page index → drawing; pages without strokes are left out.
+    static func current(folder: URL) async -> [Int: PKDrawing] {
+        let path = folder.standardizedFileURL.path
+        var shown: [Int: PKDrawing] = [:]
+        var drawnOnly: [Int: PKDrawing] = [:]   // drawn before the files were read: added to them
+        for ink in live.allObjects where ink.folder?.standardizedFileURL.path == path {
+            for (i, d) in ink.drawings {
+                if !ink.loadedFiles { drawnOnly[i] = d; continue }
+                // two windows with the paper: the one with this page's latest strokes unsaved wins
+                if shown[i] == nil || ink.revisions.isUnsaved(i) { shown[i] = d }
+            }
+        }
+        let have = Set(shown.keys)
+        var files: [Int: PKDrawing] = await Task.detached(priority: .userInitiated) {
+            var out: [Int: PKDrawing] = [:]
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+            for n in names {
+                guard let (i, _) = InkFiles.page(of: n), !have.contains(i), out[i] == nil else { continue }
+                let u = folder.appendingPathComponent(InkFiles.name(page: i))
+                guard await CloudLibrary.download(u, timeout: 20) else { continue }
+                if let d = InkFiles.read(u) { out[i] = d }
+            }
+            return out
+        }.value
+        for (i, d) in drawnOnly { files[i] = InkFiles.merged(files[i] ?? PKDrawing(), adding: d) }
+        return files.merging(shown) { _, now in now }.filter { !$0.value.strokes.isEmpty }
+    }
 
     // MARK: loading and watching
 

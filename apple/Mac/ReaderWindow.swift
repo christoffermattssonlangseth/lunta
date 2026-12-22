@@ -271,6 +271,9 @@ struct ReaderWindow: View {
                     Menu {
                         Button(RemakeReadingView.title([paperID], model: model)) { askRemake() }
                             .disabled(remaking != nil)
+                        // the PDF with the highlights, notes and ink written in, for another app or person
+                        Button("Export Annotated PDF…") { Task { await model.saveAnnotatedPDF(paperID) } }
+                            .disabled(paper?.hasPdf != true)
                     } label: { Image(systemName: "ellipsis.circle") }
                     .menuIndicator(.hidden)
                     .help("More")
