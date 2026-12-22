@@ -85,7 +85,19 @@ final class LibraryModel: ObservableObject {
     /// (`Library.setRemoteFiles`), so nothing takes them for missing.
     @Published var remoteOnly: Set<String> = []
     /// Papers open in a reader now (their files aren't removed from under it).
-    var reading: Set<String> = []
+    var reading: Set<String> { Set(readers.keys) }
+    /// The readers each paper is open in. A paper can be open in two windows (iPad: the library's
+    /// reader and a window of its own); closing one leaves it open in the other.
+    private var readers: [String: Set<UUID>] = [:]
+
+    /// A reader (`reader`: its own id) shows this paper now.
+    func readerOpened(_ id: String, reader: UUID) { readers[id, default: []].insert(reader) }
+
+    /// That reader is gone (closed, or showing another paper).
+    func readerClosed(_ id: String, reader: UUID) {
+        readers[id]?.remove(reader)
+        if readers[id]?.isEmpty == true { readers[id] = nil }
+    }
 
     nonisolated static var cacheURL: URL {
         if let t = testLibrary { return t.appendingPathComponent("Cache", isDirectory: true) }

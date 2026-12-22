@@ -2,16 +2,19 @@ import SwiftUI
 import LuntaCore
 import UniformTypeIdentifiers
 
-/// The library on iPhone or iPad: on a regular-width iPad window, the sidebar, the paper list and
-/// the reader side by side (like the Mac's library window, with the reader in the third column);
-/// on the iPhone and in narrow iPad windows (Split View, Slide Over), the iPhone's screens.
+/// The library on iPhone or iPad: on the iPad, the sidebar, the paper list and the reader side by
+/// side (like the Mac's library window, with the reader in the third column), on the iPhone its
+/// screens one after the other.
+///
+/// An iPad window made narrow (Split View, Stage Manager, Slide Over) keeps the iPad's library: its
+/// split view folds its columns into one, the reader on top. It used to change to the iPhone's
+/// screens, which made a new reader, so a paper being marked up lost its note being written, its
+/// PDF page and zoom, Find and Undo each time the window crossed that width.
 struct AdaptiveLibrary: View {
-    @Environment(\.horizontalSizeClass) private var sizeClass
-
     var body: some View {
-        // the idiom too: a Pro Max iPhone in landscape is also regular width
+        // the idiom, not the width: a Pro Max iPhone in landscape is regular width too
         Group {
-            if UIDevice.current.userInterfaceIdiom == .pad, sizeClass == .regular {
+            if UIDevice.current.userInterfaceIdiom == .pad {
                 iPadLibrary()
             } else {
                 LibraryView()
@@ -28,8 +31,15 @@ struct AdaptiveLibrary: View {
 struct iPadLibrary: View {
     @EnvironmentObject var model: LibraryModel
     @ObservedObject private var nowPlaying = NowPlaying.shared
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.luntaScene) private var scene
     @State private var columns: NavigationSplitViewVisibility = .all
     @State private var selected: String?
+    /// This window's paper, for iPadOS to bring the window back with it (each window its own).
+    @SceneStorage("library.paper") private var restoredPaper = ""
+    /// The sidebar's selection: the place shown (model.source), or none when a narrow window has gone
+    /// back to the list of places (model.source stays: the list keeps its papers).
+    @State private var place: SidebarItem?
     @State private var reveal: String?
     @State private var opened = false
     @State private var narrow = false
@@ -47,7 +57,8 @@ struct iPadLibrary: View {
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
-            LibraryHome(selection: Binding(get: { model.source }, set: { s in
+            LibraryHome(selection: Binding(get: { place }, set: { s in
+                place = s
                 if let s, s != model.source { model.source = s }
             }))
             .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 320)
@@ -72,14 +83,18 @@ struct iPadLibrary: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .luntaReadPaper)) { n in
-            // (from New for You's or Discover's Read: the reader, in All Papers)
-            if let id = n.object as? String, model.paper(id) != nil { open(id) }
+            // (from New for You's or Discover's Read: the reader, in All Papers; asked in this window)
+            if let id = ReadPaper.paper(n, here: scene), model.paper(id) != nil { open(id) }
         }
         // the Home Screen widget was tapped while Lunta was already running (a tap that launched
         // it is honoured in onAppear, as the screen comes up)
         .onReceive(OpenFromOutside.shared.$paperID.compactMap { $0 }) { id in
-            if opened { OpenFromOutside.shared.take(id, model) { open($0) } }
+            if opened { OpenFromOutside.shared.take(id, model, here: scene) { open($0) } }
         }
+        .onChange(of: model.source, initial: true) { _, s in place = s }
+        // wide again after going back to the places: the place shown is selected again
+        .onChange(of: sizeClass) { _, c in if c == .regular, place == nil { place = model.source } }
+        .onChange(of: selected) { _, id in restoredPaper = id ?? "" }
         .onReceive(MorningNotice.shared.$openForYou) { open in
             // the morning notification was tapped
             guard open else { return }
@@ -93,11 +108,20 @@ struct iPadLibrary: View {
             opened = true
             // the widget that launched the app comes first; otherwise the paper you were reading
             // when iOS closed Lunta in the background
-            if let id = OpenFromOutside.shared.paperID { OpenFromOutside.shared.take(id, model) { open($0) } }
-            else if let id = OpenReader.pending, model.paper(id) != nil { selected = id }
+            // (iPad: this window's own paper, when iPadOS brings it back; a new window opens none)
+            if let id = OpenFromOutside.shared.paperID { OpenFromOutside.shared.take(id, model, here: scene) { open($0) } }
+            else if !restoredPaper.isEmpty { if model.paper(restoredPaper) != nil { selected = restoredPaper } }
+            else if let id = OpenReader.pending, model.paper(id) != nil, UIApplication.shared.connectedScenes.count <= 1 { selected = id }
         }
         #if DEBUG
         .task { await debugLaunch() }
+        // UI tests: ⌃⌥⌘C makes the window narrow (compact width, as in Split View) and wide again, for
+        // ResizeTests; the simulator can't resize a window from a test
+        .background {
+            Button("Narrow Window") { SceneRouter.shared.toggleCompact(scene) }
+                .keyboardShortcut("c", modifiers: [.command, .option, .control])
+                .opacity(0).allowsHitTesting(false).accessibilityHidden(true).accessibilityIdentifier("uitest.ignore")
+        }
         #endif
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 0) {
@@ -123,7 +147,7 @@ struct iPadLibrary: View {
             }
             Button("Cancel", role: .cancel) { input = "" }
         }
-        .alert("Lunta", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
+        .alert("Lunta", isPresented: model.errorShown(in: scene)) {
             Button("OK") { model.errorMessage = nil }
         } message: { Text(model.errorMessage ?? "") }
         .sheet(item: $organizing) { t in OrganizeView(ids: [t.id]).environmentObject(model) }
@@ -284,13 +308,14 @@ struct iPadLibrary: View {
             ReaderView(paperID: id)
                 .id(id)
                 .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
+                    // (a narrow window shows one column: the reader is full screen already, Back returns)
+                    if sizeClass != .compact { ToolbarItem(placement: .topBarLeading) {
                         Button { toggleFullScreen() } label: {
                             Label(columns == .detailOnly ? "Show Library" : "Read Full Screen",
                                   systemImage: columns == .detailOnly ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                         }
                         .keyboardShortcut("f", modifiers: [.command, .control])
-                    }
+                    } }
                 }
         } else {
             ContentUnavailableView("No paper selected", systemImage: "doc.text",

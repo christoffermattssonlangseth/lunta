@@ -145,7 +145,7 @@ private struct NowPlayingContent: View {
         #if os(macOS)
         openWindow(value: id)   // brings its reader forward, or opens one that takes the narration over
         #else
-        NotificationCenter.default.post(name: .luntaReadPaper, object: id)
+        ReadPaper.post(id)
         #endif
     }
 }

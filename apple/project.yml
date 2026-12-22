@@ -154,6 +154,9 @@ targets:
           - CFBundleURLName: com.cmlangseth.margins.ios
             CFBundleURLSchemes: [lunta]   # lunta://safari from the Safari extension's panel
         UILaunchScreen: {}
+        # iPad: more than one window (a paper beside the library or another paper: Open in New Window)
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
         ITSAppUsesNonExemptEncryption: false
         UIBackgroundModes: [audio, fetch]
         BGTaskSchedulerPermittedIdentifiers: [com.cmlangseth.margins.ios.foryou]

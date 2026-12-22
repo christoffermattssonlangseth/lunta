@@ -566,6 +566,19 @@ struct PDFReader: View {
     let highlightModeColor: HighlightColor?
     let onExitHighlightMode: () -> Void
     @Environment(\.openWindow) private var openWindow
+    #else
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.supportsMultipleWindows) private var multipleWindows
+    #endif
+
+    #if os(iOS)
+    /// iPad: a cited paper that is in the library opens in a window of its own, beside this one.
+    private var openBeside: ((String) -> Void)? {
+        guard PaperWindow.available(multipleWindows) else { return nil }
+        return { [openWindow] id in citations.card = nil; PaperWindow.open(id, openWindow) }
+    }
+    #else
+    private var openBeside: ((String) -> Void)? { nil }
     #endif
 
     var body: some View {
@@ -577,9 +590,9 @@ struct PDFReader: View {
                     #if os(macOS)
                     openWindow(value: id)
                     #else
-                    NotificationCenter.default.post(name: .luntaReadPaper, object: id)
+                    ReadPaper.post(id)
                     #endif
-                })
+                }, openBeside: openBeside)
                 .environmentObject(model)
                 #if os(iOS)
                 .presentationCompactAdaptation(.popover)

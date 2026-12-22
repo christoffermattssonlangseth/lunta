@@ -9,42 +9,10 @@ struct LuntaiOSApp: App {
     @StateObject private var holder = ModelHolder()
     @Environment(\.scenePhase) private var phase
 
-    @AppStorage(AppAppearance.key) private var appearance = AppAppearance.system.rawValue
-
     var body: some Scene {
-        WindowGroup {
-            Group {
-                if let model = holder.model {
-                    RootScreen().environmentObject(model)
-                        .alert(FoundInICloud.title, isPresented: $holder.foundInICloud) {
-                            Button(FoundInICloud.switchButton) { holder.showStorage = true }
-                            Button("OK", role: .cancel) {}
-                        } message: { Text(FoundInICloud.message) }
-                        .sheet(isPresented: $holder.showStorage) { LibraryStorageSheet().environmentObject(model) }
-                        .sheet(isPresented: $holder.showsOtherDevices) {
-                            if let o = holder.otherDevices { OtherDevicesView(plan: o.plan, storage: o.storage).environmentObject(model) }
-                        }
-                } else if let ask = holder.asking {
-                    StorageChoiceView(recommended: ask.recommended, iCloudAvailable: ask.iCloudAvailable) { holder.choose($0, plan: $1) }
-                } else if let error = holder.error {
-                    ContentUnavailableView("Can't open the library", systemImage: "exclamationmark.triangle", description: Text(error))
-                } else {
-                    VStack(spacing: 14) {
-                        ProgressView()
-                        Text(holder.progress).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    }
-                    .padding()
-                }
-            }
-            .tint(.luntaTeal)
-            .preferredColorScheme((AppAppearance(rawValue: appearance) ?? .system).scheme)
-            // lunta://safari (the Safari extension's "Open Lunta"), lunta://open?id=…: do what
-            // Safari sent (also done whenever the app becomes active)
-            // lunta://open?id=… (the Home Screen widget): the library screen opens that paper
-            .onOpenURL { url in
-                OpenFromOutside.shared.handle(url)
-                if let m = holder.model { Task { await m.importShared() } }
-            }
+        // the library (iPad: more than one, from the app switcher or a paper's Open in New Window's ⌘N)
+        WindowGroup(id: "library") {
+            LuntaWindow(holder: holder) { RootScreen() }
         }
         .onChange(of: phase) { _, p in
             if p == .active, let m = holder.model {
@@ -54,6 +22,16 @@ struct LuntaiOSApp: App {
             if p == .background { MorningNotice.schedule() }
         }
         .backgroundTask(.appRefresh(MorningNotice.taskID)) { await MorningNotice.refresh() }
+
+        // iPad: a paper in a window of its own (Open in New Window), beside the library or another paper.
+        // Its paper is what iPadOS keeps to bring the window back.
+        WindowGroup("Paper", id: PaperWindow.group, for: PaperWindow.self) { $paper in
+            LuntaWindow(holder: holder) {
+                if let paper { PaperWindowScreen(paperID: paper.id) }
+            }
+        }
+        // links (the widget, Safari) go to a library window, not a paper's
+        .handlesExternalEvents(matching: [])
     }
 
     init() {
@@ -70,6 +48,54 @@ struct RootScreen: View {
         #else
         AdaptiveLibrary()
         #endif
+    }
+}
+
+/// A window's content once the library is open (the first launch's questions and the library's
+/// progress until then), in the app's tint and appearance. Each window is its own scene, with its
+/// own id (SceneRouter).
+struct LuntaWindow<Content: View>: View {
+    @ObservedObject var holder: ModelHolder
+    @ViewBuilder var content: () -> Content
+    @State private var scene = UUID()
+    @AppStorage(AppAppearance.key) private var appearance = AppAppearance.system.rawValue
+
+    var body: some View {
+        Group {
+            if let model = holder.model {
+                content().environmentObject(model)
+                    .alert(FoundInICloud.title, isPresented: $holder.foundInICloud.inScene("foundInICloud", scene)) {
+                        Button(FoundInICloud.switchButton) { holder.showStorage = true }
+                        Button("OK", role: .cancel) {}
+                    } message: { Text(FoundInICloud.message) }
+                    .sheet(isPresented: $holder.showStorage.inScene("showStorage", scene)) { LibraryStorageSheet().environmentObject(model) }
+                    .sheet(isPresented: Binding(get: { holder.showsOtherDevices }, set: { holder.showsOtherDevices = $0 }).inScene("otherDevices", scene)) {
+                        if let o = holder.otherDevices { OtherDevicesView(plan: o.plan, storage: o.storage).environmentObject(model) }
+                    }
+            } else if let ask = holder.asking {
+                StorageChoiceView(recommended: ask.recommended, iCloudAvailable: ask.iCloudAvailable) { holder.choose($0, plan: $1) }
+            } else if let error = holder.error {
+                ContentUnavailableView("Can't open the library", systemImage: "exclamationmark.triangle", description: Text(error))
+            } else {
+                VStack(spacing: 14) {
+                    ProgressView()
+                    Text(holder.progress).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
+                .padding()
+            }
+        }
+        .luntaScene(scene)
+        .tint(.luntaTeal)
+        .preferredColorScheme((AppAppearance(rawValue: appearance) ?? .system).scheme)
+        // lunta://safari (the Safari extension's "Open Lunta"), lunta://open?id=…: do what
+        // Safari sent (also done whenever the app becomes active)
+        // lunta://open?id=… (the Home Screen widget): the library screen opens that paper, in this window
+        .onOpenURL { url in
+            OpenFromOutside.shared.handle(url, scene: scene)
+            if let m = holder.model { Task { await m.importShared() } }
+        }
+        // a link is this window's to open, rather than a new window's
+        .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
     }
 }
 

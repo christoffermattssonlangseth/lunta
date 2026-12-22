@@ -88,7 +88,7 @@ struct OpenAddedPaper: View {
             .help("Open this paper")
         #else
         // (the library's stack opens it: a link pushed nothing from a page New for You pushed by its item)
-        Button { NotificationCenter.default.post(name: .luntaReadPaper, object: id) } label: { label }
+        Button { ReadPaper.post(id) } label: { label }
             .buttonStyle(compact ? AnyButtonStyle(.borderless) : AnyButtonStyle(.borderedProminent))
             .tint(compact ? nil : .luntaTealFill)
         #endif
