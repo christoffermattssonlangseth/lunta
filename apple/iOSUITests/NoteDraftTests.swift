@@ -96,10 +96,23 @@ final class NoteDraftTests: XCTestCase {
         let shown = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", added.first?.key ?? "?"), object: probe)
         XCTAssertEqual(XCTWaiter().wait(for: [shown], timeout: 10), .completed, "not drawn after the PDF opened again: \(probe.label)")
         XCTAssertEqual(drawn(probe)[added.first?.key ?? ""], [0, 1], "not on both pages after the PDF opened again: \(probe.label)")
-        // and listed, found in the PDF
+        // listed, and not as not found in the PDF: every highlight listed is either drawn or marked not found
+        // (the fixture's own were made in the reading view, in text this PDF doesn't have)
+        let (rows, lost) = listedAndNotFound()
+        XCTAssertEqual(lost + drawn(probe).count, rows, "\(lost) of \(rows) listed as not found in the PDF, \(drawn(probe).count) drawn: \(probe.label)")
+    }
+
+    /// The highlights Highlights & Notes lists, and how many of them as not found in the PDF.
+    func listedAndNotFound() -> (Int, Int) {
         openHighlights()
-        XCTAssertFalse(app.staticTexts["Not found in the PDF"].firstMatch.exists, "the highlight is listed as not found in the PDF")
+        let sheetTitle = app.navigationBars["Highlights & Notes"].firstMatch
+        if sheetTitle.exists { sheetTitle.swipeUp() }
+        Thread.sleep(forTimeInterval: 0.8)
+        let rows = app.buttons.matching(identifier: "annotation-edit").count
+        let lost = app.staticTexts.matching(NSPredicate(format: "label == 'Not found in the PDF'")).count
         app.buttons["Done"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 1)
+        return (rows, lost)
     }
 
     // MARK: -
