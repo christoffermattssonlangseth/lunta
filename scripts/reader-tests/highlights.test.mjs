@@ -259,3 +259,103 @@ test('the title page\'s author names: each tappable, the page\'s text unchanged,
   click.forEach((l) => l.fn(ev2));
   assert.equal(p.sent.filter((x) => x.startsWith('__au__:')).length, 1);
 });
+
+// The Apple Pencil (PencilReader.swift): a stroke is read against a laid-out page. Here a made-up
+// layout: each block one line 20 px high, every character 10 px wide from the left edge, and
+// WebKit's caretRangeFromPoint as WebKit answers it: the nearest line's caret wherever the point is
+// (in a gap, lines away), and a caret between elements over the figure.
+const PENCIL_PAGE = `<section>
+  <h2 id="h">Results</h2>
+  <p id="a">Alpha beta gamma delta.</p>
+  <figure id="f"><img src="x"/></figure>
+  <p id="b">Epsilon zeta eta theta iota.</p>
+</section>`;
+const TOPS = { h: 0, a: 40, b: 260 };   // the figure is from 80 to 180
+
+function pencilPage(extra = {}) {
+  const win = { scrollX: 0, scrollY: 0, innerWidth: 800, innerHeight: 1000, ...extra };
+  const p = page(PENCIL_PAGE, win);
+  const top = (n) => TOPS[n.parentNode.getAttribute('id')];
+  for (const id of Object.keys(TOPS)) {
+    p.doc.getElementById(id).getBoundingClientRect = () => ({ left: 0, right: 400, top: TOPS[id], bottom: TOPS[id] + 20 });
+  }
+  p.doc.caretRangeFromPoint = (x, y) => {
+    if (y >= 80 && y <= 180) return { startContainer: p.doc.getElementById('f'), startOffset: 1 };
+    const id = Object.keys(TOPS).sort((u, v) => Math.abs(y - TOPS[u] - 10) - Math.abs(y - TOPS[v] - 10))[0];
+    const n = p.textNode(id);
+    return { startContainer: n, startOffset: Math.max(0, Math.min(n.data.length, Math.round(x / 10))) };
+  };
+  p.doc.createRange = () => ({
+    setStart(n, i) { this.n = n; this.i = i; }, setEnd() {},
+    getClientRects() { const t = top(this.n); return [{ top: t, bottom: t + 20, left: this.i * 10, right: this.i * 10 + 10, height: 20, width: 10 }]; },
+  });
+  return p;
+}
+const quoteOf = (j) => (j ? JSON.parse(j).quote : '');
+
+test('Pencil: a stroke along a line takes whole words from its start to its end', () => {
+  const p = pencilPage();
+  // from inside "beta" to inside "gamma"
+  assert.equal(quoteOf(p.win.luntaSelectionBetween(80, 50, 130, 52)), 'beta gamma');
+  // on past the line's last word (beside it, in the block): to the line's end
+  assert.equal(quoteOf(p.win.luntaSelectionBetween(130, 50, 300, 50)), 'gamma delta.');
+});
+
+test('Pencil: an end off the text (a gap, the figure, far outside the block) is the stroke\'s nearest point on text', () => {
+  const p = pencilPage();
+  // begun in the wide gap under the figure (WebKit's caret would be in the line below, 40 px away):
+  // nothing there, so the stroke starts at its first point on that line
+  assert.equal(p.win.luntaSelectionBetween(30, 220, 170, 270), '');
+  assert.equal(quoteOf(p.win.luntaSelectionBetween(30, 220, 170, 270, [40, 240, 85, 268])), 'zeta eta');
+  // lifted over the figure (a caret between elements): it ends at its last point on the text
+  assert.equal(quoteOf(p.win.luntaSelectionBetween(10, 50, 200, 120, [60, 50, 90, 60])), 'Alpha beta');
+  // far right of the block
+  assert.equal(p.win.luntaSelectionBetween(600, 50, 700, 50), '');
+  // all of it off the text: nothing (not the nearest line)
+  assert.equal(p.win.luntaSelectionBetween(10, 220, 200, 230, [100, 225]), '');
+});
+
+test('Pencil: a stroke from a paragraph\'s first word doesn\'t take in the heading above', () => {
+  const p = pencilPage();
+  assert.equal(quoteOf(p.win.luntaSelectionBetween(2, 50, 40, 50)), 'Alpha');
+});
+
+test('Pencil: nothing is marked when the page moved after the stroke began', () => {
+  const p = pencilPage();
+  const token = p.win.luntaLayoutToken();
+  // the same page, not moved: marked at once
+  const j = p.win.luntaPencilHighlight(80, 50, 130, 52, 'green', [], token);
+  assert.equal(quoteOf(j), 'beta gamma');
+  assert.deepEqual(p.marks('__pending').map((m) => m.textContent), ['beta gamma']);
+  p.apply([]);   // (the app redraws without the pending mark)
+  // scrolled meanwhile (a fling still running): the text under the stroke has moved
+  p.win.scrollY = 300;
+  assert.equal(p.win.luntaPencilHighlight(80, 50, 130, 52, 'green', [], token), '');
+  assert.equal(p.marks('__pending').length, 0);
+  // resized (Split View)
+  p.win.scrollY = 0; p.win.innerWidth = 500;
+  assert.equal(p.win.luntaPencilHighlight(80, 50, 130, 52, 'green', [], token), '');
+  // another page loaded (a chapter): its token is another one
+  const other = pencilPage();
+  assert.equal(other.win.luntaPencilHighlight(80, 50, 130, 52, 'green', [], token), '');
+  // without a token (asked before it came): read as it is
+  assert.equal(quoteOf(other.win.luntaPencilHighlight(80, 50, 130, 52, 'green', [], '')), 'beta gamma');
+});
+
+test('Pencil eraser: the highlights under a stroke, not an explanation, each once', () => {
+  const p = pencilPage();
+  const text = p.text();
+  const at = (s) => text.indexOf(s);
+  p.apply([
+    { id: 'h1', quote: 'beta', prefix: '', suffix: '', color: 'yellow', start: at('beta') },
+    { id: 'x1', quote: 'zeta', prefix: '', suffix: '', color: 'yellow', start: at('zeta'), ex: true },
+    { id: 'h2', quote: 'theta', prefix: '', suffix: '', color: 'pink', start: at('theta') },
+  ]);
+  const mark = (id) => p.marks(id)[0];
+  const under = { '60,50': mark('h1'), '70,50': mark('h1'), '90,270': mark('x1'), '190,270': mark('h2'), '300,300': p.doc.getElementById('b') };
+  p.doc.elementFromPoint = (x, y) => under[`${x},${y}`] ?? null;
+  const token = p.win.luntaLayoutToken();
+  assert.deepEqual(JSON.parse(p.win.luntaHighlightsUnder([60, 50, 70, 50, 90, 270, 190, 270, 300, 300], token)), ['h1', 'h2']);
+  p.win.scrollY = 50;
+  assert.deepEqual(JSON.parse(p.win.luntaHighlightsUnder([60, 50], token)), []);
+});

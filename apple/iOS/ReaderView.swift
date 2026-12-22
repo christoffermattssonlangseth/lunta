@@ -53,6 +53,8 @@ struct ReaderView: View {
     @State private var editingAnnotation: Annotation?
     /// A new note being written: saved only by the editor's Save (HighlightDraft).
     @State private var noteDraft: HighlightDraft?
+    /// The note just made with the Pencil (its draft's id): its editor opens ready for handwriting.
+    @State private var handwriting: String?
     /// Extend… / Highlight to… : waiting for the tap that ends the passage.
     @State private var extending: Extending?
     struct Extending: Equatable {
@@ -313,13 +315,14 @@ struct ReaderView: View {
         .onReceive(NotificationCenter.default.publisher(for: .NSUndoManagerDidUndoChange)) { _ in refreshHighlights() }
         .onReceive(NotificationCenter.default.publisher(for: .NSUndoManagerDidRedoChange)) { _ in refreshHighlights() }
         .sheet(item: $editingAnnotation) { a in
-            AnnotationEditor(annotation: a, onExtend: mode == .reading && a.location == "epub" ? { startExtend(a.id) } : nil) { refreshHighlights() }
+            AnnotationEditor(annotation: a, onExtend: mode == .reading && a.location == "epub" ? { startExtend(a.id) } : nil,
+                             handwrite: handwriting == a.id) { refreshHighlights() }
                 .environmentObject(model)
                 // a sheet doesn't get the reader's environment: Delete Highlight is undone from the reader
                 .environment(\.highlightUndo, undoManager)
         }
-        .sheet(item: $noteDraft) { d in
-            AnnotationEditor(annotation: d.annotation, draft: d) { refreshHighlights() }
+        .sheet(item: $noteDraft, onDismiss: { handwriting = nil }) { d in
+            AnnotationEditor(annotation: d.annotation, draft: d, handwrite: handwriting == d.id.uuidString) { refreshHighlights() }
                 .environmentObject(model)
                 .environment(\.highlightUndo, undoManager)
         }
@@ -463,6 +466,21 @@ struct ReaderView: View {
         controller.setLibraryIDs(model.libraryIDs())   // the citation card: "In library" for those
     }
 
+    /// A highlight or a note on a passage, from the selection menu or the Pencil.
+    private func annotate(_ action: ReaderMenuAction, _ sel: PageSelection, pencil: Bool = false) async {
+        switch action {
+        case .highlight(let c): _ = await model.addHighlightMerging(paperID, sel, color: c, controller: controller, undo: undoManager)
+        case .note:
+            // a draft: saved only by the editor's Save, so Cancel leaves the page as it was
+            let d = await model.draftHighlightMerging(paperID, sel, controller: controller)
+            handwriting = pencil ? d.id.uuidString : nil
+            noteDraft = d
+        case .explain: break
+        }
+        controller.clearSelection()
+        refreshHighlights()
+    }
+
     /// The reader's hooks into the page, the assistant and the voice (run once the view appears).
     private func setUp() async {
         controller.onFigure = { figure = $0 }
@@ -509,15 +527,11 @@ struct ReaderView: View {
             if case .explain = action { print("EXPLAIN menu"); controller.explainSelection(with: ask); return }
             Task {
                 guard let sel = await controller.pageSelection() else { return }
-                switch action {
-                case .highlight(let c): _ = await model.addHighlightMerging(paperID, sel, color: c, controller: controller, undo: undoManager)
-                case .note: noteDraft = await model.draftHighlightMerging(paperID, sel, controller: controller)
-                case .explain: break
-                }
-                controller.clearSelection()
-                refreshHighlights()
+                await annotate(action, sel)
             }
         }
+        // the Pencil's passage, as its stroke resolved it (PencilReader.swift)
+        controller.onPencil = { action, sel in Task { await annotate(action, sel, pencil: true) } }
         if PhoneVoice.shared.downloaded { Task { _ = await PhoneVoice.shared.prepare() } }
         ask.model = model
         ask.passages = { [weak controller] in await controller?.narrationItems(includeCaptions: true) ?? [] }

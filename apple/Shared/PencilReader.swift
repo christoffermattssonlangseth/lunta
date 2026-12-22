@@ -3,24 +3,43 @@ import UIKit
 import WebKit
 import SwiftUI
 
-/// Apple Pencil in the reading view (iPad). Fingers are not affected.
+/// Apple Pencil in the reading view (iPad). Fingers are not affected: they scroll and turn pages.
 ///  - A stroke along the text highlights it in the highlight-mode colour: from the word under the
 ///    stroke's start to the word under its end, coloured at once and saved like a highlight made
 ///    from the selection menu. The Pencil doesn't scroll or turn pages (fingers do).
-///  - A long press with the Pencil on a paragraph, or a double-tap on the Pencil (where it hovers,
-///    or where it last touched), adds a note to that paragraph and opens the note editor, where
-///    Scribble turns handwriting into text.
+///  - With the eraser, a stroke rubs out the highlights it crosses (Undo gives them back).
+///  - A long press with the Pencil on a paragraph adds a note to that paragraph and opens the note
+///    editor, where Scribble turns handwriting into text.
+///  - A double-tap or a squeeze does what the user chose for it in Settings ▸ Apple Pencil: switch to
+///    the eraser and back, switch to the tool used before, or show the palette (the colours, the
+///    eraser, Add Note) at the Pencil.
+///  - Hovering (Pencil 2 and Pro on the iPads that sense it) shows where a stroke would begin, in the
+///    tool's colour.
 @MainActor
-final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInteractionDelegate {
+final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInteractionDelegate, UIEditMenuInteractionDelegate {
+    enum Tool { case highlighter, eraser }
+
     private weak var webView: ReaderWebView?
     private let trail = CAShapeLayer()
+    /// The stroke's preview, added to as the Pencil moves (not rebuilt from all its points each time).
+    private var trailPath = UIBezierPath()
     private var points: [CGPoint] = []
-    /// Where the Pencil last was (hovering or touching), for a double-tap.
+    /// Where the Pencil hovers.
+    private let hoverMark = CAShapeLayer()
+    /// Where the Pencil last was (hovering or touching), for a double-tap or a squeeze without a hover pose.
     private var lastPencil: CGPoint?
     /// Where the Pencil touched down (the stroke recognizer begins only after it has moved a little).
     private var touchedDown: CGPoint?
     /// A long press made a note: the rest of that touch draws nothing.
     private var pressed = false
+    /// The page's layout as the stroke began (luntaLayoutToken): a stroke is read against it, and
+    /// nothing is marked if the page has moved since.
+    private var layoutToken: Task<String?, Never>?
+    private(set) var tool = Tool.highlighter
+    /// The tool before this one (a double-tap set to "Switch between current tool and last used").
+    private var previousTool = Tool.eraser
+    private var palette: UIEditMenuInteraction?
+    private var toolNotice: UILabel?
 
     init(_ v: ReaderWebView) {
         webView = v
@@ -42,10 +61,15 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
         press.allowableMovement = 8
         press.delegate = self
         v.addGestureRecognizer(press)
+        // the Pencil's hover only: a pointer (a trackpad or a mouse) moving over the page shows nothing
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:)))
+        hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
         v.addGestureRecognizer(hover)
         let interaction = UIPencilInteraction(delegate: self)
         v.addInteraction(interaction)
+        let menu = UIEditMenuInteraction(delegate: self)
+        v.addInteraction(menu)
+        palette = menu
         keepScrollingFromPencil()
 
         trail.fillColor = nil
@@ -54,7 +78,19 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
         trail.lineWidth = 16
         trail.zPosition = 1000
         v.layer.addSublayer(trail)
+        hoverMark.zPosition = 1001
+        hoverMark.opacity = 0
+        hoverMark.lineWidth = 1.5
+        v.layer.addSublayer(hoverMark)
         #if DEBUG
+        if Self.anyInput {
+            // the simulator has no Pencil to double-tap: a two-finger double tap stands in for it, with
+            // `-pencilTapAction` (switchEraser, switchPrevious, showColorPalette, ignore) as the setting
+            let tap = UITapGestureRecognizer(target: self, action: #selector(testTapped(_:)))
+            tap.numberOfTouchesRequired = 2
+            tap.numberOfTapsRequired = 2
+            v.addGestureRecognizer(tap)
+        }
         pencilTest()
         #endif
     }
@@ -100,20 +136,33 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
         switch g.state {
         case .began:
             guard !pressed else { return }
+            hideHover()
+            // the page as it is now: asked before anything else the stroke asks of it
+            layoutToken = Task { try? await v.evaluateJavaScript("window.luntaLayoutToken ? luntaLayoutToken() : ''") as? String }
             // from where it touched down: worked back from the translation instead, the start can land a
             // word late when the first moves come in together (a quick stroke), missing the first word
             let t = g.translation(in: v)
-            points = [touchedDown ?? CGPoint(x: p.x - t.x, y: p.y - t.y), p]
-            trail.strokeColor = UIColor(color.color).withAlphaComponent(0.45).cgColor
+            let first = touchedDown ?? CGPoint(x: p.x - t.x, y: p.y - t.y)
+            points = [first, p]
+            trailPath = UIBezierPath()
+            trailPath.move(to: first)
+            trailPath.addLine(to: p)
+            trail.strokeColor = tool == .eraser ? UIColor.systemGray.withAlphaComponent(0.35).cgColor
+                                                : UIColor(color.color).withAlphaComponent(0.45).cgColor
+            trail.lineWidth = tool == .eraser ? 22 : 16
             trail.opacity = 1
             drawTrail()
         case .changed:
-            guard !pressed, !points.isEmpty else { return }
+            guard !pressed, let last = points.last else { return }
+            guard hypot(p.x - last.x, p.y - last.y) >= 1 else { return }
             points.append(p)
+            trailPath.addLine(to: p)
             drawTrail()
         case .ended:
             guard !pressed, let first = points.first else { endStroke(); return }
-            highlight(from: first, to: p)
+            if points.last != p { points.append(p) }
+            if tool == .eraser { erase(points, token: layoutToken) }
+            else { highlight(from: first, to: p, via: Array(points.dropFirst().dropLast()), token: layoutToken) }
             endStroke()
         default:
             endStroke()
@@ -121,18 +170,15 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
     }
 
     private func drawTrail() {
-        let path = UIBezierPath()
-        guard let first = points.first else { trail.path = nil; return }
-        path.move(to: first)
-        points.dropFirst().forEach { path.addLine(to: $0) }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         trail.frame = webView?.bounds ?? .zero
-        trail.path = path.cgPath
+        trail.path = points.isEmpty ? nil : trailPath.cgPath
         CATransaction.commit()
     }
 
     private func endStroke() {
         points = []
+        layoutToken = nil
         CATransaction.begin()
         CATransaction.setCompletionBlock { [weak self] in
             guard let self, self.points.isEmpty else { return }
@@ -149,23 +195,57 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
         return CGPoint(x: p.x - sv.adjustedContentInset.left, y: p.y - sv.adjustedContentInset.top)
     }
 
-    /// Highlights the text between two points of the web view (in the highlight-mode colour).
-    func highlight(from a: CGPoint, to b: CGPoint) {
+    /// Points as the page has them, at most `max` of them (evenly picked, the first and last kept),
+    /// as a JavaScript array: [x, y, x, y, …].
+    private func clientList(_ ps: [CGPoint], max: Int = 48) -> String {
+        var pick = ps
+        if ps.count > max, max > 1 {
+            pick = (0..<max).map { ps[Int((Double($0) * Double(ps.count - 1) / Double(max - 1)).rounded())] }
+        }
+        let xs = pick.map(client).flatMap { [$0.x, $0.y] }.map { String(format: "%.1f", Double($0)) }
+        return "[" + xs.joined(separator: ",") + "]"
+    }
+
+    /// Highlights the text between two points of the web view (in the highlight-mode colour). `via`:
+    /// the stroke's points between them; `token`: the page's layout as the stroke began.
+    func highlight(from a: CGPoint, to b: CGPoint, via: [CGPoint] = [], token: Task<String?, Never>? = nil) {
         guard let v = webView else { return }
-        let ca = client(a), cb = client(b)
-        let js = "luntaPencilHighlight(\(ca.x), \(ca.y), \(cb.x), \(cb.y), '\(color.rawValue)')"
-        let c = color
+        let ca = client(a), cb = client(b), c = color, rest = clientList(via)
         Task {
+            let t = await token?.value ?? ""
+            let js = "luntaPencilHighlight(\(ca.x), \(ca.y), \(cb.x), \(cb.y), '\(c.rawValue)', \(rest), \(Self.jsString(t)))"
             guard let json = try? await v.evaluateJavaScript(js) as? String, let d = json.data(using: .utf8),
                   let sel = try? JSONDecoder().decode(PageSelection.self, from: d) else { return }
-            save(.highlight(c), sel)
+            v.controller?.onPencil?(.highlight(c), sel)
         }
     }
 
-    private func save(_ action: ReaderMenuAction, _ sel: PageSelection) {
-        guard let controller = webView?.controller, let onMenu = controller.onMenu else { return }
-        controller.pencilSelection = (sel, Date())
-        onMenu(action)
+    /// The eraser: the highlights the stroke crossed are deleted, as one step for Undo.
+    private func erase(_ stroke: [CGPoint], token: Task<String?, Never>?) {
+        guard let v = webView else { return }
+        // the points along the stroke a few points apart, so a quick stroke misses no highlight it crossed
+        var dense: [CGPoint] = []
+        for (p, q) in zip(stroke, stroke.dropFirst() + [stroke.last!]) {
+            let n = max(1, Int(hypot(q.x - p.x, q.y - p.y) / 6))
+            for k in 0..<n { dense.append(CGPoint(x: p.x + (q.x - p.x) * CGFloat(k) / CGFloat(n), y: p.y + (q.y - p.y) * CGFloat(k) / CGFloat(n))) }
+        }
+        let list = clientList(dense, max: 400)
+        Task {
+            let t = await token?.value ?? ""
+            guard let json = try? await v.evaluateJavaScript("window.luntaHighlightsUnder ? luntaHighlightsUnder(\(list), \(Self.jsString(t))) : '[]'") as? String,
+                  let ids = try? JSONDecoder().decode([String].self, from: Data(json.utf8)), !ids.isEmpty,
+                  let controller = v.controller, let model = controller.model else { return }
+            let paper = controller.paperID
+            let gone = model.annotations(paper).filter { ids.contains($0.id) && !$0.isExplanation }
+            guard !gone.isEmpty else { return }
+            let undo = controller.undo
+            undo?.beginUndoGrouping()
+            for a in gone { model.deleteAnnotation(a, undo: undo) }
+            undo?.setActionName(gone.count == 1 ? LibraryModel.undoName(gone[0]) : "Highlights")
+            undo?.endUndoGrouping()
+            controller.showAnnotations(model.annotations(paper))
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
     }
 
     // MARK: notes
@@ -177,6 +257,7 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
             pressed = true
             points = []
             trail.path = nil
+            hideHover()
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             note(at: g.location(in: v))
         case .ended, .cancelled, .failed:
@@ -185,18 +266,7 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
         }
     }
 
-    @objc private func hovered(_ g: UIHoverGestureRecognizer) {
-        if let v = webView, g.state == .began || g.state == .changed { lastPencil = g.location(in: v) }
-    }
-
-    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
-        // the user's double-tap setting: "Off" means nothing happens
-        guard UIPencilInteraction.preferredTapAction != .ignore, let v = webView else { return }
-        let p = tap.hoverPose?.location ?? lastPencil ?? CGPoint(x: v.bounds.midX, y: v.bounds.midY)
-        note(at: p)
-    }
-
-    /// A note on the paragraph at a point of the web view, opened in the note editor.
+    /// A note on the paragraph at a point of the web view, opened in the note editor (ready for handwriting).
     func note(at p: CGPoint) {
         guard let v = webView else { return }
         let c = client(p)
@@ -204,11 +274,138 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
             _ = try? await v.evaluateJavaScript("window.getSelection().removeAllRanges()")
             guard let json = try? await v.evaluateJavaScript("luntaParagraphAt(\(c.x), \(c.y))") as? String,
                   let d = json.data(using: .utf8), let sel = try? JSONDecoder().decode(PageSelection.self, from: d) else { return }
-            AnnotationEditor.focusNext = Date()
-            save(.note, sel)
+            v.controller?.onPencil?(.note, sel)
         }
     }
+
+    // MARK: hover
+
+    @objc private func hovered(_ g: UIHoverGestureRecognizer) {
+        guard let v = webView else { return }
+        switch g.state {
+        case .began, .changed:
+            let p = g.location(in: v)
+            lastPencil = p
+            guard points.isEmpty, !pressed else { hideHover(); return }
+            showHover(at: p, height: g.zOffset)
+        default:
+            hideHover()
+        }
+    }
+
+    /// The mark where a stroke would begin: a dot in the highlight colour, a ring for the eraser;
+    /// clearer as the Pencil comes closer (`height`: 0 touching, 1 as far as the iPad senses it).
+    private func showHover(at p: CGPoint, height: CGFloat) {
+        let r: CGFloat = tool == .eraser ? 9 : 4.5
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        hoverMark.path = UIBezierPath(ovalIn: CGRect(x: -r, y: -r, width: 2 * r, height: 2 * r)).cgPath
+        hoverMark.position = p
+        if tool == .eraser {
+            hoverMark.fillColor = UIColor.systemGray.withAlphaComponent(0.12).cgColor
+            hoverMark.strokeColor = UIColor.systemGray.cgColor
+        } else {
+            hoverMark.fillColor = UIColor(color.color).cgColor
+            hoverMark.strokeColor = UIColor.black.withAlphaComponent(0.25).cgColor
+        }
+        hoverMark.opacity = Float(0.35 + 0.65 * (1 - min(max(height, 0), 1)))
+        CATransaction.commit()
+    }
+
+    private func hideHover() {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        hoverMark.opacity = 0
+        CATransaction.commit()
+    }
+
+    // MARK: double-tap and squeeze
+
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
+        perform(UIPencilInteraction.preferredTapAction, at: tap.hoverPose?.location)
+    }
+
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+        // once, as the squeeze lets go (it also reports its start and changes)
+        guard squeeze.phase == .ended else { return }
+        perform(UIPencilInteraction.preferredSqueezeAction, at: squeeze.hoverPose?.location)
+    }
+
+    /// What the user chose in Settings ▸ Apple Pencil for a double-tap or a squeeze: the reading
+    /// view's tools are the highlighter and the eraser; the palette holds the colours, the eraser
+    /// and Add Note. "Off" (and a shortcut, which the system runs itself) does nothing here.
+    private func perform(_ action: UIPencilPreferredAction, at hover: CGPoint?) {
+        guard let v = webView else { return }
+        switch action {
+        case .switchEraser: setTool(tool == .eraser ? .highlighter : .eraser)
+        case .switchPrevious: setTool(previousTool)
+        case .showColorPalette, .showInkAttributes, .showContextualPalette:
+            showPalette(at: hover ?? lastPencil ?? CGPoint(x: v.bounds.midX, y: v.bounds.midY))
+        case .ignore, .runSystemShortcut: return
+        @unknown default: return
+        }
+    }
+
+    func setTool(_ t: Tool) {
+        guard t != tool else { return }
+        previousTool = tool
+        tool = t
+        hideHover()
+        notice(t == .eraser ? "Eraser" : "Highlighter")
+    }
+
+    private func showPalette(at p: CGPoint) {
+        palette?.presentEditMenu(with: UIEditMenuConfiguration(identifier: "pencil.palette" as NSString, sourcePoint: p))
+    }
+
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
+                             suggestedActions: [UIMenuElement]) -> UIMenu? {
+        let at = configuration.sourcePoint
+        let colors = HighlightColor.allCases.map { c in
+            let dot = UIImage(systemName: "circle.fill")?.withTintColor(UIColor(c.color), renderingMode: .alwaysOriginal)
+            return UIAction(title: c.name, image: dot, state: tool == .highlighter && color == c ? .on : .off) { [weak self] _ in
+                UserDefaults.standard.set(c.rawValue, forKey: "highlightModeColor")
+                self?.setTool(.highlighter)
+            }
+        }
+        let eraser = UIAction(title: "Eraser", image: UIImage(systemName: "eraser"), state: tool == .eraser ? .on : .off) { [weak self] _ in
+            self?.setTool(.eraser)
+        }
+        let note = UIAction(title: "Add Note", image: UIImage(systemName: "note.text.badge.plus")) { [weak self] _ in
+            self?.note(at: at)
+        }
+        return UIMenu(children: colors + [eraser, note])
+    }
+
+    /// A word at the top of the page for a moment (and for VoiceOver) when the tool changes.
+    private func notice(_ text: String) {
+        UIAccessibility.post(notification: .announcement, argument: text)
+        guard let v = webView else { return }
+        let l = toolNotice ?? {
+            let l = UILabel()
+            l.font = .preferredFont(forTextStyle: .subheadline)
+            l.textAlignment = .center
+            l.textColor = .label
+            l.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.95)
+            l.layer.cornerRadius = 14
+            l.layer.masksToBounds = true
+            l.isAccessibilityElement = false
+            v.addSubview(l)
+            toolNotice = l
+            return l
+        }()
+        l.text = text
+        let w = l.intrinsicContentSize.width + 28
+        l.frame = CGRect(x: (v.bounds.width - w) / 2, y: v.safeAreaInsets.top + 12, width: w, height: 28)
+        l.layer.removeAllAnimations()
+        l.alpha = 1
+        UIView.animate(withDuration: 0.3, delay: 1.2, options: [.beginFromCurrentState, .allowUserInteraction]) { l.alpha = 0 }
+    }
+
+    nonisolated static func jsString(_ s: String) -> String {
+        let d = (try? JSONSerialization.data(withJSONObject: [s])) ?? Data("[\"\"]".utf8)
+        return String(String(data: d, encoding: .utf8)!.dropFirst().dropLast())
+    }
 }
+
 
 #if DEBUG
 extension PencilReader {
@@ -299,9 +496,15 @@ extension PencilReader {
         }
     }
 
-    private static func jsString(_ s: String) -> String {
-        let d = (try? JSONSerialization.data(withJSONObject: [s])) ?? Data("[\"\"]".utf8)
-        return String(String(data: d, encoding: .utf8)!.dropFirst().dropLast())
+    /// The UI tests' stand-in for a double-tap on the Pencil (see init).
+    @objc func testTapped(_ g: UITapGestureRecognizer) {
+        let names: [String: UIPencilPreferredAction] = ["ignore": .ignore, "switchEraser": .switchEraser,
+                                                       "switchPrevious": .switchPrevious, "showColorPalette": .showColorPalette]
+        let a = ProcessInfo.processInfo.arguments
+        let i = a.firstIndex(of: "-pencilTapAction")
+        let action = i.flatMap { a.indices.contains($0 + 1) ? names[a[$0 + 1]] : nil } ?? UIPencilInteraction.preferredTapAction
+        print("PENCIL tap: \(action.rawValue)"); fflush(stdout)
+        perform(action, at: g.location(in: webView))
     }
 }
 #endif
