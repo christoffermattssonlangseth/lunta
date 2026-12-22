@@ -30,7 +30,7 @@ final class PDFHighlighter: ObservableObject {
 
     func attach(_ v: PDFView) {
         view = v
-        forgetText()
+        forgetText(); drawn = nil
         // attach runs while SwiftUI makes the view: publish afterwards
         DispatchQueue.main.async { [weak self, weak v] in self?.document = v?.document }
         observers.forEach(NotificationCenter.default.removeObserver)
@@ -42,7 +42,7 @@ final class PDFHighlighter: ObservableObject {
                 }
             },
             NotificationCenter.default.addObserver(forName: .PDFViewDocumentChanged, object: v, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.forgetText(); self?.document = self?.view?.document }
+                MainActor.assumeIsolated { self?.forgetText(); self?.drawn = nil; self?.document = self?.view?.document }
             },
         ]
     }
@@ -73,8 +73,16 @@ final class PDFHighlighter: ObservableObject {
     /// are in this PDF's text. Highlights & Notes lists them as not found.
     @Published private(set) var missing: Set<String> = []
 
+    /// The document and highlights last drawn: the library publishes for any change anywhere in
+    /// it (another paper's tag, a sync), and redrawing every page's highlights each time made
+    /// marking up a long PDF stutter. Only a change to this paper's highlights redraws.
+    private var drawn: (doc: ObjectIdentifier, anns: [Annotation])?
+
     func apply(_ anns: [Annotation]) {
         guard let doc = view?.document else { return }
+        if let d = drawn, d.doc == ObjectIdentifier(doc), d.anns == anns { return }
+        // (no pages yet: drawn once they are there)
+        drawn = doc.pageCount > 0 ? (ObjectIdentifier(doc), anns) : nil
         for i in 0..<doc.pageCount {
             guard let page = doc.page(at: i) else { continue }
             for a in page.annotations where (a.userName ?? "").hasPrefix("lunta:") { page.removeAnnotation(a) }
@@ -304,7 +312,8 @@ final class PDFHighlighter: ObservableObject {
         // roughly where it falls in the paper's text (orders it among the paper's highlights, and
         // tells two places with the same words apart when its spans don't hold)
         var start = 0
-        for i in 0..<first.index { start += doc.page(at: i)?.string?.count ?? 0 }
+        // (a page PDFKit can't place is NSNotFound, Int.max: no pages before it are counted)
+        for i in 0..<(first.index == NSNotFound ? 0 : first.index) { start += doc.page(at: i)?.string?.count ?? 0 }
         if r.location != NSNotFound { start += r.location }
         let json = (try? JSONSerialization.data(withJSONObject: spans.map { [$0.index, $0.range.location, $0.range.length] }))
             .flatMap { String(data: $0, encoding: .utf8) }

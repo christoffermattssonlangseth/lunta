@@ -1472,7 +1472,7 @@ struct ZoomableImage: UIViewRepresentable {
         sv.showsHorizontalScrollIndicator = false
         sv.backgroundColor = .clear
         sv.contentInsetAdjustmentBehavior = .never
-        let iv = UIImageView(image: UIImage(contentsOfFile: url.path))
+        let iv = UIImageView()
         iv.contentMode = .scaleAspectFit
         iv.backgroundColor = .white          // figures with a transparent background
         iv.alpha = dark ? 0.92 : 1
@@ -1483,7 +1483,28 @@ struct ZoomableImage: UIViewRepresentable {
         tap.numberOfTapsRequired = 2
         sv.addGestureRecognizer(tap)
         context.coordinator.addMarking(sv, iv, doubleTap: tap)
+        context.coordinator.load(url, into: iv, sv)
         return sv
+    }
+
+    /// The most pixels a figure is decoded at along its longer side: about twice the longest
+    /// screen side (2,752 pixels on a 13-inch iPad Pro), still sharp zoomed in a good way. A figure
+    /// from a paper can be many thousand pixels each way, and decoding all of it on the main
+    /// thread held up the reader as the figure opened.
+    static let maxPixels: CGFloat = 5600
+
+    /// The figure's image made smaller, if it is larger than `maxPixels`, off the main thread.
+    nonisolated static func decode(_ url: URL, maxPixels: CGFloat) -> UIImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                     kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+                                     kCGImageSourceCreateThumbnailWithTransform: true,
+                                     kCGImageSourceShouldCacheImmediately: true]
+        // (a thumbnail is never larger than the image: a small one keeps its size)
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else {
+            return UIImage(contentsOfFile: url.path)   // a format Image I/O can't make smaller
+        }
+        return UIImage(cgImage: cg)
     }
 
     func updateUIView(_ sv: UIScrollView, context: Context) {
@@ -1617,6 +1638,20 @@ struct ZoomableImage: UIViewRepresentable {
         }
 
         /// Fits the image to the view (again whenever the view's size changes, e.g. the caption hides).
+        /// Decodes the figure off the main thread and lays it out once it is there.
+        func load(_ url: URL, into iv: UIImageView, _ sv: UIScrollView) {
+            let max = ZoomableImage.maxPixels
+            Task { @MainActor [weak self, weak iv, weak sv] in
+                let img = await Task.detached(priority: .userInitiated) { ZoomableImage.decode(url, maxPixels: max) }.value
+                guard let self, let iv, let sv, iv === self.imageView else { return }
+                iv.image = img
+                self.laidOutFor = .zero
+                self.layout(sv)
+                // a mark to show (opened from the list of highlights): zoomed to now that the image has its size
+                if !self.focused.isEmpty, let m = self.tool.regions.first(where: { $0.id == self.focused }) { self.zoom(to: m, sv) }
+            }
+        }
+
         func layout(_ sv: UIScrollView) {
             guard let iv = imageView, let img = iv.image, sv.bounds.size != laidOutFor, sv.bounds.width > 0, sv.bounds.height > 0 else { return }
             laidOutFor = sv.bounds.size

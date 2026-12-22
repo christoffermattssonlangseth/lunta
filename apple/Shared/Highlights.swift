@@ -848,7 +848,7 @@ extension LibraryModel {
         do {
             let saved = try lib.saveAnnotation(a: a)
             for o in olds.dropFirst() { try? lib.deleteAnnotation(paper: o.paperId, id: o.id) }
-            reload()
+            annotationsChanged()
             if olds.isEmpty {
                 undo?.registerUndo(withTarget: self) { m in MainActor.assumeIsolated { m.deleteAnnotation(saved, undo: undo) } }
                 undo?.setActionName(Self.undoName(saved))
@@ -881,7 +881,7 @@ extension LibraryModel {
         do {
             let saved = try lib.saveAnnotation(a: merged)
             for o in olds.dropFirst() { try? lib.deleteAnnotation(paper: o.paperId, id: o.id) }
-            reload()
+            annotationsChanged()
             registerMergeUndo(merged: saved, originals: olds, undo: undo)
             return saved
         } catch { errorMessage = error.readable; return nil }
@@ -892,11 +892,11 @@ extension LibraryModel {
         undo?.registerUndo(withTarget: self) { m in MainActor.assumeIsolated {
             // undo: the highlights as they were (the first keeps the merged one's id)
             for o in originals { _ = try? m.lib.saveAnnotation(a: o) }
-            m.reload()
+            m.annotationsChanged()
             undo?.registerUndo(withTarget: m) { m in MainActor.assumeIsolated {
                 _ = try? m.lib.saveAnnotation(a: merged)
                 for o in originals.dropFirst() { try? m.lib.deleteAnnotation(paper: o.paperId, id: o.id) }
-                m.reload()
+                m.annotationsChanged()
                 m.registerMergeUndo(merged: merged, originals: originals, undo: undo)
             } }
             undo?.setActionName(name)
@@ -908,7 +908,7 @@ extension LibraryModel {
         var a = a
         if !a.isFigureMark && !a.isExplanation { a.kind = a.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .highlight : .note }
         do { _ = try lib.saveAnnotation(a: a) } catch { errorMessage = error.readable }
-        reload()
+        annotationsChanged()
     }
 
     /// Saves a highlight changed in its editor (its colour, its note); Undo gives back what it was.
@@ -923,7 +923,7 @@ extension LibraryModel {
     /// Deletes a highlight; with an undo manager, undo puts it back as it was (same id, colour, note).
     func deleteAnnotation(_ a: Annotation, undo: UndoManager? = nil) {
         try? lib.deleteAnnotation(paper: a.paperId, id: a.id)
-        reload()
+        annotationsChanged()
         if a.isPaperSummary { NotificationCenter.default.post(name: .luntaPaperSummaryChanged, object: a.paperId) }
         undo?.registerUndo(withTarget: self) { m in MainActor.assumeIsolated { m.restoreAnnotation(a, undo: undo) } }
         undo?.setActionName(Self.undoName(a))
@@ -935,7 +935,7 @@ extension LibraryModel {
         var n = a
         n.color = c.rawValue
         do { _ = try lib.saveAnnotation(a: n) } catch { errorMessage = error.readable; return }
-        reload()
+        annotationsChanged()
         undo?.registerUndo(withTarget: self) { m in
             MainActor.assumeIsolated { m.recolorHighlight(n, to: HighlightColor(rawValue: a.color) ?? .yellow, undo: undo) }
         }
@@ -951,7 +951,7 @@ extension LibraryModel {
     /// Puts back a deleted highlight (undo of a delete, or redo of a highlight).
     func restoreAnnotation(_ a: Annotation, undo: UndoManager? = nil) {
         do { _ = try lib.saveAnnotation(a: a) } catch { errorMessage = error.readable; return }
-        reload()
+        annotationsChanged()
         if a.isPaperSummary { NotificationCenter.default.post(name: .luntaPaperSummaryChanged, object: a.paperId) }
         undo?.registerUndo(withTarget: self) { m in MainActor.assumeIsolated { m.deleteAnnotation(a, undo: undo) } }
         undo?.setActionName(Self.undoName(a))
