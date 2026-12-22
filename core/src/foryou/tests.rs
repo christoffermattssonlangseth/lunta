@@ -2120,3 +2120,198 @@ mod asking_little {
         assert!(e.contains("OpenAlex isn't asked from tests"), "{e}");
     }
 }
+
+// ---- From your library (fromlib.rs), on made-up OpenAlex answers ----
+
+mod from_library {
+    use super::super::fromlib::{self, *};
+    use super::*;
+
+    /// Three papers in the library (A, B, C) and the works around them on a made-up OpenAlex:
+    /// X is cited by all three, Y by A and B (but it's an erratum), Z by A, Q by C; K cites A and
+    /// B, E (an editorial) cites all three.
+    struct Graph {
+        calls: Mutex<Vec<String>>,
+        down: bool,
+    }
+
+    fn work(id: &str, title: &str, kind: &str, refs: &[&str]) -> Value {
+        serde_json::json!({
+            "id": format!("https://openalex.org/{id}"),
+            "doi": format!("https://doi.org/10.555/{}", id.to_lowercase()),
+            "title": title,
+            "type": kind,
+            "authorships": [{"author": {"display_name": "Ada Lovelace"}}, {"author": {"display_name": "Alan Turing"}}],
+            "publication_date": "2009-05-01",
+            "primary_location": {"source": {"display_name": "Journal of Things"}},
+            "cited_by_count": 120,
+            "referenced_works": refs.iter().map(|r| format!("https://openalex.org/{r}")).collect::<Vec<_>>(),
+        })
+    }
+
+    impl Finder for Graph {
+        fn watch_new(&self, _: WatchKind, _: &str, _: &str, _: u32) -> crate::model::Result<Vec<DiscoverHit>> {
+            Ok(vec![])
+        }
+        fn citing_new(&self, _: &str, _: &str, _: &str, _: u32) -> crate::model::Result<Vec<DiscoverHit>> {
+            Ok(vec![])
+        }
+        fn orcid_profile(&self, o: &str) -> crate::model::Result<OrcidProfile> {
+            Err(CoreError::NotFound(o.into()))
+        }
+        fn get_json(&self, url: &str) -> crate::model::Result<Value> {
+            self.calls.lock().unwrap().push(url.to_string());
+            if self.down {
+                return Err(CoreError::Network("timed out".into()));
+            }
+            let list = |v: Vec<Value>| serde_json::json!({"meta": {"count": v.len()}, "results": v});
+            let filter = url.split("filter=").nth(1).unwrap().split('&').next().unwrap();
+            if let Some(dois) = filter.strip_prefix("doi:") {
+                // your papers: their ids and references
+                let mut out = vec![];
+                for d in dois.split('|') {
+                    let d = d.replace("%2F", "/").replace("%2f", "/");
+                    let (id, refs): (&str, &[&str]) = match d.as_str() {
+                        "10.1/a" => ("WA", &["WX", "WY", "WZ"]),
+                        "10.1/b" => ("WB", &["WX", "WY", "WA"]),
+                        "10.1/c" => ("WC", &["WX", "WQ"]),
+                        _ => continue,
+                    };
+                    out.push(serde_json::json!({"id": format!("https://openalex.org/{id}"), "doi": format!("https://doi.org/{d}"), "referenced_works": refs.iter().map(|r| format!("https://openalex.org/{r}")).collect::<Vec<_>>()}));
+                }
+                return Ok(list(out));
+            }
+            if filter.starts_with("cites:") {
+                return Ok(list(vec![
+                    work("WK", "A paper that builds on two of yours", "article", &["WA", "WB", "WX"]),
+                    work("WE", "An editorial about all of your papers", "editorial", &["WA", "WB", "WC"]),
+                    work("WB", "Your own paper B citing A", "article", &["WA"]),
+                ]));
+            }
+            if let Some(ids) = filter.strip_prefix("openalex:") {
+                let out = ids
+                    .split('|')
+                    .filter_map(|id| match id {
+                        "WX" => Some(work("WX", "The classic method everyone cites", "article", &[])),
+                        "WY" => Some(work("WY", "Correction to the classic method", "erratum", &[])),
+                        "WZ" => Some(work("WZ", "A review cited by paper A only", "review", &[])),
+                        "WQ" => Some(work("WQ", "A preprint cited by paper C only", "preprint", &[])),
+                        _ => None,
+                    })
+                    .collect();
+                return Ok(list(out));
+            }
+            panic!("unexpected request {url}")
+        }
+    }
+
+    fn graph() -> Graph {
+        Graph { calls: Mutex::new(vec![]), down: false }
+    }
+
+    fn handle() -> (Arc<FromYourLibrary>, Arc<Library>, Files) {
+        let (root, lib, files) = setup();
+        for (t, d) in [("Paper A", "10.1/a"), ("Paper B", "10.1/b"), ("Paper C", "10.1/c")] {
+            lib.add_paper(PaperMeta { title: t.into(), doi: d.into(), ..Default::default() }, None, None, None).unwrap();
+        }
+        let h = FromYourLibrary::new(lib.clone(), root.to_string_lossy().into(), files.local.to_string_lossy().into());
+        (h, lib, files)
+    }
+
+    #[test]
+    fn off_until_turned_on() {
+        let (h, _, _) = handle();
+        let g = graph();
+        assert!(!h.is_due(D0, false));
+        assert!(!h.run_with(&g, D0).unwrap().ran);
+        assert!(g.calls.lock().unwrap().is_empty(), "nothing is sent while it's off");
+        assert!(!h.view(D0, CET).on);
+    }
+
+    #[test]
+    fn papers_shared_with_yours_first() {
+        let (h, _, _) = handle();
+        h.set_on(true).unwrap();
+        assert!(h.is_due(D0, false));
+        let g = graph();
+        let r = h.run_with(&g, D0).unwrap();
+        assert!(r.ran && !r.failed, "{r:?}");
+        assert_eq!(r.papers, 3);
+        // references, the works citing yours, the details of the references
+        assert_eq!(r.requests, 3, "{:?}", g.calls.lock().unwrap());
+        let v = h.view(D0, CET);
+        let titles: Vec<&str> = v.papers.iter().map(|p| p.title.as_str()).collect();
+        // X (3 of yours) first, then K (cites 2); no erratum, no editorial, not your own papers
+        assert_eq!(&titles[..2], &["The classic method everyone cites", "A paper that builds on two of yours"], "{titles:?}");
+        assert!(titles.contains(&"A review cited by paper A only") && titles.contains(&"A preprint cited by paper C only"));
+        assert!(!titles.iter().any(|t| t.contains("Correction") || t.contains("editorial") || t.contains("Your own")), "{titles:?}");
+        assert!(v.papers[0].reason.starts_with("Cited by 3 of your papers, including “Paper "), "{}", v.papers[0].reason);
+        assert!(v.papers[1].reason.starts_with("Cites 2 of your papers, including “Paper "), "{}", v.papers[1].reason);
+        let z = v.papers.iter().find(|p| p.title.starts_with("A review")).unwrap();
+        assert_eq!(z.reason, "Cited by 1 of your papers: “Paper A”");
+        assert_eq!(v.papers[0].byline, "Ada Lovelace et al. · Journal of Things · 2009");
+        assert_eq!(v.papers[0].link, "https://doi.org/10.555/wx");
+        assert!(v.subtitle.starts_with("From 3 of your papers · "), "{}", v.subtitle);
+        assert!(!h.is_due(D0 + DAY_MS, false));
+        assert!(h.is_due(D0 + 7 * DAY_MS, false));
+        assert!(!h.is_due(D0 + 7 * DAY_MS, true), "a phone leaves the first two hours to a computer");
+    }
+
+    #[test]
+    fn not_for_me_and_last_week_are_not_offered_again() {
+        let (h, lib, _) = handle();
+        h.set_on(true).unwrap();
+        h.run_with(&graph(), D0).unwrap();
+        let first = h.view(D0, CET);
+        h.dismiss(first.papers[0].key.clone()).unwrap();
+        assert_eq!(h.view(D0, CET).papers.len(), first.papers.len() - 1);
+        // run again the same week: the same list, less the one turned down
+        h.run_with(&graph(), D0 + HOUR_MS).unwrap();
+        let again: Vec<String> = h.view(D0, CET).papers.iter().map(|p| p.key.clone()).collect();
+        assert_eq!(again, first.papers[1..].iter().map(|p| p.key.clone()).collect::<Vec<_>>());
+        // added to the library: marked, and not offered next week
+        let k = again[0].clone();
+        let meta = h.find_meta(k.clone()).unwrap();
+        let p = lib.add_paper(meta, None, None, None).unwrap();
+        h.added(k.clone(), p.id.clone()).unwrap();
+        assert_eq!(h.view(D0, CET).papers[0].in_library.as_deref(), Some(p.id.as_str()));
+        // next week: everything here was offered already
+        h.run_with(&graph(), D0 + 8 * DAY_MS).unwrap();
+        assert!(h.view(D0 + 8 * DAY_MS, CET).papers.is_empty());
+    }
+
+    #[test]
+    fn a_failed_run_is_said_and_stays_due() {
+        let (h, _, _) = handle();
+        h.set_on(true).unwrap();
+        let r = h.run_with(&Graph { calls: Mutex::new(vec![]), down: true }, D0).unwrap();
+        assert!(r.failed);
+        let v = h.view(D0, CET);
+        assert_eq!(v.problem.as_deref(), Some("Couldn't reach OpenAlex. timed out"));
+        assert!(h.is_due(D0, false));
+        h.run_with(&graph(), D0 + HOUR_MS).unwrap();
+        assert!(h.view(D0, CET).problem.is_none());
+        let _ = fromlib::FILE;
+    }
+}
+
+/// A real run on OpenAlex (not in the test suite: `cargo test --lib live_from_library -- --ignored --nocapture`).
+#[test]
+#[ignore]
+fn live_from_library() {
+    use super::fromlib::*;
+    let (root, lib, files) = setup();
+    for d in ["10.1126/science.aaf2403", "10.1126/science.aaa6090", "10.1016/j.cell.2019.05.031", "10.1038/nbt.4096", "10.1186/s13059-017-1382-0", "10.1038/s41592-019-0619-0", "10.1126/science.aaw1219", "10.1038/nmeth.2639", "10.1038/s41587-019-0392-8", "10.1016/j.cell.2021.04.048"] {
+        lib.add_paper(PaperMeta { title: format!("Paper {d}"), doi: d.into(), ..Default::default() }, None, None, None).unwrap();
+    }
+    let h = FromYourLibrary::new(lib.clone(), root.to_string_lossy().into(), files.local.to_string_lossy().into());
+    h.set_on(true).unwrap();
+    let t = std::time::Instant::now();
+    let r = h.run(D0).unwrap();
+    println!("{r:?} in {:?}", t.elapsed());
+    let v = h.view(D0, CET);
+    println!("{}", v.subtitle);
+    for p in v.papers {
+        println!("- {} | {} | {}", p.title, p.byline, p.reason);
+    }
+}
