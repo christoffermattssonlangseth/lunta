@@ -1051,6 +1051,7 @@ struct AnnotationEditor: View {
     var handwrite = false
     var onDone: () -> Void = {}
     @FocusState private var noteFocused: Bool
+    @State private var keepFocusUntil: Date?
 
     var body: some View {
         // a region marked on a figure has its own editor (FigureMarks.swift)
@@ -1112,7 +1113,16 @@ struct AnnotationEditor: View {
                 // once the sheet is up: a field focused while it is still sliding in doesn't keep the focus
                 // (this editor's own task: it ends with the editor)
                 try? await Task.sleep(for: .milliseconds(500))
+                // for the first few seconds the field takes the focus back if something else takes it
+                // (the Pencil's palette closing hands it back to the page, later on a busy iPad)
+                keepFocusUntil = .now + 3
                 noteFocused = true
+                // (a sheet still sliding in on a busy iPad may not take it the first time)
+                try? await Task.sleep(for: .milliseconds(700))
+                if !noteFocused { noteFocused = true }
+            }
+            .onChange(of: noteFocused) { _, focused in
+                if !focused, let t = keepFocusUntil, Date.now < t { noteFocused = true }
             }
             .navigationTitle(draft != nil ? "New Note" : annotation.note.isEmpty ? "Highlight" : "Note")
             #if os(iOS)
