@@ -798,7 +798,7 @@ extension LibraryModel {
                            note: note, created: 0, modified: 0)
         do {
             let saved = try lib.saveAnnotation(a: a)
-            reload()
+            annotationsChanged()
             undo?.registerUndo(withTarget: self) { m in MainActor.assumeIsolated { m.deleteAnnotation(saved, undo: undo) } }
             undo?.setActionName(note.isEmpty ? "Highlight" : "Note")
             return saved
@@ -826,7 +826,7 @@ extension LibraryModel {
         do {
             let saved = try lib.saveAnnotation(a: merged)
             for o in olds.dropFirst() { try? lib.deleteAnnotation(paper: o.paperId, id: o.id) }
-            reload()
+            annotationsChanged()
             registerMergeUndo(merged: saved, originals: olds, undo: undo)
             return saved
         } catch { errorMessage = error.readable; return nil }
@@ -854,7 +854,7 @@ extension LibraryModel {
         do {
             let saved = try lib.saveAnnotation(a: merged)
             for o in olds.dropFirst() { try? lib.deleteAnnotation(paper: o.paperId, id: o.id) }
-            reload()
+            annotationsChanged()
             registerMergeUndo(merged: saved, originals: olds, undo: undo)
             return saved
         } catch { errorMessage = error.readable; return nil }
@@ -864,11 +864,11 @@ extension LibraryModel {
         undo?.registerUndo(withTarget: self) { m in MainActor.assumeIsolated {
             // undo: the highlights as they were (the first keeps the merged one's id)
             for o in originals { _ = try? m.lib.saveAnnotation(a: o) }
-            m.reload()
+            m.annotationsChanged()
             undo?.registerUndo(withTarget: m) { m in MainActor.assumeIsolated {
                 _ = try? m.lib.saveAnnotation(a: merged)
                 for o in originals.dropFirst() { try? m.lib.deleteAnnotation(paper: o.paperId, id: o.id) }
-                m.reload()
+                m.annotationsChanged()
                 m.registerMergeUndo(merged: merged, originals: originals, undo: undo)
             } }
             undo?.setActionName("Highlight")
@@ -880,13 +880,13 @@ extension LibraryModel {
         var a = a
         if !a.isFigureMark && !a.isExplanation { a.kind = a.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .highlight : .note }
         do { _ = try lib.saveAnnotation(a: a) } catch { errorMessage = error.readable }
-        reload()
+        annotationsChanged()
     }
 
     /// Deletes a highlight; with an undo manager, undo puts it back as it was (same id, colour, note).
     func deleteAnnotation(_ a: Annotation, undo: UndoManager? = nil) {
         try? lib.deleteAnnotation(paper: a.paperId, id: a.id)
-        reload()
+        annotationsChanged()
         if a.isPaperSummary { NotificationCenter.default.post(name: .luntaPaperSummaryChanged, object: a.paperId) }
         undo?.registerUndo(withTarget: self) { m in MainActor.assumeIsolated { m.restoreAnnotation(a, undo: undo) } }
         undo?.setActionName(Self.undoName(a))
@@ -898,7 +898,7 @@ extension LibraryModel {
         var n = a
         n.color = c.rawValue
         do { _ = try lib.saveAnnotation(a: n) } catch { errorMessage = error.readable; return }
-        reload()
+        annotationsChanged()
         undo?.registerUndo(withTarget: self) { m in
             MainActor.assumeIsolated { m.recolorHighlight(n, to: HighlightColor(rawValue: a.color) ?? .yellow, undo: undo) }
         }
@@ -914,7 +914,7 @@ extension LibraryModel {
     /// Puts back a deleted highlight (undo of a delete, or redo of a highlight).
     func restoreAnnotation(_ a: Annotation, undo: UndoManager? = nil) {
         do { _ = try lib.saveAnnotation(a: a) } catch { errorMessage = error.readable; return }
-        reload()
+        annotationsChanged()
         if a.isPaperSummary { NotificationCenter.default.post(name: .luntaPaperSummaryChanged, object: a.paperId) }
         undo?.registerUndo(withTarget: self) { m in MainActor.assumeIsolated { m.deleteAnnotation(a, undo: undo) } }
         undo?.setActionName(Self.undoName(a))

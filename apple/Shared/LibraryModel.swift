@@ -35,6 +35,8 @@ final class LibraryModel: ObservableObject {
     @Published var source: SidebarItem = .all { didSet { reloadList() } }
     @Published var query = "" { didSet { scheduleSearch() } }
     private var searchTask: Task<Void, Never>?
+    /// The widget's library, published a moment after a run of annotation changes.
+    private var widgetPublish: Task<Void, Never>?
     @Published var sort: SortKey = .added { didSet { reloadList() } }
     @Published var status: String?
     @Published var progress: Double?
@@ -192,6 +194,25 @@ final class LibraryModel: ObservableObject {
         publishWidgetLibrary() // what a Home Screen widget shows (WidgetPublish.swift)
         #else
         BibFiles.shared.libraryChanged(self)   // .bib files kept updated (BibFiles.swift)
+        #endif
+    }
+
+    /// A highlight or note was saved, changed or deleted here: only what shows annotations is
+    /// refreshed (the list, for its highlight counts and the Highlighted smart folder; the
+    /// widget's note counts), not the collections, tags, counts and Safari index a full reload()
+    /// reads from the whole library each time (on a large library, a pause after every highlight).
+    func annotationsChanged() {
+        objectWillChange.send()   // the readers and highlight lists ask for annotations afresh
+        reloadList()
+        #if os(iOS)
+        widgetPublish?.cancel()
+        widgetPublish = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))   // a run of highlights: published once
+            guard !Task.isCancelled else { return }
+            self?.publishWidgetLibrary()
+        }
+        #else
+        BibFiles.shared.libraryChanged(self)
         #endif
     }
 

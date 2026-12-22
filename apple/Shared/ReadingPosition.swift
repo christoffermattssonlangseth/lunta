@@ -55,6 +55,12 @@ final class ReadingPositions {
         if wait { Self.writer.sync(execute: write) } else { Self.writer.async(execute: write) }
     }
 
+    /// `done` on the main thread once every save asked for so far is written (the writes go one
+    /// after another).
+    static func whenWritten(_ done: @escaping @MainActor () -> Void) {
+        writer.async { DispatchQueue.main.async { MainActor.assumeIsolated { done() } } }
+    }
+
     /// The reader went to this place (saved at `spot.at`).
     func restored(_ paper: String, _ spot: ReadingSpot) { restoredAt[paper] = spot.at }
 
@@ -363,13 +369,19 @@ final class PositionKeeper: ObservableObject {
     /// Now (leaving the app: iOS may close it in the background).
     func saveNow(_ paper: String, model: LibraryModel, controller: ReaderController) {
         posLog("leaving the app: ready=\(ready) last=\(last.map(String.init) ?? "-")")
-        saveLast(wait: true)
         #if os(iOS)
+        // Not waited for here: the scene going inactive (Split View, the app switcher, a call)
+        // would hold the main thread until the file is written, behind any write before it. The
+        // background time keeps the app running until the writes are done, the fresh place too.
         let app = UIApplication.shared
         var task = UIBackgroundTaskIdentifier.invalid
         task = app.beginBackgroundTask(withName: "Save reading place") { app.endBackgroundTask(task); task = .invalid }
-        saveFresh { if task != .invalid { app.endBackgroundTask(task); task = .invalid } }
+        saveLast()
+        saveFresh {
+            ReadingPositions.whenWritten { if task != .invalid { app.endBackgroundTask(task); task = .invalid } }
+        }
         #else
+        saveLast(wait: true)
         saveFresh()
         #endif
     }

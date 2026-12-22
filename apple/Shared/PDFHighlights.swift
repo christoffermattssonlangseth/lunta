@@ -27,6 +27,7 @@ final class PDFHighlighter: ObservableObject {
     func attach(_ v: PDFView) {
         view = v
         pageText = [:]
+        drawn = nil
         // attach runs while SwiftUI makes the view: publish afterwards
         DispatchQueue.main.async { [weak self, weak v] in self?.document = v?.document }
         observers.forEach(NotificationCenter.default.removeObserver)
@@ -38,7 +39,7 @@ final class PDFHighlighter: ObservableObject {
                 }
             },
             NotificationCenter.default.addObserver(forName: .PDFViewDocumentChanged, object: v, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.pageText = [:]; self?.document = self?.view?.document }
+                MainActor.assumeIsolated { self?.pageText = [:]; self?.drawn = nil; self?.document = self?.view?.document }
             },
         ]
     }
@@ -65,8 +66,16 @@ final class PDFHighlighter: ObservableObject {
 
     // MARK: drawing
 
+    /// The document and highlights last drawn: the library publishes for any change anywhere in
+    /// it (another paper's tag, a sync), and redrawing every page's highlights each time made
+    /// marking up a long PDF stutter. Only a change to this paper's highlights redraws.
+    private var drawn: (doc: ObjectIdentifier, anns: [Annotation])?
+
     func apply(_ anns: [Annotation]) {
         guard let doc = view?.document else { return }
+        if let d = drawn, d.doc == ObjectIdentifier(doc), d.anns == anns { return }
+        // (no pages yet: drawn once they are there)
+        drawn = doc.pageCount > 0 ? (ObjectIdentifier(doc), anns) : nil
         for i in 0..<doc.pageCount {
             guard let page = doc.page(at: i) else { continue }
             for a in page.annotations where (a.userName ?? "").hasPrefix("lunta:") { page.removeAnnotation(a) }
@@ -198,7 +207,8 @@ final class PDFHighlighter: ObservableObject {
         // roughly where it falls in the paper's text (the reading view uses it to break ties)
         var start = 0
         let pi = doc.index(for: page)
-        for i in 0..<pi { start += doc.page(at: i)?.string?.count ?? 0 }
+        // (a page PDFKit can't place is NSNotFound, Int.max: no pages before it are counted)
+        for i in 0..<(pi == NSNotFound ? 0 : pi) { start += doc.page(at: i)?.string?.count ?? 0 }
         if r.location != NSNotFound { start += r.location }
         return PageSelection(quote: clean(raw).trimmingCharacters(in: .whitespaces),
                              prefix: String(prefix.suffix(40)), suffix: String(suffix.prefix(40)), start: start)
