@@ -275,3 +275,24 @@ fn today_is_the_local_date() {
         assert_eq!(today(), local);
     }
 }
+
+#[test]
+fn a_blog_named_for_its_owner_gives_the_author() {
+    // a post naming no author, on "Boris Cherny’s Blog" (capital B, curly apostrophe) at borischerny.com
+    let html = r#"<html><head><title>We are entering the software singularity | Boris Cherny’s Blog</title>
+        <meta property="og:site_name" content="Boris Cherny’s Blog"/><meta property="og:type" content="article"/>
+        <meta property="article:published_time" content="2026-12-21T00:00:00+00:00"/></head>
+        <body><article><h1>We are entering the software singularity</h1><p>In 1948, the era of software began.</p></article></body></html>"#;
+    let p = read(html, "https://borischerny.com/ai/2026/12/21/software-singularity.html", "2026-12-22");
+    assert_eq!(p.meta.authors, vec!["Boris Cherny".to_string()]);
+    assert_eq!(p.meta.journal, "Boris Cherny’s Blog");
+    for (site, url, owner) in [
+        ("Jane Doe's blog", "https://janedoe.net/x", Some("Jane Doe")),
+        ("Jane Doe's Weblog", "https://doe.example.org/x", Some("Jane Doe")),
+        ("Jane Doe Homepage", "https://jdoe.dev/x", Some("Jane Doe")),
+        // a name that isn't the address's isn't taken
+        ("Jane Doe's Blog", "https://example.com/x", None),
+    ] {
+        assert_eq!(blog_owner(site, url).as_deref(), owner, "{site}");
+    }
+}

@@ -467,8 +467,9 @@ fn byline(doc: Node) -> Vec<String> {
 /// A personal blog's owner: a site called "Andrej Karpathy blog" / "Jane Doe's Blog" whose
 /// address carries the family name (karpathy.github.io). Nothing for anything less certain.
 fn blog_owner(site: &str, url: &str) -> Option<String> {
-    let c = re!(r"^(\p{Lu}[\p{L}.'-]+(?:\s+\p{Lu}[\p{L}.'-]+){1,2})(?:['’]s)?\s+(?:blog|weblog|website|homepage)$").captures(site.trim())?;
-    let name = c[1].to_string();
+    let c = re!(r"^(\p{Lu}[\p{L}.'-]+(?:\s+\p{Lu}[\p{L}.'-]+){1,2})(?:['’]s)?\s+(?i:blog|weblog|website|homepage)$").captures(site.trim())?;
+    // (the name may have taken a straight apostrophe's "'s": "Jane Doe's blog")
+    let name = c[1].strip_suffix("'s").unwrap_or(&c[1]).to_string();
     let host = host_of(url);
     let family = name.split_whitespace().last()?.to_lowercase();
     let family: String = crate::export::ascii_fold(&family).chars().filter(|c| c.is_alphanumeric()).collect();
