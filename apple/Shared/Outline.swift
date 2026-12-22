@@ -280,7 +280,7 @@ struct OutlineView: View {
         dismiss()
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(400))
-            if !inReader { NotificationCenter.default.post(name: .luntaReadPaper, object: s.paperId) }
+            if !inReader { ReadPaper.post(s.paperId) }
             HighlightJump.request(paper: s.paperId, annotation: s.annotationId)
         }
         #endif
@@ -315,9 +315,17 @@ struct OutlineView: View {
 struct OutlineSheet: ViewModifier {
     @EnvironmentObject var model: LibraryModel
     @ObservedObject private var ui = OutlineUI.shared
+    #if os(iOS)
+    @Environment(\.luntaScene) private var scene
+    #endif
 
     func body(content: Content) -> some View {
+        #if os(iOS)
+        // (iPad: in the window it was asked for in, not in every library window)
+        content.sheet(item: $ui.request.inScene("outline", scene, id: { AnyHashable($0.id) })) { r in OutlineView(request: r).environmentObject(model) }
+        #else
         content.sheet(item: $ui.request) { r in OutlineView(request: r).environmentObject(model) }
+        #endif
     }
 }
 

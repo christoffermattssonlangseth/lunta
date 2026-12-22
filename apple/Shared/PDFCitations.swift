@@ -204,6 +204,8 @@ struct PDFCitationCard: View {
     let card: PDFCitations.Card
     var goTo: () -> Void
     var open: (String) -> Void
+    /// A paper in the library, in a window of its own (iPad); nil where there is one window.
+    var openBeside: ((String) -> Void)? = nil
     @State private var ids: ReferenceIds?
     @State private var looking = true
     @State private var inLibrary: String?
@@ -223,6 +225,7 @@ struct PDFCitationCard: View {
             HStack(spacing: 8) {
                 if let id = inLibrary {
                     Button("Open in Lunta") { open(id) }.buttonStyle(.borderedProminent).tint(.luntaTealFill)
+                    if let openBeside { Button("New Window") { openBeside(id) }.accessibilityLabel("Open in New Window") }
                 } else if let ids {
                     Button(adding ? "Adding…" : "Add to Lunta") { add(ids) }
                         .buttonStyle(.borderedProminent).tint(.luntaTealFill).disabled(adding)

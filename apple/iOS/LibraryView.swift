@@ -4,6 +4,7 @@ import LuntaCore
 struct LibraryView: View {
     @EnvironmentObject var model: LibraryModel
     @ObservedObject private var nowPlaying = NowPlaying.shared
+    @Environment(\.luntaScene) private var scene
     @State private var adding = false
     @State private var input = ""
     @State private var asking = false
@@ -29,7 +30,7 @@ struct LibraryView: View {
                 .navigationDestination(for: ReadTarget.self) { t in FollowsMovedPaper(id: t.id) { ReaderView(paperID: $0) } }
         }
         .onReceive(NotificationCenter.default.publisher(for: .luntaReadPaper)) { n in
-            if let id = n.object as? String, model.paper(id) != nil { path.append(ReadTarget(id: id)) }
+            if let id = ReadPaper.paper(n, here: scene), model.paper(id) != nil { path.append(ReadTarget(id: id)) }
         }
         .onReceive(MorningNotice.shared.$openForYou) { open in
             // the morning notification was tapped
@@ -478,6 +479,8 @@ struct PaperRowActions: ViewModifier {
                     .tint(.gray)
             }
             .contextMenu {
+                // iPad: beside the library or the paper being read (Scenes.swift)
+                OpenInNewWindowButton(id: p.id, divider: true)
                 Button(p.starred ? "Unstar" : "Star", systemImage: p.starred ? "star.slash" : "star") { model.toggleStar(p) }
                 Button(p.mustRead ? "Remove from Must Read" : "Must Read", systemImage: p.mustRead ? "bookmark.slash" : "bookmark") { model.toggleMustRead(p) }
                 Button(p.read ? "Mark as Unread" : "Mark as Read", systemImage: p.read ? "circle" : "checkmark.circle") { model.setRead(p, !p.read) }

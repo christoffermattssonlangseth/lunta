@@ -464,14 +464,29 @@ struct UpdatesBanner: View {
 struct ReferenceChecks: ViewModifier {
     @EnvironmentObject var model: LibraryModel
     @ObservedObject private var ui = ChecksUI.shared
+    #if os(iOS)
+    @Environment(\.luntaScene) private var scene
+    #endif
 
     func body(content: Content) -> some View {
+        #if os(iOS)
+        // (iPad: in the window they were asked for in, not in every library window)
+        content
+            .sheet(isPresented: $ui.askingForList.inScene("checkList", scene)) { CheckReferencesSheet() }
+            .sheet(item: $model.refCheck.inScene("refCheck", scene, id: { AnyHashable($0.id) })) { r in RefCheckReportView(result: r) }
+            .sheet(item: $model.updatesReport.inScene("updatesReport", scene, id: { AnyHashable($0.id) })) { r in UpdatesReportView(result: r) }
+            .onAppear { if !model.updateChecksScheduled { model.updateChecksScheduled = true; model.scheduleUpdateChecks() } }
+            .onReceive(NotificationCenter.default.publisher(for: .luntaCheckLibrary)) { n in
+                if SceneRouter.shared.isFor(n.object as? UUID, here: scene) { Task { await model.checkUpdates([]) } }
+            }
+        #else
         content
             .sheet(isPresented: $ui.askingForList) { CheckReferencesSheet() }
             .sheet(item: $model.refCheck) { r in RefCheckReportView(result: r) }
             .sheet(item: $model.updatesReport) { r in UpdatesReportView(result: r) }
             .onAppear { if !model.updateChecksScheduled { model.updateChecksScheduled = true; model.scheduleUpdateChecks() } }
             .onReceive(NotificationCenter.default.publisher(for: .luntaCheckLibrary)) { _ in Task { await model.checkUpdates([]) } }
+        #endif
     }
 }
 

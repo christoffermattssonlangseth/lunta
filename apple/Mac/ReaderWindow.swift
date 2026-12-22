@@ -61,6 +61,8 @@ struct ReaderWindow: View {
     /// The reading view was made while the PDF was being read (a paper just added): offered, the
     /// PDF stays where it is until Switch.
     @State private var readingViewReady = false
+    /// This reader, among the paper's readers (LibraryModel.readerOpened).
+    @State private var readerID = UUID()
 
     init(paperID: String) {
         self.paperID = paperID
@@ -287,9 +289,9 @@ struct ReaderWindow: View {
         .onChange(of: highlightMode) { _, on in controller.setHighlightMode(on, color: hlColor) }
         .onChange(of: showsFigurePanel, initial: true) { _, on in controller.setFigurePanel(on) }
         .onChange(of: highlightModeColor) { controller.setHighlightMode(highlightMode, color: hlColor) }
-        .onAppear { model.reading.insert(paperID); undoButtons.watch(undo) }
+        .onAppear { model.readerOpened(paperID, reader: readerID); undoButtons.watch(undo) }
         .showsPendingHighlight(paperID) { pdfOnly, delay in if !pdfOnly || mode == .pdf { showPendingHighlight(after: delay) } }
-        .onDisappear { model.reading.remove(paperID); position.stop(paperID, model: model, controller: controller); summary.stop() }
+        .onDisappear { model.readerClosed(paperID, reader: readerID); position.stop(paperID, model: model, controller: controller); summary.stop() }
         .onChange(of: summariesOn) { _, on in summary.setEnabled(on) }
         // stopped from the Now Playing bar or the Listen menu, or another paper is read aloud now
         .onReceive(NowPlaying.shared.settled) { if listening, Narrator.active !== narrator { closePlayer() } }

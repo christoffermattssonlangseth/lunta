@@ -1262,9 +1262,13 @@ final class ReaderWebView: WKWebView {
     /// (which asks up the responder chain for an Undo action) worked.
     override var undoManager: UndoManager? { controller?.undo ?? super.undoManager }
 
+    /// Came into a window (or moved to another): the reader works out its page margins from it.
+    var onWindow: ((ReaderWebView) -> Void)?
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil, pencil == nil, UIDevice.current.userInterfaceIdiom == .pad { pencil = PencilReader(self) }
+        if window != nil { onWindow?(self) }
     }
 
     /// Every touch comes here first, before the gestures that may take it are chosen: the scroll view's
