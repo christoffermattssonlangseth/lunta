@@ -388,27 +388,83 @@ mark.m-hl.m-flash { box-shadow: 0 0 0 4px rgba(242,180,90,.55); }
   // the page text from s to e (offsets in this page's text) as a selection of it: the figure viewer's
   // caption (FigureViewer.swift) gives the passage selected there so
   window.luntaPassage = function(s, e){ return selectionJSON(fullText(textNodes()), s, e); };
+  // The text offset under a point of the Pencil, or -1 when the point isn't on text. WebKit gives
+  // the nearest caret wherever the point is: in the gap between paragraphs, in a margin or on a
+  // figure that is a caret between elements or one lines away, and a stroke's end there took in
+  // text the Pencil never touched. So the caret must be in text, and a character beside it on the
+  // line under the point.
   function caretOffset(nodes, x, y){
     var r = document.caretRangeFromPoint && document.caretRangeFromPoint(x, y);
-    if (!r) return -1;
-    // between blocks or beside an image: the first text after that point
-    return pointOffset(nodes, r.startContainer, r.startOffset);
+    if (!r || !r.startContainer || r.startContainer.nodeType !== 3) return -1;
+    if (!onGlyph(r.startContainer, r.startOffset, x, y)) return -1;
+    return offsetOf(nodes, r.startContainer, r.startOffset);
+  }
+  function onGlyph(n, off, x, y){
+    if (!document.createRange) return true;   // (no layout to look at)
+    var t = n.nodeValue, cands = [off, off - 1, off + 1, off - 2], el = n.parentNode;
+    for (var k = 0; k < cands.length; k++) {
+      var i = cands[k];
+      if (i < 0 || i >= t.length || /\s/.test(t[i])) continue;
+      var g = document.createRange(); g.setStart(n, i); g.setEnd(n, i + 1);
+      var rs = g.getClientRects(), b = rs && rs[0];
+      if (!b || !b.height) continue;
+      // its line (a stroke runs between the lines' glyphs as often as over them)
+      var tol = Math.max(6, b.height * 0.6);
+      if (y < b.top - tol || y > b.bottom + tol) continue;
+      // and its block, give or take a little: a stroke may run on past a line's last word
+      var blk = el && el.closest ? el.closest(blockSel) : null;
+      var box = blk && blk.getBoundingClientRect ? blk.getBoundingClientRect() : b, hx = Math.max(24, b.height * 1.5);
+      return x >= box.left - hx && x <= box.right + hx;
+    }
+    return false;
+  }
+  // The Pencil's layout when a stroke begins: the page loaded, where it is scrolled or turned to,
+  // and its size. A stroke resolved after the page moved (a fling still running, Split View
+  // resized, another chapter loaded) would be read against text that was never under it.
+  var layoutLoad = Math.random().toString(36).slice(2);
+  window.luntaLayoutToken = function(){
+    return [layoutLoad, window.scrollX, window.scrollY, window.innerWidth, window.innerHeight].join(' ');
+  };
+  function sameLayout(token){
+    if (!token) return true;
+    var o = String(token).split(' ');
+    return o[0] === layoutLoad && Math.abs(o[1] - window.scrollX) < 2 && Math.abs(o[2] - window.scrollY) < 2 &&
+           Math.abs(o[3] - window.innerWidth) < 1 && Math.abs(o[4] - window.innerHeight) < 1;
   }
   var wordChar = /[\p{L}\p{N}\p{M}_'’\-]/u;
-  window.luntaSelectionBetween = function(x1, y1, x2, y2){
+  // From the word under the stroke's start to the word under its end. `via`: the stroke's points
+  // between them ([x, y, x, y, …]); an end that isn't on text (begun in the margin, lifted beside a
+  // figure) is the first or last of them that is.
+  window.luntaSelectionBetween = function(x1, y1, x2, y2, via){
     var nodes = textNodes(), text = fullText(nodes);
-    var a = caretOffset(nodes, x1, y1), b = caretOffset(nodes, x2, y2);
+    var pts = [x1, y1].concat(via || [], [x2, y2]), n = pts.length / 2, a = -1, b = -1, i, j;
+    for (i = 0; i < n && a < 0; i++) a = caretOffset(nodes, pts[2 * i], pts[2 * i + 1]);
+    for (j = n - 1; j >= i - 1 && b < 0; j--) b = caretOffset(nodes, pts[2 * j], pts[2 * j + 1]);
     if (a < 0 || b < 0) return '';
     // whole words at both ends (not into the block before or after)
     var w = wholeWords(text, blockStarts(nodes), Math.min(a, b), Math.max(a, b));
     return selectionJSON(text, w[0], w[1]);
   };
-  // the stroke's passage coloured at once (as in highlight mode); the app saves it and redraws
-  window.luntaPencilHighlight = function(x1, y1, x2, y2, color){
-    if (document.body.classList.contains('listening')) return '';
-    var j = window.luntaSelectionBetween(x1, y1, x2, y2); if (!j) return '';
+  // the stroke's passage coloured at once (as in highlight mode); the app saves it and redraws.
+  // `token`: luntaLayoutToken() as the stroke began (nothing is marked if the page has moved since)
+  window.luntaPencilHighlight = function(x1, y1, x2, y2, color, via, token){
+    if (document.body.classList.contains('listening') || !sameLayout(token)) return '';
+    var j = window.luntaSelectionBetween(x1, y1, x2, y2, via); if (!j) return '';
     try { var o = JSON.parse(j), s0 = o.start - base(); wrap(textNodes(), s0, s0 + o.quote.length, { id: '__pending', color: color || 'yellow' }); } catch (x) {}
     return j;
+  };
+  // The Pencil as an eraser: the highlights under a stroke's points ([x, y, x, y, …]), as a JSON
+  // list of their ids (an explanation is the assistant's, not a highlight: it isn't rubbed out)
+  window.luntaHighlightsUnder = function(pts, token){
+    if (!sameLayout(token)) return '[]';
+    var ids = [];
+    for (var i = 0; i + 1 < pts.length; i += 2) {
+      var el = document.elementFromPoint(pts[i], pts[i + 1]);
+      var m = el && el.closest ? el.closest('mark.m-hl[data-ann]') : null;
+      var id = m && m.getAttribute('data-ann');
+      if (id && id !== '__pending' && !/\bm-ex\b/.test(m.className) && ids.indexOf(id) < 0) ids.push(id);
+    }
+    return JSON.stringify(ids);
   };
   // A new highlight from s to e: the highlights already drawn that it overlaps or touches, and
   // the passage covering all of them (so they become one highlight instead of one replacing
@@ -508,7 +564,12 @@ mark.m-hl.m-flash { box-shadow: 0 0 0 4px rgba(242,180,90,.55); }
     var o = JSON.parse(j); o.id = ext.id;
     return JSON.stringify(o);
   };
-  window.luntaExtendTo = function(x, y){ return ext ? window.luntaExtendToOffset(caretOffset(textNodes(), x, y)) : ''; };
+  // (a finger's tap: near the word is near enough, and one between blocks is the text after it)
+  window.luntaExtendTo = function(x, y){
+    if (!ext) return '';
+    var r = document.caretRangeFromPoint && document.caretRangeFromPoint(x, y), nodes = textNodes();
+    return window.luntaExtendToOffset(r ? pointOffset(nodes, r.startContainer, r.startOffset) : -1);
+  };
   // a selection handle dragged (the app says so in pages): a drag that became a pending
   // Highlight to… at the page's edge ends when the finger lifts, which is no tap on the end word
   var dragEndAt = 0;

@@ -51,6 +51,8 @@ struct ReaderView: View {
     /// The published-version / retraction banner's height (the pages start below it in page mode).
     @State private var bannerHeight: CGFloat = 0
     @State private var editingAnnotation: Annotation?
+    /// The note just made with the Pencil (its id): its editor opens ready for handwriting.
+    @State private var handwriting: String?
     /// Extend… / Highlight to… : waiting for the tap that ends the passage.
     @State private var extending: Extending?
     struct Extending: Equatable {
@@ -309,8 +311,9 @@ struct ReaderView: View {
         .preferredColorScheme(mode == .reading && UIDevice.current.userInterfaceIdiom == .phone ? theme.scheme : nil)
         .onReceive(NotificationCenter.default.publisher(for: .NSUndoManagerDidUndoChange)) { _ in refreshHighlights() }
         .onReceive(NotificationCenter.default.publisher(for: .NSUndoManagerDidRedoChange)) { _ in refreshHighlights() }
-        .sheet(item: $editingAnnotation) { a in
-            AnnotationEditor(annotation: a, onExtend: mode == .reading && a.location == "epub" ? { startExtend(a.id) } : nil) { refreshHighlights() }
+        .sheet(item: $editingAnnotation, onDismiss: { handwriting = nil }) { a in
+            AnnotationEditor(annotation: a, onExtend: mode == .reading && a.location == "epub" ? { startExtend(a.id) } : nil,
+                             handwrite: handwriting == a.id) { refreshHighlights() }
                 .environmentObject(model)
                 // a sheet doesn't get the reader's environment: Delete Highlight is undone from the reader
                 .environment(\.highlightUndo, undoManager)
@@ -455,6 +458,20 @@ struct ReaderView: View {
         controller.setLibraryIDs(model.libraryIDs())   // the citation card: "In library" for those
     }
 
+    /// A highlight or a note on a passage, from the selection menu or the Pencil.
+    private func annotate(_ action: ReaderMenuAction, _ sel: PageSelection, pencil: Bool = false) async {
+        switch action {
+        case .highlight(let c): _ = await model.addHighlightMerging(paperID, sel, color: c, controller: controller, undo: undoManager)
+        case .note:
+            let a = await model.addHighlightMerging(paperID, sel, controller: controller, undo: undoManager)
+            handwriting = pencil ? a?.id : nil
+            editingAnnotation = a
+        case .explain: break
+        }
+        controller.clearSelection()
+        refreshHighlights()
+    }
+
     /// The reader's hooks into the page, the assistant and the voice (run once the view appears).
     private func setUp() async {
         controller.onFigure = { figure = $0 }
@@ -501,15 +518,11 @@ struct ReaderView: View {
             if case .explain = action { print("EXPLAIN menu"); controller.explainSelection(with: ask); return }
             Task {
                 guard let sel = await controller.pageSelection() else { return }
-                switch action {
-                case .highlight(let c): _ = await model.addHighlightMerging(paperID, sel, color: c, controller: controller, undo: undoManager)
-                case .note: editingAnnotation = await model.addHighlightMerging(paperID, sel, controller: controller, undo: undoManager)
-                case .explain: break
-                }
-                controller.clearSelection()
-                refreshHighlights()
+                await annotate(action, sel)
             }
         }
+        // the Pencil's passage, as its stroke resolved it (PencilReader.swift)
+        controller.onPencil = { action, sel in Task { await annotate(action, sel, pencil: true) } }
         if PhoneVoice.shared.downloaded { Task { _ = await PhoneVoice.shared.prepare() } }
         ask.model = model
         ask.passages = { [weak controller] in await controller?.narrationItems(includeCaptions: true) ?? [] }
