@@ -830,6 +830,8 @@ private struct FigurePage: View {
     @State private var captionHeight: CGFloat = 0
     @State private var marks: [FigureMark]
     @State private var editing: Annotation?
+    /// A new note on the caption being written: saved only by the editor's Save (HighlightDraft).
+    @State private var noteDraft: HighlightDraft?
     /// Bumped to take the selection out of the caption (once its passage is highlighted).
     @State private var deselect = 0
     @AppStorage("highlightMode") private var highlightMode = false
@@ -906,6 +908,13 @@ private struct FigurePage: View {
                     .environment(\.highlightUndo, controller?.undo)
             }
         }
+        .sheet(item: $noteDraft) { d in
+            if let model = controller?.model {
+                AnnotationEditor(annotation: d.annotation, draft: d) { [weak controller] in controller?.showAnnotations(model.annotations(d.annotation.paperId)) }
+                    .environmentObject(model)
+                    .environment(\.highlightUndo, controller?.undo)
+            }
+        }
     }
 
     private var caption: some View {
@@ -965,10 +974,14 @@ private struct FigurePage: View {
         let paper = controller.paperID
         Task {
             guard let sel = await controller.captionSelection(figure: figure.index, range: range) else { reloadMarks(); return }
-            let a = await model.addHighlightMerging(paper, sel, color: color, controller: controller, undo: controller.undo)
+            if case .note = action {
+                noteDraft = await model.draftHighlightMerging(paper, sel, color: color, controller: controller)
+                deselect += 1
+                return
+            }
+            _ = await model.addHighlightMerging(paper, sel, color: color, controller: controller, undo: controller.undo)
             deselect += 1
             controller.showAnnotations(model.annotations(paper))
-            if case .note = action { editing = a }
         }
     }
 

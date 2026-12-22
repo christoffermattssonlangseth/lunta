@@ -51,6 +51,8 @@ struct ReaderView: View {
     /// The published-version / retraction banner's height (the pages start below it in page mode).
     @State private var bannerHeight: CGFloat = 0
     @State private var editingAnnotation: Annotation?
+    /// A new note being written: saved only by the editor's Save (HighlightDraft).
+    @State private var noteDraft: HighlightDraft?
     /// Extend… / Highlight to… : waiting for the tap that ends the passage.
     @State private var extending: Extending?
     struct Extending: Equatable {
@@ -146,7 +148,8 @@ struct ReaderView: View {
                 }
                 .animation(.easeInOut(duration: 0.25), value: showsFigurePanel)
             } else if mode == .pdf, let pdfURL {
-                PDFReader(url: pdfURL, paperID: paperID, highlighter: pdfHighlights) { a in editingAnnotation = a }
+                PDFReader(url: pdfURL, paperID: paperID, highlighter: pdfHighlights, onEdit: { a in editingAnnotation = a },
+                          onNote: { d in noteDraft = d })
                     .ignoresSafeArea(edges: .bottom)
                     // a paper being read aloud (this one too: its player is in the reading view); not
                     // while text is selected: the highlight colours take that place (they were under it)
@@ -315,9 +318,14 @@ struct ReaderView: View {
                 // a sheet doesn't get the reader's environment: Delete Highlight is undone from the reader
                 .environment(\.highlightUndo, undoManager)
         }
+        .sheet(item: $noteDraft) { d in
+            AnnotationEditor(annotation: d.annotation, draft: d) { refreshHighlights() }
+                .environmentObject(model)
+                .environment(\.highlightUndo, undoManager)
+        }
         .sheet(isPresented: $showHighlights) {
             NavigationStack {
-                AnnotationsList(paperID: paperID, missing: mode == .reading ? controller.missingAnnotations : [], inPDF: mode == .pdf, onShow: { a in
+                AnnotationsList(paperID: paperID, missing: mode == .reading ? controller.missingAnnotations : pdfHighlights.missing, inPDF: mode == .pdf, onShow: { a in
                     showHighlights = false
                     Task {
                         try? await Task.sleep(for: .milliseconds(350))
@@ -503,7 +511,7 @@ struct ReaderView: View {
                 guard let sel = await controller.pageSelection() else { return }
                 switch action {
                 case .highlight(let c): _ = await model.addHighlightMerging(paperID, sel, color: c, controller: controller, undo: undoManager)
-                case .note: editingAnnotation = await model.addHighlightMerging(paperID, sel, controller: controller, undo: undoManager)
+                case .note: noteDraft = await model.draftHighlightMerging(paperID, sel, controller: controller)
                 case .explain: break
                 }
                 controller.clearSelection()

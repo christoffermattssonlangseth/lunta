@@ -23,10 +23,14 @@ final class PDFHighlighter: ObservableObject {
     var onTap: (String) -> Void = { _ in }
     private var observers: [NSObjectProtocol] = []
     private var pageText: [Int: (norm: NSString, map: [Int])] = [:]
+    private var docText: (norm: NSString, starts: [Int])?
+    private var pageCount: [Int: Int] = [:]
+    /// Forgets the text read from the pages (another document).
+    private func forgetText() { pageText = [:]; docText = nil; pageCount = [:] }
 
     func attach(_ v: PDFView) {
         view = v
-        pageText = [:]
+        forgetText()
         // attach runs while SwiftUI makes the view: publish afterwards
         DispatchQueue.main.async { [weak self, weak v] in self?.document = v?.document }
         observers.forEach(NotificationCenter.default.removeObserver)
@@ -38,7 +42,7 @@ final class PDFHighlighter: ObservableObject {
                 }
             },
             NotificationCenter.default.addObserver(forName: .PDFViewDocumentChanged, object: v, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.pageText = [:]; self?.document = self?.view?.document }
+                MainActor.assumeIsolated { self?.forgetText(); self?.document = self?.view?.document }
             },
         ]
     }
@@ -65,31 +69,45 @@ final class PDFHighlighter: ObservableObject {
 
     // MARK: drawing
 
+    /// Highlights of the paper that aren't drawn on the PDF: neither their spans nor their quote
+    /// are in this PDF's text. Highlights & Notes lists them as not found.
+    @Published private(set) var missing: Set<String> = []
+
     func apply(_ anns: [Annotation]) {
         guard let doc = view?.document else { return }
         for i in 0..<doc.pageCount {
             guard let page = doc.page(at: i) else { continue }
             for a in page.annotations where (a.userName ?? "").hasPrefix("lunta:") { page.removeAnnotation(a) }
         }
-        for a in anns where !a.isFigureMark && !a.isExplanation {   // (a region marked on a figure, an explanation: the reading view's)
-            guard let (page, range) = locate(a, in: doc), let sel = page.selection(for: range) else { continue }
+        var lost = Set<String>()
+        // (a region marked on a figure, an explanation, a passage of the summary card: the reading
+        // view's; a note on the whole paper has no passage)
+        for a in anns where !a.isFigureMark && !a.isExplanation && !a.isInSummary && !a.isPaperNote {
+            let parts = place(a, in: doc)
+            if parts.isEmpty { lost.insert(a.id) }
             let color = PlatformColor(HighlightColor(rawValue: a.color)?.color ?? HighlightColor.yellow.color).withAlphaComponent(0.45)
-            for line in sel.selectionsByLine() {
-                let b = line.bounds(for: page)
-                guard b.width > 0.5, b.height > 0.5 else { continue }
-                let h = PDFAnnotation(bounds: b, forType: .highlight, withProperties: nil)
-                h.color = color
-                h.userName = "lunta:" + a.id
-                if !a.note.isEmpty { h.contents = a.note }
-                page.addAnnotation(h)
+            for (page, range) in parts {
+                guard let sel = page.selection(for: range) else { continue }
+                for line in sel.selectionsByLine() {
+                    let b = line.bounds(for: page)
+                    guard b.width > 0.5, b.height > 0.5 else { continue }
+                    let h = PDFAnnotation(bounds: b, forType: .highlight, withProperties: nil)
+                    h.color = color
+                    h.userName = "lunta:" + a.id
+                    if !a.note.isEmpty { h.contents = a.note }
+                    page.addAnnotation(h)
+                }
             }
         }
+        if lost != missing { missing = lost }
     }
 
     /// Scrolls to a highlight (from the list of highlights).
     func show(_ a: Annotation) {
-        guard !a.isFigureMark, !a.isExplanation, let v = view, let doc = v.document, let (page, range) = locate(a, in: doc),
-              let sel = page.selection(for: range) else { return }
+        guard !a.isFigureMark, !a.isExplanation, let v = view, let doc = v.document else { return }
+        let sels = place(a, in: doc).compactMap { $0.0.selection(for: $0.1) }
+        guard let sel = sels.first else { return }
+        for s in sels.dropFirst() { sel.add(s) }
         v.go(to: sel)
         v.setCurrentSelection(sel, animate: true)
     }
@@ -102,40 +120,111 @@ final class PDFHighlighter: ObservableObject {
         return t
     }
 
-    /// The page and the range in its text where a highlight's quote is (the occurrence whose
-    /// preceding text matches best).
-    private func locate(_ a: Annotation, in doc: PDFDocument) -> (PDFPage, NSRange)? {
+    /// Where a highlight is drawn: a part on each page it covers (a page and the range in its text).
+    /// Empty: not in this PDF.
+    func place(_ a: Annotation, in doc: PDFDocument) -> [(PDFPage, NSRange)] {
+        spans(a, in: doc) ?? locate(a, in: doc)
+    }
+
+    /// The pages and ranges the highlight was made over in the PDF (Annotation.spans), if they
+    /// still hold its quote: another version of the PDF (or a quote changed since) has other text
+    /// there, and the highlight is then found by its quote.
+    private func spans(_ a: Annotation, in doc: PDFDocument) -> [(PDFPage, NSRange)]? {
+        guard !a.spans.isEmpty, let d = a.spans.data(using: .utf8),
+              let list = try? JSONDecoder().decode([[Int]].self, from: d), !list.isEmpty else { return nil }
+        var out: [(PDFPage, NSRange)] = [], covered = ""
+        for s in list {
+            guard s.count == 3, s[0] >= 0, s[0] < doc.pageCount, s[1] >= 0, s[2] > 0, let page = doc.page(at: s[0]) else { return nil }
+            let str = (page.string ?? "") as NSString
+            guard s[1] + s[2] <= str.length else { return nil }
+            let r = NSRange(location: s[1], length: s[2])
+            covered += str.substring(with: r)
+            out.append((page, r))
+        }
+        let want = Self.normalize(a.quote as NSString).norm as String
+        let got = Self.normalize(covered as NSString).norm as String
+        return !want.isEmpty && want.caseInsensitiveCompare(got) == .orderedSame ? out : nil
+    }
+
+    /// The text of all the pages, normalized, one after the other, and where each page's starts in
+    /// it: a quote is looked for in the whole, so one that runs over a page break is found.
+    private func documentText(_ doc: PDFDocument) -> (norm: NSString, starts: [Int]) {
+        if let t = docText { return t }
+        let all = NSMutableString()
+        var starts: [Int] = []
+        for i in 0..<doc.pageCount {
+            starts.append(all.length)
+            if let t = text(doc, i) { all.append(t.norm as String) }
+        }
+        docText = (all, starts)
+        return (all, starts)
+    }
+
+    /// A highlight without spans (made in the reading view, or in the PDF by an earlier version):
+    /// found by its quote. Of the places the quote is, the one whose text before and after match
+    /// the highlight's best, then (a highlight made in the PDF) the one nearest where it was made.
+    private func locate(_ a: Annotation, in doc: PDFDocument) -> [(PDFPage, NSRange)] {
         var quote = Self.normalize(a.quote as NSString).norm as String
         quote = quote.trimmingCharacters(in: .whitespaces)
-        guard quote.count >= 3 else { return nil }
+        guard quote.count >= 3 else { return [] }
         let before = String((Self.normalize(a.prefix as NSString).norm as String).suffix(16)).lowercased()
-        // a long quote may run onto the next page: look for its start
+        let after = String((Self.normalize(a.suffix as NSString).norm as String).prefix(16)).lowercased()
+        // where it was made, as PDFHighlighter.selection() counts (a reading view's offset is another text's)
+        let near = a.location == "pdf" ? Int(a.position) : nil
+        let (all, starts) = documentText(doc)
+        // a long quote may not match whole (the reading view's text of it, a page's header in the middle): its start
         let candidates = quote.count > 140 ? [quote, String(quote.prefix(100))] : [quote]
         for q in candidates {
-            var best: (Int, NSRange, Int)?   // page, range in normalized text, score
-            for i in 0..<doc.pageCount {
-                guard let t = text(doc, i) else { continue }
-                var from = 0
-                while from < t.norm.length {
-                    let r = t.norm.range(of: q, options: [.caseInsensitive], range: NSRange(location: from, length: t.norm.length - from))
-                    if r.location == NSNotFound { break }
-                    var score = 1
-                    if !before.isEmpty {
-                        let start = max(0, r.location - before.count - 2)
-                        let pre = t.norm.substring(with: NSRange(location: start, length: r.location - start)).lowercased()
-                        if pre.hasSuffix(before) { score += 2 }
-                    }
-                    if best == nil || score > best!.2 { best = (i, r, score) }
-                    from = r.location + max(1, r.length)
+            var best: (NSRange, Int, Int)?   // range in the whole text, score, distance from where it was made
+            var from = 0
+            while from < all.length {
+                let r = all.range(of: q, options: [.caseInsensitive], range: NSRange(location: from, length: all.length - from))
+                if r.location == NSNotFound { break }
+                var score = 1
+                if !before.isEmpty {
+                    let start = max(0, r.location - before.count - 2)
+                    if all.substring(with: NSRange(location: start, length: r.location - start)).lowercased().hasSuffix(before) { score += 2 }
                 }
+                if !after.isEmpty, q.count == quote.count {
+                    let end = r.location + r.length
+                    if all.substring(with: NSRange(location: end, length: min(after.count + 2, all.length - end))).lowercased().hasPrefix(after) { score += 2 }
+                }
+                let distance = near.map { abs(rawOffset(doc, all: r.location, starts: starts) - $0) } ?? 0
+                if best == nil || score > best!.1 || (score == best!.1 && distance < best!.2) { best = (r, score, distance) }
+                from = r.location + max(1, r.length)
             }
-            if let (i, r, _) = best, let t = text(doc, i), let page = doc.page(at: i) {
-                let start = t.map[r.location]
-                let end = t.map[r.location + r.length - 1] + 1
-                return (page, NSRange(location: start, length: end - start))
-            }
+            if let (r, _, _) = best { return parts(doc, r, starts: starts) }
         }
-        return nil
+        return []
+    }
+
+    /// A range of the whole normalized text as a range on each page it covers.
+    private func parts(_ doc: PDFDocument, _ r: NSRange, starts: [Int]) -> [(PDFPage, NSRange)] {
+        var out: [(PDFPage, NSRange)] = []
+        for i in 0..<starts.count {
+            guard let t = text(doc, i), let page = doc.page(at: i) else { continue }
+            let lo = max(r.location, starts[i]), hi = min(r.location + r.length, starts[i] + t.norm.length)
+            guard lo < hi else { continue }
+            let start = t.map[lo - starts[i]], end = t.map[hi - 1 - starts[i]] + 1
+            out.append((page, NSRange(location: start, length: end - start)))
+        }
+        return out
+    }
+
+    /// A place in the whole normalized text as PDFHighlighter.selection() gives a highlight's
+    /// `position` (the characters of the pages before, then the offset on its page).
+    private func rawOffset(_ doc: PDFDocument, all at: Int, starts: [Int]) -> Int {
+        guard let i = starts.lastIndex(where: { $0 <= at }), let t = text(doc, i) else { return 0 }
+        var n = 0
+        for k in 0..<i { n += pageCharacters(doc, k) }
+        return n + (at - starts[i] < t.map.count ? t.map[at - starts[i]] : 0)
+    }
+
+    private func pageCharacters(_ doc: PDFDocument, _ i: Int) -> Int {
+        if let n = pageCount[i] { return n }
+        let n = doc.page(at: i)?.string?.count ?? 0
+        pageCount[i] = n
+        return n
     }
 
     /// The text with all whitespace left out (the reading view and the PDF space things differently:
@@ -177,37 +266,86 @@ final class PDFHighlighter: ObservableObject {
 
     // MARK: making highlights
 
-    /// The selected text, with a little text before and after it, as the reading view stores it.
+    /// The selected text, with a little text before and after it, as the reading view stores it,
+    /// and where it is on each page it covers (`spans`: the PDF draws it there again).
     func selection() -> PageSelection? {
-        guard let v = view, let doc = v.document, let sel = v.currentSelection, let page = sel.pages.first,
+        guard let v = view, let doc = v.document, let sel = v.currentSelection,
               let raw = sel.string, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        let pageString = (page.string ?? "") as NSString
-        let r = sel.range(at: 0, on: page)
+        // the parts of the selection, page by page in the document's order
+        var spans: [(page: PDFPage, index: Int, range: NSRange)] = []
+        for page in sel.pages {
+            let pi = doc.index(for: page)
+            for k in 0..<sel.numberOfTextRanges(on: page) {
+                let r = sel.range(at: k, on: page)
+                if r.location != NSNotFound, r.length > 0 { spans.append((page, pi, r)) }
+            }
+        }
+        spans.sort { ($0.index, $0.range.location) < ($1.index, $1.range.location) }
+        guard let page0 = sel.pages.first else { return nil }
+        let first = spans.first ?? (page0, doc.index(for: page0), sel.range(at: 0, on: page0))
+        let last = spans.last ?? first
         // stored readably (spaces kept), with words broken across lines joined
         func clean(_ s: String) -> String {
             s.replacingOccurrences(of: #"[-\u00AD][ \t]*[\r\n]+\s*(?=\p{Ll})"#, with: "", options: .regularExpression)
              .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
         }
+        // the text before it on its first page, after it on its last
         var prefix = "", suffix = ""
-        if r.location != NSNotFound, r.location <= pageString.length {
+        let firstString = (first.page.string ?? "") as NSString, lastString = (last.page.string ?? "") as NSString
+        let r = first.range
+        if r.location != NSNotFound, r.location <= firstString.length {
             let p0 = max(0, r.location - 60)
-            prefix = clean(pageString.substring(with: NSRange(location: p0, length: r.location - p0)))
-            let e = min(pageString.length, r.location + r.length)
-            suffix = clean(pageString.substring(with: NSRange(location: e, length: min(60, pageString.length - e))))
+            prefix = clean(firstString.substring(with: NSRange(location: p0, length: r.location - p0)))
         }
-        // roughly where it falls in the paper's text (the reading view uses it to break ties)
+        if last.range.location != NSNotFound, last.range.location + last.range.length <= lastString.length {
+            let e = last.range.location + last.range.length
+            suffix = clean(lastString.substring(with: NSRange(location: e, length: min(60, lastString.length - e))))
+        }
+        // roughly where it falls in the paper's text (orders it among the paper's highlights, and
+        // tells two places with the same words apart when its spans don't hold)
         var start = 0
-        let pi = doc.index(for: page)
-        for i in 0..<pi { start += doc.page(at: i)?.string?.count ?? 0 }
+        for i in 0..<first.index { start += doc.page(at: i)?.string?.count ?? 0 }
         if r.location != NSNotFound { start += r.location }
+        let json = (try? JSONSerialization.data(withJSONObject: spans.map { [$0.index, $0.range.location, $0.range.length] }))
+            .flatMap { String(data: $0, encoding: .utf8) }
         return PageSelection(quote: clean(raw).trimmingCharacters(in: .whitespaces),
-                             prefix: String(prefix.suffix(40)), suffix: String(suffix.prefix(40)), start: start)
+                             prefix: String(prefix.suffix(40)), suffix: String(suffix.prefix(40)), start: start,
+                             spans: spans.isEmpty ? nil : json)
     }
 
     func clearSelection() {
         view?.clearSelection()
         hasSelection = false
     }
+
+    #if DEBUG
+    /// UI tests (`-pdfSelectAcrossPages`, NoteDraftTests): once, the end of the first page and the
+    /// start of the second selected, as a finger would drag over the page break.
+    private static var selectedAcross = false
+    func selectAcrossPagesForTest() {
+        guard ProcessInfo.processInfo.arguments.contains("-pdfSelectAcrossPages"), !Self.selectedAcross,
+              let v = view, let doc = v.document, doc.pageCount > 1, let p0 = doc.page(at: 0), let p1 = doc.page(at: 1),
+              let n0 = p0.string?.utf16.count, n0 > 20,
+              let sel = doc.selection(from: p0, atCharacterIndex: n0 - 16, to: p1, atCharacterIndex: 13) else { return }
+        Self.selectedAcross = true
+        v.setCurrentSelection(sel, animate: false)
+        hasSelection = true
+    }
+
+    /// UI tests (`-pdfMarksProbe`): the highlights drawn on the pages, "<id>=<page>,<page>;…" (pages from 0).
+    func drawnForTest() -> String {
+        guard let doc = view?.document else { return "" }
+        var pages: [String: [Int]] = [:]
+        for i in 0..<doc.pageCount {
+            for a in doc.page(at: i)?.annotations ?? [] {
+                guard let n = a.userName, n.hasPrefix("lunta:") else { continue }
+                let id = String(n.dropFirst(6))
+                if pages[id]?.last != i { pages[id, default: []].append(i) }
+            }
+        }
+        return pages.keys.sorted().map { "\($0)=" + pages[$0]!.map(String.init).joined(separator: ",") }.joined(separator: ";")
+    }
+    #endif
 }
 
 #if os(macOS)
@@ -411,6 +549,8 @@ struct PDFReader: View {
     let paperID: String
     @ObservedObject var highlighter: PDFHighlighter
     var onEdit: (Annotation) -> Void
+    /// Note (the bar's): the note editor on a new highlight of the selection, saved by its Save.
+    var onNote: (HighlightDraft) -> Void
     @StateObject private var citations = PDFCitations()
     #if os(macOS)
     /// The current highlight colour while highlight mode is on.
@@ -453,12 +593,20 @@ struct PDFReader: View {
                     highlighter?.apply(model.annotations(paperID))
                 }
                 // after the document has loaded its pages
-                DispatchQueue.main.async { highlighter.apply(model.annotations(paperID)) }
+                DispatchQueue.main.async {
+                    highlighter.apply(model.annotations(paperID))
+                    #if DEBUG
+                    highlighter.selectAcrossPagesForTest()
+                    #endif
+                }
             }
             .onReceive(model.objectWillChange.debounce(for: .milliseconds(250), scheduler: RunLoop.main)) { _ in
                 highlighter.apply(model.annotations(paperID))
             }
             .onDisappear { highlighter.ink.detach() }
+            #if DEBUG
+            .modifier(PDFMarksProbe(highlighter: highlighter))
+            #endif
     }
 
     private var pdfView: HighlightablePDFView {
@@ -487,13 +635,39 @@ struct PDFReader: View {
     @discardableResult
     private func highlight(_ color: HighlightColor, note: Bool) -> Bool {
         guard let sel = highlighter.selection() else { return false }
-        let a = model.addHighlight(paperID, sel, color: color, location: "pdf", undo: undo)
+        if note {
+            // nothing saved until the editor's Save
+            onNote(model.draftHighlight(paperID, sel, color: color, location: "pdf"))
+            highlighter.clearSelection()
+            return true
+        }
+        model.addHighlight(paperID, sel, color: color, location: "pdf", undo: undo)
         highlighter.clearSelection()
         highlighter.apply(model.annotations(paperID))
-        if note, let a { onEdit(a) }
         return true
     }
 }
+
+#if DEBUG
+/// UI tests (`-pdfMarksProbe`): which pages each highlight is drawn on, in an invisible label
+/// (PDFHighlighter.drawnForTest), as the shake probe does (ReaderUndo.swift).
+private struct PDFMarksProbe: ViewModifier {
+    let highlighter: PDFHighlighter
+    @State private var text = "marks:"
+    func body(content: Content) -> some View {
+        if ProcessInfo.processInfo.arguments.contains("-pdfMarksProbe") {
+            content.overlay(alignment: .topLeading) {
+                Text(text).font(.system(size: 9)).foregroundStyle(.clear)
+                    .accessibilityIdentifier("pdf.marksProbe").accessibilityLabel(text)
+                    .allowsHitTesting(false)
+            }
+            .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in
+                text = "marks:" + highlighter.drawnForTest()
+            }
+        } else { content }
+    }
+}
+#endif
 
 /// Highlight colours and Note, shown while text in the PDF is selected.
 struct PDFHighlightBar: View {

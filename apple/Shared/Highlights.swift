@@ -30,6 +30,9 @@ struct PageSelection: Codable {
     /// "summary" when the passage is in the paper's summary card (PaperSummary.swift), which has a
     /// text of its own; "" (left out) for the paper's own text.
     var space: String?
+    /// A passage selected in the PDF: where it is on each of its pages (Annotation.spans), so the
+    /// PDF draws it there. Nil (left out) in the reading view.
+    var spans: String?
 
     /// Where a highlight of this passage belongs: the summary's text, or the reading view's.
     var location: String { space == Annotation.summaryLocation ? Annotation.summaryLocation : "epub" }
@@ -793,17 +796,17 @@ extension LibraryModel {
     /// `location`: nil (the usual) takes it from the passage — the paper's text, or the summary card's.
     func addHighlight(_ paper: String, _ s: PageSelection, color: HighlightColor = .yellow, note: String = "",
                       location: String? = nil, undo: UndoManager? = nil) -> Annotation? {
-        let a = Annotation(id: "", paperId: paper, kind: note.isEmpty ? .highlight : .note, color: color.rawValue,
-                           location: location ?? s.location, position: String(s.start), quote: s.quote, prefix: s.prefix, suffix: s.suffix,
-                           note: note, created: 0, modified: 0)
-        do {
-            let saved = try lib.saveAnnotation(a: a)
-            reload()
-            undo?.registerUndo(withTarget: self) { m in MainActor.assumeIsolated { m.deleteAnnotation(saved, undo: undo) } }
-            undo?.setActionName(note.isEmpty ? "Highlight" : "Note")
-            return saved
-        }
-        catch { errorMessage = error.readable; return nil }
+        var d = draftHighlight(paper, s, color: color, location: location)
+        d.annotation.note = note
+        return commitDraft(d, undo: undo)
+    }
+
+    /// A new highlight of `s`, not saved yet (Add Note in the PDF: saved by the note editor's Save).
+    func draftHighlight(_ paper: String, _ s: PageSelection, color: HighlightColor = .yellow, location: String? = nil) -> HighlightDraft {
+        HighlightDraft(annotation: Annotation(
+            id: "", paperId: paper, kind: .highlight, color: color.rawValue, location: location ?? s.location,
+            position: String(s.start), quote: s.quote, prefix: s.prefix, suffix: s.suffix,
+            note: "", created: 0, modified: 0, spans: s.spans ?? ""))
     }
 
     /// Adds a highlight in the reading view. One that overlaps (or touches) highlights already there
@@ -812,9 +815,16 @@ extension LibraryModel {
     /// puts them back as they were.
     func addHighlightMerging(_ paper: String, _ sel: PageSelection, color: HighlightColor = .yellow,
                              controller: ReaderController, undo: UndoManager? = nil) async -> Annotation? {
-        guard let (ids, passage) = await controller.mergeRange(sel) else { return addHighlight(paper, sel, color: color, undo: undo) }
+        commitDraft(await draftHighlightMerging(paper, sel, color: color, controller: controller), undo: undo)
+    }
+
+    /// The highlight addHighlightMerging would make, not saved yet: Add Note (and a note made with
+    /// the Pencil) opens the editor on it, and only its Save changes the paper's highlights.
+    func draftHighlightMerging(_ paper: String, _ sel: PageSelection, color: HighlightColor = .yellow,
+                               controller: ReaderController) async -> HighlightDraft {
+        guard let (ids, passage) = await controller.mergeRange(sel) else { return draftHighlight(paper, sel, color: color) }
         let olds = annotations(paper).filter { ids.contains($0.id) && $0.location == "epub" }
-        guard var merged = olds.first else { return addHighlight(paper, sel, color: color, undo: undo) }
+        guard var merged = olds.first else { return draftHighlight(paper, sel, color: color) }
         let notes = olds.map { $0.note.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         merged.quote = passage.quote
         merged.prefix = passage.prefix
@@ -823,11 +833,28 @@ extension LibraryModel {
         merged.color = color.rawValue
         merged.note = notes.joined(separator: "\n\n")
         merged.kind = merged.note.isEmpty ? .highlight : .note
+        return HighlightDraft(annotation: merged, originals: olds)
+    }
+
+    /// Saves a draft (with the colour and note it has now) as one change: Undo takes it away again,
+    /// putting back the highlights it folded in as they were.
+    @discardableResult
+    func commitDraft(_ d: HighlightDraft, undo: UndoManager? = nil) -> Annotation? {
+        var a = d.annotation
+        if !a.isFigureMark && !a.isExplanation { a.kind = a.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .highlight : .note }
+        // the highlights it folds in as they are now (synced from another device while the note was written)
+        let now = annotations(a.paperId)
+        let olds = d.originals.map { o in now.first { $0.id == o.id } ?? o }
         do {
-            let saved = try lib.saveAnnotation(a: merged)
+            let saved = try lib.saveAnnotation(a: a)
             for o in olds.dropFirst() { try? lib.deleteAnnotation(paper: o.paperId, id: o.id) }
             reload()
-            registerMergeUndo(merged: saved, originals: olds, undo: undo)
+            if olds.isEmpty {
+                undo?.registerUndo(withTarget: self) { m in MainActor.assumeIsolated { m.deleteAnnotation(saved, undo: undo) } }
+                undo?.setActionName(Self.undoName(saved))
+            } else {
+                registerMergeUndo(merged: saved, originals: olds, undo: undo)
+            }
             return saved
         } catch { errorMessage = error.readable; return nil }
     }
@@ -861,6 +888,7 @@ extension LibraryModel {
     }
 
     private func registerMergeUndo(merged: Annotation, originals: [Annotation], undo: UndoManager?) {
+        let name = Self.undoName(merged)
         undo?.registerUndo(withTarget: self) { m in MainActor.assumeIsolated {
             // undo: the highlights as they were (the first keeps the merged one's id)
             for o in originals { _ = try? m.lib.saveAnnotation(a: o) }
@@ -871,9 +899,9 @@ extension LibraryModel {
                 m.reload()
                 m.registerMergeUndo(merged: merged, originals: originals, undo: undo)
             } }
-            undo?.setActionName("Highlight")
+            undo?.setActionName(name)
         } }
-        undo?.setActionName("Highlight")
+        undo?.setActionName(name)
     }
 
     func saveAnnotation(_ a: Annotation) {
@@ -881,6 +909,15 @@ extension LibraryModel {
         if !a.isFigureMark && !a.isExplanation { a.kind = a.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .highlight : .note }
         do { _ = try lib.saveAnnotation(a: a) } catch { errorMessage = error.readable }
         reload()
+    }
+
+    /// Saves a highlight changed in its editor (its colour, its note); Undo gives back what it was.
+    func updateAnnotation(_ a: Annotation, undo: UndoManager? = nil) {
+        guard let old = annotations(a.paperId).first(where: { $0.id == a.id }) else { saveAnnotation(a); return }
+        guard old.color != a.color || old.note != a.note else { return }
+        saveAnnotation(a)
+        undo?.registerUndo(withTarget: self) { m in MainActor.assumeIsolated { m.updateAnnotation(old, undo: undo) } }
+        undo?.setActionName(old.note != a.note ? (a.isExplanation ? "Explanation" : "Note") : "Color")
     }
 
     /// Deletes a highlight; with an undo manager, undo puts it back as it was (same id, colour, note).
@@ -932,11 +969,25 @@ extension EnvironmentValues {
 
 // MARK: - Editing one highlight
 
+/// A highlight with a note being written (Add Note, or a note made with the Pencil), not saved
+/// yet: the note editor's Save saves it, as one change for Undo; Cancel, or the editor swiped
+/// away, leaves the paper's highlights as they were.
+struct HighlightDraft: Identifiable {
+    let id = UUID()
+    /// What Save writes (with the editor's colour and note): a new highlight (no id yet), or the
+    /// first of the highlights already there that it overlaps, stretched over them all.
+    var annotation: Annotation
+    /// The highlights already there that it folds in (the first keeps its id); none: a new one.
+    var originals: [Annotation] = []
+}
+
 struct AnnotationEditor: View {
     @EnvironmentObject var model: LibraryModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.highlightUndo) private var undo
     @State var annotation: Annotation
+    /// A new note (`annotation` is its draft): nothing is saved until Save.
+    var draft: HighlightDraft? = nil
     /// Extend… : the reading view takes over (the next tap there ends the highlight); nil: not offered.
     var onExtend: (() -> Void)? = nil
     var onDone: () -> Void = {}
@@ -983,17 +1034,19 @@ struct AnnotationEditor: View {
                         #endif
                 }
                 Section {
-                    if let onExtend {
+                    if let onExtend, draft == nil {
                         Button("Extend…") {
                             // a colour or note changed here first is kept
-                            if let cur = model.annotations(annotation.paperId).first(where: { $0.id == annotation.id }),
-                               cur.color != annotation.color || cur.note != annotation.note { model.saveAnnotation(annotation) }
+                            model.updateAnnotation(annotation, undo: undo)
                             dismiss(); onExtend()
                         }
                     }
                     Button("Copy Quote") { copyText(annotation.quote) }
-                    Button("Delete Highlight", role: .destructive) {
-                        model.deleteAnnotation(annotation, undo: undo); onDone(); dismiss()
+                    // (a new note isn't saved yet: Cancel leaves it)
+                    if draft == nil {
+                        Button("Delete Highlight", role: .destructive) {
+                            model.deleteAnnotation(annotation, undo: undo); onDone(); dismiss()
+                        }
                     }
                 }
             }
@@ -1004,14 +1057,24 @@ struct AnnotationEditor: View {
                 guard Date().timeIntervalSince(t) < 5 else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { noteFocused = true }
             }
-            .navigationTitle(annotation.note.isEmpty ? "Highlight" : "Note")
+            .navigationTitle(draft != nil ? "New Note" : annotation.note.isEmpty ? "Highlight" : "Note")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
+                // a new note: only Save adds it (and changes highlights it joins); Cancel leaves them as they were
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { model.saveAnnotation(annotation); onDone(); dismiss() }
+                    Button("Save") {
+                        if var d = draft {
+                            d.annotation.color = annotation.color
+                            d.annotation.note = annotation.note
+                            model.commitDraft(d, undo: undo)
+                        } else {
+                            model.updateAnnotation(annotation, undo: undo)
+                        }
+                        onDone(); dismiss()
+                    }
                 }
             }
         }
@@ -1058,7 +1121,9 @@ struct AnnotationsList: View {
                                                          : "Select text in the reading view, then choose Highlight or Add Note."))
             }
             if lost > 0 {
-                Label(lost == 1 ? "1 highlight isn’t in this version of the reading view. It is kept, with its quote and note."
+                Label(inPDF ? (lost == 1 ? "1 highlight isn’t found in this PDF. It is kept, with its quote and note."
+                                         : "\(lost) highlights aren’t found in this PDF. They are kept, with their quotes and notes.")
+                      : lost == 1 ? "1 highlight isn’t in this version of the reading view. It is kept, with its quote and note."
                                 : "\(lost) highlights aren’t in this version of the reading view. They are kept, with their quotes and notes.",
                       systemImage: "exclamationmark.triangle")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -1082,7 +1147,7 @@ struct AnnotationsList: View {
                                 Label(a.note, systemImage: "note.text").font(.footnote).foregroundStyle(.secondary)
                             }
                             if missing.contains(a.id) {
-                                Label("Not found in this reading view", systemImage: "eye.slash")
+                                Label(inPDF ? "Not found in the PDF" : "Not found in this reading view", systemImage: "eye.slash")
                                     .font(.caption).foregroundStyle(.orange)
                             }
                         }

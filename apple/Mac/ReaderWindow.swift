@@ -40,6 +40,8 @@ struct ReaderWindow: View {
     @State private var listening = false
     @State private var asking = false
     @State private var editingAnnotation: Annotation?
+    /// A new note being written: saved only by the editor's Save (HighlightDraft).
+    @State private var noteDraft: HighlightDraft?
     @StateObject private var pdfHighlights = PDFHighlighter()
     @StateObject private var find = PaperFind()
     @State private var goToPage = 0
@@ -224,7 +226,7 @@ struct ReaderWindow: View {
                         .help("Highlights and notes")
                         .disabled(book == nil && mode != .pdf)
                         .popover(isPresented: $showHighlights, arrowEdge: .bottom) {
-                            AnnotationsList(paperID: paperID, missing: mode == .reading ? controller.missingAnnotations : [], inPDF: mode == .pdf, onShow: { a in
+                            AnnotationsList(paperID: paperID, missing: mode == .reading ? controller.missingAnnotations : pdfHighlights.missing, inPDF: mode == .pdf, onShow: { a in
                                                 if mode == .pdf { pdfHighlights.show(a) } else { controller.showAnnotation(a.id) } },
                                             onEdit: { a in showHighlights = false; editingAnnotation = a },
                                             onExport: { showHighlights = false; exportingComments = true })
@@ -282,6 +284,9 @@ struct ReaderWindow: View {
         .figureOverlay($figure, controller: controller)
         .readerFigures(controller, browsing: $showFigures)
         .sheet(item: $editingAnnotation) { a in AnnotationEditor(annotation: a) { refreshHighlights() } }
+        .sheet(item: $noteDraft) { d in
+            AnnotationEditor(annotation: d.annotation, draft: d) { refreshHighlights() }.environment(\.highlightUndo, undo)
+        }
         .sheet(isPresented: $exportingComments) { ExportCommentsSheet(paperID: paperID).environmentObject(model) }
         .onChange(of: paper?.annotationCount) { refreshHighlights() }
         .onChange(of: highlightMode) { _, on in controller.setHighlightMode(on, color: hlColor) }
@@ -391,7 +396,7 @@ struct ReaderWindow: View {
     @ViewBuilder
     private var pdfPane: some View {
         if let url = model.fileURL(paperID, .pdf) {
-            PDFReader(url: url, paperID: paperID, highlighter: pdfHighlights, onEdit: { editingAnnotation = $0 },
+            PDFReader(url: url, paperID: paperID, highlighter: pdfHighlights, onEdit: { editingAnnotation = $0 }, onNote: { noteDraft = $0 },
                       highlightModeColor: highlightMode ? hlColor : nil, onExitHighlightMode: { highlightMode = false })
                 .id(pdfArrived)
         } else if model.paper(paperID)?.hasPdf == true, let pdfProblem {
@@ -580,11 +585,10 @@ struct ReaderWindow: View {
 
     private func noteOnSelection() {
         Task {
-            guard let sel = await controller.pageSelection(),
-                  let a = await model.addHighlightMerging(paperID, sel, controller: controller, undo: undo) else { return }
+            guard let sel = await controller.pageSelection() else { return }
+            let d = await model.draftHighlightMerging(paperID, sel, controller: controller)
             controller.clearSelection()
-            refreshHighlights()
-            editingAnnotation = a
+            noteDraft = d
         }
     }
 
@@ -860,7 +864,7 @@ struct PDFSidebar: View {
                 }
                 .listStyle(.sidebar)
             case .highlights:
-                AnnotationsList(paperID: paperID, inPDF: true, onShow: { highlighter.show($0) }, onEdit: onEdit)
+                AnnotationsList(paperID: paperID, missing: highlighter.missing, inPDF: true, onShow: { highlighter.show($0) }, onEdit: onEdit)
             }
         }
     }
