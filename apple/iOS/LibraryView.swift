@@ -44,14 +44,9 @@ struct LibraryView: View {
         .onReceive(OpenFromOutside.shared.$paperID.compactMap { $0 }) { id in
             if opened { openFromOutside(id) }
         }
-        .environment(\.showInLibrary) { id in
-            // back to All Papers, scrolled to the paper and briefly highlighted
-            model.query = ""
-            model.source = .all
-            var p = NavigationPath(); p.append(SidebarItem.all)
-            path = p
-            reveal = id
-        }
+        .environment(\.showInLibrary) { id in show(id) }
+        // PDFs dragged in from Files or another app (iPhone: one window, so no papers from another)
+        .modifier(LibraryDropTarget(onPapers: nil, onOpen: { show($0) }))
         .onAppear {
             guard !opened else { return }
             opened = true
@@ -104,6 +99,15 @@ struct LibraryView: View {
                 }
             }
         }
+    }
+
+    /// Back to All Papers, scrolled to the paper and briefly highlighted.
+    private func show(_ id: String) {
+        model.query = ""
+        model.source = .all
+        var p = NavigationPath(); p.append(SidebarItem.all)
+        path = p
+        reveal = id
     }
 
     /// Opens a paper asked for from outside the app (the Home Screen widget): its reading view, or
@@ -335,10 +339,13 @@ struct LibraryHome: View {
 
     @ViewBuilder private func place(_ item: SidebarItem, _ title: String, _ icon: String, count: Int? = nil,
                                     indent: Int = 0, badge: Bool = false) -> some View {
+        // papers dragged from the list onto a folder, tag, Starred or Must Read go there
         if selection != nil {
             placeLabel(title, icon, count: count, indent: indent, badge: badge).tag(item)
+                .modifier(SidebarPaperDrop(item: item))
         } else {
             NavigationLink(value: item) { placeLabel(title, icon, count: count, indent: indent, badge: badge) }
+                .modifier(SidebarPaperDrop(item: item))
         }
     }
 
@@ -478,6 +485,8 @@ struct PaperRowActions: ViewModifier {
                 Button { model.setRead(p, !p.read) } label: { Label(p.read ? "Unread" : "Read", systemImage: p.read ? "circle" : "checkmark.circle") }
                     .tint(.gray)
             }
+            // to a folder or tag in the sidebar, another window, or another app (PaperDragDrop.swift)
+            .modifier(PaperRowDrag(paper: p))
             .contextMenu {
                 // iPad: beside the library or the paper being read (Scenes.swift)
                 OpenInNewWindowButton(id: p.id, divider: true)

@@ -185,9 +185,11 @@ struct PaperWindowScreen: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .luntaReadPaper)) { n in
             guard let id = ReadPaper.paper(n, here: scene), model.paper(id) != nil else { return }
-            // the paper itself, or the one on top: nothing to open
-            if (path.last?.id ?? paperID) != id { path.append(ReadTarget(id: id)) }
+            openOnTop(id)
         }
+        // a PDF dropped here is added to the library and opened on top; a paper dragged from
+        // another window, opened on top
+        .modifier(LibraryDropTarget(onPapers: { ids in if let id = ids.first { openOnTop(id) } }, onOpen: openOnTop))
         .safeAreaInset(edge: .bottom) {
             if let s = model.status {
                 HStack(spacing: 8) {
@@ -202,5 +204,11 @@ struct PaperWindowScreen: View {
         .alert("Lunta", isPresented: model.errorShown(in: scene)) {
             Button("OK") { model.errorMessage = nil }
         } message: { Text(model.errorMessage ?? "") }
+    }
+
+    private func openOnTop(_ id: String) {
+        // the paper itself, or the one on top: nothing to open
+        guard model.paper(id) != nil, (path.last?.id ?? paperID) != id else { return }
+        path.append(ReadTarget(id: id))
     }
 }
