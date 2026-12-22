@@ -729,6 +729,7 @@ mod tests {
             note: "Use this [method] for the_thesis chapter 3".into(),
             created: 0,
             modified: 0,
+            spans: String::new(),
         };
         l.save_annotation(note).unwrap();
         (d, l, vec![a, b, c])
@@ -849,7 +850,7 @@ mod tests {
         assert_eq!(names, vec!["Paper", "Introduction", "Results"]);
         let text = crate::highlight::dom_text(x);
         let at = |q: &str| text[..text.find(q).unwrap()].encode_utf16().count().to_string();
-        let a = |pos: String| Annotation { id: "1".into(), paper_id: "p".into(), kind: AnnotationKind::Highlight, color: String::new(), location: "epub".into(), position: pos, quote: String::new(), prefix: String::new(), suffix: String::new(), note: String::new(), created: 0, modified: 0 };
+        let a = |pos: String| Annotation { id: "1".into(), paper_id: "p".into(), kind: AnnotationKind::Highlight, color: String::new(), location: "epub".into(), position: pos, quote: String::new(), prefix: String::new(), suffix: String::new(), note: String::new(), created: 0, modified: 0, spans: String::new() };
         assert_eq!(place(&a(at("Some intro")), Some(&h)).0, "Introduction");
         assert_eq!(place(&a(at("Detail here")), Some(&h)).0, "Introduction");
         assert_eq!(place(&a(at("Found")), Some(&h)).0, "Results");

@@ -734,6 +734,7 @@ async fn add_highlight(state: State<'_, AppState>, id: String, selection: Select
         note,
         created: 0,
         modified: 0,
+        spans: String::new(),
     };
     state.lib()?.save_annotation(a).map_err(err)
 }

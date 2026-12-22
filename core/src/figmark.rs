@@ -101,6 +101,7 @@ pub fn new_figure_mark(paper_id: String, region: FigureRegion, color: String, no
         note: note.trim().to_string(),
         created: 0,
         modified: 0,
+        spans: String::new(),
     }
 }
 

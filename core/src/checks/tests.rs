@@ -264,6 +264,7 @@ fn switching_to_the_published_version_keeps_highlights_and_undoes() {
             note: "key result".into(),
             created: 0,
             modified: 0,
+            spans: String::new(),
         })
         .unwrap();
     l.set_tag(preprint.clone(), "covid".into(), true).unwrap();

@@ -131,6 +131,17 @@ pub struct Annotation {
     pub note: String,
     pub created: i64,
     pub modified: i64,
+    /// A highlight made in the PDF: the text it covers on each page, as JSON
+    /// `[[page, start, length], …]` (page from 0; start and length in UTF-16 units of the page's
+    /// text as PDFKit gives it), so the PDF draws it where it was made, over a page break and on
+    /// the right one of two pages with the same words. "" for other highlights and for those
+    /// made before it was kept: the PDF finds them by their quote, as it also does when the
+    /// spans no longer hold the quote (another version of the PDF). Optional in the logs:
+    /// versions before it ignore it (and leave it out when they change the highlight, which is
+    /// then found by its quote again).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[uniffi(default = "")]
+    pub spans: String,
 }
 
 /// Where a figure mark is: the figure (as the reading view labels it, and its image) and the

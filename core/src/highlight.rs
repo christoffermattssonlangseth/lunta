@@ -410,6 +410,7 @@ pub fn anchor(paper: &str, text: &str, range: (usize, usize), location: &str) ->
         note: String::new(),
         created: 0,
         modified: 0,
+        spans: String::new(),
     }
 }
 

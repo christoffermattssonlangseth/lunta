@@ -27,6 +27,7 @@ fn note(paper: &str, text: &str) -> Annotation {
         note: text.into(),
         created: 0,
         modified: 0,
+        spans: String::new(),
     }
 }
 

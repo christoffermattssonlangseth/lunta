@@ -825,7 +825,7 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
                 id: String::new(), paper_id: id, kind: AnnotationKind::Note, color: "agent".into(),
                 location: "paper".into(), position: String::new(),
                 quote: arg_str(a, "quote").unwrap_or_default(), prefix: String::new(), suffix: String::new(),
-                note: arg_str(a, "note").ok_or("note is required")?, created: 0, modified: 0,
+                note: arg_str(a, "note").ok_or("note is required")?, created: 0, modified: 0, spans: String::new(),
             };
             let saved = lib.save_annotation(ann).map_err(|e| e.to_string())?;
             Ok(json!({"note_id": saved.id}))
@@ -850,7 +850,7 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
                 color: arg_str(a, "by").unwrap_or_else(|| "an AI assistant".into()),
                 location: "paper".into(), position: String::new(),
                 quote: String::new(), prefix: arg_str(a, "focus").unwrap_or_default(), suffix: String::new(),
-                note: text, created: 0, modified: 0,
+                note: text, created: 0, modified: 0, spans: String::new(),
             };
             let saved = lib.save_annotation(ann).map_err(|e| e.to_string())?;
             Ok(json!({"summary_id": saved.id, "paper": p.meta.title, "replaced": replaced,

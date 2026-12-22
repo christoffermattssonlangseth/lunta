@@ -28,6 +28,8 @@ export interface Book { path: string; toc: TocItem[]; }
 export interface Annotation {
   id: string; paper_id: string; kind: 'Highlight' | 'Underline' | 'Note' | 'FigureMark'; color: string; location: string;
   position: string; quote: string; prefix: string; suffix: string; note: string; created: number; modified: number;
+  /** A PDF highlight's place on its pages (the Apple apps'): kept as it is when the highlight is saved again. */
+  spans?: string;
 }
 export interface PageSelection { quote: string; prefix: string; suffix: string; start: number; }
 export type CiteStyle = 'apa' | 'harvard' | 'chicago' | 'cell' | 'mla' | 'vancouver' | 'ieee' | 'ama' | 'nature' | 'science' | 'pnas' | 'acs' | 'bibtex' | 'latex' | 'ris';

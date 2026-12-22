@@ -56,6 +56,7 @@ fn two_devices_sync_through_shared_folder() {
             note: "key result".into(),
             created: 0,
             modified: 0,
+            spans: String::new(),
         })
         .unwrap();
     phone.set_tag(p.id.clone(), "MS".into(), true).unwrap();
@@ -895,7 +896,7 @@ fn highlights_by_quote() {
     lib.save_annotation(Annotation {
         id: String::new(), paper_id: other.id.clone(), kind: AnnotationKind::Note, color: "agent".into(),
         location: "paper".into(), position: String::new(), quote: String::new(), prefix: String::new(),
-        suffix: String::new(), note: "Compare with E. coli growth".into(), created: 0, modified: 0,
+        suffix: String::new(), note: "Compare with E. coli growth".into(), created: 0, modified: 0, spans: String::new(),
     }).unwrap();
     let all = lib.find_annotations(Default::default());
     assert_eq!(all.len(), 4);
@@ -2188,4 +2189,36 @@ fn search_by_field_year_and_tag() {
     assert_eq!(ids("tag:atlas"), vec![b.id.clone()]);
     assert_eq!(ids("year:2024"), vec![a.id.clone()]);
     assert!(ids("tag:atlas year:2024").is_empty());
+}
+
+#[test]
+fn a_pdf_highlight_keeps_its_page_spans_and_older_ones_read_without() {
+    let root = tmp().join("lib");
+    let mac = open(&root, "mac");
+    let p = mac.add_paper(sample(), Some(b"%PDF-1.7 fake".to_vec()), None, None).unwrap();
+    let pdf = |spans: &str| Annotation {
+        id: String::new(), paper_id: p.id.clone(), kind: AnnotationKind::Highlight, color: "yellow".into(),
+        location: "pdf".into(), position: "120".into(), quote: "the end of one page and the start of the next".into(),
+        prefix: String::new(), suffix: String::new(), note: String::new(), created: 0, modified: 0, spans: spans.into(),
+    };
+    let a = mac.save_annotation(pdf("[[1,3010,22],[2,0,23]]")).unwrap();
+    let b = mac.save_annotation(pdf("")).unwrap();
+    // another device reads them from the logs as they were saved
+    let phone = open(&root, "phone");
+    let get = |id: &str| phone.annotations(p.id.clone()).into_iter().find(|x| x.id == id).unwrap();
+    assert_eq!(get(&a.id).spans, "[[1,3010,22],[2,0,23]]");
+    assert_eq!(get(&b.id).spans, "");
+    // no spans: the op is written as before it had them (versions before it read it the same)
+    let ops: String = std::fs::read_dir(root.join("ops")).unwrap()
+        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+    let line = |id: &str| ops.lines().find(|l| l.contains(id)).unwrap().to_string();
+    assert!(!line(&b.id).contains("spans"), "{}", line(&b.id));
+    assert!(line(&a.id).contains("\"spans\""));
+    // an op from a version before it (no spans field) reads as a highlight without them
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64 + 1000;
+    let old = format!(r#"{{"at":{at},"device":"old","op":"annotation_upsert","annotation":{{"id":"old-1","paper_id":"{}","kind":"Highlight","color":"green","location":"pdf","position":"7","quote":"made before spans","prefix":"","suffix":"","note":"","created":1,"modified":1}}}}"#, p.id);
+    std::fs::write(root.join("ops/old.jsonl"), old + "\n").unwrap();
+    assert!(phone.refresh().unwrap());
+    assert_eq!(get("old-1").spans, "");
+    assert_eq!(get("old-1").quote, "made before spans");
 }
