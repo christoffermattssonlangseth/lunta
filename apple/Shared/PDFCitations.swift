@@ -98,7 +98,8 @@ final class PDFCitations: ObservableObject {
         let box = target.bounds(for: .mediaBox)
         let i = doc.index(for: target)
         var ls = lines(target)
-        if i + 1 < doc.pageCount, let next = doc.page(at: i + 1) { ls += lines(next) }
+        // (NSNotFound, Int.max, for a page no longer in the document: + 1 would trap)
+        if i != NSNotFound, i + 1 < doc.pageCount, let next = doc.page(at: i + 1) { ls += lines(next) }
         let x: Double? = p.x == none ? nil : Double(p.x - box.minX)
         guard let text = pdfReferenceAt(lines: ls, page: UInt32(i), x: x, y: Double(box.maxY - p.y)) else { return false }
         card = Card(text: text, anchor: viewRect(rect, on: page), destination: dest)
