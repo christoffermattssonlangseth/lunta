@@ -748,52 +748,35 @@ struct FindBar: View {
     var theme: ReaderTheme?
     @FocusState private var focused: Bool
     @Environment(\.colorScheme) private var systemScheme
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let scheme = theme?.scheme ?? systemScheme
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).imageScale(.small)
-            TextField("Find in Paper", text: $find.query)
-                .textFieldStyle(.plain)
-                .focused($focused)
-                .autocorrectionDisabled()
-                #if os(iOS)
-                .textInputAutocapitalization(.never)
-                .submitLabel(.search)
-                #endif
-                .onSubmit {
-                    find.next()
-                    #if os(iOS)
-                    // iPhone: Return puts the keyboard away so the match can be seen; a hardware keyboard keeps typing
-                    if UIDevice.current.userInterfaceIdiom == .pad { focused = true }
-                    #else
-                    focused = true
-                    #endif
-                }
-                #if os(iOS)
-                .onKeyPress(.escape) { find.close(); return .handled }
-                .onKeyPress(keys: [.return]) { k in
-                    guard k.modifiers.contains(.shift) else { return .ignored }
-                    find.previous(); return .handled
-                }
-                #else
-                .onExitCommand { find.close() }
-                #endif
-                .accessibilityLabel("Find in paper")
-            if let s = find.status {
-                Text(s).font(.callout.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).fixedSize()
-                    .accessibilityLabel(find.result.count == 0 ? "No matches" : "Match \(find.result.index + 1) of \(find.result.count)")
+        // the larger accessibility text sizes: the field on a line of its own, the count and the
+        // buttons below it (on one line the field was squeezed to a few letters, the count cut off)
+        let stacked = typeSize.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 6))
+        layout {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).imageScale(.small)
+                field
             }
-            Divider().frame(height: 18)
-            Button { find.previous() } label: { Image(systemName: "chevron.up") }
-                .disabled(!find.canStep).help("Previous match (⇧⌘G)").accessibilityLabel("Previous match")
-            Button { find.next() } label: { Image(systemName: "chevron.down") }
-                .disabled(!find.canStep).help("Next match (⌘G)").accessibilityLabel("Next match")
-            Button("Done") { find.close() }.fontWeight(.medium)
+            HStack(spacing: 6) {
+                if let s = find.status {
+                    Text(s).font(.callout.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                        .accessibilityLabel(find.result.count == 0 ? "No matches" : "Match \(find.result.index + 1) of \(find.result.count)")
+                }
+                if stacked { Spacer(minLength: 4) } else { Divider().frame(height: 18) }
+                Button { find.previous() } label: { Image(systemName: "chevron.up") }
+                    .disabled(!find.canStep).help("Previous match (⇧⌘G)").accessibilityLabel("Previous match")
+                Button { find.next() } label: { Image(systemName: "chevron.down") }
+                    .disabled(!find.canStep).help("Next match (⌘G)").accessibilityLabel("Next match")
+                Button("Done") { find.close() }.fontWeight(.medium)
+            }
         }
         .buttonStyle(.borderless)
         .padding(.leading, 12).padding(.trailing, 10).padding(.vertical, 8)
-        .frame(maxWidth: 520)
+        .frame(maxWidth: stacked ? 720 : 520)
         .background {
             let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
             if let page = theme?.page {
@@ -810,6 +793,36 @@ struct FindBar: View {
         .onChange(of: find.focusRequest) { focused = true }
         .onChange(of: focused) { _, f in find.fieldFocused = f }
     }
+
+    private var field: some View {
+        TextField("Find in Paper", text: $find.query)
+            .textFieldStyle(.plain)
+            .focused($focused)
+            .autocorrectionDisabled()
+            #if os(iOS)
+            .textInputAutocapitalization(.never)
+            .submitLabel(.search)
+            #endif
+            .onSubmit {
+                find.next()
+                #if os(iOS)
+                // iPhone: Return puts the keyboard away so the match can be seen; a hardware keyboard keeps typing
+                if UIDevice.current.userInterfaceIdiom == .pad { focused = true }
+                #else
+                focused = true
+                #endif
+            }
+            #if os(iOS)
+            .onKeyPress(.escape) { find.close(); return .handled }
+            .onKeyPress(keys: [.return]) { k in
+                guard k.modifiers.contains(.shift) else { return .ignored }
+                find.previous(); return .handled
+            }
+            #else
+            .onExitCommand { find.close() }
+            #endif
+            .accessibilityLabel("Find in paper")
+    }
 }
 
 /// The find bar and the way back, over the top of the reader.
@@ -822,7 +835,7 @@ struct FindOverlay: ViewModifier {
                 if find.shown {
                     FindBar(find: find, theme: theme)
                         .padding(.top, 8)
-                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .motionTransition(.move(edge: .top).combined(with: .opacity))
                 }
                 FindReturnNote(find: find)
             }
@@ -845,7 +858,7 @@ struct FindReturnNote: View {
             }
             .buttonStyle(.plain)
             .padding(.top, 10)
-            .transition(.move(edge: .top).combined(with: .opacity))
+            .motionTransition(.move(edge: .top).combined(with: .opacity))
         }
     }
 }

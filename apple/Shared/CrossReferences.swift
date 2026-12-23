@@ -199,7 +199,7 @@ extension ReaderAssets {
       function show(el, mark){
         if (mark && window.luntaMarkJump) window.luntaMarkJump();
         var head = /^h[1-6]$/i.test(el.nodeName);
-        el.scrollIntoView({ behavior: 'smooth', block: head ? 'start' : 'center' });
+        el.scrollIntoView({ behavior: window.__luntaReduceMotion ? 'instant' : 'smooth', block: head ? 'start' : 'center' });
         if (!head) { el.classList.add('m-xref-flash'); setTimeout(function(){ el.classList.remove('m-xref-flash'); }, 1800); }
         return true;
       }

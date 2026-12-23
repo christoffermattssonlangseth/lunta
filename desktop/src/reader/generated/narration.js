@@ -26,7 +26,7 @@
   window.luntaHighlight = function(id){
     document.querySelectorAll('.narr-current').forEach(function(e){ e.classList.remove('narr-current'); });
     var e = document.getElementById(id);
-    if (e) { e.classList.add('narr-current'); e.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+    if (e) { e.classList.add('narr-current'); e.scrollIntoView({ behavior: window.__luntaReduceMotion ? 'instant' : 'smooth', block: 'center' }); }
   };
   window.luntaListening = function(on){
     document.body.classList.toggle('listening', !!on);

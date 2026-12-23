@@ -492,13 +492,15 @@ private struct HighlightablePDFView: UIViewRepresentable {
     let url: URL
     let highlighter: PDFHighlighter
     var citations: PDFCitations?
+    /// Two pages side by side, scrolling (a wide reader on the iPad), or one.
+    var spread = false
     /// A Pencil stroke has selected a passage (PDFPencil.swift): highlight it.
     var onPencilStroke: () -> Void = {}
     func makeUIView(context: Context) -> PDFView {
         let v = CitingPDFView()
         v.readerUndo = context.environment.highlightUndo ?? context.environment.undoManager   // (the reader's own)
         v.autoScales = true
-        v.displayMode = .singlePageContinuous
+        v.displayMode = spread ? .twoUpContinuous : .singlePageContinuous
         highlighter.ink.attach(v, folder: url.deletingLastPathComponent())   // (before the document)
         v.document = PDFDocument(url: url)
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
@@ -528,6 +530,15 @@ private struct HighlightablePDFView: UIViewRepresentable {
         guard let v = v as? CitingPDFView else { return }
         v.readerUndo = context.environment.highlightUndo ?? context.environment.undoManager   // (the reader's own)
         v.pencil?.onStroke = onPencilStroke
+        let mode: PDFDisplayMode = spread ? .twoUpContinuous : .singlePageContinuous
+        if v.displayMode != mode {
+            // the page being read stays in view (PDFKit would otherwise keep the offset, another page
+            // in the new layout), and the pages are fitted to the width again
+            let page = v.currentPage
+            v.displayMode = mode
+            v.autoScales = true
+            if let page { v.go(to: page) }
+        }
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -549,6 +560,39 @@ private struct HighlightablePDFView: UIViewRepresentable {
 }
 #endif
 
+/// A PDF's own outline (its bookmarks), flattened for a list: the Mac's PDF sidebar and the iPad's
+/// navigator beside the PDF.
+struct PDFOutlineItem: Identifiable {
+    let id: Int
+    let label: String
+    /// 0 for the top level.
+    let level: Int
+    let outline: PDFOutline
+
+    /// The document's outline, entries without a label left out (their children kept).
+    static func items(_ doc: PDFDocument?) -> [PDFOutlineItem] {
+        guard let root = doc?.outlineRoot else { return [] }
+        var out: [PDFOutlineItem] = []
+        func walk(_ o: PDFOutline, _ level: Int) {
+            for i in 0..<o.numberOfChildren {
+                guard let c = o.child(at: i) else { continue }
+                let label = c.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !label.isEmpty { out.append(PDFOutlineItem(id: out.count, label: label, level: level, outline: c)) }
+                walk(c, level + 1)
+            }
+        }
+        walk(root, 0)
+        return out
+    }
+
+    /// Shows the entry's place in `view`.
+    @MainActor func go(in view: PDFView?) {
+        guard let view else { return }
+        if let d = outline.destination { view.go(to: d) }
+        else if let a = outline.action as? PDFActionGoTo { view.go(to: a.destination) }
+    }
+}
+
 /// The PDF with its highlights, a bar for highlighting the selected text, and tapping a highlight
 /// to edit it.
 struct PDFReader: View {
@@ -560,6 +604,8 @@ struct PDFReader: View {
     var onEdit: (Annotation) -> Void
     /// Note (the bar's): the note editor on a new highlight of the selection, saved by its Save.
     var onNote: (HighlightDraft) -> Void
+    /// Two pages side by side (iPad, a wide reader): the reader's choice, kept by its window.
+    var spread = false
     @StateObject private var citations = PDFCitations()
     #if os(macOS)
     /// The current highlight colour while highlight mode is on.
@@ -602,7 +648,7 @@ struct PDFReader: View {
                 if showsHighlightBar {
                     PDFHighlightBar { color, note in highlight(color, note: note) }
                         .padding(.bottom, 18)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .motionTransition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .animation(.easeOut(duration: 0.15), value: showsHighlightBar)
@@ -640,7 +686,7 @@ struct PDFReader: View {
                                     onSelectionFinished: onSelectionFinished,
                                     onExitHighlightMode: highlightModeColor == nil ? nil : onExitHighlightMode)
         #else
-        return HighlightablePDFView(url: url, highlighter: highlighter, citations: citations) {
+        return HighlightablePDFView(url: url, highlighter: highlighter, citations: citations, spread: spread) {
             // the colour new highlights get (the highlighter button's, as in the reading view)
             highlight(HighlightColor(rawValue: UserDefaults.standard.string(forKey: "highlightModeColor") ?? "") ?? .yellow, note: false)
         }

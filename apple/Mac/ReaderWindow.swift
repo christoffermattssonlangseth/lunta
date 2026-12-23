@@ -804,30 +804,8 @@ struct PDFSidebar: View {
 
     enum Tab: String, CaseIterable { case pages = "Pages", contents = "Contents", highlights = "Highlights" }
 
-    private struct OutlineItem: Identifiable {
-        let id: Int
-        let label: String
-        let level: Int
-        let outline: PDFOutline
-    }
-
-    private var outline: [OutlineItem] {
-        guard let root = highlighter.document?.outlineRoot else { return [] }
-        var out: [OutlineItem] = []
-        func walk(_ o: PDFOutline, _ level: Int) {
-            for i in 0..<o.numberOfChildren {
-                guard let c = o.child(at: i) else { continue }
-                let label = c.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if !label.isEmpty { out.append(OutlineItem(id: out.count, label: label, level: level, outline: c)) }
-                walk(c, level + 1)
-            }
-        }
-        walk(root, 0)
-        return out
-    }
-
     var body: some View {
-        let items = outline
+        let items = PDFOutlineItem.items(highlighter.document)
         let tabs = Tab.allCases.filter { $0 != .contents || !items.isEmpty }
         VStack(alignment: .leading, spacing: 0) {
             if let p = model.paper(paperID) {
@@ -854,7 +832,7 @@ struct PDFSidebar: View {
                 }
             case .contents:
                 List(items) { item in
-                    Button { go(item.outline) } label: {
+                    Button { item.go(in: highlighter.view) } label: {
                         Text(item.label).lineLimit(2)
                             .font(item.level == 0 ? .body.weight(.medium) : .callout)
                             .foregroundStyle(item.level == 0 ? .primary : .secondary)
@@ -869,12 +847,6 @@ struct PDFSidebar: View {
                 AnnotationsList(paperID: paperID, missing: highlighter.missing, inPDF: true, onShow: { highlighter.show($0) }, onEdit: onEdit)
             }
         }
-    }
-
-    private func go(_ o: PDFOutline) {
-        guard let v = highlighter.view else { return }
-        if let d = o.destination { v.go(to: d) }
-        else if let a = o.action as? PDFActionGoTo { v.go(to: a.destination) }
     }
 }
 

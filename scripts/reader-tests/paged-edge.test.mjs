@@ -184,3 +184,12 @@ test('a longer rest carries the same pending highlight on, until the finger lift
   t.mock.timers.tick(1500);
   assert.equal(b.win.luntaSelectionEdgeTurn(1, true, false), 0);
 });
+
+test('Reduce Motion (the app\'s flag): a page turn the page asks for is at once, not animated', () => {
+  const { win, posted } = book(3, false);
+  win.luntaTurn(1);
+  assert.deepEqual(posted.filter((x) => x && x.page !== undefined).at(-1), { page: 1, smooth: true, keep: false });
+  win.__luntaReduceMotion = true;   // (Motion.swift's luntaSetReduceMotion; the desktop app never sets it)
+  win.luntaTurn(1);   // (still on the first page: the app, not the page, moves the scroll view)
+  assert.deepEqual(posted.filter((x) => x && x.page !== undefined).at(-1), { page: 1, smooth: false, keep: false });
+});

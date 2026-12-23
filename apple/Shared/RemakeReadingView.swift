@@ -116,7 +116,7 @@ struct RemakeProgress: ViewModifier {
                     .padding(.horizontal, 14).padding(.vertical, 8)
                     .background(.regularMaterial, in: Capsule())
                     .padding(.horizontal, 12).padding(.top, 10)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .motionTransition(.move(edge: .top).combined(with: .opacity))
                 }
             }
             .animation(.easeOut(duration: 0.2), value: text)
@@ -195,7 +195,7 @@ struct AddedPaperReader: ViewModifier {
                 if offered, inPDF {
                     ReadingViewReadyBar(switchNow: { offered = false; switchNow() }, dismiss: { offered = false })
                         .padding(.horizontal, 12).padding(.bottom, bottom)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .motionTransition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .animation(.easeOut(duration: 0.2), value: offered)
