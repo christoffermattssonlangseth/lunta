@@ -44,7 +44,7 @@ struct ReaderAppearanceSheet: View {
                                 }
                                 .frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.plain).pointerCue()
                             .accessibilityAddTraits(themeRaw == t.rawValue ? .isSelected : [])
                         }
                     }

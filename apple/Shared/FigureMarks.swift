@@ -224,7 +224,7 @@ struct FigureMarkEditor: View {
                                 Circle().fill(c.color).frame(width: 28, height: 28)
                                     .overlay(Circle().stroke(Color.primary, lineWidth: annotation.color == c.rawValue ? 2.5 : 0))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.plain).pointerCue()
                             .accessibilityLabel(c.name)
                         }
                     }

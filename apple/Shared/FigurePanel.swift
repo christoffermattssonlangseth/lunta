@@ -153,7 +153,7 @@ struct FigurePanel: View {
                     .frame(minWidth: 32, minHeight: 32)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.plain).pointerCue()
             .help(f.pinned ? "Unpin: follow the text again" : "Pin this figure while reading on")
             .accessibilityLabel(f.pinned ? "Unpin Figure" : "Pin Figure")
             .accessibilityHint(f.pinned ? "The panel follows the text again" : "Keeps this figure in the panel while you read on")
@@ -186,7 +186,7 @@ struct FigurePanel: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.plain).pointerCue()
         .padding(.horizontal, 16)
         .help("Open the figure (zoom, marks)")
         .accessibilityLabel("\(f.figure.label.isEmpty ? "Figure" : f.figure.label), image" + (f.figure.images.count > 1 ? ", 1 of \(f.figure.images.count)" : ""))

@@ -799,7 +799,7 @@ struct FigureViewer: View {
                 .accessibilityLabel("Close")
         }
         .font(.title2)
-        .buttonStyle(.plain)
+        .buttonStyle(.plain).pointerCue()
         .foregroundStyle(Color.primary.opacity(0.85))
         .padding(.horizontal, 16).padding(.vertical, 10)
     }
@@ -865,7 +865,7 @@ private struct FigurePage: View {
                                     Button { image = min(figure.images.count - 1, image + 1) } label: { Image(systemName: "chevron.right") }
                                         .disabled(image == figure.images.count - 1)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.plain).pointerCue()
                                 .padding(.horizontal, 12).padding(.vertical, 6)
                                 .background(.regularMaterial, in: Capsule())
                                 .padding(8)
@@ -1261,7 +1261,7 @@ struct FigureGrid: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 14)], spacing: 18) {
                     ForEach(Array(controller.figures.enumerated()), id: \.offset) { i, f in
                         Button { open(i) } label: { cell(f) }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.plain).pointerCue()
                     }
                 }
                 .padding()

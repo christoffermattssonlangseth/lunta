@@ -843,7 +843,7 @@ struct FindReturnNote: View {
                     .padding(.horizontal, 14).padding(.vertical, 8)
                     .background(.regularMaterial, in: Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.plain).pointerCue()
             .padding(.top, 10)
             .transition(.move(edge: .top).combined(with: .opacity))
         }
