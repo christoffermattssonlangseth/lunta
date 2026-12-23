@@ -14,6 +14,8 @@ struct LuntaiOSApp: App {
         WindowGroup(id: "library") {
             LuntaWindow(holder: holder) { RootScreen() }
         }
+        // the menu bar (iPad) and the keyboard: in the window in front, on its reader or its list
+        .commands { LuntaIOSCommands() }
         .onChange(of: phase) { _, p in
             if p == .active, let m = holder.model {
                 m.refresh(); m.freshenReadingViews(); Task { await m.importShared() }
@@ -58,12 +60,19 @@ struct LuntaWindow<Content: View>: View {
     @ObservedObject var holder: ModelHolder
     @ViewBuilder var content: () -> Content
     @State private var scene = UUID()
+    /// What the menu bar's commands act on in this window (SceneCommands.swift). Not observed here:
+    /// only its undo manager, once the window is known, goes into the environment.
+    @State private var commands = SceneCommands()
+    @State private var libraryUndo: UndoManager?
     @AppStorage(AppAppearance.key) private var appearance = AppAppearance.system.rawValue
 
     var body: some View {
         Group {
             if let model = holder.model {
                 content().environmentObject(model)
+                    .environment(\.sceneCommands, commands)
+                    .environment(\.libraryUndo, libraryUndo)
+                    .onAppear { commands.model = model }
                     .alert(FoundInICloud.title, isPresented: $holder.foundInICloud.inScene("foundInICloud", scene)) {
                         Button(FoundInICloud.switchButton) { holder.showStorage = true }
                         Button("OK", role: .cancel) {}
@@ -85,6 +94,13 @@ struct LuntaWindow<Content: View>: View {
             }
         }
         .luntaScene(scene)
+        .focusedSceneObject(commands)
+        .background(SceneCommandsProbe(commands: commands).frame(width: 0, height: 0).accessibilityHidden(true))
+        .background(SceneKeyCommands(commands: commands))
+        .onReceive(commands.$libraryUndo) { libraryUndo = $0 }
+        #if DEBUG
+        .overlay(alignment: .topLeading) { SceneCommandsTestProbe(commands: commands) }
+        #endif
         .tint(.luntaTeal)
         .preferredColorScheme((AppAppearance(rawValue: appearance) ?? .system).scheme)
         // lunta://safari (the Safari extension's "Open Lunta"), lunta://open?id=…: do what

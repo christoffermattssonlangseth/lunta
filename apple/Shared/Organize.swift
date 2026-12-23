@@ -54,14 +54,19 @@ extension LibraryModel {
         [id] + folders(in: id).flatMap { folderAndDescendants($0.id) }
     }
 
+    /// (`undo`: where making it is undone, LibraryUndo.swift: the folder goes again, its papers stay)
     @discardableResult
-    func newFolder(_ name: String, parent: String? = nil, with ids: [String] = []) -> String? {
+    func newFolder(_ name: String, parent: String? = nil, with ids: [String] = [], undo: UndoManager? = nil) -> String? {
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !n.isEmpty else { return nil }
         do {
             let c = try lib.createCollection(name: n, parent: parent)
             for id in ids { try lib.setMembership(collection: c.id, paper: id, present: true) }
             reload()
+            registerUndo(undo, "New Folder “\(n)”") { m in
+                m.deleteFolder(c.id)
+                m.registerUndo(undo, "New Folder “\(n)”") { m in m.newFolder(n, parent: parent, with: ids, undo: undo) }
+            }
             return c.id
         } catch { errorMessage = error.readable; return nil }
     }
@@ -87,11 +92,12 @@ extension LibraryModel {
         reload()
     }
 
-    func setTag(_ ids: [String], _ tag: String, _ on: Bool) {
+    /// (`undo`: where it is undone, LibraryUndo.swift)
+    func setTag(_ ids: [String], _ tag: String, _ on: Bool, undo: UndoManager? = nil) {
         let t = tag.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "#"))
         guard !t.isEmpty else { return }
-        for id in ids { try? lib.setTag(id: id, tag: t, present: on) }
-        reload()
+        setFlag(ids, on, name: on ? "Add Tag “\(t)”" : "Remove Tag “\(t)”",
+                undo: undo, get: { $0.tags.contains(t) }, set: { try $0.setTag(id: $1, tag: t, present: $2) })
     }
 
     private func idsTagged(_ tag: String) -> [String] {
@@ -172,18 +178,19 @@ struct FolderMenu: View {
 
 private struct FolderMenuItem: View {
     @EnvironmentObject var model: LibraryModel
+    @Environment(\.libraryUndo) private var undo
     let node: FolderNode
     let ids: [String]
 
     var body: some View {
         if let kids = node.children {
             Menu(node.folder.name) {
-                Button("Add to “\(node.folder.name)”") { model.setMembership(ids, collection: node.id, true) }
+                Button("Add to “\(node.folder.name)”") { model.setMembership(ids, collection: node.id, true, undo: undo) }
                 Divider()
                 ForEach(kids) { FolderMenuItem(node: $0, ids: ids) }
             }
         } else {
-            Button(node.folder.name) { model.setMembership(ids, collection: node.id, true) }
+            Button(node.folder.name) { model.setMembership(ids, collection: node.id, true, undo: undo) }
         }
     }
 }
@@ -191,6 +198,7 @@ private struct FolderMenuItem: View {
 /// Toggle tags on the selected papers.
 struct TagMenu: View {
     @EnvironmentObject var model: LibraryModel
+    @Environment(\.libraryUndo) private var undo
     let ids: [String]
     var newTag: (() -> Void)?
 
@@ -198,7 +206,7 @@ struct TagMenu: View {
         Menu("Tags") {
             ForEach(model.tags, id: \.self) { t in
                 let on = ids.allSatisfy { model.paper($0)?.tags.contains(t) == true }
-                Toggle(t, isOn: Binding(get: { on }, set: { model.setTag(ids, t, $0) }))
+                Toggle(t, isOn: Binding(get: { on }, set: { model.setTag(ids, t, $0, undo: undo) }))
             }
             if let newTag {
                 if !model.tags.isEmpty { Divider() }
@@ -213,6 +221,7 @@ struct TagMenu: View {
 struct OrganizeView: View {
     @EnvironmentObject var model: LibraryModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.libraryUndo) private var undo
     let ids: [String]
     @State private var newTag = ""
     @State private var prompt: NameRequest?
@@ -234,7 +243,7 @@ struct OrganizeView: View {
                     ForEach(model.foldersFlat, id: \.folder.id) { item in
                         folderRow(item.folder, depth: item.depth)
                     }
-                    Button { prompt = NameRequest(title: "New Folder", action: "Create") { model.newFolder($0, with: ids) } } label: {
+                    Button { prompt = NameRequest(title: "New Folder", action: "Create") { model.newFolder($0, with: ids, undo: undo) } } label: {
                         Label("New Folder", systemImage: "folder.badge.plus")
                     }
                 } header: { Text("Folders") }
@@ -243,7 +252,7 @@ struct OrganizeView: View {
                     if !all.isEmpty {
                         TagChips(tags: model.tags) { t in
                             ids.allSatisfy { model.paper($0)?.tags.contains(t) == true }
-                        } toggle: { t, on in model.setTag(ids, t, on) }
+                        } toggle: { t, on in model.setTag(ids, t, on, undo: undo) }
                     }
                     HStack {
                         Image(systemName: "tag").foregroundStyle(.secondary)
@@ -273,7 +282,7 @@ struct OrganizeView: View {
     private func folderRow(_ f: PaperCollection, depth: Int) -> some View {
         let inAll = ids.allSatisfy { model.paper($0)?.collections.contains(f.id) == true }
         let inSome = !inAll && ids.contains { model.paper($0)?.collections.contains(f.id) == true }
-        return Button { model.setMembership(ids, collection: f.id, !inAll) } label: {
+        return Button { model.setMembership(ids, collection: f.id, !inAll, undo: undo) } label: {
             HStack {
                 Image(systemName: depth > 0 ? "folder" : "folder.fill").foregroundStyle(Color.luntaTeal)
                 Text(f.name).foregroundStyle(.primary)
@@ -284,13 +293,13 @@ struct OrganizeView: View {
             .padding(.leading, CGFloat(depth) * 18)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.plain).pointerCue()
     }
 
     private func addTag() {
         let t = newTag
         newTag = ""
-        model.setTag(ids, t, true)
+        model.setTag(ids, t, true, undo: undo)
     }
 }
 
@@ -311,7 +320,7 @@ struct TagChips: View {
                         .background(Capsule().fill(on ? Color.luntaTeal.opacity(0.2) : Color.secondary.opacity(0.12)))
                         .foregroundStyle(on ? Color.luntaTeal : .primary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).pointerCue()
             }
         }
         .padding(.vertical, 4)
@@ -483,7 +492,7 @@ struct PaperFolders: View {
                         .background(Capsule().fill(Color.luntaTeal.opacity(0.14)))
                         .foregroundStyle(Color.luntaTeal)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).pointerCue()
                 .help("Show this folder")
             }
             Button { organizing = true } label: {

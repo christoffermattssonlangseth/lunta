@@ -5,6 +5,7 @@ import LuntaCore
 struct MetadataEditor: View {
     @EnvironmentObject var model: LibraryModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.libraryUndo) private var undo
     let paperID: String
     @State private var meta: PaperMeta = PaperMeta.empty
     @State private var authors = ""
@@ -94,7 +95,7 @@ struct MetadataEditor: View {
         m.authors = authors.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         m.keywords = keywords.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         m.doi = m.doi.trimmingCharacters(in: .whitespaces)
-        model.updateMeta(paperID, m)
+        model.updateMeta(paperID, m, undo: undo)
         dismiss()
     }
 

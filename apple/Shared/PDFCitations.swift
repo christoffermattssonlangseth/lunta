@@ -176,6 +176,16 @@ final class CitingPDFView: PDFView {
     /// one of its own, with nothing of the reader's highlights in it).
     weak var readerUndo: UndoManager?
     override var undoManager: UndoManager? { readerUndo ?? super.undoManager }
+    /// ⌘Z with the PDF holding the keys: the part being worked in (ReaderUndoRouting; its strokes
+    /// still register with the reader's, above).
+    @objc func undo(_ sender: Any?) { ReaderUndoRouting.undo(self, reader: readerUndo, redo: false) }
+    @objc func redo(_ sender: Any?) { ReaderUndoRouting.undo(self, reader: readerUndo, redo: true) }
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        let m = ReaderUndoRouting.manager(for: self, reader: readerUndo)
+        if action == #selector(undo(_:)) { return m?.canUndo == true }
+        if action == #selector(redo(_:)) { return m?.canRedo == true }
+        return super.canPerformAction(action, withSender: sender)
+    }
     /// The Pencil's highlighting (PDFPencil.swift): kept out of the scroll view as PDFKit lays out.
     var pencil: PDFPencil?
 

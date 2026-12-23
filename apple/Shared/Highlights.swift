@@ -1072,7 +1072,7 @@ struct AnnotationEditor: View {
                                 Circle().fill(c.color).frame(width: 28, height: 28)
                                     .overlay(Circle().stroke(Color.primary, lineWidth: annotation.color == c.rawValue ? 2.5 : 0))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.plain).pointerCue()
                             .accessibilityLabel(c.name)
                             .accessibilityAddTraits(annotation.color == c.rawValue ? .isSelected : [])
                         }
@@ -1222,7 +1222,7 @@ struct AnnotationsList: View {
                     .contentShape(Rectangle())
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).pointerCue()
                 // editing in plain sight (the menu and the swipe are easy to miss, above all on an iPad)
                 Button { onEdit(a) } label: {
                     Image(systemName: "square.and.pencil").font(.body).foregroundStyle(Color.luntaTeal)
@@ -1392,7 +1392,15 @@ final class ReaderWebView: WKWebView {
     /// selection in the text makes the web view that: WebKit's own is for editing text in the page
     /// (this page has none), so a shake found nothing to undo here, though the three-finger swipe
     /// (which asks up the responder chain for an Undo action) worked.
-    override var undoManager: UndoManager? { controller?.undo ?? super.undoManager }
+    /// (Which history: ReaderUndoRouting. The library's, after an edit or a click in the list.)
+    override var undoManager: UndoManager? { ReaderUndoRouting.manager(for: self, reader: controller?.undo) ?? super.undoManager }
+    @objc func undo(_ sender: Any?) { ReaderUndoRouting.undo(self, reader: controller?.undo, redo: false) }
+    @objc func redo(_ sender: Any?) { ReaderUndoRouting.undo(self, reader: controller?.undo, redo: true) }
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(undo(_:)) { return undoManager?.canUndo == true }
+        if action == #selector(redo(_:)) { return undoManager?.canRedo == true }
+        return super.canPerformAction(action, withSender: sender)
+    }
 
     /// Came into a window (or moved to another): the reader works out its page margins from it.
     var onWindow: ((ReaderWebView) -> Void)?

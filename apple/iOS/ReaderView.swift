@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import WebKit
 import PDFKit
 import LuntaCore
@@ -92,6 +93,16 @@ struct ReaderView: View {
     @AppStorage(SummaryMaker.key) private var summariesOn = true
     @Environment(\.scenePhase) private var phase
     @Environment(\.horizontalSizeClass) private var sizeClass
+    /// The window's menu bar commands (SceneCommands.swift): this reader's Find, pages, Undo….
+    @Environment(\.sceneCommands) private var commands
+    /// iPad library: the paper is marked read once it has been open a moment or is touched
+    /// (readerMarksReadAfter); nil: at once, as it opens.
+    @Environment(\.readerMarksReadAfter) private var marksReadAfter
+    /// What had the keys before Find, Go to Page or a sheet (SceneCommands.swift).
+    @State private var keysReturn = KeysReturn()
+    /// Waiting to mark the paper read (marksReadAfter).
+    @State private var readPending = false
+    @State private var readMark: Task<Void, Never>?
     @State private var listening = false
     @State private var asking = false
     @StateObject private var ask: AskEngine
@@ -210,18 +221,9 @@ struct ReaderView: View {
         // find in paper: over the page, so the page keeps its size (and its pages)
         .modifier(FindOverlay(find: find, theme: mode == .reading ? theme : nil))
         .modifier(goToPageModifier)
-        // ⌘F, ⌘G and ⇧⌘G from a hardware keyboard (buttons the keyboard can reach, not seen)
-        .background {
-            Group {
-                Button("Find in Paper") { openFind() }.keyboardShortcut("f", modifiers: .command)
-                if find.shown {
-                    Button("Find Next") { find.next() }.keyboardShortcut("g", modifiers: .command)
-                    Button("Find Previous") { find.previous() }.keyboardShortcut("g", modifiers: [.command, .shift])
-                }
-            }
-            .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
-            .accessibilityIdentifier("uitest.ignore")   // (UI checks: not on screen)
-        }
+        // ⌘F, ⌘G, ⇧⌘G, ⌥⌘G, the pages, ⌘Z: the menu bar's commands (SceneCommands.swift), given
+        // what this reader can do while it is on screen
+        .onChange(of: menuState) { if shown.on { commands?.readerShown(menuActions) } }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarVisibility(chromeHidden && mode == .reading ? .hidden : .visible, for: .navigationBar)
         .statusBarHidden(chromeHidden && mode == .reading)
@@ -319,6 +321,8 @@ struct ReaderView: View {
             }
         }
         .environment(\.highlightUndo, undoManager)
+        // Folders & Tags…, Edit Details… done in the reader are undone in it (LibraryUndo.swift)
+        .environment(\.libraryUndo, undoManager)
         #if DEBUG
         .modifier(ShakeProbe(reader: undoManager))
         #endif
@@ -356,8 +360,8 @@ struct ReaderView: View {
             .presentationDetents([.medium, .large])
         }
         .onChange(of: paper?.annotationCount) { refreshHighlights() }
-        .sheet(isPresented: $organizing) { OrganizeView(ids: [paperID]).environmentObject(model) }
-        .sheet(isPresented: $editing) { MetadataEditor(paperID: paperID).environmentObject(model) }
+        .sheet(isPresented: $organizing) { OrganizeView(ids: [paperID]).environmentObject(model).environment(\.libraryUndo, undoManager) }
+        .sheet(isPresented: $editing) { MetadataEditor(paperID: paperID).environmentObject(model).environment(\.libraryUndo, undoManager) }
         .sheet(isPresented: $showContents) {
             if let book {
                 ContentsSheet(book: book, current: current) { a in
@@ -401,17 +405,27 @@ struct ReaderView: View {
         }
         // finding: in pages the bar takes the navigation bar's place (the pages make room for it);
         // scrolling, the bars stay
-        .onChange(of: find.shown) { _, shown in withAnimation { chromeHidden = shown && paged && mode == .reading } }
+        .onChange(of: find.shown) { _, shown in
+            withAnimation { chromeHidden = shown && paged && mode == .reading }
+        }
+        .modifier(ReturnsKeys(find: find.shown, sheet: sheetShown, goTo: goToPage, keys: keysReturn))
+        // the paper is touched, clicked or written on: it is being read
+        .onReceive(commands?.readerTouched.eraseToAnyPublisher() ?? Empty<Void, Never>().eraseToAnyPublisher()) { if readPending { markReadNow() } }
         .task { await setUp() }
         .onAppear {
             shown.on = true
             OpenReader.set(paperID); model.readerOpened(paperID, reader: readerID); position.resume(); NowPlaying.shared.readerAppeared()
             undoButtons.watch(undoManager)
             if !undoStarted { undoButtons.clear(); undoStarted = true }
+            commands?.readerShown(menuActions)
+            if readPending { markRead() }
         }
         .showsPendingHighlight(paperID) { pdfOnly, delay in if !pdfOnly || mode == .pdf { showPendingHighlight(after: delay) } }
         .onDisappear {
             shown.on = false
+            commands?.readerGone(readerID)
+            // a paper only passed through (arrow keys down the list) isn't marked read
+            readMark?.cancel()
             saveView()
             NowPlaying.shared.readerDisappeared()
             // a figure opened over the reader: it's still there, at the same place
@@ -592,7 +606,8 @@ struct ReaderView: View {
     private var canSwitchView: Bool { book != nil && model.paper(paperID)?.hasPdf == true }
     private var canGoToPage: Bool { (mode == .reading && book != nil) || (mode == .pdf && pdfURL != nil) }
     private var goToPageModifier: GoToPageModifier {
-        GoToPageModifier(request: goToPage, pdf: mode == .pdf, webView: { [controller] in controller.webView }, pdfView: { [pdfHighlights] in pdfHighlights.view })
+        GoToPageModifier(request: goToPage, pdf: mode == .pdf, webView: { [controller] in controller.webView }, pdfView: { [pdfHighlights] in pdfHighlights.view },
+                         closed: { [keysReturn] in keysReturn.giveBack() })
     }
     /// What the find bar searches: the reading view or the PDF.
     private var findBackend: FindBackend? { mode == .pdf ? (pdfURL != nil ? pdfFinder : nil) : (book != nil ? (bookFind as FindBackend?) ?? controller : nil) }
@@ -600,6 +615,65 @@ struct ReaderView: View {
     private func openFind() {
         find.use(findBackend)
         find.open()
+    }
+
+    // MARK: - The menu bar, the keys and reading
+
+    /// What the menu bar can do in this reader (SceneCommands.swift), given again when it changes (menuState).
+    private var menuActions: ReaderActions {
+        ReaderActions(id: readerID, paperID: paperID, undo: undoManager,
+                      canFind: !loading && findBackend != nil, findShown: find.shown, canGoToPage: !loading && canGoToPage,
+                      pdf: mode == .pdf, canSwitch: !loading && canSwitchView,
+                      find: { openFind() }, findNext: { find.next() }, findPrevious: { find.previous() },
+                      goToPage: { goToPage += 1 }, turnPage: { turnPage($0) },
+                      switchView: { mode = mode == .pdf ? .reading : .pdf },
+                      highlights: { showHighlights = true }, organize: { organizing = true },
+                      editDetails: { editing = true }, share: { sharing = true })
+    }
+
+    private struct MenuState: Equatable { var mode: Mode, book: Bool, pdf: Bool, find: Bool, loading: Bool, canSwitch: Bool }
+    private var menuState: MenuState {
+        MenuState(mode: mode, book: book != nil, pdf: pdfURL != nil, find: find.shown, loading: loading, canSwitch: canSwitchView)
+    }
+
+    /// A sheet is open over the reader (the keys go back to where they were when it closes).
+    private var sheetShown: Bool {
+        editingAnnotation != nil || noteDraft != nil || showHighlights || organizing || editing || showContents
+            || showReferences || asking || sharing || showAppearance || showInfo || outline != nil || showFigures
+    }
+
+    /// The next page (1) or the one before (-1): Go › Next Page / Previous Page. The reading view
+    /// in pages turns one; scrolled, it moves by a screen.
+    private func turnPage(_ d: Int) {
+        if mode == .pdf {
+            guard let v = pdfHighlights.view else { return }
+            if d > 0 { v.goToNextPage(nil) } else { v.goToPreviousPage(nil) }
+        } else {
+            controller.webView?.evaluateJavaScript("""
+            (function(d){ if (window.luntaPageInfo && luntaPageInfo()) { luntaTurn(d); }
+              else { window.scrollBy({ top: d * window.innerHeight * 0.85, behavior: 'smooth' }); } })(\(d))
+            """)
+        }
+    }
+
+    /// Opening a paper marks it read. In the iPad's library (marksReadAfter) only once it has been
+    /// open a moment or is touched, so a paper passed on the way down the list stays unread.
+    private func markRead() {
+        guard let p = model.paper(paperID), !p.read else { readPending = false; return }
+        guard let wait = marksReadAfter else { model.markOpened(p); return }
+        readPending = true
+        readMark?.cancel()
+        readMark = Task { @MainActor in
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled, shown.on else { return }
+            markReadNow()
+        }
+    }
+
+    private func markReadNow() {
+        readPending = false
+        readMark?.cancel()
+        if let p = model.paper(paperID) { model.markOpened(p) }
     }
 
     #if DEBUG
@@ -799,7 +873,7 @@ struct ReaderView: View {
             await loadPDF()
             if pdfURL != nil { mode = .pdf }
         }
-        if book != nil || pdfURL != nil { model.markOpened(p) }
+        if book != nil || pdfURL != nil { markRead() }
         loading = false
         saveView()
         if mode == .pdf, let page = restore?.page, page > 0 { Task { await showPDFPage(page) } }
@@ -869,7 +943,7 @@ struct ReaderView: View {
     private func pdfArrived() {
         guard !loading, book == nil, pdfURL == nil, downloadProblem == nil else { return }
         mode = .pdf   // (opened by the switch to it: onChange(of: mode))
-        if let p = model.paper(paperID) { model.markOpened(p) }
+        markRead()
     }
 
     /// A reading view was made for this paper: shown, unless the PDF is being read (a paper just
@@ -1280,5 +1354,24 @@ private struct ExtendHint: View {
         .padding(.horizontal, 12).padding(.top, 8)
         .frame(maxWidth: 520)
         .transition(.move(edge: .top).combined(with: .opacity))
+    }
+}
+
+/// The keys go back to where they were when Find, Go to Page or a sheet over the reader closes
+/// (KeysReturn, SceneCommands.swift). (Go to Page says it has closed itself: goToPageModifier.)
+private struct ReturnsKeys: ViewModifier {
+    let find: Bool
+    let sheet: Bool
+    let goTo: Int
+    let keys: KeysReturn
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: find) { _, shown in if shown { keys.remember() } else { keys.giveBack() } }
+            .onChange(of: sheet) { was, now in
+                if now && !was { keys.remember() }
+                if was && !now { keys.giveBack() }
+            }
+            .onChange(of: goTo) { keys.remember() }
     }
 }
