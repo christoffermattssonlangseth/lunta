@@ -44,10 +44,10 @@ final class DragDropTests: XCTestCase {
         launch(["-allColumns"])
         let folder = app.staticTexts["Reading group"].firstMatch
         XCTAssertTrue(folder.waitForExistence(timeout: 30), "no Reading group folder in the sidebar")
-        // a paper that isn't in the folder
-        let name = "A consortium-scale atlas of human brain cell types"
-        let title = app.staticTexts[name].firstMatch
-        XCTAssertTrue(title.waitForExistence(timeout: 10), "no row “\(name)”")
+        // a paper that isn't in the folder (one of the last added: at the top of the list)
+        let name = "Cellpose: a generalist algorithm for cellular segmentation"
+        let title = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 10), "no row “\(name)”: \(app.staticTexts.allElementsBoundByIndex.prefix(30).map(\.label))")
         title.press(forDuration: 1.0, thenDragTo: folder)
         Thread.sleep(forTimeInterval: 2)
         XCTAssertEqual(app.state, .runningForeground, "Lunta quit on the drop (a crash)")
@@ -55,7 +55,7 @@ final class DragDropTests: XCTestCase {
         folder.tap()
         let other = app.staticTexts["Training Compute-Optimal Large Language Models"].firstMatch
         XCTAssertTrue(other.waitForNonExistence(timeout: 10), "the list didn't change to the folder")
-        let moved = app.staticTexts[name].firstMatch
+        let moved = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
         XCTAssertTrue(moved.waitForExistence(timeout: 10), "“\(name)” isn't in the folder it was dropped on")
     }
 
