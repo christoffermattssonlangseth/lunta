@@ -350,11 +350,21 @@ extension LibraryModel {
 /// The list's ⋯ menu (iPhone, iPad): Outline from Highlights of the papers shown.
 struct ListMoreMenu: View {
     @EnvironmentObject var model: LibraryModel
+    /// Select Papers (the iPad's list): here rather than a button of its own in the bar, where it
+    /// would push Ask and Add into the bar's overflow menu in a narrow list column.
+    var select: (() -> Void)? = nil
     var body: some View {
         Menu {
+            if let select {
+                Button("Select Papers", systemImage: "checkmark.circle") { select() }
+                    .accessibilityIdentifier("library.select.start")
+                    .disabled(model.papers.isEmpty)
+                Divider()
+            }
             Button("Outline from Highlights…", systemImage: "list.bullet.indent") { model.outlineOfList() }
                 .disabled(model.papers.isEmpty)
         } label: { Label("More", systemImage: "ellipsis.circle") }
+        .accessibilityIdentifier("library.more")
     }
 }
 #endif

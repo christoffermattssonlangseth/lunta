@@ -230,17 +230,18 @@ struct iPadLibrary: View {
                         }
                     } label: { Image(systemName: "arrow.up.arrow.down") }
                 }
-                ToolbarItem(placement: .topBarTrailing) { ListMoreMenu() }
+                ToolbarItem(placement: .topBarTrailing) { ListMoreMenu(select: listShown ? { toggleSelecting() } : nil) }
             }
             // (⌘J, ⌘N, ⇧⌘I, ⌘F / ⌥⌘F: the menu bar's commands, SceneCommands.swift)
             ToolbarItem(placement: .topBarTrailing) {
                 Button { asking.toggle() } label: { Label("Ask", systemImage: "sparkles") }
             }
             ToolbarItem(placement: .topBarTrailing) { AddMenu(adding: $adding) }
-            // Select: tick papers by touch for the bar's actions (with a pointer, ⌘- and ⇧-click)
-            if listShown {
+            // Select (from ⋯ › Select Papers, or View › Select Papers): tick papers by touch for the bar's
+            // actions (with a pointer, ⌘- and ⇧-click); Done ends it
+            if listShown && editMode == .active {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button(editMode == .active ? "Done" : "Select") { toggleSelecting() }
+                    Button("Done") { toggleSelecting() }.bold()
                         .accessibilityIdentifier("library.select")
                 }
             }

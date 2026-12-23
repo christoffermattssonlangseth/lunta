@@ -196,8 +196,12 @@ final class KeyboardCommandsTests: XCTestCase {
         XCTAssertNotEqual(reader, "none", "no paper in the reader")
         let read = Int(field("read")) ?? -1
 
-        let select = app.buttons["library.select"].firstMatch
-        XCTAssertTrue(select.waitForExistence(timeout: 5), "no Select in the list's bar")
+        // Select Papers, in the list's ⋯ menu
+        let more = app.buttons["library.more"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 5), "no ⋯ in the list's bar")
+        more.tap()
+        let select = app.buttons["library.select.start"].firstMatch
+        XCTAssertTrue(select.waitForExistence(timeout: 5), "no Select Papers in the list's ⋯ menu")
         select.tap()
         Thread.sleep(forTimeInterval: 1)
         // two unread papers
@@ -234,7 +238,10 @@ final class KeyboardCommandsTests: XCTestCase {
         expect("reader=", "Cell segmentatio", "the second paper isn't in the reader")
         menuOffers(pdf, "Mark as Read", "the paper only passed on the way was marked read")
         // opened and touched (read): read
+        // (once more if the tap only closed the menu just used: the paper must be the one in the reader)
         row(pdf).tap()
+        if field("reader=") != "Cell Segmentatio" { Thread.sleep(forTimeInterval: 1.5); if field("reader=") != "Cell Segmentatio" { row(pdf).tap() } }
+        expect("reader=", "Cell Segmentatio", "the first paper isn't in the reader again")
         Thread.sleep(forTimeInterval: 3)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.6)).tap()
         expect("part", "reader", "a tap on the PDF isn't in the reader")
