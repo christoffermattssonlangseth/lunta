@@ -183,8 +183,9 @@ pub fn chapter_label(t: &str) -> Option<String> {
     re!(r"(?i)^(?:chapter|appendix|part|lecture)\s+(\d{1,3}|[A-Z]|[IVXLC]{1,6})\.?$").captures(t.trim()).map(|c| c[1].to_string())
 }
 
+/// (and in other languages: Swedish "Innehåll", German "Inhalt", French "Table des matières", …)
 pub fn is_contents_title(t: &str) -> bool {
-    re!(r"(?i)^((table of )?contents( in brief)?|brief contents|contents at a glance)$").is_match(t.trim())
+    re!(r"(?i)^((table of )?contents( in brief)?|brief contents|contents at a glance|innehåll(sförteckning)?|inhalt(sverzeichnis)?|indhold(sfortegnelse)?|innhold(sfortegnelse)?|sisällys(luettelo)?|table des matières|sommaire|índice|indice|inhoud(sopgave)?|spis treści|obsah|tartalom(jegyzék)?)$").is_match(t.trim())
 }
 
 /// A chapter's closing sections that a book prints without a number: "Notes", "Problems", "Exercises".
@@ -326,11 +327,20 @@ impl Analyzer<'_> {
         self.book.reasons = reasons;
         if !kind.is_book_like() {
             self.book.outline.clear();
+            // (a paper or a thesis may have one too, under its heading: "Innehåll" with its page numbers)
+            let mut drop: HashSet<(usize, usize)> = HashSet::new();
+            self.find_toc_pages(&mut drop, true);
+            self.drop_lines(&drop);
             return;
         }
         let mut drop: HashSet<(usize, usize)> = HashSet::new();
         self.find_book_running(&mut drop);
-        self.find_toc_pages(&mut drop);
+        self.find_toc_pages(&mut drop, false);
+        self.drop_lines(&drop);
+        self.find_index();
+    }
+
+    fn drop_lines(&mut self, drop: &HashSet<(usize, usize)>) {
         for (pno, page) in self.pages.iter_mut().enumerate() {
             let mut i = 0;
             page.lines.retain(|_| {
@@ -339,7 +349,6 @@ impl Analyzer<'_> {
                 keep
             });
         }
-        self.find_index();
     }
 
     /// Running heads and feet of a book: the top line (or the bottom line) of a page when it
@@ -412,7 +421,8 @@ impl Analyzer<'_> {
     /// The printed table of contents (and lists of figures and tables): the outline's "Contents"
     /// entries, and pages near the front with lines in dot leaders and page numbers, and the
     /// pages that go on with them.
-    fn find_toc_pages(&mut self, drop: &mut HashSet<(usize, usize)>) {
+    /// In a paper (`headed_only`) only a page under a contents heading, and the pages that go on with it.
+    fn find_toc_pages(&mut self, drop: &mut HashSet<(usize, usize)>, headed_only: bool) {
         let n = self.pages.len();
         let mut toc: HashSet<usize> = HashSet::new();
         let o = &self.book.outline;
@@ -435,8 +445,11 @@ impl Analyzer<'_> {
             let leaders = ls.iter().filter(|&&i| is_toc_line(&lines[i].text)).count();
             let numbered = ls.iter().filter(|&&i| ends_in_number(&lines[i].text)).count() as f64;
             let headed = ls.iter().take(3).any(|&i| is_contents_title(&lines[i].text));
-            let is_toc = (leaders >= 3 && numbered >= 0.4 * ls.len() as f64)
-                || ((prev || headed) && ls.len() >= 4 && numbered >= 0.5 * ls.len() as f64);
+            // (a page number set apart from its entry, by a tab, reads as a line of its own: "Syfte", "3")
+            let alone = ls.iter().filter(|&&i| re!(r"^(?:\d{1,4}|[ivxlcdm]{1,7})$").is_match(lines[i].text.trim())).count() as f64;
+            let entries = ls.len() as f64 - alone;
+            let is_toc = (!headed_only && leaders >= 3 && numbered >= 0.4 * ls.len() as f64)
+                || ((prev || headed) && ls.len() >= 4 && (numbered + alone) >= 0.5 * entries);
             if is_toc {
                 toc.insert(pno);
             }

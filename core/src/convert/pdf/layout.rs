@@ -826,6 +826,11 @@ impl<'a> Analyzer<'a> {
             if pno == 0 && running >= 5 && pictures < 0.5 * r.area() {
                 continue;
             }
+            // nor on the first page a picture the title is printed over (a thesis's cover, its title
+            // and author on a violin that fills the page): a backdrop, the text on it read as text
+            if pno == 0 && c.has_image && r.area() > 0.25 * parea && title_lines.iter().any(|t| r.contains(t, 2.0)) {
+                continue;
+            }
             regions.push(Region { rect: r, kind: Kind::Figure, image: None, alt: None, label: None });
         }
 
@@ -2260,8 +2265,16 @@ pub fn byline_authors(paras: &[Para]) -> Vec<String> {
         if re!(r"(?i)^(https?://)?(orcid\.org/)?\d{4}-\d{4}-\d{4}-\d{3}[\dX]$").is_match(trim(&p.text())) {
             continue;
         }
-        let found = if matches!(p.kind, Kind::Front | Kind::Text | Kind::Heading) { byline_names(&p.text(), !names.is_empty()) } else { None };
-        match found {
+        let mut found = if matches!(p.kind, Kind::Front | Kind::Text | Kind::Heading) { byline_names(&p.text(), !names.is_empty()) } else { None };
+        // (a single author's name, unmarked, on a line of its own: a thesis's "Anders Mattson")
+        if found.is_none() && names.is_empty() && p.lines.len() == 1 && matches!(p.kind, Kind::Front | Kind::Text | Kind::Heading) {
+            let t = trim(&p.text()).to_string();
+            if byline_name(&t) && p.size() < paras[ti].size() {
+                names.push(t);
+                break;
+            }
+        }
+        match found.take() {
             Some(n) => names.extend(n),
             None if !names.is_empty() => break,
             // (the title's second part, an article type, a subtitle)

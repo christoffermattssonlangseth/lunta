@@ -340,6 +340,65 @@ fn detached_figure_labels_do_not_join_body_paragraphs() {
     assert!(html.contains("<p>d e f</p>") && html.contains("<p>npg</p>"), "{html}");
 }
 
+/// A thesis's cover with its title and author printed over a picture that fills most of the page
+/// (a violin behind the title): the picture is a backdrop, and the title and author are read as text.
+#[test]
+fn a_title_over_a_cover_picture_is_the_title() {
+    let p1 = vec![
+        line("UMEÅ UNIVERSITET", 0, 250.0, 60.0, 12.0),
+        line("Avmystifiering av stämspel på fiol", 0, 113.0, 267.0, 26.0),
+        line("Verktyg att använda för improviserat stämspel utan", 0, 123.0, 329.0, 16.0),
+        line("referenser till musikteori eller harmonilära", 0, 155.0, 356.0, 16.0),
+        line("Anders Mattson", 0, 253.0, 418.0, 13.0),
+        line("Uppsats, 15 hp", 0, 272.0, 765.0, 8.0),
+        line("Vt 2023", 0, 284.0, 785.0, 8.0),
+    ];
+    let mut g1 = PageGraphics::default();
+    g1.images.push(R::new(80.0, 90.0, 520.0, 700.0));
+    let mut p2 = vec![bold(line("Sammanfattning", 1, 72.0, 72.0, 14.0))];
+    p2.extend(para(LOREM, 1, 72.0, 100.0, 12, 90));
+    let mut p3 = vec![bold(line("Inledning", 2, 72.0, 72.0, 14.0))];
+    p3.extend(para(LOREM, 2, 72.0, 100.0, 30, 90));
+    let pages = vec![
+        Page { width: 595.0, height: 842.0, lines: p1, graphics: g1 },
+        Page { width: 595.0, height: 842.0, lines: p2, graphics: PageGraphics::default() },
+        Page { width: 595.0, height: 842.0, lines: p3, graphics: PageGraphics::default() },
+    ];
+    let mut r = White;
+    let log = |_: &str| {};
+    let mut an = Analyzer::new(pages, &mut r, &log);
+    let paras = an.analyze();
+    let info = DocInfo { title: "Microsoft Word - Anders Mattson Slutsemin C-kurs.docx".into(), ..Default::default() };
+    let m = an.meta_guess(&paras, &info, || None);
+    assert_eq!(m.title, "Avmystifiering av stämspel på fiol");
+    assert_eq!(m.authors, vec!["Anders Mattson".to_string()]);
+}
+
+/// A thesis's printed contents ("Innehåll", each page number set apart by a tab) is left out of
+/// its reading view, and its entries are no headings.
+#[test]
+fn a_papers_contents_page_is_left_out() {
+    let mut p1 = vec![bold(line("Sammanfattning", 0, 72.0, 72.0, 14.0))];
+    p1.extend(para(LOREM, 0, 72.0, 100.0, 12, 90));
+    let mut p2 = vec![bold(line("Innehåll", 1, 72.0, 72.0, 14.0))];
+    for (i, (entry, page)) in [("Inledning", "1"), ("Syfte", "3"), ("Metod", "8"), ("Deltagare och förberedelser", "10"), ("Resultat och analys", "26"), ("Diskussion och konklusion", "36"), ("Källförteckning", "40")].iter().enumerate() {
+        let y = 100.0 + 16.0 * i as f64;
+        p2.push(line(entry, 1, 72.0, y, 11.0));
+        p2.push(line(page, 1, 500.0, y, 11.0));
+    }
+    let mut p3 = vec![bold(line("Inledning", 2, 72.0, 72.0, 14.0))];
+    p3.extend(para(LOREM, 2, 72.0, 100.0, 30, 90));
+    let pages = vec![
+        Page { width: 595.0, height: 842.0, lines: p1, graphics: PageGraphics::default() },
+        Page { width: 595.0, height: 842.0, lines: p2, graphics: PageGraphics::default() },
+        Page { width: 595.0, height: 842.0, lines: p3, graphics: PageGraphics::default() },
+    ];
+    let (paras, _) = analyse(pages);
+    let all = paras.iter().map(|p| p.text()).collect::<Vec<_>>().join(" | ");
+    assert!(!all.contains("Innehåll") && !all.contains("Syfte") && !all.contains("Källförteckning"), "{all}");
+    assert!(all.contains("Inledning") && all.contains("quick brown fox"), "{all}");
+}
+
 /// A title in the PDF's document info that is the typesetter's file name is no title.
 #[test]
 fn file_names_are_no_titles() {
