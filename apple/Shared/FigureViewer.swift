@@ -483,6 +483,8 @@ extension ReaderAssets {
             var c = by[b.getAttribute('data-fig-marks')] || [];
             b.className = 'm-fc-marks' + (c.length ? ' m-' + (/^(yellow|green|blue|pink)$/.test(c[0]) ? c[0] : 'yellow') : '');
             if (c.length) b.setAttribute('data-t', c.length === 1 ? '1 mark' : c.length + ' marks'); else b.removeAttribute('data-t');
+            var card = b.closest ? b.closest('.m-figcard') : null;
+            if (card) cardName(card);
           });
         }
       };
@@ -611,6 +613,24 @@ extension ReaderAssets {
       window.luntaFigures.pick = pick;
       window.luntaFigures.legendParts = legendParts;
 
+      // a card's spoken name: the figure's label and title, and the regions marked on it
+      function cardName(card){
+        var mk = card.querySelector('.m-fc-marks'), n = mk && mk.getAttribute('data-t');
+        var name = card.getAttribute('data-fc-name') || '';
+        card.setAttribute('aria-label', n ? name + ', ' + n : name);
+      }
+      // cards shown: the collapsed figure (its image and caption, at no size) is left out for a
+      // screen reader, which would otherwise read the whole caption after the card; figures in full:
+      // the cards (not shown) are left out instead
+      function ariaCards(on){
+        figs.forEach(function(f){
+          Array.prototype.forEach.call(f.children, function(c){
+            var card = c.classList.contains('m-figcard');
+            if (card ? !on : on) c.setAttribute('aria-hidden', 'true'); else c.removeAttribute('aria-hidden');
+          });
+        });
+      }
+
       // the cards
       document.documentElement.classList.toggle('m-cards', window.__luntaFigureCards !== false);
       // (each figure's data once: the cards and the list sent below are made from the same, as a paper
@@ -630,9 +650,16 @@ extension ReaderAssets {
         if (title) { var tt = document.createElement('div'); tt.className = 'm-fc-title'; tt.setAttribute('data-t', title); tx.appendChild(tt); }
         var mk = document.createElement('div'); mk.className = 'm-fc-marks'; mk.setAttribute('data-fig-marks', i); tx.appendChild(mk);
         card.appendChild(th); card.appendChild(tx);
+        // VoiceOver and the keyboard: a button named by the figure's label and title (its words are
+        // drawn from attributes, which a screen reader doesn't read), reached with Tab, opened with
+        // Return or the space bar
+        card.setAttribute('role', 'button'); card.setAttribute('tabindex', '0');
+        card.setAttribute('data-fc-name', title ? d.label + ': ' + title : d.label);
+        cardName(card);
         f.insertBefore(card, f.firstChild);
         f.classList.add('m-carded');
       });
+      ariaCards(document.documentElement.classList.contains('m-cards'));
       // the app's setting: cards or figures in full, keeping the place being read
       window.luntaFigureCards = function(on){
         var root = document.documentElement; on = !!on;
@@ -642,6 +669,7 @@ extension ReaderAssets {
         var off = !paged && window.luntaReadingOffset ? window.luntaReadingOffset() : null;
         var at = paged && window.luntaPlace ? window.luntaPlace() : null;
         root.classList.toggle('m-cards', on);
+        ariaCards(on);
         if (window.luntaFixOverflow) window.luntaFixOverflow();
         if (paged) {   // to the page holding the place, and keep that place (not the page's first word)
           if (window.luntaTargetPage) window.luntaTargetPage();
@@ -660,6 +688,14 @@ extension ReaderAssets {
         };
       }, 0);
       if (figs.length) send({ list: initial });   // (as all() gives it: the cards add no text or images)
+
+      // a card focused with the keyboard (Tab, or VoiceOver's focus): Return or the space bar opens it
+      document.addEventListener('keydown', function(e){
+        var t = e.target, card = t && t.classList && t.classList.contains('m-figcard') ? t : null;
+        if (!card || (e.key !== 'Enter' && e.key !== ' ')) return;
+        if (!openFig(+card.getAttribute('data-fig-card'), '', null)) return;
+        e.preventDefault(); e.stopImmediatePropagation();
+      }, true);
 
       // taps on a mention, a card or an image open the figure (not a page turn, highlight or link)
       document.addEventListener('click', function(e){
@@ -714,6 +750,28 @@ struct FigureViewer: View {
     private func close() { if let onClose { onClose() } else { dismiss() } }
 
     private var figures: [ReaderFigure] { figure.set.isEmpty ? [figure] : figure.set }
+
+    /// The Previous and Next buttons are in the bar (not on the iPhone).
+    private var showsArrows: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        true
+        #endif
+    }
+
+    /// The next (1) or previous (-1) figure. On the iPhone and iPad the pages slide there, as a
+    /// swipe does (at once with Reduce Motion); the Mac shows it at once.
+    private func step(_ by: Int) {
+        let to = max(0, min(figures.count - 1, current + by))
+        guard to != current else { return }
+        #if os(iOS)
+        withMotion(.easeInOut(duration: 0.25)) { current = to }
+        #else
+        current = to
+        #endif
+    }
+
     private var shown: ReaderFigure { figures[min(current, figures.count - 1)] }
     private var background: Color { scheme == .dark ? .black : Color(red: 1, green: 0.992, blue: 0.973) }   // the reader's paper
 
@@ -765,15 +823,24 @@ struct FigureViewer: View {
                         .font(.caption).monospacedDigit().foregroundStyle(.secondary)
                 }
             }
+            // VoiceOver: the figure's name and place, and swipe up or down for the next or previous
+            // figure (a swipe across the image, as on the iPhone, isn't one VoiceOver passes on)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+            .modifier(FigureStepAction(enabled: figures.count > 1, step: step))
             Spacer()
-            #if os(macOS)
-            if figures.count > 1 {
-                Button { current = max(0, current - 1) } label: { Image(systemName: "chevron.left") }
+            // the paper's other figures: the arrows on the Mac and the iPad (and ← → on a keyboard);
+            // the iPhone swipes (its bar has no room for them)
+            if figures.count > 1, showsArrows {
+                Button { step(-1) } label: { Image(systemName: "chevron.left") }
                     .disabled(current == 0).keyboardShortcut(.leftArrow, modifiers: []).help("Previous figure (←)")
-                Button { current = min(figures.count - 1, current + 1) } label: { Image(systemName: "chevron.right") }
+                    .accessibilityLabel("Previous Figure")
+                    .accessibilityIdentifier("figure.previous")
+                Button { step(1) } label: { Image(systemName: "chevron.right") }
                     .disabled(current == figures.count - 1).keyboardShortcut(.rightArrow, modifiers: []).help("Next figure (→)")
+                    .accessibilityLabel("Next Figure")
+                    .accessibilityIdentifier("figure.next")
             }
-            #endif
             if controller?.model != nil, shown.inPage, !shown.images.isEmpty {
                 Button { marking.toggle() } label: {
                     Image(systemName: marking ? "rectangle.dashed.badge.record" : "rectangle.dashed")
@@ -799,9 +866,26 @@ struct FigureViewer: View {
                 .accessibilityLabel("Close")
         }
         .font(.title2)
-        .buttonStyle(.plain)
+        .buttonStyle(.plain).pointerCue()
         .foregroundStyle(Color.primary.opacity(0.85))
         .padding(.horizontal, 16).padding(.vertical, 10)
+    }
+}
+
+/// VoiceOver's swipe up / down on the figure viewer's title: the next or previous figure.
+private struct FigureStepAction: ViewModifier {
+    let enabled: Bool
+    let step: (Int) -> Void
+    func body(content: Content) -> some View {
+        if enabled {
+            content.accessibilityAdjustableAction { d in
+                switch d {
+                case .increment: step(1)
+                case .decrement: step(-1)
+                @unknown default: break
+                }
+            }
+        } else { content }
     }
 }
 
@@ -830,6 +914,8 @@ private struct FigurePage: View {
     @State private var captionHeight: CGFloat = 0
     @State private var marks: [FigureMark]
     @State private var editing: Annotation?
+    /// A new note on the caption being written: saved only by the editor's Save (HighlightDraft).
+    @State private var noteDraft: HighlightDraft?
     /// Bumped to take the selection out of the caption (once its passage is highlighted).
     @State private var deselect = 0
     @AppStorage("highlightMode") private var highlightMode = false
@@ -863,7 +949,7 @@ private struct FigurePage: View {
                                     Button { image = min(figure.images.count - 1, image + 1) } label: { Image(systemName: "chevron.right") }
                                         .disabled(image == figure.images.count - 1)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.plain).pointerCue()
                                 .padding(.horizontal, 12).padding(.vertical, 6)
                                 .background(.regularMaterial, in: Capsule())
                                 .padding(8)
@@ -902,6 +988,13 @@ private struct FigurePage: View {
         .sheet(item: $editing) { a in
             if let model = controller?.model {
                 AnnotationEditor(annotation: a) { [weak controller] in controller?.showAnnotations(model.annotations(a.paperId)) }
+                    .environmentObject(model)
+                    .environment(\.highlightUndo, controller?.undo)
+            }
+        }
+        .sheet(item: $noteDraft) { d in
+            if let model = controller?.model {
+                AnnotationEditor(annotation: d.annotation, draft: d) { [weak controller] in controller?.showAnnotations(model.annotations(d.annotation.paperId)) }
                     .environmentObject(model)
                     .environment(\.highlightUndo, controller?.undo)
             }
@@ -965,10 +1058,14 @@ private struct FigurePage: View {
         let paper = controller.paperID
         Task {
             guard let sel = await controller.captionSelection(figure: figure.index, range: range) else { reloadMarks(); return }
-            let a = await model.addHighlightMerging(paper, sel, color: color, controller: controller, undo: controller.undo)
+            if case .note = action {
+                noteDraft = await model.draftHighlightMerging(paper, sel, color: color, controller: controller)
+                deselect += 1
+                return
+            }
+            _ = await model.addHighlightMerging(paper, sel, color: color, controller: controller, undo: controller.undo)
             deselect += 1
             controller.showAnnotations(model.annotations(paper))
-            if case .note = action { editing = a }
         }
     }
 
@@ -1248,7 +1345,7 @@ struct FigureGrid: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 14)], spacing: 18) {
                     ForEach(Array(controller.figures.enumerated()), id: \.offset) { i, f in
                         Button { open(i) } label: { cell(f) }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.plain).pointerCue()
                     }
                 }
                 .padding()
@@ -1459,7 +1556,7 @@ struct ZoomableImage: UIViewRepresentable {
         sv.showsHorizontalScrollIndicator = false
         sv.backgroundColor = .clear
         sv.contentInsetAdjustmentBehavior = .never
-        let iv = UIImageView(image: UIImage(contentsOfFile: url.path))
+        let iv = UIImageView()
         iv.contentMode = .scaleAspectFit
         iv.backgroundColor = .white          // figures with a transparent background
         iv.alpha = dark ? 0.92 : 1
@@ -1470,7 +1567,28 @@ struct ZoomableImage: UIViewRepresentable {
         tap.numberOfTapsRequired = 2
         sv.addGestureRecognizer(tap)
         context.coordinator.addMarking(sv, iv, doubleTap: tap)
+        context.coordinator.load(url, into: iv, sv)
         return sv
+    }
+
+    /// The most pixels a figure is decoded at along its longer side: about twice the longest
+    /// screen side (2,752 pixels on a 13-inch iPad Pro), still sharp zoomed in a good way. A figure
+    /// from a paper can be many thousand pixels each way, and decoding all of it on the main
+    /// thread held up the reader as the figure opened.
+    static let maxPixels: CGFloat = 5600
+
+    /// The figure's image made smaller, if it is larger than `maxPixels`, off the main thread.
+    nonisolated static func decode(_ url: URL, maxPixels: CGFloat) -> UIImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                     kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+                                     kCGImageSourceCreateThumbnailWithTransform: true,
+                                     kCGImageSourceShouldCacheImmediately: true]
+        // (a thumbnail is never larger than the image: a small one keeps its size)
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else {
+            return UIImage(contentsOfFile: url.path)   // a format Image I/O can't make smaller
+        }
+        return UIImage(cgImage: cg)
     }
 
     func updateUIView(_ sv: UIScrollView, context: Context) {
@@ -1604,6 +1722,20 @@ struct ZoomableImage: UIViewRepresentable {
         }
 
         /// Fits the image to the view (again whenever the view's size changes, e.g. the caption hides).
+        /// Decodes the figure off the main thread and lays it out once it is there.
+        func load(_ url: URL, into iv: UIImageView, _ sv: UIScrollView) {
+            let max = ZoomableImage.maxPixels
+            Task { @MainActor [weak self, weak iv, weak sv] in
+                let img = await Task.detached(priority: .userInitiated) { ZoomableImage.decode(url, maxPixels: max) }.value
+                guard let self, let iv, let sv, iv === self.imageView else { return }
+                iv.image = img
+                self.laidOutFor = .zero
+                self.layout(sv)
+                // a mark to show (opened from the list of highlights): zoomed to now that the image has its size
+                if !self.focused.isEmpty, let m = self.tool.regions.first(where: { $0.id == self.focused }) { self.zoom(to: m, sv) }
+            }
+        }
+
         func layout(_ sv: UIScrollView) {
             guard let iv = imageView, let img = iv.image, sv.bounds.size != laidOutFor, sv.bounds.width > 0, sv.bounds.height > 0 else { return }
             laidOutFor = sv.bounds.size
@@ -1775,7 +1907,7 @@ private struct FigureOverlay: ViewModifier {
                             .padding(36)
                             #endif
                     }
-                    .transition(.opacity.combined(with: .scale(scale: 0.97)))
+                    .motionTransition(.opacity.combined(with: .scale(scale: 0.97)))
                 }
             }
             .animation(.easeOut(duration: 0.18), value: figure?.id)

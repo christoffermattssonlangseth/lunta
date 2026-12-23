@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import WebKit
 import PDFKit
 import LuntaCore
@@ -6,13 +7,26 @@ import LuntaCore
 /// Full-screen reader: the continuous reading view (reflowed text) or the original PDF.
 struct ReaderView: View {
     @EnvironmentObject var model: LibraryModel
-    @Environment(\.undoManager) private var undoManager
+    /// The reader's own undo history: highlights, notes, explanations, figure marks and Pencil
+    /// strokes register here (the page and the PDF hand it to the responder chain, for ⌘Z and a
+    /// shake). Its own rather than SwiftUI's environment one, which can be another object once the
+    /// window is made narrow and its columns fold into one: what was done before couldn't be
+    /// undone after. Each reader its own, so another paper's highlight can't be undone from this one.
+    @State private var undoManager: UndoManager? = UndoManager()
     /// Undo and Redo in the bar (iPad) or the ⋯ menu (iPhone): ReaderUndo.swift
     @StateObject private var undoButtons = ReaderUndo()
     /// This paper's reader has started its undo history (not again when it comes back from a figure).
     @State private var undoStarted = false
     let paperID: String
+    /// On screen now (onAppear / onDisappear): a reader that went off screen and came back at once
+    /// (its window's columns folded or unfolded) isn't closed.
+    @State private var shown = Shown()
+    final class Shown { var on = false }
+    /// This reader, among the paper's readers (`LibraryModel.readerOpened`: two windows can show a paper).
+    @State private var readerID = UUID()
     @State private var mode: Mode = .reading
+    /// This window's view of the paper it shows (WindowReaderView), kept by iPadOS with the window.
+    @SceneStorage("reader.view") private var savedView = ""
     @State private var book: EpubBook?
     /// A book read chapter by chapter (too big for one page: ChapterReader.swift); nil for a paper.
     @State private var chapters: ChapterReader?
@@ -44,6 +58,19 @@ struct ReaderView: View {
     @AppStorage(FigurePanelSetting.key) private var figurePanel = true
     /// The reader's width (the panel needs room beside the text).
     @State private var readerWidth: CGFloat = 0
+    /// iPad, a wide reader: the navigator beside the paper (its contents, or the PDF's pages), and
+    /// Highlights & Notes or References beside the text (ReaderPanels.swift). Each window its own.
+    @SceneStorage("reader.navigator") private var navigatorOn = false
+    @SceneStorage("reader.navigatorTab") private var navigatorTab = PDFNavigatorTab.pages.rawValue
+    @SceneStorage("reader.sidePanel") private var sidePanelRaw = ""
+    /// The PDF's pages two by two, when the reader is wide enough.
+    @SceneStorage("reader.pdfSpread") private var pdfSpread = false
+    /// The system's text size (Settings › Display & Text Size): the reading view's text follows it,
+    /// times the reader's own size.
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.supportsMultipleWindows) private var multipleWindows
     @State private var sharing = false
     @State private var organizing = false
     @State private var editing = false
@@ -51,6 +78,10 @@ struct ReaderView: View {
     /// The published-version / retraction banner's height (the pages start below it in page mode).
     @State private var bannerHeight: CGFloat = 0
     @State private var editingAnnotation: Annotation?
+    /// A new note being written: saved only by the editor's Save (HighlightDraft).
+    @State private var noteDraft: HighlightDraft?
+    /// The note just made with the Pencil (its draft's id): its editor opens ready for handwriting.
+    @State private var handwriting: String?
     /// Extend… / Highlight to… : waiting for the tap that ends the passage.
     @State private var extending: Extending?
     struct Extending: Equatable {
@@ -75,6 +106,16 @@ struct ReaderView: View {
     @AppStorage(SummaryMaker.key) private var summariesOn = true
     @Environment(\.scenePhase) private var phase
     @Environment(\.horizontalSizeClass) private var sizeClass
+    /// The window's menu bar commands (SceneCommands.swift): this reader's Find, pages, Undo….
+    @Environment(\.sceneCommands) private var commands
+    /// iPad library: the paper is marked read once it has been open a moment or is touched
+    /// (readerMarksReadAfter); nil: at once, as it opens.
+    @Environment(\.readerMarksReadAfter) private var marksReadAfter
+    /// What had the keys before Find, Go to Page or a sheet (SceneCommands.swift).
+    @State private var keysReturn = KeysReturn()
+    /// Waiting to mark the paper read (marksReadAfter).
+    @State private var readPending = false
+    @State private var readMark: Task<Void, Never>?
     @State private var listening = false
     @State private var asking = false
     @StateObject private var ask: AskEngine
@@ -99,76 +140,96 @@ struct ReaderView: View {
 
     var body: some View {
         let paper = model.paper(paperID)
-        Group {
-            if loading {
-                ProgressView(message ?? "Opening…")
-            } else if mode == .reading, controller.pageGone {
-                PageGoneView(hasPDF: model.paper(paperID)?.hasPdf == true, retry: { controller.retryPage() }, showPDF: { mode = .pdf })
-            } else if mode == .reading, let book {
-                HStack(spacing: 0) {
-                    EpubWebViewIOS(url: chapters?.url ?? URL(fileURLWithPath: book.combined), readAccess: URL(fileURLWithPath: book.dir),
-                                   fontScale: fontScale, theme: theme, paged: paged, findBar: find.shown, banner: mode == .reading ? bannerHeight : 0,
-                                   scrollRequest: scrollRequest, controller: controller,
-                                   onPinch: { step in fontScale = ReaderTextSize.step(fontScale, by: step) },
-                                   onToggleChrome: {
-                                       withAnimation(.easeInOut(duration: 0.22)) { chromeHidden.toggle() }
-                                   },
-                                   onChrome: { hide in
-                                       guard hide != chromeHidden, !(hide && listening), !find.shown else { return }
-                                       withAnimation(.easeInOut(duration: 0.22)) { chromeHidden = hide }
-                                   }) { current = $0 }
-                        // pages stay put when the bars come and go: the view always fills the screen
-                        .ignoresSafeArea(edges: paged ? (bottomBar ? .top : .all) : (bottomBar ? [] : .bottom))
-                        // "Opening…" until the page has drawn itself (not an empty, black page meanwhile)
-                        .overlay {
-                            PageOpeningView(controller: controller, background: theme.page ?? Color(uiColor: .systemBackground),
-                                            hasPDF: model.paper(paperID)?.hasPdf == true, showPDF: { mode = .pdf })
-                                .ignoresSafeArea()
-                        }
-                        .safeAreaInset(edge: .bottom) {
-                            if listening { NarrationBar(narrator: narrator) { stopListening() } }
-                            else { NowPlayingBar() }   // another paper being read aloud
-                        }
-                        .overlay(alignment: .top) {
-                            VStack(spacing: 0) {
-                                if extending != nil { ExtendHint { cancelExtend() } }
-                                ResumeNote(text: position.note).animation(.easeOut, value: position.note)
-                                ExplainingBanner(controller: controller, ask: ask)   // Explain.swift
+        HStack(spacing: 0) {
+            // iPad, wide: the paper's contents or the PDF's pages, beside it
+            if showsNavigator {
+                navigator
+                    .frame(width: navigatorWidth)
+                    .motionTransition(.move(edge: .leading))
+                Divider().ignoresSafeArea(edges: .bottom)
+            }
+            Group {
+                if loading {
+                    ProgressView(message ?? "Opening…")
+                } else if mode == .reading, controller.pageGone {
+                    PageGoneView(hasPDF: model.paper(paperID)?.hasPdf == true, retry: { controller.retryPage() }, showPDF: { mode = .pdf })
+                } else if mode == .reading, let book {
+                    HStack(spacing: 0) {
+                        EpubWebViewIOS(url: chapters?.url ?? URL(fileURLWithPath: book.combined), readAccess: URL(fileURLWithPath: book.dir),
+                                       fontScale: textScale, theme: theme, paged: paged, findBar: find.shown, banner: mode == .reading ? bannerHeight : 0,
+                                       scrollRequest: scrollRequest, controller: controller,
+                                       onPinch: { step in fontScale = ReaderTextSize.step(fontScale, by: step) },
+                                       onToggleChrome: {
+                                           withMotion(.easeInOut(duration: 0.22)) { chromeHidden.toggle() }
+                                       },
+                                       onChrome: { hide in
+                                           guard hide != chromeHidden, !(hide && listening), !find.shown else { return }
+                                           withMotion(.easeInOut(duration: 0.22)) { chromeHidden = hide }
+                                       }) { current = $0 }
+                            // pages stay put when the bars come and go: the view always fills the screen
+                            .ignoresSafeArea(edges: paged ? (bottomBar ? .top : .all) : (bottomBar ? [] : .bottom))
+                            // "Opening…" until the page has drawn itself (not an empty, black page meanwhile)
+                            .overlay {
+                                PageOpeningView(controller: controller, background: theme.page ?? Color(uiColor: .systemBackground),
+                                                hasPDF: model.paper(paperID)?.hasPdf == true, showPDF: { mode = .pdf })
+                                    .ignoresSafeArea()
                             }
-                            .animation(.easeOut(duration: 0.2), value: extending)
+                            .safeAreaInset(edge: .bottom) {
+                                if listening { NarrationBar(narrator: narrator) { stopListening() } }
+                                else { NowPlayingBar() }   // another paper being read aloud
+                            }
+                            .overlay(alignment: .top) {
+                                VStack(spacing: 0) {
+                                    if extending != nil { ExtendHint { cancelExtend() } }
+                                    ResumeNote(text: position.note).animation(.easeOut, value: position.note)
+                                    ExplainingBanner(controller: controller, ask: ask)   // Explain.swift
+                                }
+                                .animation(.easeOut(duration: 0.2), value: extending)
+                            }
+                        // iPad, wide: the figure the text is about, beside it
+                        if showsFigurePanel {
+                            FigurePanel(controller: controller, theme: theme)
+                                .frame(width: FigurePanelSetting.width(textWidth))
+                                .motionTransition(.move(edge: .trailing))
                         }
-                    // iPad, wide: the figure the text is about, beside it
-                    if showsFigurePanel {
-                        FigurePanel(controller: controller, theme: theme)
-                            .frame(width: FigurePanelSetting.width(readerWidth))
-                            .transition(.move(edge: .trailing))
                     }
-                }
-                .animation(.easeInOut(duration: 0.25), value: showsFigurePanel)
-            } else if mode == .pdf, let pdfURL {
-                PDFReader(url: pdfURL, paperID: paperID, highlighter: pdfHighlights) { a in editingAnnotation = a }
-                    .ignoresSafeArea(edges: .bottom)
-                    // a paper being read aloud (this one too: its player is in the reading view); not
-                    // while text is selected: the highlight colours take that place (they were under it)
-                    .overlay(alignment: .bottom) {
-                        if !pdfHighlights.hasSelection { NowPlayingBar(style: .capsule).padding(.horizontal, 12).padding(.bottom, 12) }
+                    .motionAnimation(.easeInOut(duration: 0.25), value: showsFigurePanel)
+                } else if mode == .pdf, let pdfURL {
+                    PDFReader(url: pdfURL, paperID: paperID, highlighter: pdfHighlights, onEdit: { a in editingAnnotation = a },
+                              onNote: { d in noteDraft = d }, spread: showsSpread)
+                        .ignoresSafeArea(edges: .bottom)
+                        // a paper being read aloud (this one too: its player is in the reading view); not
+                        // while text is selected: the highlight colours take that place (they were under it)
+                        .overlay(alignment: .bottom) {
+                            if !pdfHighlights.hasSelection { NowPlayingBar(style: .capsule).padding(.horizontal, 12).padding(.bottom, 12) }
+                        }
+                } else if mode == .pdf, fetchingPDF {
+                    // (not Paper Info, as it showed while the PDF was downloaded after Show PDF)
+                    ProgressView(message ?? "Opening the PDF…")
+                } else if let downloadProblem {
+                    ContentUnavailableView {
+                        Label("Not Downloaded", systemImage: "icloud.slash")
+                    } description: {
+                        Text(downloadProblem)
+                    } actions: {
+                        Button("Try Again") { Task { await retryDownload() } }.buttonStyle(.borderedProminent).tint(.luntaTealFill)
+                        Button("Paper Info") { showInfo = true }
                     }
-            } else if mode == .pdf, fetchingPDF {
-                // (not Paper Info, as it showed while the PDF was downloaded after Show PDF)
-                ProgressView(message ?? "Opening the PDF…")
-            } else if let downloadProblem {
-                ContentUnavailableView {
-                    Label("Not Downloaded", systemImage: "icloud.slash")
-                } description: {
-                    Text(downloadProblem)
-                } actions: {
-                    Button("Try Again") { Task { await retryDownload() } }.buttonStyle(.borderedProminent).tint(.luntaTealFill)
-                    Button("Paper Info") { showInfo = true }
+                } else {
+                    PaperInfoView(paperID: paperID, embedded: true)
                 }
-            } else {
-                PaperInfoView(paperID: paperID, embedded: true)
+            }
+            .frame(maxWidth: .infinity)
+            // iPad, wide: Highlights & Notes or References beside the text, not over it
+            if let p = shownSidePanel {
+                Divider().ignoresSafeArea(edges: .bottom)
+                sidePanelView(p)
+                    .frame(width: sideWidth)
+                    .motionTransition(.move(edge: .trailing))
             }
         }
+        .motionAnimation(.easeInOut(duration: 0.25), value: showsNavigator)
+        .motionAnimation(.easeInOut(duration: 0.25), value: shownSidePanel)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { readerWidth = $0 }
         .onChange(of: showsFigurePanel, initial: true) { _, on in controller.setFigurePanel(on) }
         // retracted, corrected, or a preprint since published (Checks.swift)
@@ -192,26 +253,26 @@ struct ReaderView: View {
         // find in paper: over the page, so the page keeps its size (and its pages)
         .modifier(FindOverlay(find: find, theme: mode == .reading ? theme : nil))
         .modifier(goToPageModifier)
-        // ⌘F, ⌘G and ⇧⌘G from a hardware keyboard (buttons the keyboard can reach, not seen)
-        .background {
-            Group {
-                Button("Find in Paper") { openFind() }.keyboardShortcut("f", modifiers: .command)
-                if find.shown {
-                    Button("Find Next") { find.next() }.keyboardShortcut("g", modifiers: .command)
-                    Button("Find Previous") { find.previous() }.keyboardShortcut("g", modifiers: [.command, .shift])
-                }
-            }
-            .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
-            .accessibilityIdentifier("uitest.ignore")   // (UI checks: not on screen)
-        }
+        // ⌘F, ⌘G, ⇧⌘G, ⌥⌘G, the pages, ⌘Z: the menu bar's commands (SceneCommands.swift), given
+        // what this reader can do while it is on screen
+        .onChange(of: menuState) { if shown.on { commands?.readerShown(menuActions) } }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarVisibility(chromeHidden && mode == .reading ? .hidden : .visible, for: .navigationBar)
         .statusBarHidden(chromeHidden && mode == .reading)
         .onChange(of: listening) { _, on in if on { chromeHidden = false } }
         .toolbar {
+            // iPad, wide: the navigator beside the paper (its contents, the PDF's pages)
+            if navigatorAvailable {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { toggleNavigator() } label: {
+                        Label(navigatorLabel, systemImage: "sidebar.squares.leading")
+                    }
+                    .accessibilityIdentifier("reader.navigatorButton")
+                }
+            }
             // iPad: the Reading/PDF switch in the bar. iPhone: in the ⋯ menu, so the buttons fit (with the
             // switch, iOS folded them into one control and every button took two taps)
-            if canSwitchView && sizeClass == .regular {
+            if canSwitchView && roomyBar {
                 ToolbarItem(placement: .principal) {
                     Picker("View", selection: $mode) { ForEach(Mode.allCases, id: \.self) { Text($0.rawValue) } }
                         .pickerStyle(.segmented).frame(width: 170)
@@ -219,7 +280,7 @@ struct ReaderView: View {
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 // iPad: Undo and Redo first (highlights, notes, explanations, Pencil strokes)
-                if sizeClass == .regular, (mode == .reading && book != nil) || (mode == .pdf && pdfURL != nil) {
+                if roomyBar, (mode == .reading && book != nil) || (mode == .pdf && pdfURL != nil) {
                     ReaderUndoButtons(undo: undoButtons)
                 }
                 // iPad: draw on the PDF's pages with Apple Pencil (PencilInk.swift)
@@ -256,21 +317,25 @@ struct ReaderView: View {
                     .accessibilityLabel(highlightMode ? "Highlight mode on" : "Highlight mode off")
                     // iPad: Ask in the bar; iPhone: in the ⋯ menu (iOS fits four buttons; a fifth went into
                     // its own overflow menu, and the ⋯ menu took two taps)
-                    if sizeClass == .regular {
+                    if roomyBar {
                         Button { asking = true } label: { Image(systemName: "sparkles") }.accessibilityLabel("Ask about this Paper")
                     }
                 }
                 Menu {
                     // iPhone: Undo / Redo (the bar has no room for them)
-                    if sizeClass != .regular { ReaderUndoMenuItems(undo: undoButtons) }
+                    if !roomyBar { ReaderUndoMenuItems(undo: undoButtons) }
                     // every item works with one tap (appearance and layout settings are in Viewer Options)
-                    if canSwitchView && sizeClass != .regular { ViewSwitchButton(mode: $mode) }
-                    if mode == .reading, book != nil, sizeClass != .regular {
+                    if canSwitchView && !roomyBar { ViewSwitchButton(mode: $mode) }
+                    if mode == .reading, book != nil, !roomyBar {
                         Button { asking = true } label: { Label("Ask about this Paper", systemImage: "sparkles") }
                     }
                     if mode == .reading, book != nil {
-                        Button { showContents = true } label: { Label("Contents", systemImage: "list.bullet") }
-                        Button { showReferences = true } label: { Label("References", systemImage: "text.book.closed") }
+                        Button { showContentsTapped() } label: {
+                            Label(showsNavigator ? "Hide Contents" : "Contents", systemImage: "list.bullet")
+                        }
+                        Button { sidePanelTapped(.references) } label: {
+                            Label(shownSidePanel == .references ? "Hide References" : "References", systemImage: "text.book.closed")
+                        }
                         Button { showAppearance = true } label: { Label("Viewer Options…", systemImage: "textformat.size") }
                         if figurePanelFits {
                             Button { figurePanel.toggle() } label: {
@@ -282,9 +347,15 @@ struct ReaderView: View {
                         }
                         Divider()
                     }
+                    if mode == .pdf, pdfURL != nil, spreadFits {
+                        // iPad, wide: two pages side by side
+                        Toggle(isOn: $pdfSpread) { Label("Two Pages Side by Side", systemImage: "book.pages") }
+                    }
                     if canGoToPage { GoToPageButton(request: $goToPage) }
                     if (mode == .reading && book != nil) || mode == .pdf {
-                        Button { showHighlights = true } label: { Label("Highlights & Notes", systemImage: "highlighter") }
+                        Button { sidePanelTapped(.highlights) } label: {
+                            Label(shownSidePanel == .highlights ? "Hide Highlights & Notes" : "Highlights & Notes", systemImage: "highlighter")
+                        }
                     }
                     Button { organizing = true } label: { Label("Folders & Tags…", systemImage: "folder") }
                     Button { editing = true } label: { Label("Edit Details…", systemImage: "pencil") }
@@ -301,6 +372,8 @@ struct ReaderView: View {
             }
         }
         .environment(\.highlightUndo, undoManager)
+        // Folders & Tags…, Edit Details… done in the reader are undone in it (LibraryUndo.swift)
+        .environment(\.libraryUndo, undoManager)
         #if DEBUG
         .modifier(ShakeProbe(reader: undoManager))
         #endif
@@ -310,14 +383,20 @@ struct ReaderView: View {
         .onReceive(NotificationCenter.default.publisher(for: .NSUndoManagerDidUndoChange)) { _ in refreshHighlights() }
         .onReceive(NotificationCenter.default.publisher(for: .NSUndoManagerDidRedoChange)) { _ in refreshHighlights() }
         .sheet(item: $editingAnnotation) { a in
-            AnnotationEditor(annotation: a, onExtend: mode == .reading && a.location == "epub" ? { startExtend(a.id) } : nil) { refreshHighlights() }
+            AnnotationEditor(annotation: a, onExtend: mode == .reading && a.location == "epub" ? { startExtend(a.id) } : nil,
+                             handwrite: handwriting == a.id) { refreshHighlights() }
                 .environmentObject(model)
                 // a sheet doesn't get the reader's environment: Delete Highlight is undone from the reader
                 .environment(\.highlightUndo, undoManager)
         }
+        .sheet(item: $noteDraft, onDismiss: { handwriting = nil }) { d in
+            AnnotationEditor(annotation: d.annotation, draft: d, handwrite: handwriting == d.id.uuidString) { refreshHighlights() }
+                .environmentObject(model)
+                .environment(\.highlightUndo, undoManager)
+        }
         .sheet(isPresented: $showHighlights) {
             NavigationStack {
-                AnnotationsList(paperID: paperID, missing: mode == .reading ? controller.missingAnnotations : [], inPDF: mode == .pdf, onShow: { a in
+                AnnotationsList(paperID: paperID, missing: mode == .reading ? controller.missingAnnotations : pdfHighlights.missing, inPDF: mode == .pdf, onShow: { a in
                     showHighlights = false
                     Task {
                         try? await Task.sleep(for: .milliseconds(350))
@@ -332,8 +411,8 @@ struct ReaderView: View {
             .presentationDetents([.medium, .large])
         }
         .onChange(of: paper?.annotationCount) { refreshHighlights() }
-        .sheet(isPresented: $organizing) { OrganizeView(ids: [paperID]).environmentObject(model) }
-        .sheet(isPresented: $editing) { MetadataEditor(paperID: paperID).environmentObject(model) }
+        .sheet(isPresented: $organizing) { OrganizeView(ids: [paperID]).environmentObject(model).environment(\.libraryUndo, undoManager) }
+        .sheet(isPresented: $editing) { MetadataEditor(paperID: paperID).environmentObject(model).environment(\.libraryUndo, undoManager) }
         .sheet(isPresented: $showContents) {
             if let book {
                 ContentsSheet(book: book, current: current) { a in
@@ -370,38 +449,60 @@ struct ReaderView: View {
         .onChange(of: highlightMode) { _, on in controller.setHighlightMode(on, color: HighlightColor(rawValue: highlightModeColor) ?? .yellow) }
         .onChange(of: highlightModeColor) { controller.setHighlightMode(highlightMode, color: HighlightColor(rawValue: highlightModeColor) ?? .yellow) }
         .onChange(of: mode) { _, m in
+            saveView()
             if extending != nil { cancelExtend() }
             if m == .pdf, pdfURL == nil { Task { await loadPDF(); find.use(findBackend) } }
             find.use(findBackend)
         }
         // finding: in pages the bar takes the navigation bar's place (the pages make room for it);
         // scrolling, the bars stay
-        .onChange(of: find.shown) { _, shown in withAnimation { chromeHidden = shown && paged && mode == .reading } }
+        .onChange(of: find.shown) { _, shown in withMotion { chromeHidden = shown && paged && mode == .reading } }
+        .modifier(ReturnsKeys(find: find.shown, sheet: sheetShown, goTo: goToPage, keys: keysReturn))
+        // the paper is touched, clicked or written on: it is being read
+        .onReceive(commands?.readerTouched.eraseToAnyPublisher() ?? Empty<Void, Never>().eraseToAnyPublisher()) { if readPending { markReadNow() } }
         .task { await setUp() }
         .onAppear {
-            OpenReader.set(paperID); model.reading.insert(paperID); position.resume(); NowPlaying.shared.readerAppeared()
+            shown.on = true
+            OpenReader.set(paperID); model.readerOpened(paperID, reader: readerID); position.resume(); NowPlaying.shared.readerAppeared()
             undoButtons.watch(undoManager)
             if !undoStarted { undoButtons.clear(); undoStarted = true }
+            commands?.readerShown(menuActions)
+            if readPending { markRead() }
         }
-        .onChange(of: undoManager) { _, u in undoButtons.watch(u) }
         .showsPendingHighlight(paperID) { pdfOnly, delay in if !pdfOnly || mode == .pdf { showPendingHighlight(after: delay) } }
         .onDisappear {
-            model.reading.remove(paperID)
+            shown.on = false
+            commands?.readerGone(readerID)
+            // a paper only passed through (arrow keys down the list) isn't marked read
+            readMark?.cancel()
+            saveView()
             NowPlaying.shared.readerDisappeared()
             // a figure opened over the reader: it's still there, at the same place
-            guard figure == nil else { return }
-            // listening goes on: the Now Playing bar shows it in the library (NowPlaying.swift)
-            position.stop(paperID, model: model, controller: controller)
-            summary.stop()
-            OpenReader.clear(paperID)
-            // what was done in this paper can't be undone from the library or another paper
-            undoButtons.clear()
+            guard figure == nil else { model.readerClosed(paperID, reader: readerID); return }
+            // Closed, or only moved: an iPad window made narrow or wide again folds the library's
+            // columns into one (or back), and the same reader goes off screen and on again at once,
+            // with its markup's Undo. Closed if it hasn't come back after a moment.
+            let (shown, model, paperID, readerID, position, controller, summary, undoButtons) =
+                (shown, model, paperID, readerID, position, controller, summary, undoButtons)
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(600))
+                guard !shown.on else { return }
+                model.readerClosed(paperID, reader: readerID)
+                // listening goes on: the Now Playing bar shows it in the library (NowPlaying.swift)
+                position.stop(paperID, model: model, controller: controller)
+                summary.stop()
+                OpenReader.clear(paperID)
+                // what was done in this paper can't be undone from the library or another paper
+                undoButtons.clear()
+            }
         }
         .onChange(of: summariesOn) { _, on in summary.setEnabled(on) }
+        // Reduce Motion turned on or off: the page scrolls and turns at once, or smoothly again
+        .onChange(of: reduceMotion) { controller.webView?.evaluateJavaScript(Motion.pageJS) }
         // stopped from the Now Playing bar, or another paper is read aloud now
         .onReceive(NowPlaying.shared.settled) { if listening, Narrator.active !== narrator { closePlayer() } }
         // leaving the app: save the place now (iOS may close Lunta in the background to free memory)
-        .onChange(of: phase) { _, p in if p != .active { position.saveNow(paperID, model: model, controller: controller) } }
+        .onChange(of: phase) { _, p in if p != .active { position.saveNow(paperID, model: model, controller: controller); saveView() } }
     }
 
     /// Extend… (a highlight, `id`) or Highlight to… (the selection): the hint shows until the tap
@@ -419,7 +520,7 @@ struct ReaderView: View {
     /// The page is waiting for the tap that ends the passage: the hint shows.
     private func extendStarted(id: String?, color: HighlightColor) {
         let was = extending?.chromeWasHidden ?? chromeHidden
-        withAnimation(.easeInOut(duration: 0.22)) {
+        withMotion(.easeInOut(duration: 0.22)) {
             extending = Extending(id: id, color: color, chromeWasHidden: was)
             // pages: the hint takes the bars' place, so it covers no text
             if paged { chromeHidden = true }
@@ -429,7 +530,7 @@ struct ReaderView: View {
     private func endExtend() {
         guard let e = extending else { return }
         controller.endExtend()
-        withAnimation(.easeInOut(duration: 0.22)) {
+        withMotion(.easeInOut(duration: 0.22)) {
             extending = nil
             if paged { chromeHidden = e.chromeWasHidden }
         }
@@ -455,6 +556,21 @@ struct ReaderView: View {
         controller.setLibraryIDs(model.libraryIDs())   // the citation card: "In library" for those
     }
 
+    /// A highlight or a note on a passage, from the selection menu or the Pencil.
+    private func annotate(_ action: ReaderMenuAction, _ sel: PageSelection, pencil: Bool = false) async {
+        switch action {
+        case .highlight(let c): _ = await model.addHighlightMerging(paperID, sel, color: c, controller: controller, undo: undoManager)
+        case .note:
+            // a draft: saved only by the editor's Save, so Cancel leaves the page as it was
+            let d = await model.draftHighlightMerging(paperID, sel, controller: controller)
+            handwriting = pencil ? d.id.uuidString : nil
+            noteDraft = d
+        case .explain: break
+        }
+        controller.clearSelection()
+        refreshHighlights()
+    }
+
     /// The reader's hooks into the page, the assistant and the voice (run once the view appears).
     private func setUp() async {
         controller.onFigure = { figure = $0 }
@@ -462,6 +578,7 @@ struct ReaderView: View {
         controller.model = model; controller.paperID = paperID; controller.undo = undoManager
         controller.onPageReady = {
             if extending != nil { endExtend() }   // the page was loaded again: its passage is gone
+            controller.webView?.evaluateJavaScript(Motion.pageJS)   // (Reduce Motion, as it is now)
             controller.setHighlightMode(highlightMode, color: HighlightColor(rawValue: highlightModeColor) ?? .yellow)
             refreshHighlights(); position.pageReady(paperID, model: model, controller: controller)
             showPendingHighlight()
@@ -501,15 +618,11 @@ struct ReaderView: View {
             if case .explain = action { print("EXPLAIN menu"); controller.explainSelection(with: ask); return }
             Task {
                 guard let sel = await controller.pageSelection() else { return }
-                switch action {
-                case .highlight(let c): _ = await model.addHighlightMerging(paperID, sel, color: c, controller: controller, undo: undoManager)
-                case .note: editingAnnotation = await model.addHighlightMerging(paperID, sel, controller: controller, undo: undoManager)
-                case .explain: break
-                }
-                controller.clearSelection()
-                refreshHighlights()
+                await annotate(action, sel)
             }
         }
+        // the Pencil's passage, as its stroke resolved it (PencilReader.swift)
+        controller.onPencil = { action, sel in Task { await annotate(action, sel, pencil: true) } }
         if PhoneVoice.shared.downloaded { Task { _ = await PhoneVoice.shared.prepare() } }
         ask.model = model
         ask.passages = { [weak controller] in await controller?.narrationItems(includeCaptions: true) ?? [] }
@@ -528,17 +641,128 @@ struct ReaderView: View {
         #endif
     }
 
-    /// The figure panel can be shown: an iPad reader wide enough (read full screen in landscape), a paper with figures.
+    /// The bar has room for the iPad's tools (the Reading/PDF switch, Undo and Redo, Ask); otherwise
+    /// they are in the ⋯ menu. From the reader's own width on the iPad, not the window's: beside the
+    /// library's columns, or in a narrow window, the reader can be much narrower than the window.
+    private var roomyBar: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad ? readerWidth >= 620 : sizeClass == .regular
+    }
+
+    /// The figure panel can be shown: an iPad reader wide enough (read full screen in landscape), a paper
+    /// with figures. Not while Highlights & Notes or References are beside the text (they take its place).
     private var figurePanelFits: Bool {
         UIDevice.current.userInterfaceIdiom == .pad && sizeClass == .regular
-            && readerWidth >= FigurePanelSetting.minWidth && !controller.figures.isEmpty
+            && textWidth >= FigurePanelSetting.minWidth && !controller.figures.isEmpty && shownSidePanel == nil
     }
     private var showsFigurePanel: Bool { figurePanel && figurePanelFits && mode == .reading && book != nil && !controller.pageGone }
+
+    /// The reading view's text size: the reader's own (Viewer Options, a pinch) times the system's
+    /// text size, so the text grows with Larger Text as the rest of the app does.
+    private var textScale: Double { ReaderTextSize.scaled(fontScale, by: typeSize) }
+
+    // MARK: the panels beside the paper (iPad, a wide reader: ReaderPanels.swift)
+
+    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    /// The paper is on screen (the reading view or the PDF), not its info or a progress view.
+    private var paperShown: Bool {
+        !loading && ((mode == .reading && book != nil && !controller.pageGone) || (mode == .pdf && pdfURL != nil))
+    }
+    private var navigatorWidth: CGFloat { ReaderPanels.navigatorWidth(readerWidth) }
+    private var sideWidth: CGFloat { ReaderPanels.sideWidth(readerWidth) }
+    /// The navigator has something to show: the reading view's contents, or the PDF's pages.
+    private var navigatorHasContent: Bool { mode == .pdf || !(book?.toc.isEmpty ?? true) }
+    /// The navigator fits beside the paper (with room for the text).
+    private var navigatorFits: Bool { isPad && readerWidth >= navigatorWidth + ReaderPanels.minText }
+    /// Highlights & Notes or References fit beside the text; else they are sheets over it.
+    private var sidePanelFits: Bool { isPad && readerWidth >= sideWidth + ReaderPanels.minText }
+    /// Both panels fit at once.
+    private var bothPanelsFit: Bool { readerWidth >= navigatorWidth + sideWidth + ReaderPanels.minText }
+    /// The navigator's button is in the bar.
+    private var navigatorAvailable: Bool { navigatorFits && paperShown && navigatorHasContent }
+    private var sidePanel: ReaderSidePanel? { ReaderSidePanel(rawValue: sidePanelRaw) }
+    /// The panel beside the text now (References only in the reading view: it is that view's list).
+    private var shownSidePanel: ReaderSidePanel? {
+        guard let p = sidePanel, sidePanelFits, paperShown, p != .references || mode == .reading else { return nil }
+        return p
+    }
+    /// The navigator is shown: turned on, and room for it (beside the right-hand panel too, if that
+    /// is open; it comes back when that closes or there is room again).
+    private var showsNavigator: Bool {
+        navigatorOn && navigatorAvailable && (shownSidePanel == nil || bothPanelsFit)
+    }
+    /// The width the text (or the PDF) has between the panels.
+    private var textWidth: CGFloat {
+        readerWidth - (showsNavigator ? navigatorWidth + 1 : 0) - (shownSidePanel != nil ? sideWidth + 1 : 0)
+    }
+    /// Two PDF pages side by side fit (the menu offers them), and are shown when chosen.
+    private var spreadFits: Bool { isPad && textWidth >= ReaderPanels.spreadWidth }
+    private var showsSpread: Bool { pdfSpread && spreadFits }
+    private var navigatorLabel: String {
+        let what = mode == .pdf ? "Pages" : "Contents"
+        return showsNavigator ? "Hide \(what)" : "Show \(what)"
+    }
+
+    private func toggleNavigator() {
+        if showsNavigator { navigatorOn = false; return }
+        navigatorOn = true
+        // no room for both: the one asked for now is shown
+        if shownSidePanel != nil, !bothPanelsFit { sidePanelRaw = "" }
+    }
+
+    /// ⋯ › Contents: the navigator, when it fits; else the sheet.
+    private func showContentsTapped() {
+        if navigatorFits, navigatorHasContent, paperShown { toggleNavigator() } else { showContents = true }
+    }
+
+    /// ⋯ › Highlights & Notes or References: beside the text, when it fits (again: closed); else the sheet.
+    private func sidePanelTapped(_ p: ReaderSidePanel) {
+        guard sidePanelFits, paperShown else {
+            if p == .highlights { showHighlights = true } else { showReferences = true }
+            return
+        }
+        sidePanelRaw = shownSidePanel == p ? "" : p.rawValue
+    }
+
+    @ViewBuilder private var navigator: some View {
+        if mode == .pdf {
+            PDFNavigator(highlighter: pdfHighlights, tabRaw: $navigatorTab) { navigatorOn = false }
+        } else if let book {
+            ContentsNavigator(book: book, current: current, go: { a in
+                current = a
+                // a book read chapter by chapter: in another chapter, that one opens there
+                if chapters?.show(anchor: a) != true { scrollRequest = ScrollRequest(anchor: a) }
+            }, close: { navigatorOn = false })
+        }
+    }
+
+    @ViewBuilder private func sidePanelView(_ p: ReaderSidePanel) -> some View {
+        ReaderSidePanelView(panel: p, close: { sidePanelRaw = "" }) {
+            switch p {
+            case .highlights:
+                // (the panel stays open: the highlight is shown in the text beside it)
+                AnnotationsList(paperID: paperID, missing: mode == .reading ? controller.missingAnnotations : pdfHighlights.missing,
+                                inPDF: mode == .pdf, onShow: { a in
+                    if mode == .pdf { pdfHighlights.show(a) } else { controller.showAnnotation(a.id) }
+                }, onEdit: { a in editingAnnotation = a })
+                .listStyle(.plain)
+            case .references:
+                if let book {
+                    ReferencesList(refs: references, onShow: { r in
+                        controller.webView?.evaluateJavaScript("window.luntaShowReference && luntaShowReference(\(r.index))")
+                    }, onOpen: { id in ReadPaper.post(id) },
+                       onOpenBeside: PaperWindow.available(multipleWindows) ? { id in PaperWindow.open(id, openWindow) } : nil)
+                    // (a book read chapter by chapter: again in each chapter, once it has the reference list's chapter)
+                    .task(id: "\(book.combined)#\(controller.partLoads)") { await references.load(controller, model: model) }
+                }
+            }
+        }
+    }
 
     private var canSwitchView: Bool { book != nil && model.paper(paperID)?.hasPdf == true }
     private var canGoToPage: Bool { (mode == .reading && book != nil) || (mode == .pdf && pdfURL != nil) }
     private var goToPageModifier: GoToPageModifier {
-        GoToPageModifier(request: goToPage, pdf: mode == .pdf, webView: { [controller] in controller.webView }, pdfView: { [pdfHighlights] in pdfHighlights.view })
+        GoToPageModifier(request: goToPage, pdf: mode == .pdf, webView: { [controller] in controller.webView }, pdfView: { [pdfHighlights] in pdfHighlights.view },
+                         closed: { [keysReturn] in keysReturn.giveBack() })
     }
     /// What the find bar searches: the reading view or the PDF.
     private var findBackend: FindBackend? { mode == .pdf ? (pdfURL != nil ? pdfFinder : nil) : (book != nil ? (bookFind as FindBackend?) ?? controller : nil) }
@@ -546,6 +770,65 @@ struct ReaderView: View {
     private func openFind() {
         find.use(findBackend)
         find.open()
+    }
+
+    // MARK: - The menu bar, the keys and reading
+
+    /// What the menu bar can do in this reader (SceneCommands.swift), given again when it changes (menuState).
+    private var menuActions: ReaderActions {
+        ReaderActions(id: readerID, paperID: paperID, undo: undoManager,
+                      canFind: !loading && findBackend != nil, findShown: find.shown, canGoToPage: !loading && canGoToPage,
+                      pdf: mode == .pdf, canSwitch: !loading && canSwitchView,
+                      find: { openFind() }, findNext: { find.next() }, findPrevious: { find.previous() },
+                      goToPage: { goToPage += 1 }, turnPage: { turnPage($0) },
+                      switchView: { mode = mode == .pdf ? .reading : .pdf },
+                      highlights: { showHighlights = true }, organize: { organizing = true },
+                      editDetails: { editing = true }, share: { sharing = true })
+    }
+
+    private struct MenuState: Equatable { var mode: Mode, book: Bool, pdf: Bool, find: Bool, loading: Bool, canSwitch: Bool }
+    private var menuState: MenuState {
+        MenuState(mode: mode, book: book != nil, pdf: pdfURL != nil, find: find.shown, loading: loading, canSwitch: canSwitchView)
+    }
+
+    /// A sheet is open over the reader (the keys go back to where they were when it closes).
+    private var sheetShown: Bool {
+        editingAnnotation != nil || noteDraft != nil || showHighlights || organizing || editing || showContents
+            || showReferences || asking || sharing || showAppearance || showInfo || outline != nil || showFigures
+    }
+
+    /// The next page (1) or the one before (-1): Go › Next Page / Previous Page. The reading view
+    /// in pages turns one; scrolled, it moves by a screen.
+    private func turnPage(_ d: Int) {
+        if mode == .pdf {
+            guard let v = pdfHighlights.view else { return }
+            if d > 0 { v.goToNextPage(nil) } else { v.goToPreviousPage(nil) }
+        } else {
+            controller.webView?.evaluateJavaScript("""
+            (function(d){ if (window.luntaPageInfo && luntaPageInfo()) { luntaTurn(d); }
+              else { window.scrollBy({ top: d * window.innerHeight * 0.85, behavior: 'smooth' }); } })(\(d))
+            """)
+        }
+    }
+
+    /// Opening a paper marks it read. In the iPad's library (marksReadAfter) only once it has been
+    /// open a moment or is touched, so a paper passed on the way down the list stays unread.
+    private func markRead() {
+        guard let p = model.paper(paperID), !p.read else { readPending = false; return }
+        guard let wait = marksReadAfter else { model.markOpened(p); return }
+        readPending = true
+        readMark?.cancel()
+        readMark = Task { @MainActor in
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled, shown.on else { return }
+            markReadNow()
+        }
+    }
+
+    private func markReadNow() {
+        readPending = false
+        readMark?.cancel()
+        if let p = model.paper(paperID) { model.markOpened(p) }
     }
 
     #if DEBUG
@@ -711,7 +994,9 @@ struct ReaderView: View {
     /// A player at the bottom of the reading view: this paper's, or the Now Playing bar of another.
     private var bottomBar: Bool { listening || (nowPlaying.narrator.map { $0 !== narrator } ?? false) }
 
-    private func load() async {
+    /// `restoring`: this window's saved view (PDF or Reading View, the PDF's page) applies. Not when
+    /// the reading view was just asked for (Switch, a remade reading view): that would go back to the PDF.
+    private func load(restoring: Bool = true) async {
         guard let p = model.paper(paperID) else { loading = false; return }
         downloadProblem = nil
         var problem: String?
@@ -734,14 +1019,40 @@ struct ReaderView: View {
             case .missing: break
             }
         }
+        let restore = restoring ? WindowReaderView(savedView, paperID: paperID) : nil
         if book == nil, p.hasPdf {
             mode = .pdf
             await loadPDF()   // (a reading view that couldn't be downloaded: the PDF instead, if it can be)
         } else if book == nil {
             downloadProblem = problem
+        } else if restore?.mode == .pdf, p.hasPdf {
+            // this window was showing the PDF (iPadOS brought the window back): the PDF again
+            await loadPDF()
+            if pdfURL != nil { mode = .pdf }
         }
-        if book != nil || pdfURL != nil { model.markOpened(p) }
+        if book != nil || pdfURL != nil { markRead() }
         loading = false
+        saveView()
+        if mode == .pdf, let page = restore?.page, page > 0 { Task { await showPDFPage(page) } }
+    }
+
+    /// This window's view of the paper (Reading View or PDF, and the PDF's page), kept for iPadOS
+    /// to bring the window back as it was: each window its own.
+    private func saveView() {
+        guard !loading else { return }
+        let page = mode == .pdf ? pdfHighlights.view.flatMap { v in v.currentPage.flatMap { v.document?.index(for: $0) } } : nil
+        savedView = WindowReaderView(paperID: paperID, mode: mode, page: page ?? 0).stored
+    }
+
+    /// The PDF at this page (0 is the first), once it's on screen.
+    private func showPDFPage(_ page: Int) async {
+        for _ in 0..<30 {
+            if let v = pdfHighlights.view, let d = v.document, d.pageCount > 0 {
+                if let pg = d.page(at: min(page, d.pageCount - 1)) { v.go(to: pg) }
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
     }
 
     /// A big reading view (a book) is read chapter by chapter, from the chapter holding the place
@@ -789,7 +1100,7 @@ struct ReaderView: View {
     private func pdfArrived() {
         guard !loading, book == nil, pdfURL == nil, downloadProblem == nil else { return }
         mode = .pdf   // (opened by the switch to it: onChange(of: mode))
-        if let p = model.paper(paperID) { model.markOpened(p) }
+        markRead()
     }
 
     /// A reading view was made for this paper: shown, unless the PDF is being read (a paper just
@@ -807,7 +1118,7 @@ struct ReaderView: View {
         chapters = nil; bookFind = nil; controller.chapters = nil
         message = "Opening the new reading view…"
         loading = true
-        Task { await load() }
+        Task { await load(restoring: false) }
     }
 
     private func loadPDF() async {
@@ -835,6 +1146,26 @@ struct ReaderView: View {
     }
 }
 
+/// What a window's reader showed (ReaderView's scene storage): which paper, in which view, at
+/// which PDF page. The reading view's place is the paper's own (ReadingPositions), on every device.
+struct WindowReaderView {
+    var paperID: String
+    var mode: ReaderView.Mode
+    var page: Int
+
+    /// "<paper id>|<mode>|<page>"
+    var stored: String { "\(paperID)|\(mode.rawValue)|\(page)" }
+
+    init(paperID: String, mode: ReaderView.Mode, page: Int) { (self.paperID, self.mode, self.page) = (paperID, mode, page) }
+
+    /// The stored view, if it was this paper's.
+    init?(_ stored: String, paperID: String) {
+        let parts = stored.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 3, parts[0] == paperID, let m = ReaderView.Mode(rawValue: parts[1]) else { return nil }
+        self.init(paperID: paperID, mode: m, page: Int(parts[2]) ?? 0)
+    }
+}
+
 struct ScrollRequest: Equatable {
     var anchor: String?
     var serial = UUID()
@@ -847,20 +1178,33 @@ struct ContentsSheet: View {
 
     var body: some View {
         NavigationStack {
-            List(Array(book.toc.enumerated()), id: \.offset) { _, t in
-                let a = anchor(t)
-                Button { go(a) } label: {
-                    Text(t.title)
-                        .font(t.level <= 1 ? .body.weight(.semibold) : .subheadline)
-                        .foregroundStyle(a == current ? Color.luntaTeal : (t.level <= 1 ? .primary : .secondary))
-                        .padding(.leading, CGFloat(max(0, Int(t.level) - 1)) * 14)
-                }
-            }
-            .listStyle(.plain)
-            .navigationTitle("Contents")
-            .navigationBarTitleDisplayMode(.inline)
+            ContentsList(book: book, current: current, go: go)
+                .navigationTitle("Contents")
+                .navigationBarTitleDisplayMode(.inline)
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+/// The paper's contents, the section being read marked: in the sheet, or beside the text (the
+/// iPad's navigator, ReaderPanels.swift).
+struct ContentsList: View {
+    let book: EpubBook
+    let current: String?
+    let go: (String) -> Void
+
+    var body: some View {
+        List(Array(book.toc.enumerated()), id: \.offset) { _, t in
+            let a = anchor(t)
+            Button { go(a) } label: {
+                Text(t.title)
+                    .font(t.level <= 1 ? .body.weight(.semibold) : .subheadline)
+                    .foregroundStyle(a == current ? Color.luntaTeal : (t.level <= 1 ? .primary : .secondary))
+                    .padding(.leading, CGFloat(max(0, Int(t.level) - 1)) * 14)
+            }
+            .accessibilityAddTraits(a == current ? .isSelected : [])
+        }
+        .listStyle(.plain)
     }
 
     private func anchor(_ t: TocEntry) -> String {
@@ -876,6 +1220,8 @@ struct ReferencesSheet: View {
     @ObservedObject var refs: ReferencesModel
     let onShow: (PaperReference) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.supportsMultipleWindows) private var multipleWindows
 
     var body: some View {
         NavigationStack {
@@ -885,9 +1231,9 @@ struct ReferencesSheet: View {
                 dismiss()
                 Task {
                     try? await Task.sleep(for: .milliseconds(350))
-                    NotificationCenter.default.post(name: .luntaReadPaper, object: id)
+                    ReadPaper.post(id)
                 }
-            })
+            }, onOpenBeside: PaperWindow.available(multipleWindows) ? { id in PaperWindow.open(id, openWindow) } : nil)
                 .navigationTitle("References")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
@@ -953,15 +1299,19 @@ struct EpubWebViewIOS: UIViewRepresentable {
         cfg.addSummary(controller)
         // find in paper; a match counts as in view between the bars and the keyboard
         cfg.userContentController.addUserScript(WKUserScript(source: "window.luntaFindZone = [0.18, 0.55];" + ReaderAssets.findJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        // Reduce Motion: the page's scrolling and page turns at once (Motion.swift)
+        cfg.userContentController.addUserScript(WKUserScript(source: Motion.setterJS + Motion.pageJS, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // text size: the font scales, the page itself is never zoomed
         cfg.userContentController.addUserScript(WKUserScript(source: "document.documentElement.style.setProperty('--m-scale', '\(fontScale)');", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         context.coordinator.textScale = fontScale
-        let state = pagedState()
+        let state = pagedState(nil)
         context.coordinator.paging = cfg.addPaging(state)
         context.coordinator.applied = state
         cfg.addDrawnSignal(controller)   // (last: after the other scripts)
         let v = ReaderWebView(frame: .zero, configuration: cfg)
         v.controller = controller
+        // the pages' margins come from the window the reader is in, known once it's in one
+        v.onWindow = { [weak coordinator = context.coordinator] v in coordinator?.reapply?(v) }
         controller.webView = v
         v.isOpaque = false
         // web links open in the browser, not in the reader; a book's other chapters open in it; a
@@ -990,15 +1340,19 @@ struct EpubWebViewIOS: UIViewRepresentable {
     }
 
     /// Lunta for page mode, in CSS pixels: clear of the notch / Dynamic Island and the home bar,
-    /// with room for the page number. Taken from the window so they don't change with the bars.
-    private func pagedState() -> PagedState {
-        let win = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
-        let inset = win?.safeAreaInsets ?? UIEdgeInsets(top: 50, left: 0, bottom: 34, right: 0)
+    /// with room for the page number. Taken from the reader's own window so they don't change with
+    /// the bars.
+    private func pagedState(_ v: UIView?) -> PagedState {
+        let inset = v.flatMap(Self.windowInsets) ?? UIEdgeInsets(top: 50, left: 0, bottom: 34, right: 0)
         // pages start below the toolbar (the back button and the tools, ~52 pt under the status bar),
         // which otherwise covered each page's first line while shown; the find bar takes its place
         // the published-version banner, below the toolbar, likewise
         return PagedState(on: paged, top: inset.top + 14 + (paged ? 52 + banner.rounded() : 0), bottom: max(inset.bottom, 12) + 22, native: true)
     }
+
+    /// The safe-area insets of the reader's window (not the first window's: with several, each has
+    /// its own; a Stage Manager window has none for the status bar). nil before it is in one.
+    static func windowInsets(_ v: UIView) -> UIEdgeInsets? { v.window?.safeAreaInsets }
 
     private func configureScroll(_ sv: UIScrollView) {
         guard sv.isPagingEnabled != paged else { return }
@@ -1032,12 +1386,8 @@ struct EpubWebViewIOS: UIViewRepresentable {
             context.coordinator.textScale = fontScale
             v.evaluateJavaScript("luntaSetTextScale(\(fontScale))")
         }
-        let state = pagedState()
-        if state != context.coordinator.applied {
-            context.coordinator.applied = state
-            context.coordinator.paging?.state = state
-            v.evaluateJavaScript(state.call)
-        }
+        context.coordinator.reapply = { [weak coordinator = context.coordinator] v in coordinator?.apply(pagedState(v), to: v) }
+        context.coordinator.apply(pagedState(v), to: v)
         if context.coordinator.loaded != url {
             context.coordinator.loaded = url
             controller.load(url, into: v, readAccess: readAccess)
@@ -1059,6 +1409,16 @@ struct EpubWebViewIOS: UIViewRepresentable {
         var paging: PageMessageHandler?
         var navigation: ReaderNavigation?
         var applied: PagedState?
+        /// Works the page mode's margins out again (the reader came into a window).
+        var reapply: ((WKWebView) -> Void)?
+
+        /// The page mode's margins, if they changed.
+        func apply(_ state: PagedState, to v: WKWebView) {
+            guard state != applied else { return }
+            applied = state
+            paging?.state = state
+            v.evaluateJavaScript(state.call)
+        }
         var paged = false
         var onPinch: (Double) -> Void = { _ in }
         var textScale: Double?
@@ -1165,6 +1525,25 @@ private struct ExtendHint: View {
         .background(.regularMaterial, in: Capsule())
         .padding(.horizontal, 12).padding(.top, 8)
         .frame(maxWidth: 520)
-        .transition(.move(edge: .top).combined(with: .opacity))
+        .motionTransition(.move(edge: .top).combined(with: .opacity))
+    }
+}
+
+/// The keys go back to where they were when Find, Go to Page or a sheet over the reader closes
+/// (KeysReturn, SceneCommands.swift). (Go to Page says it has closed itself: goToPageModifier.)
+private struct ReturnsKeys: ViewModifier {
+    let find: Bool
+    let sheet: Bool
+    let goTo: Int
+    let keys: KeysReturn
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: find) { _, shown in if shown { keys.remember() } else { keys.giveBack() } }
+            .onChange(of: sheet) { was, now in
+                if now && !was { keys.remember() }
+                if was && !now { keys.giveBack() }
+            }
+            .onChange(of: goTo) { keys.remember() }
     }
 }

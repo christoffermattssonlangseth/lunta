@@ -64,6 +64,8 @@
     if (!on) return;
     n = Math.max(0, Math.min(pages() - 1, n));
     target = n;
+    // Reduce Motion (the iPhone and iPad app's flag, Motion.swift): the page turns at once
+    if (window.__luntaReduceMotion) smooth = false;
     // iPhone: the scroll view moves itself (WebKit can override a script's scroll after a text-size change)
     if (native) post({ page: n, smooth: !!smooth, keep: !!keep });
     else window.scrollTo({ left: n * W, top: 0, behavior: smooth ? 'smooth' : 'instant' });

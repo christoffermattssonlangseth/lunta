@@ -80,6 +80,8 @@ extension ReaderAssets {
         if (!on) return;
         n = Math.max(0, Math.min(pages() - 1, n));
         target = n;
+        // Reduce Motion (the iPhone and iPad app's flag, Motion.swift): the page turns at once
+        if (window.__luntaReduceMotion) smooth = false;
         // iPhone: the scroll view moves itself (WebKit can override a script's scroll after a text-size change)
         if (native) post({ page: n, smooth: !!smooth, keep: !!keep });
         else window.scrollTo({ left: n * W, top: 0, behavior: smooth ? 'smooth' : 'instant' });
@@ -419,7 +421,8 @@ extension PageMessageHandler {
         // a turn while text is selected (narration, contents): that page is the one to hold
         let h = handlers.object(forKey: v)
         h?.held = x
-        let animate = animated && (h?.selecting != true || keep)
+        // (Reduce Motion: every turn at once, the app's and the page's alike)
+        let animate = animated && (h?.selecting != true || keep) && !Motion.reduced
         if keep, let h {
             h.sync?.cancel()
             h.turningUntil = Date().addingTimeInterval(0.5)

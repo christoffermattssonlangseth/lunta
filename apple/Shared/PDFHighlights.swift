@@ -3,6 +3,15 @@ import PDFKit
 import Combine
 import LuntaCore
 
+extension PDFTextPlacer.Passage {
+    /// A highlight's passage.
+    init(_ a: Annotation) {
+        self.init(quote: a.quote, prefix: a.prefix, suffix: a.suffix, spans: a.spans,
+                  // where it was made, as PDFHighlighter.selection() counts (a reading view's offset is another text's)
+                  near: a.location == "pdf" ? Int(a.position) : nil)
+    }
+}
+
 #if os(macOS)
 private typealias PlatformColor = NSColor
 #else
@@ -22,11 +31,14 @@ final class PDFHighlighter: ObservableObject {
     let ink = PDFInk()
     var onTap: (String) -> Void = { _ in }
     private var observers: [NSObjectProtocol] = []
-    private var pageText: [Int: (norm: NSString, map: [Int])] = [:]
+    /// Finds highlights in the document's text (the pages' text it has read, kept).
+    private var placer: PDFTextPlacer?
+    /// Forgets the text read from the pages (another document).
+    private func forgetText() { placer = nil }
 
     func attach(_ v: PDFView) {
         view = v
-        pageText = [:]
+        forgetText(); drawn = nil
         // attach runs while SwiftUI makes the view: publish afterwards
         DispatchQueue.main.async { [weak self, weak v] in self?.document = v?.document }
         observers.forEach(NotificationCenter.default.removeObserver)
@@ -38,7 +50,7 @@ final class PDFHighlighter: ObservableObject {
                 }
             },
             NotificationCenter.default.addObserver(forName: .PDFViewDocumentChanged, object: v, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.pageText = [:]; self?.document = self?.view?.document }
+                MainActor.assumeIsolated { self?.forgetText(); self?.drawn = nil; self?.document = self?.view?.document }
             },
         ]
     }
@@ -65,149 +77,150 @@ final class PDFHighlighter: ObservableObject {
 
     // MARK: drawing
 
+    /// Highlights of the paper that aren't drawn on the PDF: neither their spans nor their quote
+    /// are in this PDF's text. Highlights & Notes lists them as not found.
+    @Published private(set) var missing: Set<String> = []
+
+    /// The document and highlights last drawn: the library publishes for any change anywhere in
+    /// it (another paper's tag, a sync), and redrawing every page's highlights each time made
+    /// marking up a long PDF stutter. Only a change to this paper's highlights redraws.
+    private var drawn: (doc: ObjectIdentifier, anns: [Annotation])?
+
     func apply(_ anns: [Annotation]) {
         guard let doc = view?.document else { return }
+        if let d = drawn, d.doc == ObjectIdentifier(doc), d.anns == anns { return }
+        // (no pages yet: drawn once they are there)
+        drawn = doc.pageCount > 0 ? (ObjectIdentifier(doc), anns) : nil
         for i in 0..<doc.pageCount {
             guard let page = doc.page(at: i) else { continue }
             for a in page.annotations where (a.userName ?? "").hasPrefix("lunta:") { page.removeAnnotation(a) }
         }
-        for a in anns where !a.isFigureMark && !a.isExplanation {   // (a region marked on a figure, an explanation: the reading view's)
-            guard let (page, range) = locate(a, in: doc), let sel = page.selection(for: range) else { continue }
+        var lost = Set<String>()
+        // (a region marked on a figure, an explanation, a passage of the summary card: the reading
+        // view's; a note on the whole paper has no passage)
+        for a in anns where !a.isFigureMark && !a.isExplanation && !a.isInSummary && !a.isPaperNote {
+            let parts = place(a, in: doc)
+            if parts.isEmpty { lost.insert(a.id) }
             let color = PlatformColor(HighlightColor(rawValue: a.color)?.color ?? HighlightColor.yellow.color).withAlphaComponent(0.45)
-            for line in sel.selectionsByLine() {
-                let b = line.bounds(for: page)
-                guard b.width > 0.5, b.height > 0.5 else { continue }
-                let h = PDFAnnotation(bounds: b, forType: .highlight, withProperties: nil)
-                h.color = color
-                h.userName = "lunta:" + a.id
-                if !a.note.isEmpty { h.contents = a.note }
-                page.addAnnotation(h)
+            for (page, range) in parts {
+                guard let sel = page.selection(for: range) else { continue }
+                for line in sel.selectionsByLine() {
+                    let b = line.bounds(for: page)
+                    guard b.width > 0.5, b.height > 0.5 else { continue }
+                    let h = PDFAnnotation(bounds: b, forType: .highlight, withProperties: nil)
+                    h.color = color
+                    h.userName = "lunta:" + a.id
+                    if !a.note.isEmpty { h.contents = a.note }
+                    page.addAnnotation(h)
+                }
             }
         }
+        if lost != missing { missing = lost }
     }
 
     /// Scrolls to a highlight (from the list of highlights).
     func show(_ a: Annotation) {
-        guard !a.isFigureMark, !a.isExplanation, let v = view, let doc = v.document, let (page, range) = locate(a, in: doc),
-              let sel = page.selection(for: range) else { return }
+        guard !a.isFigureMark, !a.isExplanation, let v = view, let doc = v.document else { return }
+        let sels = place(a, in: doc).compactMap { $0.0.selection(for: $0.1) }
+        guard let sel = sels.first else { return }
+        for s in sels.dropFirst() { sel.add(s) }
         v.go(to: sel)
         v.setCurrentSelection(sel, animate: true)
     }
 
-    private func text(_ doc: PDFDocument, _ i: Int) -> (norm: NSString, map: [Int])? {
-        if let t = pageText[i] { return t }
-        guard let s = doc.page(at: i)?.string else { return nil }
-        let t = Self.normalize(s as NSString)
-        pageText[i] = t
-        return t
+    /// Where a highlight is drawn: a part on each page it covers (a page and the range in its text).
+    /// Empty: not in this PDF. (PDFTextPlacer, PDFPlacement.swift, finds it; it keeps the pages'
+    /// text it read for the next highlight of the same document.)
+    func place(_ a: Annotation, in doc: PDFDocument) -> [(PDFPage, NSRange)] {
+        if placer?.document !== doc { placer = PDFTextPlacer(doc) }
+        return placer!.place(PDFTextPlacer.Passage(a))
     }
 
-    /// The page and the range in its text where a highlight's quote is (the occurrence whose
-    /// preceding text matches best).
-    private func locate(_ a: Annotation, in doc: PDFDocument) -> (PDFPage, NSRange)? {
-        var quote = Self.normalize(a.quote as NSString).norm as String
-        quote = quote.trimmingCharacters(in: .whitespaces)
-        guard quote.count >= 3 else { return nil }
-        let before = String((Self.normalize(a.prefix as NSString).norm as String).suffix(16)).lowercased()
-        // a long quote may run onto the next page: look for its start
-        let candidates = quote.count > 140 ? [quote, String(quote.prefix(100))] : [quote]
-        for q in candidates {
-            var best: (Int, NSRange, Int)?   // page, range in normalized text, score
-            for i in 0..<doc.pageCount {
-                guard let t = text(doc, i) else { continue }
-                var from = 0
-                while from < t.norm.length {
-                    let r = t.norm.range(of: q, options: [.caseInsensitive], range: NSRange(location: from, length: t.norm.length - from))
-                    if r.location == NSNotFound { break }
-                    var score = 1
-                    if !before.isEmpty {
-                        let start = max(0, r.location - before.count - 2)
-                        let pre = t.norm.substring(with: NSRange(location: start, length: r.location - start)).lowercased()
-                        if pre.hasSuffix(before) { score += 2 }
-                    }
-                    if best == nil || score > best!.2 { best = (i, r, score) }
-                    from = r.location + max(1, r.length)
-                }
-            }
-            if let (i, r, _) = best, let t = text(doc, i), let page = doc.page(at: i) {
-                let start = t.map[r.location]
-                let end = t.map[r.location + r.length - 1] + 1
-                return (page, NSRange(location: start, length: end - start))
-            }
-        }
-        return nil
-    }
-
-    /// The text with all whitespace left out (the reading view and the PDF space things differently:
-    /// "( Figure 4C )" vs "(Figure 4C)"), words broken across lines ("tran-\nscription") joined,
-    /// ligatures spelled out and look-alike characters folded (µ/μ, curly quotes, dashes). `map`
-    /// gives, for each unit of the result, its index in the original text.
-    nonisolated static func normalize(_ s: NSString) -> (norm: NSString, map: [Int]) {
-        var out: [unichar] = [], map: [Int] = []
-        out.reserveCapacity(s.length); map.reserveCapacity(s.length)
-        let ligatures: [unichar: String] = [0xFB00: "ff", 0xFB01: "fi", 0xFB02: "fl", 0xFB03: "ffi", 0xFB04: "ffl"]
-        let fold: [unichar: unichar] = [0x00B5: 0x03BC, 0x2018: 39, 0x2019: 39, 0x201C: 34, 0x201D: 34,
-                                        0x2010: 45, 0x2011: 45, 0x2012: 45, 0x2013: 45, 0x2014: 45, 0x2212: 45]
-        let n = s.length
-        var i = 0
-        func isSpace(_ c: unichar) -> Bool { c == 32 || c == 9 || c == 10 || c == 13 || c == 0xA0 || c == 0x2028 }
-        while i < n {
-            let c = s.character(at: i)
-            if c == 0x2D || c == 0xAD {   // a hyphen at the end of a line followed by a lowercase letter
-                var j = i + 1, newline = false
-                while j < n, isSpace(s.character(at: j)) { if s.character(at: j) == 10 || s.character(at: j) == 13 { newline = true }; j += 1 }
-                if newline, j < n, let u = UnicodeScalar(s.character(at: j)), CharacterSet.lowercaseLetters.contains(u) {
-                    i = j
-                    continue
-                }
-            }
-            if isSpace(c) || c == 0x200B {
-                i += 1
-                continue
-            }
-            if let lig = ligatures[c] {
-                for u in lig.utf16 { out.append(u); map.append(i) }
-            } else {
-                out.append(fold[c] ?? c); map.append(i)
-            }
-            i += 1
-        }
-        return (NSString(characters: out, length: out.count), map)
-    }
+    nonisolated static func normalize(_ s: NSString) -> (norm: NSString, map: [Int]) { PDFTextPlacer.normalize(s) }
 
     // MARK: making highlights
 
-    /// The selected text, with a little text before and after it, as the reading view stores it.
+    /// The selected text, with a little text before and after it, as the reading view stores it,
+    /// and where it is on each page it covers (`spans`: the PDF draws it there again).
     func selection() -> PageSelection? {
-        guard let v = view, let doc = v.document, let sel = v.currentSelection, let page = sel.pages.first,
+        guard let v = view, let doc = v.document, let sel = v.currentSelection,
               let raw = sel.string, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        let pageString = (page.string ?? "") as NSString
-        let r = sel.range(at: 0, on: page)
+        // the parts of the selection, page by page in the document's order
+        var spans: [(page: PDFPage, index: Int, range: NSRange)] = []
+        for page in sel.pages {
+            let pi = doc.index(for: page)
+            for k in 0..<sel.numberOfTextRanges(on: page) {
+                let r = sel.range(at: k, on: page)
+                if r.location != NSNotFound, r.length > 0 { spans.append((page, pi, r)) }
+            }
+        }
+        spans.sort { ($0.index, $0.range.location) < ($1.index, $1.range.location) }
+        guard let page0 = sel.pages.first else { return nil }
+        let first = spans.first ?? (page0, doc.index(for: page0), sel.range(at: 0, on: page0))
+        let last = spans.last ?? first
         // stored readably (spaces kept), with words broken across lines joined
         func clean(_ s: String) -> String {
             s.replacingOccurrences(of: #"[-\u00AD][ \t]*[\r\n]+\s*(?=\p{Ll})"#, with: "", options: .regularExpression)
              .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
         }
+        // the text before it on its first page, after it on its last
         var prefix = "", suffix = ""
-        if r.location != NSNotFound, r.location <= pageString.length {
+        let firstString = (first.page.string ?? "") as NSString, lastString = (last.page.string ?? "") as NSString
+        let r = first.range
+        if r.location != NSNotFound, r.location <= firstString.length {
             let p0 = max(0, r.location - 60)
-            prefix = clean(pageString.substring(with: NSRange(location: p0, length: r.location - p0)))
-            let e = min(pageString.length, r.location + r.length)
-            suffix = clean(pageString.substring(with: NSRange(location: e, length: min(60, pageString.length - e))))
+            prefix = clean(firstString.substring(with: NSRange(location: p0, length: r.location - p0)))
         }
-        // roughly where it falls in the paper's text (the reading view uses it to break ties)
+        if last.range.location != NSNotFound, last.range.location + last.range.length <= lastString.length {
+            let e = last.range.location + last.range.length
+            suffix = clean(lastString.substring(with: NSRange(location: e, length: min(60, lastString.length - e))))
+        }
+        // roughly where it falls in the paper's text (orders it among the paper's highlights, and
+        // tells two places with the same words apart when its spans don't hold)
         var start = 0
-        let pi = doc.index(for: page)
-        for i in 0..<pi { start += doc.page(at: i)?.string?.count ?? 0 }
+        // (a page PDFKit can't place is NSNotFound, Int.max: no pages before it are counted)
+        for i in 0..<(first.index == NSNotFound ? 0 : first.index) { start += doc.page(at: i)?.string?.count ?? 0 }
         if r.location != NSNotFound { start += r.location }
+        let json = (try? JSONSerialization.data(withJSONObject: spans.map { [$0.index, $0.range.location, $0.range.length] }))
+            .flatMap { String(data: $0, encoding: .utf8) }
         return PageSelection(quote: clean(raw).trimmingCharacters(in: .whitespaces),
-                             prefix: String(prefix.suffix(40)), suffix: String(suffix.prefix(40)), start: start)
+                             prefix: String(prefix.suffix(40)), suffix: String(suffix.prefix(40)), start: start,
+                             spans: spans.isEmpty ? nil : json)
     }
 
     func clearSelection() {
         view?.clearSelection()
         hasSelection = false
     }
+
+    #if DEBUG
+    /// UI tests (`-pdfSelectAcrossPages`, NoteDraftTests): once, the end of the first page and the
+    /// start of the second selected, as a finger would drag over the page break.
+    private static var selectedAcross = false
+    func selectAcrossPagesForTest() {
+        guard ProcessInfo.processInfo.arguments.contains("-pdfSelectAcrossPages"), !Self.selectedAcross,
+              let v = view, let doc = v.document, doc.pageCount > 1, let p0 = doc.page(at: 0), let p1 = doc.page(at: 1),
+              let n0 = p0.string?.utf16.count, n0 > 20,
+              let sel = doc.selection(from: p0, atCharacterIndex: n0 - 16, to: p1, atCharacterIndex: 13) else { return }
+        Self.selectedAcross = true
+        v.setCurrentSelection(sel, animate: false)
+        hasSelection = true
+    }
+
+    /// UI tests (`-pdfMarksProbe`): the highlights drawn on the pages, "<id>=<page>,<page>;…" (pages from 0).
+    func drawnForTest() -> String {
+        guard let doc = view?.document else { return "" }
+        var pages: [String: [Int]] = [:]
+        for i in 0..<doc.pageCount {
+            for a in doc.page(at: i)?.annotations ?? [] {
+                guard let n = a.userName, n.hasPrefix("lunta:") else { continue }
+                let id = String(n.dropFirst(6))
+                if pages[id]?.last != i { pages[id, default: []].append(i) }
+            }
+        }
+        return pages.keys.sorted().map { "\($0)=" + pages[$0]!.map(String.init).joined(separator: ",") }.joined(separator: ";")
+    }
+    #endif
 }
 
 #if os(macOS)
@@ -345,13 +358,15 @@ private struct HighlightablePDFView: UIViewRepresentable {
     let url: URL
     let highlighter: PDFHighlighter
     var citations: PDFCitations?
+    /// Two pages side by side, scrolling (a wide reader on the iPad), or one.
+    var spread = false
     /// A Pencil stroke has selected a passage (PDFPencil.swift): highlight it.
     var onPencilStroke: () -> Void = {}
     func makeUIView(context: Context) -> PDFView {
         let v = CitingPDFView()
-        v.readerUndo = context.environment.undoManager
+        v.readerUndo = context.environment.highlightUndo ?? context.environment.undoManager   // (the reader's own)
         v.autoScales = true
-        v.displayMode = .singlePageContinuous
+        v.displayMode = spread ? .twoUpContinuous : .singlePageContinuous
         highlighter.ink.attach(v, folder: url.deletingLastPathComponent())   // (before the document)
         v.document = PDFDocument(url: url)
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
@@ -379,8 +394,17 @@ private struct HighlightablePDFView: UIViewRepresentable {
     }
     func updateUIView(_ v: PDFView, context: Context) {
         guard let v = v as? CitingPDFView else { return }
-        v.readerUndo = context.environment.undoManager
+        v.readerUndo = context.environment.highlightUndo ?? context.environment.undoManager   // (the reader's own)
         v.pencil?.onStroke = onPencilStroke
+        let mode: PDFDisplayMode = spread ? .twoUpContinuous : .singlePageContinuous
+        if v.displayMode != mode {
+            // the page being read stays in view (PDFKit would otherwise keep the offset, another page
+            // in the new layout), and the pages are fitted to the width again
+            let page = v.currentPage
+            v.displayMode = mode
+            v.autoScales = true
+            if let page { v.go(to: page) }
+        }
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -402,6 +426,39 @@ private struct HighlightablePDFView: UIViewRepresentable {
 }
 #endif
 
+/// A PDF's own outline (its bookmarks), flattened for a list: the Mac's PDF sidebar and the iPad's
+/// navigator beside the PDF.
+struct PDFOutlineItem: Identifiable {
+    let id: Int
+    let label: String
+    /// 0 for the top level.
+    let level: Int
+    let outline: PDFOutline
+
+    /// The document's outline, entries without a label left out (their children kept).
+    static func items(_ doc: PDFDocument?) -> [PDFOutlineItem] {
+        guard let root = doc?.outlineRoot else { return [] }
+        var out: [PDFOutlineItem] = []
+        func walk(_ o: PDFOutline, _ level: Int) {
+            for i in 0..<o.numberOfChildren {
+                guard let c = o.child(at: i) else { continue }
+                let label = c.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !label.isEmpty { out.append(PDFOutlineItem(id: out.count, label: label, level: level, outline: c)) }
+                walk(c, level + 1)
+            }
+        }
+        walk(root, 0)
+        return out
+    }
+
+    /// Shows the entry's place in `view`.
+    @MainActor func go(in view: PDFView?) {
+        guard let view else { return }
+        if let d = outline.destination { view.go(to: d) }
+        else if let a = outline.action as? PDFActionGoTo { view.go(to: a.destination) }
+    }
+}
+
 /// The PDF with its highlights, a bar for highlighting the selected text, and tapping a highlight
 /// to edit it.
 struct PDFReader: View {
@@ -411,12 +468,29 @@ struct PDFReader: View {
     let paperID: String
     @ObservedObject var highlighter: PDFHighlighter
     var onEdit: (Annotation) -> Void
+    /// Note (the bar's): the note editor on a new highlight of the selection, saved by its Save.
+    var onNote: (HighlightDraft) -> Void
+    /// Two pages side by side (iPad, a wide reader): the reader's choice, kept by its window.
+    var spread = false
     @StateObject private var citations = PDFCitations()
     #if os(macOS)
     /// The current highlight colour while highlight mode is on.
     let highlightModeColor: HighlightColor?
     let onExitHighlightMode: () -> Void
     @Environment(\.openWindow) private var openWindow
+    #else
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.supportsMultipleWindows) private var multipleWindows
+    #endif
+
+    #if os(iOS)
+    /// iPad: a cited paper that is in the library opens in a window of its own, beside this one.
+    private var openBeside: ((String) -> Void)? {
+        guard PaperWindow.available(multipleWindows) else { return nil }
+        return { [openWindow] id in citations.card = nil; PaperWindow.open(id, openWindow) }
+    }
+    #else
+    private var openBeside: ((String) -> Void)? { nil }
     #endif
 
     var body: some View {
@@ -428,9 +502,9 @@ struct PDFReader: View {
                     #if os(macOS)
                     openWindow(value: id)
                     #else
-                    NotificationCenter.default.post(name: .luntaReadPaper, object: id)
+                    ReadPaper.post(id)
                     #endif
-                })
+                }, openBeside: openBeside)
                 .environmentObject(model)
                 #if os(iOS)
                 .presentationCompactAdaptation(.popover)
@@ -440,7 +514,7 @@ struct PDFReader: View {
                 if showsHighlightBar {
                     PDFHighlightBar { color, note in highlight(color, note: note) }
                         .padding(.bottom, 18)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .motionTransition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .animation(.easeOut(duration: 0.15), value: showsHighlightBar)
@@ -453,12 +527,20 @@ struct PDFReader: View {
                     highlighter?.apply(model.annotations(paperID))
                 }
                 // after the document has loaded its pages
-                DispatchQueue.main.async { highlighter.apply(model.annotations(paperID)) }
+                DispatchQueue.main.async {
+                    highlighter.apply(model.annotations(paperID))
+                    #if DEBUG
+                    highlighter.selectAcrossPagesForTest()
+                    #endif
+                }
             }
             .onReceive(model.objectWillChange.debounce(for: .milliseconds(250), scheduler: RunLoop.main)) { _ in
                 highlighter.apply(model.annotations(paperID))
             }
             .onDisappear { highlighter.ink.detach() }
+            #if DEBUG
+            .modifier(PDFMarksProbe(highlighter: highlighter))
+            #endif
     }
 
     private var pdfView: HighlightablePDFView {
@@ -470,7 +552,7 @@ struct PDFReader: View {
                                     onSelectionFinished: onSelectionFinished,
                                     onExitHighlightMode: highlightModeColor == nil ? nil : onExitHighlightMode)
         #else
-        return HighlightablePDFView(url: url, highlighter: highlighter, citations: citations) {
+        return HighlightablePDFView(url: url, highlighter: highlighter, citations: citations, spread: spread) {
             // the colour new highlights get (the highlighter button's, as in the reading view)
             highlight(HighlightColor(rawValue: UserDefaults.standard.string(forKey: "highlightModeColor") ?? "") ?? .yellow, note: false)
         }
@@ -487,13 +569,39 @@ struct PDFReader: View {
     @discardableResult
     private func highlight(_ color: HighlightColor, note: Bool) -> Bool {
         guard let sel = highlighter.selection() else { return false }
-        let a = model.addHighlight(paperID, sel, color: color, location: "pdf", undo: undo)
+        if note {
+            // nothing saved until the editor's Save
+            onNote(model.draftHighlight(paperID, sel, color: color, location: "pdf"))
+            highlighter.clearSelection()
+            return true
+        }
+        model.addHighlight(paperID, sel, color: color, location: "pdf", undo: undo)
         highlighter.clearSelection()
         highlighter.apply(model.annotations(paperID))
-        if note, let a { onEdit(a) }
         return true
     }
 }
+
+#if DEBUG
+/// UI tests (`-pdfMarksProbe`): which pages each highlight is drawn on, in an invisible label
+/// (PDFHighlighter.drawnForTest), as the shake probe does (ReaderUndo.swift).
+private struct PDFMarksProbe: ViewModifier {
+    let highlighter: PDFHighlighter
+    @State private var text = "marks:"
+    func body(content: Content) -> some View {
+        if ProcessInfo.processInfo.arguments.contains("-pdfMarksProbe") {
+            content.overlay(alignment: .topLeading) {
+                Text(text).font(.system(size: 9)).foregroundStyle(.clear)
+                    .accessibilityIdentifier("pdf.marksProbe").accessibilityLabel(text)
+                    .allowsHitTesting(false)
+            }
+            .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in
+                text = "marks:" + highlighter.drawnForTest()
+            }
+        } else { content }
+    }
+}
+#endif
 
 /// Highlight colours and Note, shown while text in the PDF is selected.
 struct PDFHighlightBar: View {
@@ -508,13 +616,13 @@ struct PDFHighlightBar: View {
                         .overlay(Circle().strokeBorder(.black.opacity(0.12)))
                         .overlay(Circle().strokeBorder(Color.primary, lineWidth: 2).padding(-3).opacity(remembered == c.rawValue ? 1 : 0))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).pointerCue()
                 .accessibilityLabel("Highlight \(c.name)")
                 .help("Highlight (\(c.name.lowercased()))")
             }
             Divider().frame(height: 22)
             Button { action(HighlightColor(rawValue: remembered) ?? .yellow, true) } label: { Label("Note", systemImage: "note.text") }
-                .buttonStyle(.plain).font(.callout.weight(.medium))
+                .buttonStyle(.plain).pointerCue().font(.callout.weight(.medium))
                 .help("Highlight and add a note")
         }
         .padding(.horizontal, 16).padding(.vertical, 10)

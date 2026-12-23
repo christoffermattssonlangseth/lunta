@@ -79,6 +79,28 @@ struct ReaderUndoMenuItems: View {
     }
 }
 
+#if os(iOS)
+/// The undo history the reading view's page answers with when it has the keys (a shake and the
+/// three-finger swipe go to the first responder's): the reader's own, unless the library beside it
+/// in the window is being worked in (a paper marked read in the list after a tap on the page). The
+/// app decides (iOS/SceneCommands.swift); without it, the reader's. Not the PDF's view: PencilKit
+/// registers each stroke with the undo manager it finds there, and a stroke made before any touch
+/// in the reader went into the library's history.
+enum ReaderUndoRouting {
+    @MainActor static var route: ((UIView, UndoManager?) -> UndoManager?)?
+    @MainActor static func manager(for v: UIView, reader: UndoManager?) -> UndoManager? { route?(v, reader) ?? reader }
+
+    /// ⌘Z or ⇧⌘Z (the system's Undo and Redo) with the page or the PDF holding the keys: the window's
+    /// Undo, which picks the history of the part being worked in (iOS/SceneCommands.swift); without
+    /// it, the reader's. WebKit's view took ⌘Z for its own editing (the page has none) and did nothing.
+    @MainActor static var perform: ((UIView, _ redo: Bool) -> Bool)?
+    @MainActor static func undo(_ v: UIView, reader: UndoManager?, redo: Bool) {
+        if perform?(v, redo) == true { return }
+        if redo { if reader?.canRedo == true { reader?.redo() } } else if reader?.canUndo == true { reader?.undo() }
+    }
+}
+#endif
+
 #if DEBUG && os(iOS)
 /// UI tests (`-shakeProbe`): what a shake would reach. A shake goes to the first responder's undo
 /// manager (up its responder chain), so this reports that manager's state: "shake:<undo>:<redo>:<first responder>".

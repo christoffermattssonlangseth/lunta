@@ -9,6 +9,7 @@ struct PaperInfoView: View {
     @EnvironmentObject var model: LibraryModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.libraryUndo) private var undo
     let paperID: String
     let embedded: Bool
     /// From the paper list: show a Read button that opens the reader.
@@ -64,7 +65,7 @@ struct PaperInfoView: View {
                     Card(title: "Folders & Tags") {
                         PaperFolders(paper: p)
                         if !p.tags.isEmpty {
-                            TagChips(tags: p.tags.sorted()) { _ in true } toggle: { t, on in model.setTag([p.id], t, on) }
+                            TagChips(tags: p.tags.sorted()) { _ in true } toggle: { t, on in model.setTag([p.id], t, on, undo: undo) }
                         }
                     }
                     Card(title: "Cite") {
@@ -107,11 +108,11 @@ struct PaperInfoView: View {
             .toolbar {
                 if !embedded { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
                 ToolbarItem(placement: .topBarLeading) {
-                    Button { model.toggleStar(p) } label: { Image(systemName: p.starred ? "star.fill" : "star") }
+                    Button { model.toggleStar(p, undo: undo) } label: { Image(systemName: p.starred ? "star.fill" : "star") }
                         .tint(.luntaCopper)
                 }
                 ToolbarItem(placement: .topBarLeading) {
-                    Button { model.toggleMustRead(p) } label: { Image(systemName: p.mustRead ? "bookmark.fill" : "bookmark") }
+                    Button { model.toggleMustRead(p, undo: undo) } label: { Image(systemName: p.mustRead ? "bookmark.fill" : "bookmark") }
                         .tint(.luntaTeal)
                         .accessibilityLabel(p.mustRead ? "Remove from Must Read" : "Must Read")
                 }
@@ -196,7 +197,31 @@ struct DeletePaperConfirm: ViewModifier {
             }
             Button("Cancel", role: .cancel) { paper = nil }
         } message: {
-            Text("Its PDF, reading view, highlights and notes are removed from all your devices.")
+            Text("Its PDF, reading view, highlights and notes are removed from all your devices. This can’t be undone.")
+        }
+    }
+}
+
+/// Deleting the papers selected (iPad: a selection, Select's Delete, the Paper menu): asked first,
+/// with how many, since it can't be undone (LibraryUndo.swift).
+struct DeletePapersConfirm: ViewModifier {
+    @EnvironmentObject var model: LibraryModel
+    @Binding var ids: [String]?
+    var after: ([String]) -> Void = { _ in }
+
+    func body(content: Content) -> some View {
+        let n = ids?.count ?? 0
+        let one = n == 1 ? ids.flatMap { $0.first }.flatMap(model.paper) : nil
+        content.confirmationDialog(one.map { "Delete “\($0.meta.title)”?" } ?? "Delete \(n) Papers?",
+                                   isPresented: Binding(get: { ids?.isEmpty == false }, set: { if !$0 { ids = nil } }),
+                                   titleVisibility: .visible) {
+            Button(n == 1 ? "Delete Paper" : "Delete \(n) Papers", role: .destructive) {
+                if let d = ids { model.delete(d); ids = nil; after(d) }
+            }
+            Button("Cancel", role: .cancel) { ids = nil }
+        } message: {
+            Text(n == 1 ? "Its PDF, reading view, highlights and notes are removed from all your devices. This can’t be undone."
+                        : "Their PDFs, reading views, highlights and notes are removed from all your devices. This can’t be undone.")
         }
     }
 }

@@ -163,7 +163,7 @@ extension ReaderAssets {
           document.documentElement.appendChild(st);
         }
         if (window.luntaMarkJump) window.luntaMarkJump();
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.scrollIntoView({ behavior: window.__luntaReduceMotion ? 'instant' : 'smooth', block: 'center' });
         el.classList.add('m-ref-flash');
         setTimeout(function(){ el.classList.remove('m-ref-flash'); }, 1800);
         return true;

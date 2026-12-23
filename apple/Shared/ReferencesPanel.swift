@@ -154,6 +154,8 @@ struct ReferencesList: View {
     var onShow: (PaperReference) -> Void
     /// Open a paper that is in the library.
     var onOpen: (String) -> Void
+    /// Open a paper that is in the library in a window of its own (iPad); nil where there is one window.
+    var onOpenBeside: ((String) -> Void)? = nil
     @State private var query = ""
     @State private var confirming = false
     @Environment(\.openURL) private var openURL
@@ -225,7 +227,7 @@ struct ReferencesList: View {
             TextField("Filter", text: $query).textFieldStyle(.plain)
             if !query.isEmpty {
                 Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
-                    .buttonStyle(.plain).accessibilityLabel("Clear")
+                    .buttonStyle(.plain).pointerCue().accessibilityLabel("Clear")
             }
         }
         .padding(.horizontal, 8).padding(.vertical, 5)
@@ -255,7 +257,7 @@ struct ReferencesList: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).pointerCue()
                 .help("Show in the paper")
                 HStack(spacing: 8) {
                     if r.cited > 0 { Text("Cited \(r.cited)×").font(.caption).foregroundStyle(.tertiary) }
@@ -273,6 +275,12 @@ struct ReferencesList: View {
             Button { onOpen(id) } label: { Label("In library", systemImage: "checkmark.circle.fill") }
                 .buttonStyle(.borderless).foregroundStyle(.green).font(.caption.weight(.medium))
                 .help("In your library. Open it")
+                .contextMenu {
+                    if let onOpenBeside {
+                        Button("Open", systemImage: "doc.text") { onOpen(id) }
+                        Button("Open in New Window", systemImage: "macwindow.badge.plus") { onOpenBeside(id) }
+                    }
+                }
         } else if refs.adding.contains(r.index) {
             HStack(spacing: 4) { ProgressView().controlSize(.mini); Text("Adding…") }
                 .font(.caption).foregroundStyle(.secondary)

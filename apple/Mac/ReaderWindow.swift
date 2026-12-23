@@ -40,6 +40,8 @@ struct ReaderWindow: View {
     @State private var listening = false
     @State private var asking = false
     @State private var editingAnnotation: Annotation?
+    /// A new note being written: saved only by the editor's Save (HighlightDraft).
+    @State private var noteDraft: HighlightDraft?
     @StateObject private var pdfHighlights = PDFHighlighter()
     @StateObject private var find = PaperFind()
     @State private var goToPage = 0
@@ -61,6 +63,8 @@ struct ReaderWindow: View {
     /// The reading view was made while the PDF was being read (a paper just added): offered, the
     /// PDF stays where it is until Switch.
     @State private var readingViewReady = false
+    /// This reader, among the paper's readers (LibraryModel.readerOpened).
+    @State private var readerID = UUID()
 
     init(paperID: String) {
         self.paperID = paperID
@@ -224,7 +228,7 @@ struct ReaderWindow: View {
                         .help("Highlights and notes")
                         .disabled(book == nil && mode != .pdf)
                         .popover(isPresented: $showHighlights, arrowEdge: .bottom) {
-                            AnnotationsList(paperID: paperID, missing: mode == .reading ? controller.missingAnnotations : [], inPDF: mode == .pdf, onShow: { a in
+                            AnnotationsList(paperID: paperID, missing: mode == .reading ? controller.missingAnnotations : pdfHighlights.missing, inPDF: mode == .pdf, onShow: { a in
                                                 if mode == .pdf { pdfHighlights.show(a) } else { controller.showAnnotation(a.id) } },
                                             onEdit: { a in showHighlights = false; editingAnnotation = a },
                                             onExport: { showHighlights = false; exportingComments = true })
@@ -267,6 +271,9 @@ struct ReaderWindow: View {
                     Menu {
                         Button(RemakeReadingView.title([paperID], model: model)) { askRemake() }
                             .disabled(remaking != nil)
+                        // the PDF with the highlights, notes and ink written in, for another app or person
+                        Button("Export Annotated PDF…") { Task { await model.saveAnnotatedPDF(paperID) } }
+                            .disabled(paper?.hasPdf != true)
                     } label: { Image(systemName: "ellipsis.circle") }
                     .menuIndicator(.hidden)
                     .help("More")
@@ -282,14 +289,17 @@ struct ReaderWindow: View {
         .figureOverlay($figure, controller: controller)
         .readerFigures(controller, browsing: $showFigures)
         .sheet(item: $editingAnnotation) { a in AnnotationEditor(annotation: a) { refreshHighlights() } }
+        .sheet(item: $noteDraft) { d in
+            AnnotationEditor(annotation: d.annotation, draft: d) { refreshHighlights() }.environment(\.highlightUndo, undo)
+        }
         .sheet(isPresented: $exportingComments) { ExportCommentsSheet(paperID: paperID).environmentObject(model) }
         .onChange(of: paper?.annotationCount) { refreshHighlights() }
         .onChange(of: highlightMode) { _, on in controller.setHighlightMode(on, color: hlColor) }
         .onChange(of: showsFigurePanel, initial: true) { _, on in controller.setFigurePanel(on) }
         .onChange(of: highlightModeColor) { controller.setHighlightMode(highlightMode, color: hlColor) }
-        .onAppear { model.reading.insert(paperID); undoButtons.watch(undo) }
+        .onAppear { model.readerOpened(paperID, reader: readerID); undoButtons.watch(undo) }
         .showsPendingHighlight(paperID) { pdfOnly, delay in if !pdfOnly || mode == .pdf { showPendingHighlight(after: delay) } }
-        .onDisappear { model.reading.remove(paperID); position.stop(paperID, model: model, controller: controller); summary.stop() }
+        .onDisappear { model.readerClosed(paperID, reader: readerID); position.stop(paperID, model: model, controller: controller); summary.stop() }
         .onChange(of: summariesOn) { _, on in summary.setEnabled(on) }
         // stopped from the Now Playing bar or the Listen menu, or another paper is read aloud now
         .onReceive(NowPlaying.shared.settled) { if listening, Narrator.active !== narrator { closePlayer() } }
@@ -391,7 +401,7 @@ struct ReaderWindow: View {
     @ViewBuilder
     private var pdfPane: some View {
         if let url = model.fileURL(paperID, .pdf) {
-            PDFReader(url: url, paperID: paperID, highlighter: pdfHighlights, onEdit: { editingAnnotation = $0 },
+            PDFReader(url: url, paperID: paperID, highlighter: pdfHighlights, onEdit: { editingAnnotation = $0 }, onNote: { noteDraft = $0 },
                       highlightModeColor: highlightMode ? hlColor : nil, onExitHighlightMode: { highlightMode = false })
                 .id(pdfArrived)
         } else if model.paper(paperID)?.hasPdf == true, let pdfProblem {
@@ -580,11 +590,10 @@ struct ReaderWindow: View {
 
     private func noteOnSelection() {
         Task {
-            guard let sel = await controller.pageSelection(),
-                  let a = await model.addHighlightMerging(paperID, sel, controller: controller, undo: undo) else { return }
+            guard let sel = await controller.pageSelection() else { return }
+            let d = await model.draftHighlightMerging(paperID, sel, controller: controller)
             controller.clearSelection()
-            refreshHighlights()
-            editingAnnotation = a
+            noteDraft = d
         }
     }
 
@@ -798,30 +807,8 @@ struct PDFSidebar: View {
 
     enum Tab: String, CaseIterable { case pages = "Pages", contents = "Contents", highlights = "Highlights" }
 
-    private struct OutlineItem: Identifiable {
-        let id: Int
-        let label: String
-        let level: Int
-        let outline: PDFOutline
-    }
-
-    private var outline: [OutlineItem] {
-        guard let root = highlighter.document?.outlineRoot else { return [] }
-        var out: [OutlineItem] = []
-        func walk(_ o: PDFOutline, _ level: Int) {
-            for i in 0..<o.numberOfChildren {
-                guard let c = o.child(at: i) else { continue }
-                let label = c.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if !label.isEmpty { out.append(OutlineItem(id: out.count, label: label, level: level, outline: c)) }
-                walk(c, level + 1)
-            }
-        }
-        walk(root, 0)
-        return out
-    }
-
     var body: some View {
-        let items = outline
+        let items = PDFOutlineItem.items(highlighter.document)
         let tabs = Tab.allCases.filter { $0 != .contents || !items.isEmpty }
         VStack(alignment: .leading, spacing: 0) {
             if let p = model.paper(paperID) {
@@ -848,7 +835,7 @@ struct PDFSidebar: View {
                 }
             case .contents:
                 List(items) { item in
-                    Button { go(item.outline) } label: {
+                    Button { item.go(in: highlighter.view) } label: {
                         Text(item.label).lineLimit(2)
                             .font(item.level == 0 ? .body.weight(.medium) : .callout)
                             .foregroundStyle(item.level == 0 ? .primary : .secondary)
@@ -860,15 +847,9 @@ struct PDFSidebar: View {
                 }
                 .listStyle(.sidebar)
             case .highlights:
-                AnnotationsList(paperID: paperID, inPDF: true, onShow: { highlighter.show($0) }, onEdit: onEdit)
+                AnnotationsList(paperID: paperID, missing: highlighter.missing, inPDF: true, onShow: { highlighter.show($0) }, onEdit: onEdit)
             }
         }
-    }
-
-    private func go(_ o: PDFOutline) {
-        guard let v = highlighter.view else { return }
-        if let d = o.destination { v.go(to: d) }
-        else if let a = o.action as? PDFActionGoTo { v.go(to: a.destination) }
     }
 }
 

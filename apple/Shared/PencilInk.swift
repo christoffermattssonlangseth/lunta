@@ -17,77 +17,9 @@ typealias InkPlatformView = NSView
 typealias InkPlatformView = UIView
 #endif
 
-/// Reading and writing the drawing files.
-enum InkFiles {
-    static func name(page: Int) -> String { "ink-page-\(page + 1).drawing" }
+// InkFiles (reading, writing, merging the files) and InkRevisions are in InkFiles.swift.
 
-    /// The page index of a drawing file, or of its iCloud placeholder (".ink-page-3.drawing.icloud").
-    static func page(of fileName: String) -> (index: Int, placeholder: Bool)? {
-        var n = fileName
-        let placeholder = n.hasPrefix(".") && n.hasSuffix(".icloud")
-        if placeholder { n = String(n.dropFirst().dropLast(".icloud".count)) }
-        guard n.hasPrefix("ink-page-"), n.hasSuffix(".drawing"),
-              let k = Int(n.dropFirst("ink-page-".count).dropLast(".drawing".count)), k >= 1 else { return nil }
-        return (k - 1, placeholder)
-    }
-
-    static func modified(_ url: URL) -> Date? {
-        var u = URL(fileURLWithPath: url.path)
-        u.removeAllCachedResourceValues()
-        return try? u.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-    }
-
-    /// A coordinated read (iCloud may be writing a newer version at the same moment).
-    nonisolated static func read(_ url: URL) -> PKDrawing? {
-        var err: NSError?
-        var out: PKDrawing?
-        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &err) { u in
-            if let d = try? Data(contentsOf: u) { out = try? PKDrawing(data: d) }
-        }
-        return out
-    }
-
-    /// A coordinated write; an empty drawing removes the file.
-    nonisolated static func write(_ drawing: PKDrawing, to url: URL) {
-        var err: NSError?
-        if drawing.strokes.isEmpty {
-            guard FileManager.default.fileExists(atPath: url.path) else { return }
-            NSFileCoordinator().coordinate(writingItemAt: url, options: .forDeleting, error: &err) { u in
-                try? FileManager.default.removeItem(at: u)
-            }
-        } else {
-            let data = drawing.dataRepresentation()
-            NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &err) { u in
-                try? data.write(to: u, options: .atomic)
-            }
-        }
-        if let err { NSLog("Lunta: couldn't save drawing %@: %@", url.lastPathComponent, err.localizedDescription) }
-    }
-
-    /// Two devices drew on the same page while apart: iCloud keeps one file and the other as a
-    /// conflict version. Their strokes are merged into the file (a stroke both have counts once)
-    /// and the conflict is marked resolved. True when the file changed.
-    nonisolated static func resolveConflicts(_ url: URL) -> Bool {
-        guard let others = NSFileVersion.unresolvedConflictVersionsOfItem(at: url), !others.isEmpty else { return false }
-        var merged = read(url) ?? PKDrawing()
-        func key(_ s: PKStroke) -> String {
-            // an empty stroke's bounds are infinite: Int(.infinity) would trap
-            let b = s.renderBounds
-            let mx = b.midX.isFinite ? Int(b.midX) : 0, my = b.midY.isFinite ? Int(b.midY) : 0
-            return "\(s.path.creationDate.timeIntervalSinceReferenceDate)|\(s.path.count)|\(s.ink.inkType.rawValue)|\(mx)|\(my)"
-        }
-        var have = Set(merged.strokes.map(key))
-        for v in others {
-            if let data = try? Data(contentsOf: v.url), let d = try? PKDrawing(data: data) {
-                for st in d.strokes where !have.contains(key(st)) { merged.strokes.append(st); have.insert(key(st)) }
-            }
-        }
-        write(merged, to: url)
-        for v in others { v.isResolved = true }
-        try? NSFileVersion.removeOtherVersionsOfItem(at: url)
-        return true
-    }
-
+extension InkFiles {
     /// The size of a page as shown (crop box, rotation applied): the space the strokes are kept in.
     static func pageSize(_ page: PDFPage) -> CGSize {
         let b = page.bounds(for: .cropBox).size
@@ -116,7 +48,16 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
     private var drawings: [Int: PKDrawing] = [:]
     /// Page index → the modification date of its file as last read or written here.
     private var stamps: [Int: Date] = [:]
+    /// Which pages have strokes not yet in their files: those pages keep what is on screen
+    /// whatever a read of the file brings back (it is older).
+    private var revisions = InkRevisions()
+    /// Whether the files' drawings have been read since the paper opened. Strokes drawn on a page
+    /// before that were drawn over a page shown empty: they are added to its file's strokes.
+    private var loadedFiles = false
+    private var drawnBeforeLoad = Set<Int>()
     private var pending: [Int: DispatchWorkItem] = [:]
+    /// A save to try again after a write failed.
+    private var retry: DispatchWorkItem?
     private var overlays: [Int: InkOverlay] = [:]
     private var poll: Timer?
     private nonisolated static let writer = DispatchQueue(label: "lunta.ink", qos: .utility)
@@ -124,6 +65,7 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
     private let toolPicker = PKToolPicker()
     private var responder: InkResponder?
     private var background: NSObjectProtocol?
+    private var foreground: NSObjectProtocol?
     #endif
 
     /// Called before the PDF view gets its document (overlays are asked for as pages appear).
@@ -146,10 +88,13 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
             #endif
         }
         v.pageOverlayViewProvider = self
+        Self.live.add(self)
         if folder != self.folder {
             flush()
             self.folder = folder
-            drawings = [:]; stamps = [:]
+            drawings = [:]; stamps = [:]; revisions = InkRevisions()
+            loadedFiles = false; drawnBeforeLoad = []
+            retry?.cancel(); retry = nil
             loadAll()
         }
         if poll == nil {
@@ -160,6 +105,12 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
         #if os(iOS)
         if background == nil {
             background = NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.flush() }
+            }
+        }
+        if foreground == nil {
+            // back from the background: a save iOS cut short (or that failed) is tried again
+            foreground = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.flush() }
             }
         }
@@ -177,6 +128,7 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
         #if os(iOS)
         releaseOverlays()
         if let b = background { NotificationCenter.default.removeObserver(b); background = nil }
+        if let f = foreground { NotificationCenter.default.removeObserver(f); foreground = nil }
         #endif
     }
 
@@ -198,11 +150,48 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
 
     private func url(_ page: Int) -> URL? { folder?.appendingPathComponent(InkFiles.name(page: page)) }
 
+    // MARK: the drawings as they are now (Annotated PDF)
+
+    /// The PDFInks of the readers open now (each window's reader has its own).
+    private static let live = NSHashTable<PDFInk>.weakObjects()
+
+    /// Every page's drawing in a paper's folder as it is now: what an open reader shows (with
+    /// strokes not yet in their files: they are saved a moment after the last one), and the files
+    /// for the other pages. Files still in iCloud are downloaded first (for a while: a page that
+    /// doesn't come is left out). Page index → drawing; pages without strokes are left out.
+    static func current(folder: URL) async -> [Int: PKDrawing] {
+        let path = folder.standardizedFileURL.path
+        var shown: [Int: PKDrawing] = [:]
+        var drawnOnly: [Int: PKDrawing] = [:]   // drawn before the files were read: added to them
+        for ink in live.allObjects where ink.folder?.standardizedFileURL.path == path {
+            for (i, d) in ink.drawings {
+                if !ink.loadedFiles { drawnOnly[i] = d; continue }
+                // two windows with the paper: the one with this page's latest strokes unsaved wins
+                if shown[i] == nil || ink.revisions.isUnsaved(i) { shown[i] = d }
+            }
+        }
+        let have = Set(shown.keys)
+        var files: [Int: PKDrawing] = await Task.detached(priority: .userInitiated) {
+            var out: [Int: PKDrawing] = [:]
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+            for n in names {
+                guard let (i, _) = InkFiles.page(of: n), !have.contains(i), out[i] == nil else { continue }
+                let u = folder.appendingPathComponent(InkFiles.name(page: i))
+                guard await CloudLibrary.download(u, timeout: 20) else { continue }
+                if let d = InkFiles.read(u) { out[i] = d }
+            }
+            return out
+        }.value
+        for (i, d) in drawnOnly { files[i] = InkFiles.merged(files[i] ?? PKDrawing(), adding: d) }
+        return files.merging(shown) { _, now in now }.filter { !$0.value.strokes.isEmpty }
+    }
+
     // MARK: loading and watching
 
     /// Every page's drawing that is on this device; the others are asked for from iCloud.
     private func loadAll() {
         guard let folder else { return }
+        let snapshot = revisions.drawn
         Task.detached(priority: .userInitiated) { [weak self] in
             let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
             var found: [Int: (PKDrawing, Date?)] = [:]
@@ -214,16 +203,18 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
                 _ = InkFiles.resolveConflicts(u)
                 if let d = InkFiles.read(u) { found[i] = (d, InkFiles.modified(u)) }
             }
-            await self?.loaded(found, removed: [], from: folder)
+            await self?.loaded(found, removed: [], from: folder, snapshot: snapshot, first: true)
         }
     }
 
     /// Drawings written by another device (iCloud, the Drive bridge): reloads pages whose file
-    /// changed and that aren't being drawn on here.
+    /// changed and that have nothing unsaved here.
     private func checkForChanges() {
-        guard let folder else { return }
+        guard let folder, loadedFiles else { return }
         let known = stamps
-        let busy = Set(pending.keys)
+        let snapshot = revisions.drawn
+        // pages being drawn on, or whose strokes are on their way to the file
+        let busy = Set(pending.keys).union(revisions.unsaved)
         Task.detached(priority: .utility) { [weak self] in
             let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
             var seen = Set<Int>()
@@ -240,21 +231,33 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
             }
             let removed = Set(known.keys).subtracting(seen).subtracting(busy)
             guard !changed.isEmpty || !removed.isEmpty else { return }
-            await self?.loaded(changed, removed: removed, from: folder)
+            await self?.loaded(changed, removed: removed, from: folder, snapshot: snapshot, first: false)
         }
     }
 
-    /// Shows drawings read from the files (except on pages being drawn on here).
-    private func loaded(_ found: [Int: (PKDrawing, Date?)], removed: Set<Int>, from folder: URL) {
+    /// Shows drawings read from the files, on pages where nothing was drawn here since the read
+    /// began (`snapshot`: the revisions then) and nothing drawn is unsaved: the read is older than
+    /// those pages' strokes on screen. `first`: the read when the paper opened.
+    private func loaded(_ found: [Int: (PKDrawing, Date?)], removed: Set<Int>, from folder: URL,
+                        snapshot: [Int: Int], first: Bool) {
         guard self.folder == folder else { return }
-        for (i, (d, at)) in found where pending[i] == nil {
-            drawings[i] = d; stamps[i] = at
-            overlays[i]?.show(d)
+        for (i, (d, at)) in found {
+            if pending[i] == nil, revisions.accepts(i, readStartedAt: snapshot) {
+                drawings[i] = d; stamps[i] = at
+                overlays[i]?.show(d)
+            } else if first, drawnBeforeLoad.contains(i) {
+                // drawn on before its file was read: the page was shown without the file's
+                // strokes, so saving it as drawn would lose them. Both, saved as one.
+                let both = InkFiles.merged(d, adding: drawings[i] ?? PKDrawing())
+                overlays[i]?.show(both)
+                changed(i, both)
+            }
         }
-        for i in removed where pending[i] == nil {
+        for i in removed where pending[i] == nil && revisions.accepts(i, readStartedAt: snapshot) {
             drawings[i] = nil; stamps[i] = nil
             overlays[i]?.show(PKDrawing())
         }
+        if first { loadedFiles = true; drawnBeforeLoad = [] }
     }
 
     // MARK: saving
@@ -262,6 +265,8 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
     /// A page's drawing changed here: saved once the strokes pause.
     fileprivate func changed(_ page: Int, _ d: PKDrawing) {
         drawings[page] = d
+        revisions.changed(page)
+        if !loadedFiles { drawnBeforeLoad.insert(page) }
         #if DEBUG
         if Self.anyInput, page == 0 { testStrokes = d.strokes.count }
         #endif
@@ -271,31 +276,60 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
     }
 
+    /// Writes the page's drawing as it is now. The page counts as unsaved (a read of its file
+    /// can't replace it) until the write has finished; if it fails, or iOS ends the background
+    /// time first, the drawing stays here, unsaved, and is written again.
     private func save(_ page: Int) {
         pending[page] = nil
-        guard let u = url(page) else { return }
+        guard let folder, let u = url(page) else { return }
         let d = drawings[page] ?? PKDrawing()
+        let rev = revisions.writeStarted(page)
         #if os(iOS)
-        // the app may be going to the background: iOS gives the write time to finish
-        let task = UIApplication.shared.beginBackgroundTask(withName: "Saving a drawing")
+        // the app may be going to the background: iOS gives the write time to finish. If the
+        // time runs out first (iCloud holding the file), the assertion is ended as iOS asks,
+        // the page stays unsaved, and it is written again when the app is back.
+        let task = InkBackgroundTask(name: "Saving a drawing")
         #endif
         Self.writer.async { [weak self] in
-            InkFiles.write(d, to: u)
-            let at = InkFiles.modified(u)
+            // tried a few times here as well: the paper may be closed (this object gone, with
+            // its retries) by the time a write fails
+            var ok = InkFiles.write(d, to: u)
+            for _ in 0..<2 where !ok {
+                Thread.sleep(forTimeInterval: 2)
+                ok = InkFiles.write(d, to: u)
+            }
+            let at = ok ? InkFiles.modified(u) : nil
             DispatchQueue.main.async {
-                self?.stamps[page] = at
                 #if os(iOS)
-                if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
+                task.end()
                 #endif
+                guard let self, self.folder == folder else { return }
+                self.revisions.writeEnded(page, revision: rev, ok: ok)
+                if ok, !self.revisions.isUnsaved(page) { self.stamps[page] = at }
+                if !ok { self.retryLater() }
             }
         }
     }
 
-    /// Saves what's waiting now (leaving the PDF, the app going to the background). The writes go
-    /// on in the background: waiting for them here (an iCloud file can be busy) would freeze the
-    /// screen, and iOS ends an app whose main thread doesn't answer.
+    /// After a failed write: the unsaved pages again in a while.
+    private func retryLater() {
+        guard retry == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.retry = nil
+            self.flush()
+        }
+        retry = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: work)
+    }
+
+    /// Saves what's waiting now (leaving the PDF, the app going to or coming back from the
+    /// background), and pages whose last write failed or was cut short. The writes go on in the
+    /// background: waiting for them here (an iCloud file can be busy) would freeze the screen,
+    /// and iOS ends an app whose main thread doesn't answer.
     func flush() {
         for (i, w) in pending { w.cancel(); save(i) }
+        for i in revisions.needingWrite where pending[i] == nil { save(i) }
     }
 
     // MARK: PDFPageOverlayViewProvider
@@ -321,7 +355,12 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
             guard let o = overlayView as? InkOverlay else { return }
             if overlays[o.page] === o { overlays[o.page] = nil }
             #if os(iOS)
+            // a page scrolled away with the tool picker (it had been made first responder): the picker
+            // went with it, Markup still on; the responder takes it back
+            let had = o.isFirstResponder
+            toolPicker.setVisible(false, forFirstResponder: o)
             toolPicker.removeObserver(o)
+            if had { pickerFollows() }
             #endif
         }
     }
@@ -344,6 +383,16 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
         toolPicker.setVisible(markup, forFirstResponder: o)
         if let t = pickedTool { o.tool = t }
         o.isUserInteractionEnabled = markup
+    }
+
+    /// Markup is on but the tool picker isn't showing (a sheet's text field took the first responder and
+    /// let it go as it closed, or the canvas holding it went away): the responder takes it back, so the
+    /// picker is there for the canvas being drawn on. Only while nothing else holds it.
+    fileprivate func pickerFollows() {
+        guard markup, !toolPicker.isVisible, let r = responder, r.window != nil else { return }
+        if let t = pickedTool { overlays.values.forEach { $0.tool = t } }
+        toolPicker.setVisible(true, forFirstResponder: r)
+        r.becomeFirstResponder()
     }
 
     private func applyMarkup() {
@@ -372,6 +421,25 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
 }
 
 #if os(iOS)
+/// Background time for one write, ended once: when the write is done, or when iOS says the time
+/// is up (an app that keeps its assertion past that is ended by iOS).
+@MainActor
+private final class InkBackgroundTask {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    init(name: String) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
+        }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+
 /// Holds the tool picker on screen in Markup mode (it shows while its responder is first responder).
 private final class InkResponder: UIView {
     override var canBecomeFirstResponder: Bool { true }
@@ -425,6 +493,11 @@ final class InkOverlay: PKCanvasView {
         super.layoutSubviews()
         // the page was laid out at a new size (zoom, rotation): the strokes follow it
         if bounds.width > 0, abs(bounds.width - shownWidth) > 0.5 { show(pageDrawing) }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        owner?.pickerFollows()
     }
 
     fileprivate func drawingDidChange() {

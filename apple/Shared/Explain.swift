@@ -338,7 +338,7 @@ struct ExplainingBanner: View {
             }
         }
         .padding(.top, 10)
-        .transition(.move(edge: .top).combined(with: .opacity))
+        .motionTransition(.move(edge: .top).combined(with: .opacity))
         .animation(.easeOut(duration: 0.2), value: controller.explainStatus)
         .alert(controller.consentAsk.map { "Explain with \($0.name)?" } ?? "",
                isPresented: Binding(get: { controller.consentAsk != nil }, set: { if !$0, controller.consentAsk != nil { controller.answerConsent(nil) } }),

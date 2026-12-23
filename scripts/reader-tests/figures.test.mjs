@@ -98,3 +98,45 @@ test('a legend written just after its figure (an older PDF conversion) is that f
   assert.deepEqual(list.map((f) => f.label), ['Fig. 1', 'Fig. 2', 'Figure']);
   assert.deepEqual(refs, [['Fig. 2b', 'Fig. 2', 'b'], ['Fig. 1a', 'Fig. 1', 'a']]);
 });
+
+test('figure cards are buttons with spoken names; the collapsed figure is left out for a screen reader', () => {
+  const { win } = figures(`
+    ${fig(1, '<strong>Figure 1.</strong> Cell types in the cortex. Each dot is a cell.')}
+    ${fig(2, 'Figure 2')}`);
+  const doc = win.document;
+  const cards = doc.querySelectorAll('.m-figcard');
+  assert.equal(cards.length, 2);
+  assert.deepEqual(cards.map((c) => [c.getAttribute('role'), c.getAttribute('tabindex')]), [['button', '0'], ['button', '0']]);
+  assert.equal(cards[0].getAttribute('aria-label'), 'Figure 1: Cell types in the cortex.');
+  assert.equal(cards[1].getAttribute('aria-label'), 'Figure 2');
+  // cards on (the default): the image and caption they stand for are hidden from VoiceOver
+  const fig1 = cards[0].parentElement;
+  assert.deepEqual(fig1.children.map((c) => c.getAttribute('aria-hidden')), [null, 'true', 'true']);
+  // figures in full: the other way round
+  win.luntaFigureCards(false);
+  assert.deepEqual(fig1.children.map((c) => c.getAttribute('aria-hidden')), ['true', null, null]);
+  win.luntaFigureCards(true);
+  assert.deepEqual(fig1.children.map((c) => c.getAttribute('aria-hidden')), [null, 'true', 'true']);
+  // the regions marked on a figure are in its name
+  win.luntaFigures.setRegions(JSON.stringify({ 0: ['green', 'green'] }));
+  assert.equal(cards[0].getAttribute('aria-label'), 'Figure 1: Cell types in the cortex., 2 marks');
+  win.luntaFigures.setRegions('{}');
+  assert.equal(cards[0].getAttribute('aria-label'), 'Figure 1: Cell types in the cortex.');
+});
+
+test('a figure card opens with Return or the space bar', () => {
+  const doc = parse(`${fig(1, 'Figure 1. One.')}${fig(2, 'Figure 2. Two.')}`);
+  const sent = [];
+  run(script, doc, { webkit: { messageHandlers: { fig: { postMessage: (x) => sent.push(x) } } } });
+  const cards = doc.querySelectorAll('.m-figcard');
+  const key = (target, k) => doc.dispatch({ type: 'keydown', key: k, target });
+  assert.equal(key(cards[1], 'Enter').defaultPrevented, true);
+  assert.equal(sent.at(-1).index, 1);
+  key(cards[0], ' ');
+  assert.equal(sent.at(-1).index, 0);
+  // other keys, and keys elsewhere, are the page's
+  const n = sent.length;
+  assert.notEqual(key(cards[0], 'a').defaultPrevented, true);
+  assert.notEqual(key(doc.querySelector('figcaption'), 'Enter').defaultPrevented, true);
+  assert.equal(sent.length, n);
+});

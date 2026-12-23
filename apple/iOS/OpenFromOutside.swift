@@ -11,22 +11,25 @@ final class OpenFromOutside: ObservableObject {
 
     /// The paper to open; cleared by whoever opens it.
     @Published var paperID: String?
+    /// The window the link came to (iPad: there can be several): that one opens it.
+    private(set) var scene: UUID?
 
     /// Handles a `lunta://` link the app was opened with. True when it was one of ours.
     @discardableResult
-    func handle(_ url: URL) -> Bool {
+    func handle(_ url: URL, scene: UUID? = nil) -> Bool {
         guard url.scheme == "lunta", url.host == "open",
               let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                   .queryItems?.first(where: { $0.name == "id" })?.value, !id.isEmpty
         else { return false }
+        self.scene = scene
         paperID = id
         return true
     }
 
     /// Takes the ask, once the paper is in the library. A library still opening or syncing may not
     /// have it yet, so it waits a little rather than dropping the tap on the floor.
-    func take(_ id: String, _ model: LibraryModel, _ open: @escaping (String) -> Void) {
-        guard paperID == id else { return }
+    func take(_ id: String, _ model: LibraryModel, here: UUID? = nil, _ open: @escaping (String) -> Void) {
+        guard paperID == id, SceneRouter.shared.isFor(scene, here: here) else { return }
         paperID = nil
         if model.paper(id) != nil { open(id); return }
         Task { @MainActor in

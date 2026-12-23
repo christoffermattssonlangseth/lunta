@@ -858,7 +858,7 @@ struct AddedCard: View {
                     Image(systemName: icon(o.kind)).foregroundStyle(color(o.kind))
                     VStack(alignment: .leading, spacing: 1) {
                         Text(o.title).lineLimit(2).font(.callout)
-                        Text(o.kind == .attached ? "PDF attached to a paper you already had" : o.kind == .added ? "Added · \(o.file)" : o.file)
+                        Text(o.kind == .attached ? "PDF attached to a paper you already had" : o.kind == .alreadyInLibrary ? "Already in your library" : o.kind == .added ? "Added · \(o.file)" : o.file)
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 6)
@@ -882,20 +882,17 @@ struct AddedCard: View {
         }
     }
 
-    private var headline: String {
-        let ok = model.addOutcomes.filter { $0.kind != .failed }.count
-        let bad = model.addOutcomes.count - ok
-        if bad == 0 { return ok == 1 ? "PDF added" : "\(ok) PDFs added" }
-        if ok == 0 { return "Couldn't add \(bad == 1 ? "the PDF" : "\(bad) PDFs")" }
-        return "\(ok) added, \(bad) couldn't be added"
-    }
+    private var headline: String { LibraryModel.AddOutcome.headline(model.addOutcomes) }
 
     private func icon(_ k: LibraryModel.AddOutcome.Kind) -> String {
-        switch k { case .added: return "checkmark.circle.fill"; case .attached: return "paperclip.circle.fill"; case .failed: return "exclamationmark.triangle.fill" }
+        switch k {
+        case .added: return "checkmark.circle.fill"; case .attached: return "paperclip.circle.fill"
+        case .alreadyInLibrary: return "books.vertical.circle.fill"; case .failed: return "exclamationmark.triangle.fill"
+        }
     }
 
     private func color(_ k: LibraryModel.AddOutcome.Kind) -> Color {
-        switch k { case .added: return .luntaTeal; case .attached: return .luntaCopper; case .failed: return .orange }
+        switch k { case .added: return .luntaTeal; case .attached: return .luntaCopper; case .alreadyInLibrary: return .secondary; case .failed: return .orange }
     }
 }
 

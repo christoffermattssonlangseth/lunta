@@ -46,7 +46,10 @@ final class PencilReadingTests: XCTestCase {
         let edge = origin.withOffset(CGVector(dx: page.frame.maxX - 10, dy: f.minY + 50))
         word.press(forDuration: 1, thenDragTo: edge, withVelocity: .slow, thenHoldForDuration: 1.8)
         XCTAssertTrue(app.staticTexts["Tap where the highlight should end"].firstMatch.waitForExistence(timeout: 4))
-        XCTAssertEqual(Int(label.label.prefix(while: { $0.isNumber })), next)
+        // (the turn can still be sliding when the finger lifts, later on a busy machine: let it settle)
+        let shown = { Int(label.label.prefix(while: { $0.isNumber })) }
+        for _ in 0..<10 where shown() != next { Thread.sleep(forTimeInterval: 0.5) }
+        XCTAssertEqual(shown(), next, "the page didn't turn once (from \(before) to \(label.label))")
     }
 
     /// In pages, strokes over several paragraphs: both columns, two pages on, each stroke along a
@@ -112,11 +115,91 @@ final class PencilReadingTests: XCTestCase {
         XCTAssertGreaterThan(report.count, 3, "too few paragraphs stroked")
     }
 
+    /// A double-tap on the Pencil set to "Switch between current tool and eraser": a stroke then rubs out
+    /// the highlight it crosses, Undo gives it back, and another double-tap brings the highlighter back.
+    /// (The simulator has no Pencil: a Darwin notification stands in for the double-tap, and
+    /// `-pencilTapAction` for the setting.)
+    func testDoubleTapEraser() throws {
+        let f = try openParagraph(opening: "Cells in the developing cortex", paged: false, pencil: true,
+                                  extra: ["-pencilTapAction", "switchEraser"])
+        let before = quotes()
+        let y = f.minY + min(10, f.height / 2)
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let a = origin.withOffset(CGVector(dx: f.minX + 4, dy: y)), b = origin.withOffset(CGVector(dx: f.minX + min(110, f.width - 4), dy: y))
+        a.press(forDuration: 0.05, thenDragTo: b)
+        Thread.sleep(forTimeInterval: 2)
+        let added = quotes().subtracting(before)
+        XCTAssertEqual(added.count, 1, "the stroke didn't highlight: \(added)")
+
+        pencilDoubleTap("Cells in the developing cortex")   // the eraser
+        Thread.sleep(forTimeInterval: 1)
+        a.press(forDuration: 0.05, thenDragTo: b)
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertEqual(quotes().subtracting(before), [], "the eraser's stroke didn't rub the highlight out")
+
+        let undo = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Undo Highlight")).firstMatch
+        XCTAssertTrue(undo.waitForExistence(timeout: 3), "no Undo for the erased highlight")
+        undo.tap()
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertEqual(quotes().subtracting(before), added, "Undo didn't bring the erased highlight back")
+
+        // the highlighter again: a stroke along another line highlights
+        pencilDoubleTap("Cells in the developing cortex")
+        Thread.sleep(forTimeInterval: 1)
+        let y2 = y + 24
+        origin.withOffset(CGVector(dx: f.minX + 4, dy: y2)).press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: f.minX + min(110, f.width - 4), dy: y2)))
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertEqual(quotes().subtracting(before).count, 2, "the highlighter didn't come back")
+    }
+
+    /// A double-tap set to "Show color palette": the palette at the Pencil, its Add Note opening the note
+    /// editor with the note field ready for handwriting; and a long press does the same.
+    func testPaletteAndNoteForHandwriting() throws {
+        let f = try openParagraph(opening: "Cells in the developing cortex", paged: false, pencil: true,
+                                  extra: ["-pencilTapAction", "showColorPalette"])
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let p = origin.withOffset(CGVector(dx: f.midX, dy: f.minY + min(10, f.height / 2)))
+        pencilDoubleTap("Cells in the developing cortex")
+        // (an edit menu's items: buttons or menu items, depending on the system)
+        let item = { (name: String) in self.app.descendants(matching: .any).matching(identifier: name).firstMatch }
+        let addNote = item("Add Note")
+        shot("palette")
+        XCTAssertTrue(addNote.waitForExistence(timeout: 6), "no palette:\n\(app.debugDescription.prefix(4000))")
+        XCTAssertTrue(item("Eraser").exists, "no Eraser in the palette")
+        item("Green").tap()
+        Thread.sleep(forTimeInterval: 0.5)
+
+        p.press(forDuration: 0.8)
+        try assertNoteReadyForHandwriting("long press")
+    }
+
+    /// The stand-in for a double-tap on the Pencil (the simulator has none): a Darwin notification the
+    /// app's debug build takes for one (PencilReader.testTapped). Hovering is unknown there, so the
+    /// palette shows at the Pencil's last point, or the page's middle.
+    private func pencilDoubleTap(_ opening: String) {
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                             CFNotificationName("com.lunta.test.pencilTap" as CFString), nil, nil, true)
+        Thread.sleep(forTimeInterval: 1)
+    }
+
+    private func assertNoteReadyForHandwriting(_ how: String) throws {
+        // (a new note is a draft until Save: "New Note")
+        let nav = app.navigationBars.matching(NSPredicate(format: "identifier IN %@", ["New Note", "Highlight"])).firstMatch
+        XCTAssertTrue(nav.waitForExistence(timeout: 5), "\(how): the note editor didn't open")
+        Thread.sleep(forTimeInterval: 1.5)
+        let field = app.descendants(matching: .any).matching(NSPredicate(format: "placeholderValue == %@", "Add a note")).firstMatch
+        XCTAssertTrue(field.exists, "\(how): no note field")
+        let focused = (field.value(forKey: "hasKeyboardFocus") as? Bool) ?? false
+        shot("note editor (\(how))")
+        XCTAssertTrue(focused, "\(how): the note field isn't ready for handwriting")
+        app.buttons["Cancel"].firstMatch.tap()
+    }
+
     // MARK: -
 
     private enum TestError: Error { case offscreen }
 
-    private func openParagraph(opening: String, find: String? = nil, paged: Bool, pencil: Bool) throws -> CGRect {
+    private func openParagraph(opening: String, find: String? = nil, paged: Bool, pencil: Bool, extra: [String] = []) throws -> CGRect {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .pad, "the Pencil in the reading view is iPad only")
         // portrait: the reader has the whole width, and the abstract is on screen as the paper opens
         XCUIDevice.shared.orientation = .portrait
@@ -127,6 +210,7 @@ final class PencilReadingTests: XCTestCase {
                                "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
                                "-openPaper", "fx:reading"]
         if pencil { app.launchArguments.append("-pencilAnyInput") }
+        app.launchArguments += extra
         for k in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"] {
             app.launchEnvironment[k] = "http://127.0.0.1:9"
         }

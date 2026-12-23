@@ -9,11 +9,12 @@ struct ReaderAppearanceSheet: View {
     @AppStorage(FigureSetting.key) private var cards = true
     @ObservedObject private var voice = PhoneVoice.shared
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Text Size") {
+                Section {
                     HStack(spacing: 16) {
                         Button { fontScale = ReaderTextSize.step(fontScale, by: -1) } label: {
                             Image(systemName: "textformat.size.smaller").frame(maxWidth: .infinity, minHeight: 36)
@@ -29,6 +30,14 @@ struct ReaderAppearanceSheet: View {
                     }
                     .buttonStyle(.borderless)
                     .font(.title3)
+                } header: {
+                    Text("Text Size")
+                } footer: {
+                    // (the reading text follows the system's text size too: ReaderTextSize.scaled)
+                    let system = ReaderTextSize.systemFactor(typeSize)
+                    if abs(system - 1) > 0.01 {
+                        Text("The text also follows the text size set in Settings (\(Int((system * 100).rounded()))%).")
+                    }
                 }
                 Section("Theme") {
                     HStack(spacing: 10) {
@@ -44,7 +53,7 @@ struct ReaderAppearanceSheet: View {
                                 }
                                 .frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.plain).pointerCue()
                             .accessibilityAddTraits(themeRaw == t.rawValue ? .isSelected : [])
                         }
                     }
@@ -84,5 +93,20 @@ struct ReaderAppearanceSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
+    }
+}
+
+extension ReaderTextSize {
+    /// The system's text size (Dynamic Type) as a factor of its default (Large): what body text is
+    /// at that size over its default 17 pt (0.82 at the smallest, 3.1 at the largest accessibility size).
+    static func systemFactor(_ size: DynamicTypeSize) -> Double {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
+        return Double(UIFontMetrics(forTextStyle: .body).scaledValue(for: 17, compatibleWith: traits) / 17)
+    }
+
+    /// The reading view's text scale: the reader's own (`scale`, 0.7–2.2) times the system's text
+    /// size, kept to 0.5–4 (beyond that a line holds a word or two).
+    static func scaled(_ scale: Double, by size: DynamicTypeSize) -> Double {
+        min(4, max(0.5, ((scale * systemFactor(size)) * 100).rounded() / 100))
     }
 }

@@ -159,6 +159,7 @@ private final class BackgroundWork {
 /// The file picker, the folder question, the result and the help, on the whole library (iPhone and iPad).
 struct LibraryImportFlow: ViewModifier {
     @EnvironmentObject var model: LibraryModel
+    @Environment(\.luntaScene) private var scene
     @ObservedObject private var importer = LibraryImporter.shared
     @State private var kind: LibraryImporter.Kind = .library
     @State private var folderName = ""
@@ -166,12 +167,13 @@ struct LibraryImportFlow: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onChange(of: importer.picking) { _, k in if let k { kind = k } }
-            .fileImporter(isPresented: Binding(get: { importer.picking != nil }, set: { if !$0 { importer.picking = nil } }),
+            // (each in the window it was asked for in, not in every library window: Scenes.swift)
+            .fileImporter(isPresented: Binding(get: { importer.picking != nil }, set: { if !$0 { importer.picking = nil } }).inScene("importPick", scene),
                           allowedContentTypes: Self.types(importer.picking ?? kind)) { r in
                 if case .success(let url) = r { importer.picked(url, kind: kind, model: model) }
             }
             .alert("Put the imported papers in a folder?",
-                   isPresented: Binding(get: { importer.asking != nil }, set: { if !$0 { importer.asking = nil } }),
+                   isPresented: Binding(get: { importer.asking != nil }, set: { if !$0 { importer.asking = nil } }).inScene("importAsk", scene),
                    presenting: importer.asking) { p in
                 TextField("Folder name", text: $folderName)
                 Button("Import into Folder") { importer.run(p, folder: folderName, model: model) }
@@ -182,7 +184,7 @@ struct LibraryImportFlow: ViewModifier {
             }
             .onChange(of: importer.asking?.id) { folderName = importer.asking?.source.suggestedFolder ?? "" }
             .alert("Import into which folder?",
-                   isPresented: Binding(get: { importer.askingBib != nil }, set: { if !$0 { importer.askingBib = nil } }),
+                   isPresented: Binding(get: { importer.askingBib != nil }, set: { if !$0 { importer.askingBib = nil } }).inScene("importAskBib", scene),
                    presenting: importer.askingBib) { p in
                 TextField("Folder name", text: $folderName)
                 Button("Import") { importer.runBib(p, folder: folderName, model: model) }
@@ -191,11 +193,11 @@ struct LibraryImportFlow: ViewModifier {
                 Text("Each entry of “\(p.file.lastPathComponent)” is looked up (DOI, arXiv, Crossref) and added with its citation key, so \\cite{…} keeps working in the folder's BibTeX file.")
             }
             .onChange(of: importer.askingBib?.id) { folderName = importer.askingBib?.file.deletingPathExtension().lastPathComponent ?? "" }
-            .sheet(item: $model.bibImport) { r in BibImportReportView(result: r) }
-            .alert(importer.result?.title ?? "", isPresented: Binding(get: { importer.result != nil }, set: { if !$0 { importer.result = nil } })) {
+            .sheet(item: $model.bibImport.inScene("bibImport", scene, id: { AnyHashable($0.id) })) { r in BibImportReportView(result: r) }
+            .alert(importer.result?.title ?? "", isPresented: Binding(get: { importer.result != nil }, set: { if !$0 { importer.result = nil } }).inScene("importResult", scene)) {
                 Button("OK") { importer.result = nil }
             } message: { Text(importer.result?.message ?? "") }
-            .sheet(isPresented: $importer.showingHelp) { MovingToLuntaHelp() }
+            .sheet(isPresented: $importer.showingHelp.inScene("importHelp", scene)) { MovingToLuntaHelp() }
     }
 }
 
@@ -235,7 +237,8 @@ struct ImportMenuItems: View {
         Button("Import BibTeX (Keep Citation Keys)", systemImage: "curlybraces") { LibraryImporter.shared.start(.bibKeys) }
         Button("Moving from Zotero, Mendeley…", systemImage: "questionmark.circle") { LibraryImporter.shared.showingHelp = true }
         Divider()
-        CheckMenuItems(check: { NotificationCenter.default.post(name: .luntaCheckLibrary, object: nil) })
+        // (the window asked from checks: one check, however many library windows there are)
+        CheckMenuItems(check: { NotificationCenter.default.post(name: .luntaCheckLibrary, object: SceneRouter.shared.key) })
     }
 }
 

@@ -47,7 +47,7 @@ struct NowPlayingBar: View {
         VStack(spacing: 0) {
             if let n = now.narrator, n !== except, !n.items.isEmpty {
                 NowPlayingContent(narrator: n, style: style)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .motionTransition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .animation(.easeOut(duration: 0.2), value: now.narrator.map(ObjectIdentifier.init))
@@ -145,7 +145,7 @@ private struct NowPlayingContent: View {
         #if os(macOS)
         openWindow(value: id)   // brings its reader forward, or opens one that takes the narration over
         #else
-        NotificationCenter.default.post(name: .luntaReadPaper, object: id)
+        ReadPaper.post(id)
         #endif
     }
 }

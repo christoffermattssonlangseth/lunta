@@ -30,6 +30,9 @@ struct PageSelection: Codable {
     /// "summary" when the passage is in the paper's summary card (PaperSummary.swift), which has a
     /// text of its own; "" (left out) for the paper's own text.
     var space: String?
+    /// A passage selected in the PDF: where it is on each of its pages (Annotation.spans), so the
+    /// PDF draws it there. Nil (left out) in the reading view.
+    var spans: String?
 
     /// Where a highlight of this passage belongs: the summary's text, or the reading view's.
     var location: String { space == Annotation.summaryLocation ? Annotation.summaryLocation : "epub" }
@@ -371,7 +374,7 @@ extension ReaderAssets {
       window.luntaShowAnnotation = function(id){
         var m = document.querySelector('mark[data-ann="' + id + '"]'); if (!m) return false;
         if (window.luntaMarkJump) window.luntaMarkJump();
-        m.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        m.scrollIntoView({ behavior: window.__luntaReduceMotion ? 'instant' : 'smooth', block: 'center' });
         document.querySelectorAll('mark[data-ann="' + id + '"]').forEach(function(x){
           x.classList.add('m-flash'); setTimeout(function(){ x.classList.remove('m-flash'); }, 1800); });
         return true;
@@ -430,27 +433,83 @@ extension ReaderAssets {
       // the page text from s to e (offsets in this page's text) as a selection of it: the figure viewer's
       // caption (FigureViewer.swift) gives the passage selected there so
       window.luntaPassage = function(s, e){ return selectionJSON(fullText(textNodes()), s, e); };
+      // The text offset under a point of the Pencil, or -1 when the point isn't on text. WebKit gives
+      // the nearest caret wherever the point is: in the gap between paragraphs, in a margin or on a
+      // figure that is a caret between elements or one lines away, and a stroke's end there took in
+      // text the Pencil never touched. So the caret must be in text, and a character beside it on the
+      // line under the point.
       function caretOffset(nodes, x, y){
         var r = document.caretRangeFromPoint && document.caretRangeFromPoint(x, y);
-        if (!r) return -1;
-        // between blocks or beside an image: the first text after that point
-        return pointOffset(nodes, r.startContainer, r.startOffset);
+        if (!r || !r.startContainer || r.startContainer.nodeType !== 3) return -1;
+        if (!onGlyph(r.startContainer, r.startOffset, x, y)) return -1;
+        return offsetOf(nodes, r.startContainer, r.startOffset);
+      }
+      function onGlyph(n, off, x, y){
+        if (!document.createRange) return true;   // (no layout to look at)
+        var t = n.nodeValue, cands = [off, off - 1, off + 1, off - 2], el = n.parentNode;
+        for (var k = 0; k < cands.length; k++) {
+          var i = cands[k];
+          if (i < 0 || i >= t.length || /\s/.test(t[i])) continue;
+          var g = document.createRange(); g.setStart(n, i); g.setEnd(n, i + 1);
+          var rs = g.getClientRects(), b = rs && rs[0];
+          if (!b || !b.height) continue;
+          // its line (a stroke runs between the lines' glyphs as often as over them)
+          var tol = Math.max(6, b.height * 0.6);
+          if (y < b.top - tol || y > b.bottom + tol) continue;
+          // and its block, give or take a little: a stroke may run on past a line's last word
+          var blk = el && el.closest ? el.closest(blockSel) : null;
+          var box = blk && blk.getBoundingClientRect ? blk.getBoundingClientRect() : b, hx = Math.max(24, b.height * 1.5);
+          return x >= box.left - hx && x <= box.right + hx;
+        }
+        return false;
+      }
+      // The Pencil's layout when a stroke begins: the page loaded, where it is scrolled or turned to,
+      // and its size. A stroke resolved after the page moved (a fling still running, Split View
+      // resized, another chapter loaded) would be read against text that was never under it.
+      var layoutLoad = Math.random().toString(36).slice(2);
+      window.luntaLayoutToken = function(){
+        return [layoutLoad, window.scrollX, window.scrollY, window.innerWidth, window.innerHeight].join(' ');
+      };
+      function sameLayout(token){
+        if (!token) return true;
+        var o = String(token).split(' ');
+        return o[0] === layoutLoad && Math.abs(o[1] - window.scrollX) < 2 && Math.abs(o[2] - window.scrollY) < 2 &&
+               Math.abs(o[3] - window.innerWidth) < 1 && Math.abs(o[4] - window.innerHeight) < 1;
       }
       var wordChar = /[\p{L}\p{N}\p{M}_'’\-]/u;
-      window.luntaSelectionBetween = function(x1, y1, x2, y2){
+      // From the word under the stroke's start to the word under its end. `via`: the stroke's points
+      // between them ([x, y, x, y, …]); an end that isn't on text (begun in the margin, lifted beside a
+      // figure) is the first or last of them that is.
+      window.luntaSelectionBetween = function(x1, y1, x2, y2, via){
         var nodes = textNodes(), text = fullText(nodes);
-        var a = caretOffset(nodes, x1, y1), b = caretOffset(nodes, x2, y2);
+        var pts = [x1, y1].concat(via || [], [x2, y2]), n = pts.length / 2, a = -1, b = -1, i, j;
+        for (i = 0; i < n && a < 0; i++) a = caretOffset(nodes, pts[2 * i], pts[2 * i + 1]);
+        for (j = n - 1; j >= i - 1 && b < 0; j--) b = caretOffset(nodes, pts[2 * j], pts[2 * j + 1]);
         if (a < 0 || b < 0) return '';
         // whole words at both ends (not into the block before or after)
         var w = wholeWords(text, blockStarts(nodes), Math.min(a, b), Math.max(a, b));
         return selectionJSON(text, w[0], w[1]);
       };
-      // the stroke's passage coloured at once (as in highlight mode); the app saves it and redraws
-      window.luntaPencilHighlight = function(x1, y1, x2, y2, color){
-        if (document.body.classList.contains('listening')) return '';
-        var j = window.luntaSelectionBetween(x1, y1, x2, y2); if (!j) return '';
+      // the stroke's passage coloured at once (as in highlight mode); the app saves it and redraws.
+      // `token`: luntaLayoutToken() as the stroke began (nothing is marked if the page has moved since)
+      window.luntaPencilHighlight = function(x1, y1, x2, y2, color, via, token){
+        if (document.body.classList.contains('listening') || !sameLayout(token)) return '';
+        var j = window.luntaSelectionBetween(x1, y1, x2, y2, via); if (!j) return '';
         try { var o = JSON.parse(j), s0 = o.start - base(); wrap(textNodes(), s0, s0 + o.quote.length, { id: '__pending', color: color || 'yellow' }); } catch (x) {}
         return j;
+      };
+      // The Pencil as an eraser: the highlights under a stroke's points ([x, y, x, y, …]), as a JSON
+      // list of their ids (an explanation is the assistant's, not a highlight: it isn't rubbed out)
+      window.luntaHighlightsUnder = function(pts, token){
+        if (!sameLayout(token)) return '[]';
+        var ids = [];
+        for (var i = 0; i + 1 < pts.length; i += 2) {
+          var el = document.elementFromPoint(pts[i], pts[i + 1]);
+          var m = el && el.closest ? el.closest('mark.m-hl[data-ann]') : null;
+          var id = m && m.getAttribute('data-ann');
+          if (id && id !== '__pending' && !/\bm-ex\b/.test(m.className) && ids.indexOf(id) < 0) ids.push(id);
+        }
+        return JSON.stringify(ids);
       };
       // A new highlight from s to e: the highlights already drawn that it overlaps or touches, and
       // the passage covering all of them (so they become one highlight instead of one replacing
@@ -550,7 +609,12 @@ extension ReaderAssets {
         var o = JSON.parse(j); o.id = ext.id;
         return JSON.stringify(o);
       };
-      window.luntaExtendTo = function(x, y){ return ext ? window.luntaExtendToOffset(caretOffset(textNodes(), x, y)) : ''; };
+      // (a finger's tap: near the word is near enough, and one between blocks is the text after it)
+      window.luntaExtendTo = function(x, y){
+        if (!ext) return '';
+        var r = document.caretRangeFromPoint && document.caretRangeFromPoint(x, y), nodes = textNodes();
+        return window.luntaExtendToOffset(r ? pointOffset(nodes, r.startContainer, r.startOffset) : -1);
+      };
       // a selection handle dragged (the app says so in pages): a drag that became a pending
       // Highlight to… at the page's edge ends when the finger lifts, which is no tap on the end word
       var dragEndAt = 0;
@@ -679,11 +743,6 @@ extension ReaderController {
     }
 
     func pageSelection() async -> PageSelection? {
-        // a passage the Pencil marked (PencilReader.swift) stands in for the selection, once
-        if let (sel, at) = pencilSelection {
-            pencilSelection = nil
-            if Date().timeIntervalSince(at) < 5 { return sel }
-        }
         guard let json = try? await webView?.evaluateJavaScript("luntaSelection()") as? String,
               let data = json.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(PageSelection.self, from: data)
@@ -793,17 +852,17 @@ extension LibraryModel {
     /// `location`: nil (the usual) takes it from the passage — the paper's text, or the summary card's.
     func addHighlight(_ paper: String, _ s: PageSelection, color: HighlightColor = .yellow, note: String = "",
                       location: String? = nil, undo: UndoManager? = nil) -> Annotation? {
-        let a = Annotation(id: "", paperId: paper, kind: note.isEmpty ? .highlight : .note, color: color.rawValue,
-                           location: location ?? s.location, position: String(s.start), quote: s.quote, prefix: s.prefix, suffix: s.suffix,
-                           note: note, created: 0, modified: 0)
-        do {
-            let saved = try lib.saveAnnotation(a: a)
-            reload()
-            undo?.registerUndo(withTarget: self) { m in MainActor.assumeIsolated { m.deleteAnnotation(saved, undo: undo) } }
-            undo?.setActionName(note.isEmpty ? "Highlight" : "Note")
-            return saved
-        }
-        catch { errorMessage = error.readable; return nil }
+        var d = draftHighlight(paper, s, color: color, location: location)
+        d.annotation.note = note
+        return commitDraft(d, undo: undo)
+    }
+
+    /// A new highlight of `s`, not saved yet (Add Note in the PDF: saved by the note editor's Save).
+    func draftHighlight(_ paper: String, _ s: PageSelection, color: HighlightColor = .yellow, location: String? = nil) -> HighlightDraft {
+        HighlightDraft(annotation: Annotation(
+            id: "", paperId: paper, kind: .highlight, color: color.rawValue, location: location ?? s.location,
+            position: String(s.start), quote: s.quote, prefix: s.prefix, suffix: s.suffix,
+            note: "", created: 0, modified: 0, spans: s.spans ?? ""))
     }
 
     /// Adds a highlight in the reading view. One that overlaps (or touches) highlights already there
@@ -812,9 +871,16 @@ extension LibraryModel {
     /// puts them back as they were.
     func addHighlightMerging(_ paper: String, _ sel: PageSelection, color: HighlightColor = .yellow,
                              controller: ReaderController, undo: UndoManager? = nil) async -> Annotation? {
-        guard let (ids, passage) = await controller.mergeRange(sel) else { return addHighlight(paper, sel, color: color, undo: undo) }
+        commitDraft(await draftHighlightMerging(paper, sel, color: color, controller: controller), undo: undo)
+    }
+
+    /// The highlight addHighlightMerging would make, not saved yet: Add Note (and a note made with
+    /// the Pencil) opens the editor on it, and only its Save changes the paper's highlights.
+    func draftHighlightMerging(_ paper: String, _ sel: PageSelection, color: HighlightColor = .yellow,
+                               controller: ReaderController) async -> HighlightDraft {
+        guard let (ids, passage) = await controller.mergeRange(sel) else { return draftHighlight(paper, sel, color: color) }
         let olds = annotations(paper).filter { ids.contains($0.id) && $0.location == "epub" }
-        guard var merged = olds.first else { return addHighlight(paper, sel, color: color, undo: undo) }
+        guard var merged = olds.first else { return draftHighlight(paper, sel, color: color) }
         let notes = olds.map { $0.note.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         merged.quote = passage.quote
         merged.prefix = passage.prefix
@@ -823,11 +889,28 @@ extension LibraryModel {
         merged.color = color.rawValue
         merged.note = notes.joined(separator: "\n\n")
         merged.kind = merged.note.isEmpty ? .highlight : .note
+        return HighlightDraft(annotation: merged, originals: olds)
+    }
+
+    /// Saves a draft (with the colour and note it has now) as one change: Undo takes it away again,
+    /// putting back the highlights it folded in as they were.
+    @discardableResult
+    func commitDraft(_ d: HighlightDraft, undo: UndoManager? = nil) -> Annotation? {
+        var a = d.annotation
+        if !a.isFigureMark && !a.isExplanation { a.kind = a.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .highlight : .note }
+        // the highlights it folds in as they are now (synced from another device while the note was written)
+        let now = annotations(a.paperId)
+        let olds = d.originals.map { o in now.first { $0.id == o.id } ?? o }
         do {
-            let saved = try lib.saveAnnotation(a: merged)
+            let saved = try lib.saveAnnotation(a: a)
             for o in olds.dropFirst() { try? lib.deleteAnnotation(paper: o.paperId, id: o.id) }
-            reload()
-            registerMergeUndo(merged: saved, originals: olds, undo: undo)
+            annotationsChanged()
+            if olds.isEmpty {
+                undo?.registerUndo(withTarget: self) { m in MainActor.assumeIsolated { m.deleteAnnotation(saved, undo: undo) } }
+                undo?.setActionName(Self.undoName(saved))
+            } else {
+                registerMergeUndo(merged: saved, originals: olds, undo: undo)
+            }
             return saved
         } catch { errorMessage = error.readable; return nil }
     }
@@ -854,39 +937,49 @@ extension LibraryModel {
         do {
             let saved = try lib.saveAnnotation(a: merged)
             for o in olds.dropFirst() { try? lib.deleteAnnotation(paper: o.paperId, id: o.id) }
-            reload()
+            annotationsChanged()
             registerMergeUndo(merged: saved, originals: olds, undo: undo)
             return saved
         } catch { errorMessage = error.readable; return nil }
     }
 
     private func registerMergeUndo(merged: Annotation, originals: [Annotation], undo: UndoManager?) {
+        let name = Self.undoName(merged)
         undo?.registerUndo(withTarget: self) { m in MainActor.assumeIsolated {
             // undo: the highlights as they were (the first keeps the merged one's id)
             for o in originals { _ = try? m.lib.saveAnnotation(a: o) }
-            m.reload()
+            m.annotationsChanged()
             undo?.registerUndo(withTarget: m) { m in MainActor.assumeIsolated {
                 _ = try? m.lib.saveAnnotation(a: merged)
                 for o in originals.dropFirst() { try? m.lib.deleteAnnotation(paper: o.paperId, id: o.id) }
-                m.reload()
+                m.annotationsChanged()
                 m.registerMergeUndo(merged: merged, originals: originals, undo: undo)
             } }
-            undo?.setActionName("Highlight")
+            undo?.setActionName(name)
         } }
-        undo?.setActionName("Highlight")
+        undo?.setActionName(name)
     }
 
     func saveAnnotation(_ a: Annotation) {
         var a = a
         if !a.isFigureMark && !a.isExplanation { a.kind = a.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .highlight : .note }
         do { _ = try lib.saveAnnotation(a: a) } catch { errorMessage = error.readable }
-        reload()
+        annotationsChanged()
+    }
+
+    /// Saves a highlight changed in its editor (its colour, its note); Undo gives back what it was.
+    func updateAnnotation(_ a: Annotation, undo: UndoManager? = nil) {
+        guard let old = annotations(a.paperId).first(where: { $0.id == a.id }) else { saveAnnotation(a); return }
+        guard old.color != a.color || old.note != a.note else { return }
+        saveAnnotation(a)
+        undo?.registerUndo(withTarget: self) { m in MainActor.assumeIsolated { m.updateAnnotation(old, undo: undo) } }
+        undo?.setActionName(old.note != a.note ? (a.isExplanation ? "Explanation" : "Note") : "Color")
     }
 
     /// Deletes a highlight; with an undo manager, undo puts it back as it was (same id, colour, note).
     func deleteAnnotation(_ a: Annotation, undo: UndoManager? = nil) {
         try? lib.deleteAnnotation(paper: a.paperId, id: a.id)
-        reload()
+        annotationsChanged()
         if a.isPaperSummary { NotificationCenter.default.post(name: .luntaPaperSummaryChanged, object: a.paperId) }
         undo?.registerUndo(withTarget: self) { m in MainActor.assumeIsolated { m.restoreAnnotation(a, undo: undo) } }
         undo?.setActionName(Self.undoName(a))
@@ -898,7 +991,7 @@ extension LibraryModel {
         var n = a
         n.color = c.rawValue
         do { _ = try lib.saveAnnotation(a: n) } catch { errorMessage = error.readable; return }
-        reload()
+        annotationsChanged()
         undo?.registerUndo(withTarget: self) { m in
             MainActor.assumeIsolated { m.recolorHighlight(n, to: HighlightColor(rawValue: a.color) ?? .yellow, undo: undo) }
         }
@@ -914,7 +1007,7 @@ extension LibraryModel {
     /// Puts back a deleted highlight (undo of a delete, or redo of a highlight).
     func restoreAnnotation(_ a: Annotation, undo: UndoManager? = nil) {
         do { _ = try lib.saveAnnotation(a: a) } catch { errorMessage = error.readable; return }
-        reload()
+        annotationsChanged()
         if a.isPaperSummary { NotificationCenter.default.post(name: .luntaPaperSummaryChanged, object: a.paperId) }
         undo?.registerUndo(withTarget: self) { m in MainActor.assumeIsolated { m.deleteAnnotation(a, undo: undo) } }
         undo?.setActionName(Self.undoName(a))
@@ -932,18 +1025,33 @@ extension EnvironmentValues {
 
 // MARK: - Editing one highlight
 
+/// A highlight with a note being written (Add Note, or a note made with the Pencil), not saved
+/// yet: the note editor's Save saves it, as one change for Undo; Cancel, or the editor swiped
+/// away, leaves the paper's highlights as they were.
+struct HighlightDraft: Identifiable {
+    let id = UUID()
+    /// What Save writes (with the editor's colour and note): a new highlight (no id yet), or the
+    /// first of the highlights already there that it overlaps, stretched over them all.
+    var annotation: Annotation
+    /// The highlights already there that it folds in (the first keeps its id); none: a new one.
+    var originals: [Annotation] = []
+}
+
 struct AnnotationEditor: View {
     @EnvironmentObject var model: LibraryModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.highlightUndo) private var undo
     @State var annotation: Annotation
+    /// A new note (`annotation` is its draft): nothing is saved until Save.
+    var draft: HighlightDraft? = nil
     /// Extend… : the reading view takes over (the next tap there ends the highlight); nil: not offered.
     var onExtend: (() -> Void)? = nil
+    /// A note just made with the Pencil: the note field gets the focus as the editor opens, ready for
+    /// handwriting (Scribble). It belongs to this editor, so no other one opened meanwhile takes it.
+    var handwrite = false
     var onDone: () -> Void = {}
     @FocusState private var noteFocused: Bool
-    /// Set just before a note made with the Pencil opens here: the note field gets the focus,
-    /// ready for handwriting.
-    static var focusNext: Date?
+    @State private var keepFocusUntil: Date?
 
     var body: some View {
         // a region marked on a figure has its own editor (FigureMarks.swift)
@@ -964,7 +1072,7 @@ struct AnnotationEditor: View {
                                 Circle().fill(c.color).frame(width: 28, height: 28)
                                     .overlay(Circle().stroke(Color.primary, lineWidth: annotation.color == c.rawValue ? 2.5 : 0))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.plain).pointerCue()
                             .accessibilityLabel(c.name)
                             .accessibilityAddTraits(annotation.color == c.rawValue ? .isSelected : [])
                         }
@@ -983,35 +1091,57 @@ struct AnnotationEditor: View {
                         #endif
                 }
                 Section {
-                    if let onExtend {
+                    if let onExtend, draft == nil {
                         Button("Extend…") {
                             // a colour or note changed here first is kept
-                            if let cur = model.annotations(annotation.paperId).first(where: { $0.id == annotation.id }),
-                               cur.color != annotation.color || cur.note != annotation.note { model.saveAnnotation(annotation) }
+                            model.updateAnnotation(annotation, undo: undo)
                             dismiss(); onExtend()
                         }
                     }
                     Button("Copy Quote") { copyText(annotation.quote) }
-                    Button("Delete Highlight", role: .destructive) {
-                        model.deleteAnnotation(annotation, undo: undo); onDone(); dismiss()
+                    // (a new note isn't saved yet: Cancel leaves it)
+                    if draft == nil {
+                        Button("Delete Highlight", role: .destructive) {
+                            model.deleteAnnotation(annotation, undo: undo); onDone(); dismiss()
+                        }
                     }
                 }
             }
             .formStyle(.grouped)
-            .onAppear {
-                guard let t = Self.focusNext else { return }
-                Self.focusNext = nil
-                guard Date().timeIntervalSince(t) < 5 else { return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { noteFocused = true }
+            .task {
+                guard handwrite else { return }
+                // once the sheet is up: a field focused while it is still sliding in doesn't keep the focus
+                // (this editor's own task: it ends with the editor)
+                try? await Task.sleep(for: .milliseconds(500))
+                // for the first few seconds the field takes the focus back if something else takes it
+                // (the Pencil's palette closing hands it back to the page, later on a busy iPad)
+                keepFocusUntil = .now + 3
+                noteFocused = true
+                // (a sheet still sliding in on a busy iPad may not take it the first time)
+                try? await Task.sleep(for: .milliseconds(700))
+                if !noteFocused { noteFocused = true }
             }
-            .navigationTitle(annotation.note.isEmpty ? "Highlight" : "Note")
+            .onChange(of: noteFocused) { _, focused in
+                if !focused, let t = keepFocusUntil, Date.now < t { noteFocused = true }
+            }
+            .navigationTitle(draft != nil ? "New Note" : annotation.note.isEmpty ? "Highlight" : "Note")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
+                // a new note: only Save adds it (and changes highlights it joins); Cancel leaves them as they were
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { model.saveAnnotation(annotation); onDone(); dismiss() }
+                    Button("Save") {
+                        if var d = draft {
+                            d.annotation.color = annotation.color
+                            d.annotation.note = annotation.note
+                            model.commitDraft(d, undo: undo)
+                        } else {
+                            model.updateAnnotation(annotation, undo: undo)
+                        }
+                        onDone(); dismiss()
+                    }
                 }
             }
         }
@@ -1058,7 +1188,9 @@ struct AnnotationsList: View {
                                                          : "Select text in the reading view, then choose Highlight or Add Note."))
             }
             if lost > 0 {
-                Label(lost == 1 ? "1 highlight isn’t in this version of the reading view. It is kept, with its quote and note."
+                Label(inPDF ? (lost == 1 ? "1 highlight isn’t found in this PDF. It is kept, with its quote and note."
+                                         : "\(lost) highlights aren’t found in this PDF. They are kept, with their quotes and notes.")
+                      : lost == 1 ? "1 highlight isn’t in this version of the reading view. It is kept, with its quote and note."
                                 : "\(lost) highlights aren’t in this version of the reading view. They are kept, with their quotes and notes.",
                       systemImage: "exclamationmark.triangle")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -1082,7 +1214,7 @@ struct AnnotationsList: View {
                                 Label(a.note, systemImage: "note.text").font(.footnote).foregroundStyle(.secondary)
                             }
                             if missing.contains(a.id) {
-                                Label("Not found in this reading view", systemImage: "eye.slash")
+                                Label(inPDF ? "Not found in the PDF" : "Not found in this reading view", systemImage: "eye.slash")
                                     .font(.caption).foregroundStyle(.orange)
                             }
                         }
@@ -1090,7 +1222,7 @@ struct AnnotationsList: View {
                     .contentShape(Rectangle())
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).pointerCue()
                 // editing in plain sight (the menu and the swipe are easy to miss, above all on an iPad)
                 Button { onEdit(a) } label: {
                     Image(systemName: "square.and.pencil").font(.body).foregroundStyle(Color.luntaTeal)
@@ -1260,11 +1392,23 @@ final class ReaderWebView: WKWebView {
     /// selection in the text makes the web view that: WebKit's own is for editing text in the page
     /// (this page has none), so a shake found nothing to undo here, though the three-finger swipe
     /// (which asks up the responder chain for an Undo action) worked.
-    override var undoManager: UndoManager? { controller?.undo ?? super.undoManager }
+    /// (Which history: ReaderUndoRouting. The library's, after an edit or a click in the list.)
+    override var undoManager: UndoManager? { ReaderUndoRouting.manager(for: self, reader: controller?.undo) ?? super.undoManager }
+    @objc func undo(_ sender: Any?) { ReaderUndoRouting.undo(self, reader: controller?.undo, redo: false) }
+    @objc func redo(_ sender: Any?) { ReaderUndoRouting.undo(self, reader: controller?.undo, redo: true) }
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(undo(_:)) { return undoManager?.canUndo == true }
+        if action == #selector(redo(_:)) { return undoManager?.canRedo == true }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    /// Came into a window (or moved to another): the reader works out its page margins from it.
+    var onWindow: ((ReaderWebView) -> Void)?
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil, pencil == nil, UIDevice.current.userInterfaceIdiom == .pad { pencil = PencilReader(self) }
+        if window != nil { onWindow?(self) }
     }
 
     /// Every touch comes here first, before the gestures that may take it are chosen: the scroll view's

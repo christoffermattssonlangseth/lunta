@@ -154,9 +154,17 @@ targets:
           - CFBundleURLName: com.cmlangseth.margins.ios
             CFBundleURLSchemes: [lunta]   # lunta://safari from the Safari extension's panel
         UILaunchScreen: {}
+        # iPad: more than one window (a paper beside the library or another paper: Open in New Window)
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
         ITSAppUsesNonExemptEncryption: false
         UIBackgroundModes: [audio, fetch]
         BGTaskSchedulerPermittedIdentifiers: [com.cmlangseth.margins.ios.foryou]
+        # a paper dragged inside Lunta (to a sidebar folder or tag, another window): PaperDragDrop.swift
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.cmlangseth.margins.paper
+            UTTypeDescription: Lunta Paper
+            UTTypeConformsTo: [public.data]
         # library exports the import's file picker offers (+ › Import Library)
         UTImportedTypeDeclarations:
           - UTTypeIdentifier: org.tug.bib

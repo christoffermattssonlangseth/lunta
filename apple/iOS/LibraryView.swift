@@ -4,6 +4,7 @@ import LuntaCore
 struct LibraryView: View {
     @EnvironmentObject var model: LibraryModel
     @ObservedObject private var nowPlaying = NowPlaying.shared
+    @Environment(\.luntaScene) private var scene
     @State private var adding = false
     @State private var input = ""
     @State private var asking = false
@@ -29,7 +30,7 @@ struct LibraryView: View {
                 .navigationDestination(for: ReadTarget.self) { t in FollowsMovedPaper(id: t.id) { ReaderView(paperID: $0) } }
         }
         .onReceive(NotificationCenter.default.publisher(for: .luntaReadPaper)) { n in
-            if let id = n.object as? String, model.paper(id) != nil { path.append(ReadTarget(id: id)) }
+            if let id = ReadPaper.paper(n, here: scene), model.paper(id) != nil { path.append(ReadTarget(id: id)) }
         }
         .onReceive(MorningNotice.shared.$openForYou) { open in
             // the morning notification was tapped
@@ -43,14 +44,9 @@ struct LibraryView: View {
         .onReceive(OpenFromOutside.shared.$paperID.compactMap { $0 }) { id in
             if opened { openFromOutside(id) }
         }
-        .environment(\.showInLibrary) { id in
-            // back to All Papers, scrolled to the paper and briefly highlighted
-            model.query = ""
-            model.source = .all
-            var p = NavigationPath(); p.append(SidebarItem.all)
-            path = p
-            reveal = id
-        }
+        .environment(\.showInLibrary) { id in show(id) }
+        // PDFs dragged in from Files or another app (iPhone: one window, so no papers from another)
+        .modifier(LibraryDropTarget(onPapers: nil, onOpen: { show($0) }))
         .onAppear {
             guard !opened else { return }
             opened = true
@@ -103,6 +99,15 @@ struct LibraryView: View {
                 }
             }
         }
+    }
+
+    /// Back to All Papers, scrolled to the paper and briefly highlighted.
+    private func show(_ id: String) {
+        model.query = ""
+        model.source = .all
+        var p = NavigationPath(); p.append(SidebarItem.all)
+        path = p
+        reveal = id
     }
 
     /// Opens a paper asked for from outside the app (the Home Screen widget): its reading view, or
@@ -334,10 +339,13 @@ struct LibraryHome: View {
 
     @ViewBuilder private func place(_ item: SidebarItem, _ title: String, _ icon: String, count: Int? = nil,
                                     indent: Int = 0, badge: Bool = false) -> some View {
+        // papers dragged from the list onto a folder, tag, Starred or Must Read go there
         if selection != nil {
             placeLabel(title, icon, count: count, indent: indent, badge: badge).tag(item)
+                .modifier(SidebarPaperDrop(item: item))
         } else {
             NavigationLink(value: item) { placeLabel(title, icon, count: count, indent: indent, badge: badge) }
+                .modifier(SidebarPaperDrop(item: item))
         }
     }
 
@@ -451,15 +459,20 @@ struct DiscoverListIOS: View {
 }
 
 struct ShareTargetIOS: Identifiable { let id: String }
+/// Several papers for a sheet (Folders & Tags…, Share…).
+struct PaperIDs: Identifiable { let ids: [String]; var id: String { ids.joined(separator: ",") } }
 
-/// The swipe actions and context menu of a paper in the list (iPhone and iPad).
+/// The swipe actions and context menu of a paper in the list (iPhone and iPad). The iPad's list
+/// gives its context menu for the papers selected instead (`menu` false: iPadLibrary, PaperMenuItems).
 struct PaperRowActions: ViewModifier {
     @EnvironmentObject var model: LibraryModel
+    @Environment(\.libraryUndo) private var undo
     let paper: Paper
     @Binding var deleting: Paper?
     @Binding var organizing: ShareTargetIOS?
     @Binding var sharing: ShareTargetIOS?
     @Binding var prompt: NameRequest?
+    var menu = true
 
     func body(content: Content) -> some View {
         let p = paper
@@ -470,42 +483,75 @@ struct PaperRowActions: ViewModifier {
                     .tint(.red)
                 Button { organizing = ShareTargetIOS(id: p.id) } label: { Label("Folders & Tags", systemImage: "folder") }
                     .tint(.luntaTealFill)
-                Button { model.toggleStar(p) } label: { Label(p.starred ? "Unstar" : "Star", systemImage: p.starred ? "star.slash" : "star") }
+                Button { model.toggleStar(p, undo: undo) } label: { Label(p.starred ? "Unstar" : "Star", systemImage: p.starred ? "star.slash" : "star") }
                     .tint(.luntaCopper)
-                Button { model.toggleMustRead(p) } label: { Label(p.mustRead ? "Not Must Read" : "Must Read", systemImage: p.mustRead ? "bookmark.slash" : "bookmark") }
+                Button { model.toggleMustRead(p, undo: undo) } label: { Label(p.mustRead ? "Not Must Read" : "Must Read", systemImage: p.mustRead ? "bookmark.slash" : "bookmark") }
                     .tint(.luntaTealFill)
-                Button { model.setRead(p, !p.read) } label: { Label(p.read ? "Unread" : "Read", systemImage: p.read ? "circle" : "checkmark.circle") }
+                Button { model.setRead(p, !p.read, undo: undo) } label: { Label(p.read ? "Unread" : "Read", systemImage: p.read ? "circle" : "checkmark.circle") }
                     .tint(.gray)
             }
+            // to a folder or tag in the sidebar, another window, or another app (PaperDragDrop.swift)
+            .modifier(PaperRowDrag(paper: p))
             .contextMenu {
-                Button(p.starred ? "Unstar" : "Star", systemImage: p.starred ? "star.slash" : "star") { model.toggleStar(p) }
-                Button(p.mustRead ? "Remove from Must Read" : "Must Read", systemImage: p.mustRead ? "bookmark.slash" : "bookmark") { model.toggleMustRead(p) }
-                Button(p.read ? "Mark as Unread" : "Mark as Read", systemImage: p.read ? "circle" : "checkmark.circle") { model.setRead(p, !p.read) }
-                Divider()
-                Button("Folders & Tags…", systemImage: "folder") { organizing = ShareTargetIOS(id: p.id) }
-                Button("Outline from Highlights…", systemImage: "list.bullet.indent") { OutlineUI.shared.open([p.id], scope: "this paper") }
-                FolderMenu(ids: [p.id]) {
-                    prompt = NameRequest(title: "New Folder", action: "Create") { model.newFolder($0, with: [p.id]) }
+                if menu {
+                    PaperMenuItems(ids: [p.id], prompt: $prompt,
+                                   organize: { _ in organizing = ShareTargetIOS(id: p.id) },
+                                   share: { _ in sharing = ShareTargetIOS(id: p.id) },
+                                   delete: { _ in deleting = p })
                 }
-                TagMenu(ids: [p.id]) {
-                    prompt = NameRequest(title: "New Tag", action: "Add") { model.setTag([p.id], $0, true) }
-                }
-                if case .collection(let cid) = model.source {
-                    Button("Remove from This Folder", systemImage: "folder.badge.minus") { model.setMembership([p.id], collection: cid, false) }
-                }
-                Button("Share…", systemImage: "square.and.arrow.up") { sharing = ShareTargetIOS(id: p.id) }
-                Button("Copy \\cite", systemImage: "doc.on.doc") { model.copyLatexCite([p.id]) }
-                DownloadMenuItems(ids: [p.id])
-                Menu("Watch", systemImage: "bell") { WatchMenu(paper: p) }
-                Menu("Check", systemImage: "checkmark.seal") {
-                    Button("Retractions and Published Version", systemImage: "exclamationmark.shield") { Task { await model.checkUpdates([p.id]) } }
-                    if p.hasEpub || p.hasPdf {
-                        Button("This Paper's References", systemImage: "list.number") { Task { await model.checkPaperReferences(p.id) } }
-                    }
-                }
-                Divider()
-                Button("Delete Paper…", systemImage: "trash", role: .destructive) { deleting = p }
             }
+    }
+}
+
+/// A paper's context menu, or the menu of several selected together (iPad: ⌘- or ⇧-click, Select):
+/// the same actions for all of them at once. Each edit can be undone (LibraryUndo.swift).
+struct PaperMenuItems: View {
+    @EnvironmentObject var model: LibraryModel
+    @Environment(\.libraryUndo) private var undo
+    let ids: [String]
+    @Binding var prompt: NameRequest?
+    let organize: ([String]) -> Void
+    let share: ([String]) -> Void
+    let delete: ([String]) -> Void
+
+    var body: some View {
+        let ps = ids.compactMap { model.paper($0) }
+        let ids = ps.map(\.id)
+        let one = ps.count == 1 ? ps.first : nil
+        let allStarred = ps.allSatisfy(\.starred), allMust = ps.allSatisfy(\.mustRead), allRead = ps.allSatisfy(\.read)
+        if !ps.isEmpty {
+            // iPad: beside the library or the paper being read (Scenes.swift)
+            if let one { OpenInNewWindowButton(id: one.id, divider: true) }
+            Button(allStarred ? "Unstar" : "Star", systemImage: allStarred ? "star.slash" : "star") { model.setStarred(ids, !allStarred, undo: undo) }
+            Button(allMust ? "Remove from Must Read" : "Must Read", systemImage: allMust ? "bookmark.slash" : "bookmark") { model.setMustRead(ids, !allMust, undo: undo) }
+            Button(allRead ? "Mark as Unread" : "Mark as Read", systemImage: allRead ? "circle" : "checkmark.circle") { model.setRead(ids, !allRead, undo: undo) }
+            Divider()
+            Button("Folders & Tags…", systemImage: "folder") { organize(ids) }
+            Button("Outline from Highlights…", systemImage: "list.bullet.indent") {
+                OutlineUI.shared.open(ids, scope: one != nil ? "this paper" : "the \(ids.count) papers selected")
+            }
+            FolderMenu(ids: ids) {
+                prompt = NameRequest(title: "New Folder", action: "Create") { model.newFolder($0, with: ids, undo: undo) }
+            }
+            TagMenu(ids: ids) {
+                prompt = NameRequest(title: "New Tag", action: "Add") { model.setTag(ids, $0, true, undo: undo) }
+            }
+            if case .collection(let cid) = model.source {
+                Button("Remove from This Folder", systemImage: "folder.badge.minus") { model.setMembership(ids, collection: cid, false, undo: undo) }
+            }
+            Button("Share…", systemImage: "square.and.arrow.up") { share(ids) }
+            Button("Copy \\cite", systemImage: "doc.on.doc") { model.copyLatexCite(ids) }
+            DownloadMenuItems(ids: ids)
+            if let one { Menu("Watch", systemImage: "bell") { WatchMenu(paper: one) } }
+            Menu("Check", systemImage: "checkmark.seal") {
+                Button("Retractions and Published Version", systemImage: "exclamationmark.shield") { Task { await model.checkUpdates(ids) } }
+                if let one, one.hasEpub || one.hasPdf {
+                    Button("This Paper's References", systemImage: "list.number") { Task { await model.checkPaperReferences(one.id) } }
+                }
+            }
+            Divider()
+            Button(one != nil ? "Delete Paper…" : "Delete \(ids.count) Papers…", systemImage: "trash", role: .destructive) { delete(ids) }
+        }
     }
 }
 

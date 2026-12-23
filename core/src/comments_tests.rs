@@ -18,6 +18,7 @@ fn hl(quote: &str, note: &str, color: &str, position: usize) -> Annotation {
         note: note.into(),
         created: position as i64,
         modified: 0,
+        spans: String::new(),
     }
 }
 

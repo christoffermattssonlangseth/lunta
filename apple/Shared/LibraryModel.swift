@@ -35,6 +35,8 @@ final class LibraryModel: ObservableObject {
     @Published var source: SidebarItem = .all { didSet { reloadList() } }
     @Published var query = "" { didSet { scheduleSearch() } }
     private var searchTask: Task<Void, Never>?
+    /// The widget's library, published a moment after a run of annotation changes.
+    private var widgetPublish: Task<Void, Never>?
     @Published var sort: SortKey = .added { didSet { reloadList() } }
     @Published var status: String?
     @Published var progress: Double?
@@ -83,7 +85,19 @@ final class LibraryModel: ObservableObject {
     /// (`Library.setRemoteFiles`), so nothing takes them for missing.
     @Published var remoteOnly: Set<String> = []
     /// Papers open in a reader now (their files aren't removed from under it).
-    var reading: Set<String> = []
+    var reading: Set<String> { Set(readers.keys) }
+    /// The readers each paper is open in. A paper can be open in two windows (iPad: the library's
+    /// reader and a window of its own); closing one leaves it open in the other.
+    private var readers: [String: Set<UUID>] = [:]
+
+    /// A reader (`reader`: its own id) shows this paper now.
+    func readerOpened(_ id: String, reader: UUID) { readers[id, default: []].insert(reader) }
+
+    /// That reader is gone (closed, or showing another paper).
+    func readerClosed(_ id: String, reader: UUID) {
+        readers[id]?.remove(reader)
+        if readers[id]?.isEmpty == true { readers[id] = nil }
+    }
 
     nonisolated static var cacheURL: URL {
         if let t = testLibrary { return t.appendingPathComponent("Cache", isDirectory: true) }
@@ -192,6 +206,25 @@ final class LibraryModel: ObservableObject {
         publishWidgetLibrary() // what a Home Screen widget shows (WidgetPublish.swift)
         #else
         BibFiles.shared.libraryChanged(self)   // .bib files kept updated (BibFiles.swift)
+        #endif
+    }
+
+    /// A highlight or note was saved, changed or deleted here: only what shows annotations is
+    /// refreshed (the list, for its highlight counts and the Highlighted smart folder; the
+    /// widget's note counts), not the collections, tags, counts and Safari index a full reload()
+    /// reads from the whole library each time (on a large library, a pause after every highlight).
+    func annotationsChanged() {
+        objectWillChange.send()   // the readers and highlight lists ask for annotations afresh
+        reloadList()
+        #if os(iOS)
+        widgetPublish?.cancel()
+        widgetPublish = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))   // a run of highlights: published once
+            guard !Task.isCancelled else { return }
+            self?.publishWidgetLibrary()
+        }
+        #else
+        BibFiles.shared.libraryChanged(self)
         #endif
     }
 
@@ -428,26 +461,35 @@ final class LibraryModel: ObservableObject {
 
     // MARK: - Editing
 
-    /// Saves edited details.
-    func updateMeta(_ id: String, _ meta: PaperMeta) {
-        do { try lib.updateMeta(id: id, meta: meta) } catch { errorMessage = error.readable }
+    /// Saves edited details (`undo`: where Edit Details is undone; LibraryUndo.swift).
+    func updateMeta(_ id: String, _ meta: PaperMeta, undo: UndoManager? = nil) {
+        let before = paper(id)?.meta
+        do { try lib.updateMeta(id: id, meta: meta) } catch { errorMessage = error.readable; reload(); return }
         reload()
+        if let before, before != meta {
+            registerUndo(undo, "Edit Details") { m in m.updateMeta(id, before, undo: undo) }
+        }
     }
 
-    func toggleStar(_ p: Paper) { try? lib.setStarred(id: p.id, starred: !p.starred); reload() }
-    func setStarred(_ ids: [String], _ on: Bool) {
+    // (`undo`, here and below: where the edit is undone, LibraryUndo.swift; nil, as on the Mac: nowhere)
+    func toggleStar(_ p: Paper, undo: UndoManager? = nil) { setStarred([p.id], !p.starred, undo: undo) }
+    func setStarred(_ ids: [String], _ on: Bool, undo: UndoManager? = nil) {
         guard !ids.isEmpty else { return }
-        for id in ids { try? lib.setStarred(id: id, starred: on) }
-        reload()
+        setFlag(ids, on, name: Self.undoName(on ? "Star" : "Unstar", ids.count), undo: undo,
+                get: \.starred, set: { try $0.setStarred(id: $1, starred: $2) })
     }
-    func setRead(_ p: Paper, _ read: Bool) { try? lib.setRead(id: p.id, read: read); reload() }
+    func setRead(_ p: Paper, _ read: Bool, undo: UndoManager? = nil) { setRead([p.id], read, undo: undo) }
+    func setRead(_ ids: [String], _ read: Bool, undo: UndoManager? = nil) {
+        guard !ids.isEmpty else { return }
+        editReading(ids, name: Self.undoName("Mark", ids.count, read ? "as Read" : "as Unread"), undo: undo) { try $0.setRead(id: $1, read: read) }
+    }
     /// On (marking them unread) or off the Must Read list.
-    func setMustRead(_ ids: [String], _ on: Bool) {
+    func setMustRead(_ ids: [String], _ on: Bool, undo: UndoManager? = nil) {
         guard !ids.isEmpty else { return }
-        for id in ids { try? lib.setMustRead(id: id, mustRead: on) }
-        reload()
+        editReading(ids, name: on ? Self.undoName("Add", ids.count, "to Must Read") : Self.undoName("Remove", ids.count, "from Must Read"),
+                    undo: undo) { try $0.setMustRead(id: $1, mustRead: on) }
     }
-    func toggleMustRead(_ p: Paper) { setMustRead([p.id], !p.mustRead) }
+    func toggleMustRead(_ p: Paper, undo: UndoManager? = nil) { setMustRead([p.id], !p.mustRead, undo: undo) }
     /// Opening a paper marks it read, but keeps it on the Must Read list.
     func markOpened(_ p: Paper) { if !p.read { try? lib.markOpened(id: p.id); reload() } }
     func delete(_ ids: [String]) { for id in ids { try? lib.deletePaper(id: id) }; reload() }
@@ -459,9 +501,11 @@ final class LibraryModel: ObservableObject {
         reload()
     }
 
-    func setMembership(_ ids: [String], collection: String, _ on: Bool) {
-        for id in ids { try? lib.setMembership(collection: collection, paper: id, present: on) }
-        reload()
+    func setMembership(_ ids: [String], collection: String, _ on: Bool, undo: UndoManager? = nil) {
+        let name = collections.first { $0.id == collection }?.name ?? "Folder"
+        setFlag(ids, on, name: on ? Self.undoName("Add", ids.count, "to “\(name)”") : Self.undoName("Remove", ids.count, "from “\(name)”"),
+                undo: undo, get: { $0.collections.contains(collection) },
+                set: { try $0.setMembership(collection: collection, paper: $1, present: $2) })
     }
 
     func citation(_ id: String, _ style: CitationStyle) -> String { lib.citation(id: id, style: style) ?? "" }
@@ -982,12 +1026,25 @@ final class LibraryModel: ObservableObject {
     /// Adds PDFs (dragged in or picked): matches them to existing papers by DOI, converts them for reading.
     /// What happened to each PDF added by dropping or File › Add PDF (shown as a summary card).
     struct AddOutcome: Identifiable, Equatable {
-        enum Kind { case added, attached, failed }
+        /// `alreadyInLibrary`: the same PDF (byte for byte) is a paper's PDF already: nothing changed.
+        enum Kind { case added, attached, alreadyInLibrary, failed }
         let id = UUID()
         let file: String
         let kind: Kind
         let paperID: String?
         let title: String
+
+        /// The results card's headline for these outcomes.
+        static func headline(_ list: [AddOutcome]) -> String {
+            let added = list.filter { $0.kind == .added || $0.kind == .attached }.count
+            let had = list.filter { $0.kind == .alreadyInLibrary }.count
+            let bad = list.filter { $0.kind == .failed }.count
+            if had == 0 && bad == 0 { return added == 1 ? "PDF added" : "\(added) PDFs added" }
+            if added == 0 && bad == 0 { return had == 1 ? "Already in your library" : "\(had) PDFs already in your library" }
+            if added == 0 && had == 0 { return "Couldn't add \(bad == 1 ? "the PDF" : "\(bad) PDFs")" }
+            return [added > 0 ? "\(added) added" : nil, had > 0 ? "\(had) already in your library" : nil,
+                    bad > 0 ? "\(bad) couldn't be added" : nil].compactMap { $0 }.joined(separator: ", ")
+        }
     }
     @Published var addOutcomes: [AddOutcome] = []
 
@@ -999,11 +1056,22 @@ final class LibraryModel: ObservableObject {
             let name = url.lastPathComponent
             pdfStep = urls.count > 1 ? "PDF \(i + 1) of \(urls.count) · \(name)" : name
             status = "\(pdfStep): reading…"
-            guard let data = try? Data(contentsOf: url), data.starts(with: Array("%PDF".utf8)) else {
+            // read and searched for its DOI off the main thread (a large PDF takes a moment)
+            let read = await Task.detached(priority: .userInitiated) { () -> (data: Data, doi: String?)? in
+                guard let data = try? Data(contentsOf: url), data.starts(with: Array("%PDF".utf8)) else { return nil }
+                return (data, Paper2Epub.doi(inPDF: data))
+            }.value
+            guard let (data, doi) = read else {
                 out.append(AddOutcome(file: name, kind: .failed, paperID: nil, title: "Not a readable PDF"))
                 continue
             }
-            if let p = await addPDF(data, name: name, privately: privately) {
+            // dropped again (or added twice): the paper's own PDF, left as it is
+            if let doi, let existing = lib.findByDoi(doi: doi), existing.hasPdf, let have = fileURL(existing.id, .pdf),
+               await Task.detached(operation: { Self.sameFile(have, data) }).value {
+                out.append(AddOutcome(file: name, kind: .alreadyInLibrary, paperID: existing.id, title: existing.meta.title))
+                continue
+            }
+            if let p = await addPDF(data, name: name, privately: privately, doi: .some(doi)) {
                 out.append(AddOutcome(file: name, kind: p.added >= started ? .added : .attached, paperID: p.id, title: p.meta.title))
             } else {
                 out.append(AddOutcome(file: name, kind: .failed, paperID: nil, title: "Couldn't add this PDF"))
@@ -1020,11 +1088,19 @@ final class LibraryModel: ObservableObject {
     private var pdfStep = ""
     private func step(_ s: String) { if !pdfStep.isEmpty { status = "\(pdfStep): \(s)" } }
 
+    /// Whether the file holds exactly these bytes (a file still in iCloud doesn't).
+    nonisolated private static func sameFile(_ url: URL, _ data: Data) -> Bool {
+        guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size == data.count else { return false }
+        return (try? Data(contentsOf: url)) == data
+    }
+
     @discardableResult
     /// `privately`: no network lookups at all; the details come only from the PDF itself.
-    func addPDF(_ data: Data, name: String, privately: Bool = false) async -> Paper? {
+    /// `known`: the PDF's DOI (or nil: none) when the caller has looked for it already.
+    func addPDF(_ data: Data, name: String, privately: Bool = false, doi known: String?? = nil) async -> Paper? {
         let lib = self.lib
-        let doi = Paper2Epub.doi(inPDF: data)
+        let doi: String?
+        if let known { doi = known } else { doi = await Task.detached(priority: .userInitiated) { Paper2Epub.doi(inPDF: data) }.value }
         if let doi, let existing = lib.findByDoi(doi: doi) {
             try? await Task.detached { try lib.attachFile(id: existing.id, kind: .pdf, data: data) }.value
             if !existing.hasEpub { reload(); await preparingReadingView(existing.id) }

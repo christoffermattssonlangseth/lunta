@@ -12,6 +12,8 @@ struct GoToPageModifier: ViewModifier {
     let pdf: Bool
     let webView: () -> WKWebView?
     let pdfView: () -> PDFView?
+    /// The PDF's page number was asked for and the question has gone (the keys go back to the page).
+    var closed: () -> Void = {}
     @State private var asking = false
     @State private var text = ""
     @State private var count = 0
@@ -19,14 +21,8 @@ struct GoToPageModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onChange(of: request) { open() }
-            #if os(iOS)
-            // ⌥⌘G from a hardware keyboard (iPad)
-            .background {
-                Button("Go to Page") { open() }.keyboardShortcut("g", modifiers: [.command, .option])
-                    .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
-                    .accessibilityIdentifier("uitest.ignore")   // (UI checks: not on screen)
-            }
-            #endif
+            // (⌥⌘G from a keyboard: the menu bar's Go › Go to Page…, iOS/SceneCommands.swift)
+            .onChange(of: asking) { _, a in if !a { closed() } }
             .alert("Go to Page", isPresented: $asking) {
                 TextField("Page", text: $text)
                     #if os(iOS)
@@ -41,7 +37,7 @@ struct GoToPageModifier: ViewModifier {
         if pdf {
             guard let v = pdfView(), let d = v.document, d.pageCount > 0 else { return }
             count = d.pageCount
-            text = String((v.currentPage.map { d.index(for: $0) } ?? 0) + 1)
+            text = String(PageNumber.shown(index: v.currentPage.map { d.index(for: $0) }, pageCount: d.pageCount))
             asking = true
         } else {
             webView()?.evaluateJavaScript("window.luntaShowGoTo && luntaShowGoTo()")
@@ -49,8 +45,27 @@ struct GoToPageModifier: ViewModifier {
     }
 
     private func go() {
-        guard let v = pdfView(), let d = v.document, let n = Int(text.trimmingCharacters(in: .whitespaces)) else { return }
-        if let p = d.page(at: max(0, min(d.pageCount - 1, n - 1))) { v.go(to: p) }
+        guard let v = pdfView(), let d = v.document, let i = PageNumber.index(typed: text, pageCount: d.pageCount),
+              let p = d.page(at: i) else { return }
+        v.go(to: p)
+    }
+}
+
+/// Go to Page's numbers, checked before any arithmetic: a typed number can be anything Int
+/// holds (Int.min - 1 traps), and PDFKit gives NSNotFound (Int.max, + 1 traps) for a page that
+/// isn't in the document, as while the PDF is being replaced.
+enum PageNumber {
+    /// The index of the page to go to for the number typed (counted from 1); nil if it isn't a
+    /// number or there are no pages. A number past either end goes to the first or last page.
+    static func index(typed: String, pageCount: Int) -> Int? {
+        guard pageCount > 0, let n = Int(typed.trimmingCharacters(in: .whitespaces)) else { return nil }
+        return n < 1 ? 0 : min(n, pageCount) - 1
+    }
+
+    /// The number shown for the page at `index` (nil, or not a page of the document: 1).
+    static func shown(index: Int?, pageCount: Int) -> Int {
+        guard let i = index, i >= 0, i < pageCount else { return 1 }
+        return i + 1
     }
 }
 

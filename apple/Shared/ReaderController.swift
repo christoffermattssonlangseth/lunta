@@ -46,8 +46,12 @@ final class ReaderController: ObservableObject {
     weak var model: LibraryModel?
     var paperID = ""
     weak var undo: UndoManager?
-    /// Called from the text selection menu (and by the Pencil, with `pencilSelection` set).
+    /// Called from the text selection menu.
     var onMenu: ((ReaderMenuAction) -> Void)?
+    /// A highlight or a note made with the Apple Pencil (PencilReader.swift), with the passage the
+    /// stroke or the press resolved to as the stroke began: saved as the menu's are, but from that
+    /// passage, not from whatever the page's selection is by then. A note made so opens for handwriting.
+    var onPencil: ((ReaderMenuAction, PageSelection) -> Void)?
     /// An explanation being written, or one just added (ExplainingBanner).
     @Published var explainStatus: ExplainStatus?
     /// The explanation shown in its sheet (an explained passage tapped, or Show).
@@ -66,9 +70,6 @@ final class ReaderController: ObservableObject {
     /// The selection as it was when the text selection menu opened (Explain uses it if the page's
     /// selection is gone or can't be placed by the time the menu's action runs).
     var menuSelection: (sel: PageSelection?, text: String, at: Date)?
-    /// A passage marked with the Apple Pencil, used once by `pageSelection()` instead of the
-    /// selection (so a Pencil highlight or note is saved the way the menu's are).
-    var pencilSelection: (PageSelection, Date)?
     /// A book read chapter by chapter (ChapterReader.swift): the part shown, and the way to the others.
     weak var chapters: ChapterReader?
     /// The page's web process ended twice in a short time (a page too big for the device's memory):

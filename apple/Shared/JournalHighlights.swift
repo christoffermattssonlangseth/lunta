@@ -268,6 +268,8 @@ struct JournalHighlightsSection: View {
         #if os(iOS)
         NavigationLink { DiscoverDetail(hit: p.hit) } label: { HighlightRow(paper: p) }
             .swipeActions { Button("Not for Me", systemImage: "hand.thumbsdown") { center.dismiss(p) }.tint(.gray) }
+            // (a secondary click or a long press: the same, with Read or Add and Share)
+            .contextMenu { FeedPaperMenu(hit: p.hit, added: { center.added(key: p.key, id: $0) }, dismiss: { center.dismiss(p) }) }
         #else
         HighlightRow(paper: p)
             .contextMenu { Button("Not for Me", systemImage: "hand.thumbsdown") { center.dismiss(p) } }

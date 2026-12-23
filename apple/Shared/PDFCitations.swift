@@ -98,7 +98,8 @@ final class PDFCitations: ObservableObject {
         let box = target.bounds(for: .mediaBox)
         let i = doc.index(for: target)
         var ls = lines(target)
-        if i + 1 < doc.pageCount, let next = doc.page(at: i + 1) { ls += lines(next) }
+        // (NSNotFound, Int.max, for a page no longer in the document: + 1 would trap)
+        if i != NSNotFound, i + 1 < doc.pageCount, let next = doc.page(at: i + 1) { ls += lines(next) }
         let x: Double? = p.x == none ? nil : Double(p.x - box.minX)
         guard let text = pdfReferenceAt(lines: ls, page: UInt32(i), x: x, y: Double(box.maxY - p.y)) else { return false }
         card = Card(text: text, anchor: viewRect(rect, on: page), destination: dest)
@@ -175,6 +176,16 @@ final class CitingPDFView: PDFView {
     /// one of its own, with nothing of the reader's highlights in it).
     weak var readerUndo: UndoManager?
     override var undoManager: UndoManager? { readerUndo ?? super.undoManager }
+    /// ⌘Z with the PDF holding the keys: the part being worked in (ReaderUndoRouting; its strokes
+    /// still register with the reader's, above).
+    @objc func undo(_ sender: Any?) { ReaderUndoRouting.undo(self, reader: readerUndo, redo: false) }
+    @objc func redo(_ sender: Any?) { ReaderUndoRouting.undo(self, reader: readerUndo, redo: true) }
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        let m = ReaderUndoRouting.manager(for: self, reader: readerUndo)
+        if action == #selector(undo(_:)) { return m?.canUndo == true }
+        if action == #selector(redo(_:)) { return m?.canRedo == true }
+        return super.canPerformAction(action, withSender: sender)
+    }
     /// The Pencil's highlighting (PDFPencil.swift): kept out of the scroll view as PDFKit lays out.
     var pencil: PDFPencil?
 
@@ -204,6 +215,8 @@ struct PDFCitationCard: View {
     let card: PDFCitations.Card
     var goTo: () -> Void
     var open: (String) -> Void
+    /// A paper in the library, in a window of its own (iPad); nil where there is one window.
+    var openBeside: ((String) -> Void)? = nil
     @State private var ids: ReferenceIds?
     @State private var looking = true
     @State private var inLibrary: String?
@@ -216,13 +229,21 @@ struct PDFCitationCard: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(card.text)
                 .font(.callout)
+                #if os(iOS)
+                // dragged out (into a document, a message; onto a folder in the sidebar once it is in
+                // the library): the reference as text and its link. A long press lifts it, so it
+                // isn't selectable here: Copy copies it.
+                .onDrag { PaperDrag.citation(card.text, link: paperURL, paperID: inLibrary) }
+                #else
                 .textSelection(.enabled)
+                #endif
                 .lineLimit(14)
                 .fixedSize(horizontal: false, vertical: true)
             status
             HStack(spacing: 8) {
                 if let id = inLibrary {
                     Button("Open in Lunta") { open(id) }.buttonStyle(.borderedProminent).tint(.luntaTealFill)
+                    if let openBeside { Button("New Window") { openBeside(id) }.accessibilityLabel("Open in New Window") }
                 } else if let ids {
                     Button(adding ? "Adding…" : "Add to Lunta") { add(ids) }
                         .buttonStyle(.borderedProminent).tint(.luntaTealFill).disabled(adding)
