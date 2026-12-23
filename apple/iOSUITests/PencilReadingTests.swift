@@ -46,7 +46,10 @@ final class PencilReadingTests: XCTestCase {
         let edge = origin.withOffset(CGVector(dx: page.frame.maxX - 10, dy: f.minY + 50))
         word.press(forDuration: 1, thenDragTo: edge, withVelocity: .slow, thenHoldForDuration: 1.8)
         XCTAssertTrue(app.staticTexts["Tap where the highlight should end"].firstMatch.waitForExistence(timeout: 4))
-        XCTAssertEqual(Int(label.label.prefix(while: { $0.isNumber })), next)
+        // (the turn can still be sliding when the finger lifts, later on a busy machine: let it settle)
+        let shown = { Int(label.label.prefix(while: { $0.isNumber })) }
+        for _ in 0..<10 where shown() != next { Thread.sleep(forTimeInterval: 0.5) }
+        XCTAssertEqual(shown(), next, "the page didn't turn once (from \(before) to \(label.label))")
     }
 
     /// In pages, strokes over several paragraphs: both columns, two pages on, each stroke along a
