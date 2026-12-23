@@ -994,7 +994,9 @@ struct ReaderView: View {
     /// A player at the bottom of the reading view: this paper's, or the Now Playing bar of another.
     private var bottomBar: Bool { listening || (nowPlaying.narrator.map { $0 !== narrator } ?? false) }
 
-    private func load() async {
+    /// `restoring`: this window's saved view (PDF or Reading View, the PDF's page) applies. Not when
+    /// the reading view was just asked for (Switch, a remade reading view): that would go back to the PDF.
+    private func load(restoring: Bool = true) async {
         guard let p = model.paper(paperID) else { loading = false; return }
         downloadProblem = nil
         var problem: String?
@@ -1017,7 +1019,7 @@ struct ReaderView: View {
             case .missing: break
             }
         }
-        let restore = WindowReaderView(savedView, paperID: paperID)
+        let restore = restoring ? WindowReaderView(savedView, paperID: paperID) : nil
         if book == nil, p.hasPdf {
             mode = .pdf
             await loadPDF()   // (a reading view that couldn't be downloaded: the PDF instead, if it can be)
@@ -1116,7 +1118,7 @@ struct ReaderView: View {
         chapters = nil; bookFind = nil; controller.chapters = nil
         message = "Opening the new reading view…"
         loading = true
-        Task { await load() }
+        Task { await load(restoring: false) }
     }
 
     private func loadPDF() async {
