@@ -219,7 +219,14 @@ struct PDFCitationCard: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(card.text)
                 .font(.callout)
+                #if os(iOS)
+                // dragged out (into a document, a message; onto a folder in the sidebar once it is in
+                // the library): the reference as text and its link. A long press lifts it, so it
+                // isn't selectable here: Copy copies it.
+                .onDrag { PaperDrag.citation(card.text, link: paperURL, paperID: inLibrary) }
+                #else
                 .textSelection(.enabled)
+                #endif
                 .lineLimit(14)
                 .fixedSize(horizontal: false, vertical: true)
             status

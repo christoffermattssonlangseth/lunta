@@ -28,6 +28,11 @@ struct SharePanel: View {
     @State private var copied: String?
     /// Files that are in iCloud or Google Drive and couldn't be downloaded (offline, say).
     @State private var notDownloaded: String?
+    /// Annotated PDFs (the highlights, notes and Pencil ink written in), with what each has;
+    /// made after the other files, for the papers that have any.
+    @State private var annotated: [(url: URL, summary: AnnotatedPDF.Summary)] = []
+    @State private var annotating = false
+    @State private var annotateProblem: String?
 
     private var papers: [Paper] { ids.compactMap { model.paper($0) } }
     private var one: Paper? { papers.count == 1 ? papers.first : nil }
@@ -52,9 +57,26 @@ struct SharePanel: View {
                     if let notDownloaded { Text(notDownloaded).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                     if !pdfs.isEmpty {
                         ShareLink(items: pdfs) { row(pdfs.count == 1 ? "PDF" : "\(pdfs.count) PDFs", "doc.richtext", pdfs.count == 1 ? pdfs[0].lastPathComponent : nil) }
+                            .onDrag { Self.dragFiles(pdfs) }
                     }
+                    if annotating {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Writing your highlights and ink into the PDF…").foregroundStyle(.secondary)
+                        }
+                    } else if !annotated.isEmpty {
+                        let urls = annotated.map(\.url)
+                        ShareLink(items: urls) {
+                            row(urls.count == 1 ? "Annotated PDF" : "\(urls.count) annotated PDFs", "pencil.and.scribble",
+                                annotated.count == 1 ? annotated[0].summary.text : "With your highlights, notes and ink")
+                        }
+                        .onDrag { Self.dragFiles(urls) }
+                        .accessibilityIdentifier("share-annotated-pdf")
+                    }
+                    if let annotateProblem { Text(annotateProblem).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                     if !epubs.isEmpty {
                         ShareLink(items: epubs) { row(epubs.count == 1 ? "Reading view (EPUB)" : "\(epubs.count) reading views (EPUB)", "book", "Opens in Apple Books and other e-readers") }
+                            .onDrag { Self.dragFiles(epubs) }
                     }
                     if pdfs.isEmpty && epubs.isEmpty { Text("No PDF or reading view yet.").foregroundStyle(.secondary) }
                 }
@@ -193,6 +215,37 @@ struct SharePanel: View {
         epubs = e
         bib = b
         preparing = false
+        await annotate(dir)
+    }
+
+    /// The annotated PDF of the paper, if it has highlights, notes or ink. One paper only: the
+    /// Mac shows this panel for every selection of several papers, and writing each one's PDF
+    /// at every click would keep the Mac busy for nothing.
+    private func annotate(_ dir: URL) async {
+        let marked = papers.count == 1 ? papers.filter { model.hasMarkup($0.id) } : []
+        guard !marked.isEmpty, !Task.isCancelled else { return }
+        annotating = true
+        var out: [(url: URL, summary: AnnotatedPDF.Summary)] = []
+        for p in marked {
+            switch await model.annotatedPDF(p.id, in: dir.appendingPathComponent("Annotated", isDirectory: true)) {
+            case .ready(let u, let summary):
+                if summary.isEmpty {
+                    // highlights made in a reading view whose text this PDF hasn't: nothing to write
+                    annotateProblem = marked.count == 1 ? "Your highlights aren’t in this PDF’s text, so there is nothing to write into it." : nil
+                } else { out.append((u, summary)) }
+            case .failed(let why): annotateProblem = marked.count == 1 ? "No annotated PDF: \(why)" : "No annotated PDF of “\(p.meta.title)”: \(why)"
+            }
+        }
+        annotated = out
+        annotating = false
+    }
+
+    /// The files, dragged out of the panel (to Files, Mail, another app; the Finder on the Mac).
+    /// The first file: a drag from SwiftUI carries one item.
+    private static func dragFiles(_ urls: [URL]) -> NSItemProvider {
+        guard let u = urls.first, let p = NSItemProvider(contentsOf: u) else { return NSItemProvider() }
+        p.suggestedName = u.lastPathComponent
+        return p
     }
 
     static func fileName(_ p: Paper) -> String {

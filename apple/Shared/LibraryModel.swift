@@ -1015,12 +1015,25 @@ final class LibraryModel: ObservableObject {
     /// Adds PDFs (dragged in or picked): matches them to existing papers by DOI, converts them for reading.
     /// What happened to each PDF added by dropping or File › Add PDF (shown as a summary card).
     struct AddOutcome: Identifiable, Equatable {
-        enum Kind { case added, attached, failed }
+        /// `alreadyInLibrary`: the same PDF (byte for byte) is a paper's PDF already: nothing changed.
+        enum Kind { case added, attached, alreadyInLibrary, failed }
         let id = UUID()
         let file: String
         let kind: Kind
         let paperID: String?
         let title: String
+
+        /// The results card's headline for these outcomes.
+        static func headline(_ list: [AddOutcome]) -> String {
+            let added = list.filter { $0.kind == .added || $0.kind == .attached }.count
+            let had = list.filter { $0.kind == .alreadyInLibrary }.count
+            let bad = list.filter { $0.kind == .failed }.count
+            if had == 0 && bad == 0 { return added == 1 ? "PDF added" : "\(added) PDFs added" }
+            if added == 0 && bad == 0 { return had == 1 ? "Already in your library" : "\(had) PDFs already in your library" }
+            if added == 0 && had == 0 { return "Couldn't add \(bad == 1 ? "the PDF" : "\(bad) PDFs")" }
+            return [added > 0 ? "\(added) added" : nil, had > 0 ? "\(had) already in your library" : nil,
+                    bad > 0 ? "\(bad) couldn't be added" : nil].compactMap { $0 }.joined(separator: ", ")
+        }
     }
     @Published var addOutcomes: [AddOutcome] = []
 
@@ -1032,11 +1045,22 @@ final class LibraryModel: ObservableObject {
             let name = url.lastPathComponent
             pdfStep = urls.count > 1 ? "PDF \(i + 1) of \(urls.count) · \(name)" : name
             status = "\(pdfStep): reading…"
-            guard let data = try? Data(contentsOf: url), data.starts(with: Array("%PDF".utf8)) else {
+            // read and searched for its DOI off the main thread (a large PDF takes a moment)
+            let read = await Task.detached(priority: .userInitiated) { () -> (data: Data, doi: String?)? in
+                guard let data = try? Data(contentsOf: url), data.starts(with: Array("%PDF".utf8)) else { return nil }
+                return (data, Paper2Epub.doi(inPDF: data))
+            }.value
+            guard let (data, doi) = read else {
                 out.append(AddOutcome(file: name, kind: .failed, paperID: nil, title: "Not a readable PDF"))
                 continue
             }
-            if let p = await addPDF(data, name: name, privately: privately) {
+            // dropped again (or added twice): the paper's own PDF, left as it is
+            if let doi, let existing = lib.findByDoi(doi: doi), existing.hasPdf, let have = fileURL(existing.id, .pdf),
+               await Task.detached(operation: { Self.sameFile(have, data) }).value {
+                out.append(AddOutcome(file: name, kind: .alreadyInLibrary, paperID: existing.id, title: existing.meta.title))
+                continue
+            }
+            if let p = await addPDF(data, name: name, privately: privately, doi: .some(doi)) {
                 out.append(AddOutcome(file: name, kind: p.added >= started ? .added : .attached, paperID: p.id, title: p.meta.title))
             } else {
                 out.append(AddOutcome(file: name, kind: .failed, paperID: nil, title: "Couldn't add this PDF"))
@@ -1053,11 +1077,19 @@ final class LibraryModel: ObservableObject {
     private var pdfStep = ""
     private func step(_ s: String) { if !pdfStep.isEmpty { status = "\(pdfStep): \(s)" } }
 
+    /// Whether the file holds exactly these bytes (a file still in iCloud doesn't).
+    nonisolated private static func sameFile(_ url: URL, _ data: Data) -> Bool {
+        guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size == data.count else { return false }
+        return (try? Data(contentsOf: url)) == data
+    }
+
     @discardableResult
     /// `privately`: no network lookups at all; the details come only from the PDF itself.
-    func addPDF(_ data: Data, name: String, privately: Bool = false) async -> Paper? {
+    /// `known`: the PDF's DOI (or nil: none) when the caller has looked for it already.
+    func addPDF(_ data: Data, name: String, privately: Bool = false, doi known: String?? = nil) async -> Paper? {
         let lib = self.lib
-        let doi = Paper2Epub.doi(inPDF: data)
+        let doi: String?
+        if let known { doi = known } else { doi = await Task.detached(priority: .userInitiated) { Paper2Epub.doi(inPDF: data) }.value }
         if let doi, let existing = lib.findByDoi(doi: doi) {
             try? await Task.detached { try lib.attachFile(id: existing.id, kind: .pdf, data: data) }.value
             if !existing.hasEpub { reload(); await preparingReadingView(existing.id) }

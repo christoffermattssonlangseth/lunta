@@ -51,7 +51,6 @@ struct iPadLibrary: View {
     @State private var sharing: ShareTargetIOS?
     @State private var organizing: ShareTargetIOS?
     @State private var prompt: NameRequest?
-    @State private var dropping = false
     @FocusState private var searching: Bool
     @StateObject private var ask = AskEngine(scope: .library)
 
@@ -103,6 +102,10 @@ struct iPadLibrary: View {
             if columns == .detailOnly { withAnimation { columns = narrow ? .doubleColumn : .all } }
         }
         .environment(\.showInLibrary) { id in open(id, reveal: true) }
+        // PDFs dragged in from Files or another app, and papers from another Lunta window: on the
+        // whole window, so a drop works at any width, the list showing or not (PaperDragDrop.swift)
+        .modifier(LibraryDropTarget(onPapers: { ids in if let id = ids.first, model.paper(id) != nil { open(id, reveal: true) } },
+                                    onOpen: { open($0, reveal: true) }))
         .onAppear {
             guard !opened else { return }
             opened = true
@@ -204,27 +207,6 @@ struct iPadLibrary: View {
                 .keyboardShortcut("i", modifiers: [.command, .shift])
                 .opacity(0).allowsHitTesting(false).accessibilityHidden(true).accessibilityIdentifier("uitest.ignore")
         }
-        // PDFs dragged in from Files or another app
-        .onDrop(of: [.pdf, .fileURL], isTargeted: $dropping) { providers in
-            Task {
-                let urls = await Self.pdfURLs(providers)
-                guard !urls.isEmpty else { model.errorMessage = "Only PDF files can be dropped here."; return }
-                let out = await model.addPDFs(urls)
-                if let id = out.first(where: { $0.paperID != nil })?.paperID { open(id, reveal: true) }
-            }
-            return true
-        }
-        .overlay {
-            if dropping {
-                RoundedRectangle(cornerRadius: 16)
-                    .strokeBorder(Color.luntaTeal, style: StrokeStyle(lineWidth: 3, dash: [8, 6]))
-                    .background(Color.luntaTeal.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
-                    .overlay { Label("Add PDF to Lunta", systemImage: "doc.badge.plus").font(.headline).foregroundStyle(Color.luntaTeal) }
-                    .padding(10)
-                    .allowsHitTesting(false)
-            }
-        }
-        .animation(.easeOut(duration: 0.18), value: dropping)
         .followsMovedPaper($selected)   // a paper just added that was in the library already
     }
 
@@ -319,7 +301,7 @@ struct iPadLibrary: View {
                 }
         } else {
             ContentUnavailableView("No paper selected", systemImage: "doc.text",
-                                   description: Text("Pick a paper to read it here. Add papers with ⌘N, or drop PDFs on the list."))
+                                   description: Text("Pick a paper to read it here. Add papers with ⌘N, or drop PDFs here."))
                 .padding(.leading, placeholderInset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detailWidth = $0 }
@@ -374,27 +356,4 @@ struct iPadLibrary: View {
         if args.contains("-allColumns") { try? await Task.sleep(for: .milliseconds(300)); columns = .all }
     }
     #endif
-
-    /// The PDFs among dropped items, as local files Lunta can read.
-    static func pdfURLs(_ providers: [NSItemProvider]) async -> [URL] {
-        var out: [URL] = []
-        for p in providers {
-            let type = p.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) ? UTType.pdf
-                : p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) ? UTType.fileURL : nil
-            guard let type else { continue }
-            // the file is only there while the callback runs: copy it out
-            let copy: URL? = await withCheckedContinuation { c in
-                _ = p.loadFileRepresentation(forTypeIdentifier: type.identifier) { u, _ in
-                    guard let u, type == .pdf || u.pathExtension.lowercased() == "pdf" else { c.resume(returning: nil); return }
-                    let name = p.suggestedName.map { $0.hasSuffix(".pdf") ? $0 : $0 + ".pdf" } ?? u.lastPathComponent
-                    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("drop-\(UUID().uuidString)")
-                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                    let dest = dir.appendingPathComponent(name)
-                    c.resume(returning: (try? FileManager.default.copyItem(at: u, to: dest)) != nil ? dest : nil)
-                }
-            }
-            if let copy { out.append(copy) }
-        }
-        return out
-    }
 }
