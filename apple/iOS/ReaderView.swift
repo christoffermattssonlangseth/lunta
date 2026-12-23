@@ -57,6 +57,10 @@ struct ReaderView: View {
     @AppStorage(FigurePanelSetting.key) private var figurePanel = true
     /// The reader's width (the panel needs room beside the text).
     @State private var readerWidth: CGFloat = 0
+    /// The system's text size (Settings › Display & Text Size): the reading view's text follows it,
+    /// times the reader's own size.
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sharing = false
     @State private var organizing = false
     @State private var editing = false
@@ -124,15 +128,15 @@ struct ReaderView: View {
             } else if mode == .reading, let book {
                 HStack(spacing: 0) {
                     EpubWebViewIOS(url: chapters?.url ?? URL(fileURLWithPath: book.combined), readAccess: URL(fileURLWithPath: book.dir),
-                                   fontScale: fontScale, theme: theme, paged: paged, findBar: find.shown, banner: mode == .reading ? bannerHeight : 0,
+                                   fontScale: textScale, theme: theme, paged: paged, findBar: find.shown, banner: mode == .reading ? bannerHeight : 0,
                                    scrollRequest: scrollRequest, controller: controller,
                                    onPinch: { step in fontScale = ReaderTextSize.step(fontScale, by: step) },
                                    onToggleChrome: {
-                                       withAnimation(.easeInOut(duration: 0.22)) { chromeHidden.toggle() }
+                                       withMotion(.easeInOut(duration: 0.22)) { chromeHidden.toggle() }
                                    },
                                    onChrome: { hide in
                                        guard hide != chromeHidden, !(hide && listening), !find.shown else { return }
-                                       withAnimation(.easeInOut(duration: 0.22)) { chromeHidden = hide }
+                                       withMotion(.easeInOut(duration: 0.22)) { chromeHidden = hide }
                                    }) { current = $0 }
                         // pages stay put when the bars come and go: the view always fills the screen
                         .ignoresSafeArea(edges: paged ? (bottomBar ? .top : .all) : (bottomBar ? [] : .bottom))
@@ -158,10 +162,10 @@ struct ReaderView: View {
                     if showsFigurePanel {
                         FigurePanel(controller: controller, theme: theme)
                             .frame(width: FigurePanelSetting.width(readerWidth))
-                            .transition(.move(edge: .trailing))
+                            .motionTransition(.move(edge: .trailing))
                     }
                 }
-                .animation(.easeInOut(duration: 0.25), value: showsFigurePanel)
+                .motionAnimation(.easeInOut(duration: 0.25), value: showsFigurePanel)
             } else if mode == .pdf, let pdfURL {
                 PDFReader(url: pdfURL, paperID: paperID, highlighter: pdfHighlights, onEdit: { a in editingAnnotation = a },
                           onNote: { d in noteDraft = d })
@@ -401,7 +405,7 @@ struct ReaderView: View {
         }
         // finding: in pages the bar takes the navigation bar's place (the pages make room for it);
         // scrolling, the bars stay
-        .onChange(of: find.shown) { _, shown in withAnimation { chromeHidden = shown && paged && mode == .reading } }
+        .onChange(of: find.shown) { _, shown in withMotion { chromeHidden = shown && paged && mode == .reading } }
         .task { await setUp() }
         .onAppear {
             shown.on = true
@@ -434,6 +438,8 @@ struct ReaderView: View {
             }
         }
         .onChange(of: summariesOn) { _, on in summary.setEnabled(on) }
+        // Reduce Motion turned on or off: the page scrolls and turns at once, or smoothly again
+        .onChange(of: reduceMotion) { controller.webView?.evaluateJavaScript(Motion.pageJS) }
         // stopped from the Now Playing bar, or another paper is read aloud now
         .onReceive(NowPlaying.shared.settled) { if listening, Narrator.active !== narrator { closePlayer() } }
         // leaving the app: save the place now (iOS may close Lunta in the background to free memory)
@@ -455,7 +461,7 @@ struct ReaderView: View {
     /// The page is waiting for the tap that ends the passage: the hint shows.
     private func extendStarted(id: String?, color: HighlightColor) {
         let was = extending?.chromeWasHidden ?? chromeHidden
-        withAnimation(.easeInOut(duration: 0.22)) {
+        withMotion(.easeInOut(duration: 0.22)) {
             extending = Extending(id: id, color: color, chromeWasHidden: was)
             // pages: the hint takes the bars' place, so it covers no text
             if paged { chromeHidden = true }
@@ -465,7 +471,7 @@ struct ReaderView: View {
     private func endExtend() {
         guard let e = extending else { return }
         controller.endExtend()
-        withAnimation(.easeInOut(duration: 0.22)) {
+        withMotion(.easeInOut(duration: 0.22)) {
             extending = nil
             if paged { chromeHidden = e.chromeWasHidden }
         }
@@ -513,6 +519,7 @@ struct ReaderView: View {
         controller.model = model; controller.paperID = paperID; controller.undo = undoManager
         controller.onPageReady = {
             if extending != nil { endExtend() }   // the page was loaded again: its passage is gone
+            controller.webView?.evaluateJavaScript(Motion.pageJS)   // (Reduce Motion, as it is now)
             controller.setHighlightMode(highlightMode, color: HighlightColor(rawValue: highlightModeColor) ?? .yellow)
             refreshHighlights(); position.pageReady(paperID, model: model, controller: controller)
             showPendingHighlight()
@@ -588,6 +595,10 @@ struct ReaderView: View {
             && readerWidth >= FigurePanelSetting.minWidth && !controller.figures.isEmpty
     }
     private var showsFigurePanel: Bool { figurePanel && figurePanelFits && mode == .reading && book != nil && !controller.pageGone }
+
+    /// The reading view's text size: the reader's own (Viewer Options, a pinch) times the system's
+    /// text size, so the text grows with Larger Text as the rest of the app does.
+    private var textScale: Double { ReaderTextSize.scaled(fontScale, by: typeSize) }
 
     private var canSwitchView: Bool { book != nil && model.paper(paperID)?.hasPdf == true }
     private var canGoToPage: Bool { (mode == .reading && book != nil) || (mode == .pdf && pdfURL != nil) }
@@ -1055,6 +1066,8 @@ struct EpubWebViewIOS: UIViewRepresentable {
         cfg.addSummary(controller)
         // find in paper; a match counts as in view between the bars and the keyboard
         cfg.userContentController.addUserScript(WKUserScript(source: "window.luntaFindZone = [0.18, 0.55];" + ReaderAssets.findJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        // Reduce Motion: the page's scrolling and page turns at once (Motion.swift)
+        cfg.userContentController.addUserScript(WKUserScript(source: Motion.setterJS + Motion.pageJS, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // text size: the font scales, the page itself is never zoomed
         cfg.userContentController.addUserScript(WKUserScript(source: "document.documentElement.style.setProperty('--m-scale', '\(fontScale)');", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         context.coordinator.textScale = fontScale
@@ -1279,6 +1292,6 @@ private struct ExtendHint: View {
         .background(.regularMaterial, in: Capsule())
         .padding(.horizontal, 12).padding(.top, 8)
         .frame(maxWidth: 520)
-        .transition(.move(edge: .top).combined(with: .opacity))
+        .motionTransition(.move(edge: .top).combined(with: .opacity))
     }
 }

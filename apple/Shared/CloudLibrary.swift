@@ -340,7 +340,7 @@ enum ReaderAssets {
       window.luntaHighlight = function(id){
         document.querySelectorAll('.narr-current').forEach(function(e){ e.classList.remove('narr-current'); });
         var e = document.getElementById(id);
-        if (e) { e.classList.add('narr-current'); e.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+        if (e) { e.classList.add('narr-current'); e.scrollIntoView({ behavior: window.__luntaReduceMotion ? 'instant' : 'smooth', block: 'center' }); }
       };
       window.luntaListening = function(on){
         document.body.classList.toggle('listening', !!on);
@@ -361,6 +361,6 @@ enum ReaderAssets {
 
     static func scrollJS(_ anchor: String) -> String {
         let safe = anchor.replacingOccurrences(of: "\\", with: "").replacingOccurrences(of: "'", with: "\\'")
-        return "var e=document.getElementById('\(safe)'); if(e){ if(window.luntaMarkJump) luntaMarkJump(); e.scrollIntoView({behavior:'smooth', block:'start'}); }"
+        return "var e=document.getElementById('\(safe)'); if(e){ if(window.luntaMarkJump) luntaMarkJump(); e.scrollIntoView({behavior:window.__luntaReduceMotion?'instant':'smooth', block:'start'}); }"
     }
 }

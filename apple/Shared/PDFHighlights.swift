@@ -602,7 +602,7 @@ struct PDFReader: View {
                 if showsHighlightBar {
                     PDFHighlightBar { color, note in highlight(color, note: note) }
                         .padding(.bottom, 18)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .motionTransition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .animation(.easeOut(duration: 0.15), value: showsHighlightBar)

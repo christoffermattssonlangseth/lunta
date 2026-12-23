@@ -226,7 +226,7 @@ struct FigurePanel: View {
             .onChange(of: f, initial: true) { _, now in
                 // to the panel's part of the legend (else its start)
                 let first = now.legend.firstIndex { $0.panel }
-                withAnimation(.easeInOut(duration: 0.25)) {
+                withMotion(.easeInOut(duration: 0.25)) {
                     proxy.scrollTo(first.map { "panel-\($0)" } ?? "text-0", anchor: .top)
                 }
             }

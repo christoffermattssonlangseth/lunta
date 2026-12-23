@@ -324,6 +324,8 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
         var c = by[b.getAttribute('data-fig-marks')] || [];
         b.className = 'm-fc-marks' + (c.length ? ' m-' + (/^(yellow|green|blue|pink)$/.test(c[0]) ? c[0] : 'yellow') : '');
         if (c.length) b.setAttribute('data-t', c.length === 1 ? '1 mark' : c.length + ' marks'); else b.removeAttribute('data-t');
+        var card = b.closest ? b.closest('.m-figcard') : null;
+        if (card) cardName(card);
       });
     }
   };
@@ -452,6 +454,24 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
   window.luntaFigures.pick = pick;
   window.luntaFigures.legendParts = legendParts;
 
+  // a card's spoken name: the figure's label and title, and the regions marked on it
+  function cardName(card){
+    var mk = card.querySelector('.m-fc-marks'), n = mk && mk.getAttribute('data-t');
+    var name = card.getAttribute('data-fc-name') || '';
+    card.setAttribute('aria-label', n ? name + ', ' + n : name);
+  }
+  // cards shown: the collapsed figure (its image and caption, at no size) is left out for a
+  // screen reader, which would otherwise read the whole caption after the card; figures in full:
+  // the cards (not shown) are left out instead
+  function ariaCards(on){
+    figs.forEach(function(f){
+      Array.prototype.forEach.call(f.children, function(c){
+        var card = c.classList.contains('m-figcard');
+        if (card ? !on : on) c.setAttribute('aria-hidden', 'true'); else c.removeAttribute('aria-hidden');
+      });
+    });
+  }
+
   // the cards
   document.documentElement.classList.toggle('m-cards', window.__luntaFigureCards !== false);
   // (each figure's data once: the cards and the list sent below are made from the same, as a paper
@@ -471,9 +491,16 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
     if (title) { var tt = document.createElement('div'); tt.className = 'm-fc-title'; tt.setAttribute('data-t', title); tx.appendChild(tt); }
     var mk = document.createElement('div'); mk.className = 'm-fc-marks'; mk.setAttribute('data-fig-marks', i); tx.appendChild(mk);
     card.appendChild(th); card.appendChild(tx);
+    // VoiceOver and the keyboard: a button named by the figure's label and title (its words are
+    // drawn from attributes, which a screen reader doesn't read), reached with Tab, opened with
+    // Return or the space bar
+    card.setAttribute('role', 'button'); card.setAttribute('tabindex', '0');
+    card.setAttribute('data-fc-name', title ? d.label + ': ' + title : d.label);
+    cardName(card);
     f.insertBefore(card, f.firstChild);
     f.classList.add('m-carded');
   });
+  ariaCards(document.documentElement.classList.contains('m-cards'));
   // the app's setting: cards or figures in full, keeping the place being read
   window.luntaFigureCards = function(on){
     var root = document.documentElement; on = !!on;
@@ -483,6 +510,7 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
     var off = !paged && window.luntaReadingOffset ? window.luntaReadingOffset() : null;
     var at = paged && window.luntaPlace ? window.luntaPlace() : null;
     root.classList.toggle('m-cards', on);
+    ariaCards(on);
     if (window.luntaFixOverflow) window.luntaFixOverflow();
     if (paged) {   // to the page holding the place, and keep that place (not the page's first word)
       if (window.luntaTargetPage) window.luntaTargetPage();
@@ -501,6 +529,14 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
     };
   }, 0);
   if (figs.length) send({ list: initial });   // (as all() gives it: the cards add no text or images)
+
+  // a card focused with the keyboard (Tab, or VoiceOver's focus): Return or the space bar opens it
+  document.addEventListener('keydown', function(e){
+    var t = e.target, card = t && t.classList && t.classList.contains('m-figcard') ? t : null;
+    if (!card || (e.key !== 'Enter' && e.key !== ' ')) return;
+    if (!openFig(+card.getAttribute('data-fig-card'), '', null)) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+  }, true);
 
   // taps on a mention, a card or an image open the figure (not a page turn, highlight or link)
   document.addEventListener('click', function(e){
@@ -1747,7 +1783,7 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
       document.documentElement.appendChild(st);
     }
     if (window.luntaMarkJump) window.luntaMarkJump();
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.scrollIntoView({ behavior: window.__luntaReduceMotion ? 'instant' : 'smooth', block: 'center' });
     el.classList.add('m-ref-flash');
     setTimeout(function(){ el.classList.remove('m-ref-flash'); }, 1800);
     return true;
@@ -1931,7 +1967,7 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
   function show(el, mark){
     if (mark && window.luntaMarkJump) window.luntaMarkJump();
     var head = /^h[1-6]$/i.test(el.nodeName);
-    el.scrollIntoView({ behavior: 'smooth', block: head ? 'start' : 'center' });
+    el.scrollIntoView({ behavior: window.__luntaReduceMotion ? 'instant' : 'smooth', block: head ? 'start' : 'center' });
     if (!head) { el.classList.add('m-xref-flash'); setTimeout(function(){ el.classList.remove('m-xref-flash'); }, 1800); }
     return true;
   }
