@@ -461,26 +461,35 @@ final class LibraryModel: ObservableObject {
 
     // MARK: - Editing
 
-    /// Saves edited details.
-    func updateMeta(_ id: String, _ meta: PaperMeta) {
-        do { try lib.updateMeta(id: id, meta: meta) } catch { errorMessage = error.readable }
+    /// Saves edited details (`undo`: where Edit Details is undone; LibraryUndo.swift).
+    func updateMeta(_ id: String, _ meta: PaperMeta, undo: UndoManager? = nil) {
+        let before = paper(id)?.meta
+        do { try lib.updateMeta(id: id, meta: meta) } catch { errorMessage = error.readable; reload(); return }
         reload()
+        if let before, before != meta {
+            registerUndo(undo, "Edit Details") { m in m.updateMeta(id, before, undo: undo) }
+        }
     }
 
-    func toggleStar(_ p: Paper) { try? lib.setStarred(id: p.id, starred: !p.starred); reload() }
-    func setStarred(_ ids: [String], _ on: Bool) {
+    // (`undo`, here and below: where the edit is undone, LibraryUndo.swift; nil, as on the Mac: nowhere)
+    func toggleStar(_ p: Paper, undo: UndoManager? = nil) { setStarred([p.id], !p.starred, undo: undo) }
+    func setStarred(_ ids: [String], _ on: Bool, undo: UndoManager? = nil) {
         guard !ids.isEmpty else { return }
-        for id in ids { try? lib.setStarred(id: id, starred: on) }
-        reload()
+        setFlag(ids, on, name: Self.undoName(on ? "Star" : "Unstar", ids.count), undo: undo,
+                get: \.starred, set: { try $0.setStarred(id: $1, starred: $2) })
     }
-    func setRead(_ p: Paper, _ read: Bool) { try? lib.setRead(id: p.id, read: read); reload() }
+    func setRead(_ p: Paper, _ read: Bool, undo: UndoManager? = nil) { setRead([p.id], read, undo: undo) }
+    func setRead(_ ids: [String], _ read: Bool, undo: UndoManager? = nil) {
+        guard !ids.isEmpty else { return }
+        editReading(ids, name: Self.undoName("Mark", ids.count, read ? "as Read" : "as Unread"), undo: undo) { try $0.setRead(id: $1, read: read) }
+    }
     /// On (marking them unread) or off the Must Read list.
-    func setMustRead(_ ids: [String], _ on: Bool) {
+    func setMustRead(_ ids: [String], _ on: Bool, undo: UndoManager? = nil) {
         guard !ids.isEmpty else { return }
-        for id in ids { try? lib.setMustRead(id: id, mustRead: on) }
-        reload()
+        editReading(ids, name: on ? Self.undoName("Add", ids.count, "to Must Read") : Self.undoName("Remove", ids.count, "from Must Read"),
+                    undo: undo) { try $0.setMustRead(id: $1, mustRead: on) }
     }
-    func toggleMustRead(_ p: Paper) { setMustRead([p.id], !p.mustRead) }
+    func toggleMustRead(_ p: Paper, undo: UndoManager? = nil) { setMustRead([p.id], !p.mustRead, undo: undo) }
     /// Opening a paper marks it read, but keeps it on the Must Read list.
     func markOpened(_ p: Paper) { if !p.read { try? lib.markOpened(id: p.id); reload() } }
     func delete(_ ids: [String]) { for id in ids { try? lib.deletePaper(id: id) }; reload() }
@@ -492,9 +501,11 @@ final class LibraryModel: ObservableObject {
         reload()
     }
 
-    func setMembership(_ ids: [String], collection: String, _ on: Bool) {
-        for id in ids { try? lib.setMembership(collection: collection, paper: id, present: on) }
-        reload()
+    func setMembership(_ ids: [String], collection: String, _ on: Bool, undo: UndoManager? = nil) {
+        let name = collections.first { $0.id == collection }?.name ?? "Folder"
+        setFlag(ids, on, name: on ? Self.undoName("Add", ids.count, "to “\(name)”") : Self.undoName("Remove", ids.count, "from “\(name)”"),
+                undo: undo, get: { $0.collections.contains(collection) },
+                set: { try $0.setMembership(collection: collection, paper: $1, present: $2) })
     }
 
     func citation(_ id: String, _ style: CitationStyle) -> String { lib.citation(id: id, style: style) ?? "" }

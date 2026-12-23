@@ -1458,7 +1458,7 @@ struct WatchInbox: View {
                         }
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain).pointerCue()
                 }
             }
         }
@@ -1632,6 +1632,10 @@ struct WatchInbox: View {
                 Button("Not for Me", systemImage: "hand.thumbsdown") { center.dismiss(f) }.tint(.gray)
                 Button("More Like This", systemImage: "hand.thumbsup") { center.boost(f) }.tint(.luntaTealFill)
             }
+            .contextMenu {
+                FeedPaperMenu(hit: f.hit, added: { center.added(key: f.id, id: $0) },
+                              boosted: f.record.boosted == true, boost: { center.boost(f) }, dismiss: { center.dismiss(f) })
+            }
         #else
         FeedRow(find: f, number: number)
             .contextMenu {
@@ -1641,6 +1645,47 @@ struct WatchInbox: View {
         #endif
     }
 }
+
+#if os(iOS)
+/// A New for You paper's actions on a secondary click (iPad with a pointer) or a long press, as
+/// well as its swipe and its row's buttons: Read (or Add), More Like This, Not for Me, Share.
+struct FeedPaperMenu: View {
+    @EnvironmentObject var model: LibraryModel
+    let hit: DiscoverHit
+    /// Added to the library (the feed's own record of it).
+    let added: (String) -> Void
+    var boosted = false
+    /// More Like This (nil: the feed has none).
+    var boost: (() -> Void)? = nil
+    let dismiss: () -> Void
+
+    var body: some View {
+        if let id = model.libraryID(of: hit) {
+            Button("Read", systemImage: "book") { ReadPaper.post(id) }
+            OpenInNewWindowButton(id: id)
+        } else {
+            Button("Add to Library", systemImage: "plus") { add(mustRead: false) }
+            Button("Add as Must Read", systemImage: "bookmark") { add(mustRead: true) }
+        }
+        Divider()
+        if let boost {
+            Button(boosted ? "Undo More Like This" : "More Like This", systemImage: "hand.thumbsup") { boost() }
+        }
+        Button("Not for Me", systemImage: "hand.thumbsdown") { dismiss() }
+        Divider()
+        ShareLink(item: hit.shareText) { Label("Share…", systemImage: "square.and.arrow.up") }
+    }
+
+    private func add(mustRead: Bool) {
+        Task {
+            if let id = await model.addDiscovered(hit) {
+                added(id)
+                if mustRead { model.setMustRead([id], true) }
+            }
+        }
+    }
+}
+#endif
 
 /// One paper in the feed: what it is, why it was picked, the start of the abstract, and actions.
 struct FeedRow: View {

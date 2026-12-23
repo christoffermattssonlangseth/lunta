@@ -616,13 +616,13 @@ struct PDFHighlightBar: View {
                         .overlay(Circle().strokeBorder(.black.opacity(0.12)))
                         .overlay(Circle().strokeBorder(Color.primary, lineWidth: 2).padding(-3).opacity(remembered == c.rawValue ? 1 : 0))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).pointerCue()
                 .accessibilityLabel("Highlight \(c.name)")
                 .help("Highlight (\(c.name.lowercased()))")
             }
             Divider().frame(height: 22)
             Button { action(HighlightColor(rawValue: remembered) ?? .yellow, true) } label: { Label("Note", systemImage: "note.text") }
-                .buttonStyle(.plain).font(.callout.weight(.medium))
+                .buttonStyle(.plain).pointerCue().font(.callout.weight(.medium))
                 .help("Highlight and add a note")
         }
         .padding(.horizontal, 16).padding(.vertical, 10)

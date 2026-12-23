@@ -12,6 +12,8 @@ struct GoToPageModifier: ViewModifier {
     let pdf: Bool
     let webView: () -> WKWebView?
     let pdfView: () -> PDFView?
+    /// The PDF's page number was asked for and the question has gone (the keys go back to the page).
+    var closed: () -> Void = {}
     @State private var asking = false
     @State private var text = ""
     @State private var count = 0
@@ -19,14 +21,8 @@ struct GoToPageModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onChange(of: request) { open() }
-            #if os(iOS)
-            // ⌥⌘G from a hardware keyboard (iPad)
-            .background {
-                Button("Go to Page") { open() }.keyboardShortcut("g", modifiers: [.command, .option])
-                    .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
-                    .accessibilityIdentifier("uitest.ignore")   // (UI checks: not on screen)
-            }
-            #endif
+            // (⌥⌘G from a keyboard: the menu bar's Go › Go to Page…, iOS/SceneCommands.swift)
+            .onChange(of: asking) { _, a in if !a { closed() } }
             .alert("Go to Page", isPresented: $asking) {
                 TextField("Page", text: $text)
                     #if os(iOS)
