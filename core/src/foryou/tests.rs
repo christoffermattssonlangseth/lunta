@@ -1004,11 +1004,20 @@ mod journal_highlights {
         down: bool,
         /// Europe PMC doesn't answer (it gives up as the 8 s limit does)
         epmc_down: AtomicBool,
+        /// Crossref gives up on Nature's papers this many more times, and the limits it was given
+        nature_slow: std::sync::atomic::AtomicUsize,
+        limits: Mutex<Vec<std::time::Duration>>,
     }
 
     impl Recorded {
         fn new() -> Recorded {
-            Recorded { calls: Mutex::new(vec![]), down: false, epmc_down: AtomicBool::new(false) }
+            Recorded {
+                calls: Mutex::new(vec![]),
+                down: false,
+                epmc_down: AtomicBool::new(false),
+                nature_slow: std::sync::atomic::AtomicUsize::new(0),
+                limits: Mutex::new(vec![]),
+            }
         }
     }
 
@@ -1021,6 +1030,17 @@ mod journal_highlights {
         }
         fn orcid_profile(&self, o: &str) -> crate::model::Result<OrcidProfile> {
             Err(CoreError::NotFound(o.into()))
+        }
+        fn get_json_within(&self, url: &str, limit: std::time::Duration) -> crate::model::Result<Value> {
+            if url.contains("api.crossref.org") {
+                self.limits.lock().unwrap().push(limit);
+            }
+            if url.contains("/journals/0028-0836/works") && self.nature_slow.load(SeqCst) > 0 {
+                self.nature_slow.fetch_sub(1, SeqCst);
+                self.calls.lock().unwrap().push(url.to_string());
+                return Err(CoreError::Network("api.crossref.org didn't answer in time; try again in a minute".into()));
+            }
+            self.get_json(url)
         }
         fn get_json(&self, url: &str) -> crate::model::Result<Value> {
             self.calls.lock().unwrap().push(url.to_string());
@@ -1394,6 +1414,39 @@ mod journal_highlights {
         let cited: Vec<&str> = d.iter().map(|s| s.keys[0].as_str()).collect();
         assert_eq!(cited, vec!["10.1/2", "10.1/1", "10.1/2", "10.1/3"], "{d:?}");
         assert!(d[2].text.starts_with("Direction-selective"), "{d:?}");
+    }
+
+    /// Crossref slow with one journal (Nature Methods took 43 s on 24 Dec, past the 30 s the agent
+    /// waited): it is asked again, given longer, and its papers are listed with no problem to show.
+    #[test]
+    fn a_journal_crossref_is_slow_with_is_asked_again() {
+        let (h, _files) = handle();
+        let rec = Recorded::new();
+        h.set_journal_with(&rec, "Nature", true).unwrap();
+        h.set_journal_with(&rec, "Science", true).unwrap();
+        let rec = Recorded::new();
+        rec.nature_slow.store(1, SeqCst);
+        let r = h.run_with(&rec, D0, CET).unwrap();
+        assert_eq!(r.problem, None);
+        assert!(!r.failed);
+        assert!(h.state().items.iter().any(|i| i.journal == "Nature"), "{:?}", h.state().items.iter().map(|i| &i.journal).collect::<Vec<_>>());
+        assert!(h.state().items.iter().any(|i| i.journal == "Science"));
+        assert_eq!(h.view(D0, CET).problem, None);
+        let limits = rec.limits.lock().unwrap().clone();
+        assert!(limits.iter().all(|l| l.as_secs() >= 60), "{limits:?}");
+        assert!(limits.iter().any(|l| l.as_secs() >= 90), "{limits:?}");
+        // and twice slow: said, for that journal only, the other's papers listed
+        let (h, _files) = handle();
+        let rec = Recorded::new();
+        h.set_journal_with(&rec, "Nature", true).unwrap();
+        h.set_journal_with(&rec, "Science", true).unwrap();
+        let rec = Recorded::new();
+        rec.nature_slow.store(5, SeqCst);
+        let r = h.run_with(&rec, D0, CET).unwrap();
+        assert!(!r.failed);
+        let problem = r.problem.unwrap_or_default();
+        assert!(problem.starts_with("Nature: ") && !problem.contains("Science"), "{problem}");
+        assert!(h.state().items.iter().any(|i| i.journal == "Science"));
     }
 
     #[test]

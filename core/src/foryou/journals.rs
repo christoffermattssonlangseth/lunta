@@ -80,6 +80,14 @@ pub const SUGGESTED: &[&str] = &[
 pub const DEFAULTS: &[&str] = &["Nature", "Science", "Cell"];
 
 const PER_JOURNAL: usize = 30;
+
+/// How long a journal's papers are waited for on Crossref, and on the second try. Crossref takes
+/// 10 to 50 s for a journal's week on a slow morning (Nature Methods 43 s, Cell 49 s on 24 Dec):
+/// the agent's 30 s gave up on them, and the card said the journal's papers couldn't be had.
+const CROSSREF_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+const CROSSREF_RETRY_LIMIT: std::time::Duration = std::time::Duration::from_secs(90);
+/// The pause before a journal is asked again.
+const CROSSREF_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 0 } else { 3 });
 const MAX_PAPERS: usize = 90;
 const DIGEST_PAPERS: usize = 12;
 const DIGEST_PER_JOURNAL: usize = 4;
@@ -377,13 +385,13 @@ pub fn is_research(m: &PaperMeta) -> bool {
 }
 
 /// A journal's works registered since `since` (Crossref), by its first ISSN that answers.
-fn journal_works(finder: &dyn Finder, j: &HighlightJournal, since: &str) -> std::result::Result<Vec<PaperMeta>, String> {
+fn journal_works(finder: &dyn Finder, j: &HighlightJournal, since: &str, limit: std::time::Duration) -> std::result::Result<Vec<PaperMeta>, String> {
     let mut last = format!("No ISSN for {}.", j.name);
     for issn in &j.issn {
         let url = format!(
             "https://api.crossref.org/journals/{issn}/works?filter=from-created-date:{since},type:journal-article&sort=created&order=desc&rows=300&select=DOI,title,subtitle,author,issued,created,container-title,abstract,type,page,URL"
         );
-        match finder.get_json(&url) {
+        match finder.get_json_within(&url, limit) {
             Ok(v) => {
                 let items = v["message"]["items"].as_array().cloned().unwrap_or_default();
                 return Ok(items
@@ -503,7 +511,12 @@ pub fn run(lib: &Library, files: &Files, finder: &dyn Finder, now: i64, tz_min: 
     let mut papers: Vec<PaperMeta> = vec![];
     let mut failed = 0;
     for j in &s.journals {
-        match journal_works(finder, j, &since) {
+        // (a journal Crossref was slow with or didn't give is asked once more, given longer)
+        let works = journal_works(finder, j, &since, CROSSREF_LIMIT).or_else(|_| {
+            std::thread::sleep(CROSSREF_RETRY_PAUSE);
+            journal_works(finder, j, &since, CROSSREF_RETRY_LIMIT)
+        });
+        match works {
             Ok(w) => papers.extend(w.into_iter().filter(|m| !not_research(m))),
             Err(e) => {
                 failed += 1;
