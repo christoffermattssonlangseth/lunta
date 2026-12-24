@@ -19,6 +19,7 @@ pub struct XFile {
 
 /// Builds the EPUB in memory.
 pub fn build(book: &Book, cover: Option<&[u8]>) -> Result<Vec<u8>> {
+    let lang = language(book);
     let mut files = vec![XFile { name: "title.xhtml".into(), title: "Title page".into(), html: title_page(&book.meta) }];
     for (i, ch) in book.chapters.iter().enumerate() {
         files.push(XFile { name: format!("ch{:02}.xhtml", i + 1), title: ch.title.clone(), html: link_dois(&without_repeated_headings(&ch.html)) });
@@ -39,10 +40,10 @@ pub fn build(book: &Book, cover: Option<&[u8]>) -> Result<Vec<u8>> {
     add("EPUB/css/style.css", CSS.as_bytes(), true)?;
     if let Some(c) = cover {
         add("EPUB/images/p2e-cover.jpg", c, false)?;
-        add("EPUB/text/cover.xhtml", xhtml("Cover", COVER_BODY, Some("cover"), "../css/style.css").as_bytes(), true)?;
+        add("EPUB/text/cover.xhtml", xhtml("Cover", COVER_BODY, Some("cover"), "../css/style.css", lang).as_bytes(), true)?;
     }
     for f in &files {
-        add(&format!("EPUB/text/{}", f.name), xhtml(&f.title, &f.html, None, "../css/style.css").as_bytes(), true)?;
+        add(&format!("EPUB/text/{}", f.name), xhtml(&f.title, &f.html, None, "../css/style.css", lang).as_bytes(), true)?;
     }
     // two images with one name (the zip would refuse the second, and the whole book with it): keep the first
     let mut seen = std::collections::HashSet::new();
@@ -227,6 +228,61 @@ pub fn write(book: &Book, cover: Option<&[u8]>, path: &Path) -> Result<()> {
     Ok(())
 }
 
+// MARK: - Language
+
+/// The language the book is written in, as a BCP 47 tag, so a reader reads it aloud (and
+/// hyphenates it) as that language: a Swedish thesis was read with an English voice. Guessed from
+/// the share of each language's commonest short words in the title, abstract and text; English when
+/// no other language clearly leads, as most papers are.
+pub fn language(book: &Book) -> &'static str {
+    let mut text = format!("{} {} ", book.meta.title, book.meta.abstract_text);
+    for ch in &book.chapters {
+        if text.len() > 40_000 {
+            break;
+        }
+        let mut in_tag = false;
+        for c in ch.html.chars() {
+            match c {
+                '<' => in_tag = true,
+                '>' => {
+                    in_tag = false;
+                    text.push(' ');
+                }
+                _ if !in_tag => text.push(c),
+                _ => {}
+            }
+        }
+    }
+    guess_language(&text)
+}
+
+const STOPWORDS: &[(&str, &[&str])] = &[
+    ("en", &["the", "and", "of", "to", "in", "is", "that", "for", "with", "are", "was", "this", "by", "were", "which"]),
+    ("sv", &["och", "att", "det", "som", "en", "på", "är", "av", "för", "med", "till", "den", "har", "inte", "om", "jag", "var"]),
+    ("da", &["og", "at", "det", "som", "en", "på", "er", "af", "for", "med", "til", "den", "har", "ikke", "om", "jeg", "var"]),
+    ("nb", &["og", "at", "det", "som", "en", "på", "er", "av", "for", "med", "til", "den", "har", "ikke", "om", "jeg", "var"]),
+    ("de", &["der", "die", "und", "das", "ist", "nicht", "mit", "den", "von", "zu", "ein", "eine", "auf", "für", "sich", "dem", "wird"]),
+    ("nl", &["de", "het", "een", "en", "van", "is", "dat", "op", "te", "met", "voor", "niet", "zijn", "worden", "ook", "bij"]),
+    ("fr", &["le", "la", "les", "et", "des", "est", "une", "du", "que", "dans", "pour", "pas", "sur", "par", "au", "sont", "avec"]),
+    ("es", &["el", "la", "los", "las", "y", "que", "en", "es", "del", "por", "una", "con", "para", "se", "su", "como", "más"]),
+    ("it", &["il", "la", "di", "che", "è", "e", "del", "della", "per", "una", "sono", "con", "non", "gli", "nel", "anche"]),
+    ("pt", &["o", "a", "os", "as", "de", "que", "do", "da", "em", "um", "uma", "para", "com", "não", "por", "são", "mais"]),
+    ("fi", &["ja", "on", "että", "ei", "se", "oli", "kun", "mutta", "tai", "myös", "ovat", "joka", "sen", "kanssa", "tämä"]),
+];
+
+pub fn guess_language(text: &str) -> &'static str {
+    let words: Vec<String> = text.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()).take(8000).map(|w| w.to_lowercase()).collect();
+    if words.len() < 30 {
+        return "en";
+    }
+    let score = |list: &[&str]| words.iter().filter(|w| list.contains(&w.as_str())).count();
+    let scores: Vec<(&'static str, usize)> = STOPWORDS.iter().map(|(l, list)| (*l, score(list))).collect();
+    let en = scores[0].1;
+    let (best, top) = scores.iter().copied().max_by_key(|s| s.1).unwrap();
+    // another language only when its words are a real share of the text and clearly ahead of English's
+    if best != "en" && top * 100 >= words.len() * 8 && top * 2 > en * 3 { best } else { "en" }
+}
+
 // MARK: - Documents
 
 pub const CONTAINER_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -236,10 +292,10 @@ pub const CONTAINER_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 
 const COVER_BODY: &str = "<div class=\"cover-image\"><img src=\"../images/p2e-cover.jpg\" alt=\"Cover\"/></div>";
 
-pub fn xhtml(title: &str, body: &str, body_class: Option<&str>, css_path: &str) -> String {
+pub fn xhtml(title: &str, body: &str, body_class: Option<&str>, css_path: &str, lang: &str) -> String {
     let cls = body_class.map(|c| format!(" class=\"{c}\"")).unwrap_or_default();
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"en\" lang=\"en\">\n<head><meta charset=\"UTF-8\"/><title>{}</title><link rel=\"stylesheet\" type=\"text/css\" href=\"{css_path}\"/></head>\n<body{cls}>{body}</body>\n</html>",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"{lang}\" lang=\"{lang}\">\n<head><meta charset=\"UTF-8\"/><title>{}</title><link rel=\"stylesheet\" type=\"text/css\" href=\"{css_path}\"/></head>\n<body{cls}>{body}</body>\n</html>",
         esc(title)
     )
 }
@@ -351,7 +407,7 @@ pub fn nav(book: &Book, files: &[XFile]) -> String {
         s += &format!("<li><a epub:type=\"bodymatter\" href=\"text/{}\">Start</a></li>", first.name);
     }
     s += "</ol></nav>";
-    xhtml("Contents", &s, None, "css/style.css")
+    xhtml("Contents", &s, None, "css/style.css", language(book))
 }
 
 pub fn ncx(book: &Book, files: &[XFile], id: &str) -> String {
@@ -407,7 +463,8 @@ pub fn opf(book: &Book, files: &[XFile], has_cover: bool, id: &str) -> String {
     for (i, a) in m.authors.iter().take(40).enumerate() {
         md += &format!("<dc:creator id=\"creator{}\">{}</dc:creator>", i + 1, esc(a));
     }
-    md += "<dc:language>en</dc:language>";
+    let lang = language(book);
+    md += &format!("<dc:language>{lang}</dc:language>");
     if let Some(d) = valid_date(&m.date) {
         md += &format!("<dc:date>{d}</dc:date>");
     }
@@ -450,7 +507,7 @@ pub fn opf(book: &Book, files: &[XFile], has_cover: bool, id: &str) -> String {
         }
     }
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"pub-id\" xml:lang=\"en\">\n<metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">{md}</metadata>\n<manifest>{man}</manifest>\n<spine toc=\"ncx\">{spine}</spine>\n</package>"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"pub-id\" xml:lang=\"{lang}\">\n<metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">{md}</metadata>\n<manifest>{man}</manifest>\n<spine toc=\"ncx\">{spine}</spine>\n</package>"
     )
 }
 
@@ -507,3 +564,24 @@ ul.simple { list-style-type: none; }
 a { color: inherit; }
 pre, code { font-size: 0.85em; white-space: pre-wrap; }
 nav#toc ol { list-style-type: none; padding-left: 1em; }";
+
+#[cfg(test)]
+mod language_tests {
+    use super::guess_language;
+
+    #[test]
+    fn the_reading_view_is_in_the_papers_language() {
+        let sv = "Syftet med den här studien är att undersöka hur man kan spela stämmor på fiol utan att använda musikteori. Det som har gjorts är att jag har intervjuat spelmän och analyserat inspelningar av låtar, och resultatet visar att det finns verktyg som är lätta att lära sig och som inte kräver kunskap om harmonilära.";
+        assert_eq!(guess_language(sv), "sv");
+        let en = "The aim of this study was to examine how cells in the spinal cord respond to injury. We found that the number of cells that were labelled with the marker increased in the first week, and that this was associated with recovery of function in the animals that were treated.";
+        assert_eq!(guess_language(en), "en");
+        let de = "Das Ziel dieser Arbeit ist es, die Wirkung von Licht auf die Zellen zu untersuchen. Die Ergebnisse zeigen, dass die Zellen nicht mit der gleichen Geschwindigkeit wachsen und dass sich das Verhalten mit der Zeit ändert, was für die weitere Forschung von Bedeutung ist.";
+        assert_eq!(guess_language(de), "de");
+        let fr = "Le but de cette étude est de décrire les effets de la lumière sur les cellules. Les résultats montrent que la croissance des cellules est plus lente dans les conditions de stress et que le comportement des cellules change avec le temps, ce qui est important pour la suite.";
+        assert_eq!(guess_language(fr), "fr");
+        // an English paper quoting a Swedish title, and too little text to tell: English
+        assert_eq!(guess_language("Short title only"), "en");
+        let mixed = format!("{en} {en} Avmystifiering av stämspel på fiol.");
+        assert_eq!(guess_language(&mixed), "en");
+    }
+}
