@@ -133,7 +133,9 @@ struct iPadLibrary: View {
         // the menu bar's commands for this window's library (SceneCommands.swift)
         .onAppear { commands?.library = libraryActions }
         .onChange(of: menuState) { commands?.library = libraryActions }
-        .environment(\.readerMarksReadAfter, Self.marksReadAfter)
+        // a paper opened here is marked read once it is touched (ReaderView): one passed on the way
+        // down the list with the arrow keys or clicks, or only glanced at, stays unread
+        .environment(\.readerMarksReadOnTouch, true)
         .onReceive(MorningNotice.shared.$openForYou) { open in
             // the morning notification was tapped
             guard open else { return }
@@ -362,16 +364,6 @@ struct iPadLibrary: View {
     }
 
     // MARK: - Selection, Select and the menu bar
-
-    /// A paper opened here is marked read once it has been open this long, or is touched (ReaderView):
-    /// one passed on the way down the list with the arrow keys or clicks stays unread.
-    static var marksReadAfter: Duration {
-        #if DEBUG
-        // (UI tests: -readDelay <seconds>, so a slow simulator's taps don't outlast it)
-        if let s = UITestFixture.argument("-readDelay").flatMap(Double.init) { return .seconds(s) }
-        #endif
-        return .seconds(4)
-    }
 
     /// The list of papers is showing (not New for You or Discover).
     private var listShown: Bool { model.source != .alerts && model.source != .discover }

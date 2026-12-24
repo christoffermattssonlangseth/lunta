@@ -108,14 +108,13 @@ struct ReaderView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     /// The window's menu bar commands (SceneCommands.swift): this reader's Find, pages, Undo….
     @Environment(\.sceneCommands) private var commands
-    /// iPad library: the paper is marked read once it has been open a moment or is touched
-    /// (readerMarksReadAfter); nil: at once, as it opens.
-    @Environment(\.readerMarksReadAfter) private var marksReadAfter
+    /// iPad library: the paper is marked read once it is touched, clicked or written on
+    /// (readerMarksReadOnTouch); otherwise at once, as it opens.
+    @Environment(\.readerMarksReadOnTouch) private var marksReadOnTouch
     /// What had the keys before Find, Go to Page or a sheet (SceneCommands.swift).
     @State private var keysReturn = KeysReturn()
-    /// Waiting to mark the paper read (marksReadAfter).
+    /// Waiting for a touch to mark the paper read (marksReadOnTouch).
     @State private var readPending = false
-    @State private var readMark: Task<Void, Never>?
     @State private var listening = false
     @State private var asking = false
     @StateObject private var ask: AskEngine
@@ -473,8 +472,6 @@ struct ReaderView: View {
         .onDisappear {
             shown.on = false
             commands?.readerGone(readerID)
-            // a paper only passed through (arrow keys down the list) isn't marked read
-            readMark?.cancel()
             saveView()
             NowPlaying.shared.readerDisappeared()
             // a figure opened over the reader: it's still there, at the same place
@@ -811,23 +808,16 @@ struct ReaderView: View {
         }
     }
 
-    /// Opening a paper marks it read. In the iPad's library (marksReadAfter) only once it has been
-    /// open a moment or is touched, so a paper passed on the way down the list stays unread.
+    /// Opening a paper marks it read. In the iPad's library (marksReadOnTouch) only once it is
+    /// touched, so a paper passed on the way down the list, or only glanced at, stays unread.
     private func markRead() {
         guard let p = model.paper(paperID), !p.read else { readPending = false; return }
-        guard let wait = marksReadAfter else { model.markOpened(p); return }
+        guard marksReadOnTouch else { model.markOpened(p); return }
         readPending = true
-        readMark?.cancel()
-        readMark = Task { @MainActor in
-            try? await Task.sleep(for: wait)
-            guard !Task.isCancelled, shown.on else { return }
-            markReadNow()
-        }
     }
 
     private func markReadNow() {
         readPending = false
-        readMark?.cancel()
         if let p = model.paper(paperID) { model.markOpened(p) }
     }
 

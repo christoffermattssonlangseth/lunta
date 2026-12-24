@@ -352,13 +352,13 @@ extension EnvironmentValues {
     }
 }
 
-private struct MarksReadAfterKey: EnvironmentKey { static let defaultValue: Duration? = nil }
+private struct MarksReadOnTouchKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
-    /// A reader marks its paper read only once it has been open this long or is touched (the iPad's
-    /// library, where clicking a paper or moving down the list with the arrow keys opens it); nil: at once.
-    var readerMarksReadAfter: Duration? {
-        get { self[MarksReadAfterKey.self] }
-        set { self[MarksReadAfterKey.self] = newValue }
+    /// A reader marks its paper read only once it is touched, clicked or written on (the iPad's
+    /// library, where clicking a paper or moving down the list with the arrow keys opens it); false: at once.
+    var readerMarksReadOnTouch: Bool {
+        get { self[MarksReadOnTouchKey.self] }
+        set { self[MarksReadOnTouchKey.self] = newValue }
     }
 }
 

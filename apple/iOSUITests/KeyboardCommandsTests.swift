@@ -223,10 +223,9 @@ final class KeyboardCommandsTests: XCTestCase {
         expect("sel", "1", "Done didn't go back to the paper being read selected")
     }
 
-    /// (`-readDelay 90`: the simulator's taps here can be seconds apart, longer than the 4 seconds a
-    /// paper is open before it counts as read; a touch on the page counts at once)
+    /// (a paper counts as read once its page is touched)
     func testAPaperPassedOnTheWayDownTheListStaysUnread() throws {
-        launch(["-readDelay", "90"])
+        launch([])
         XCTAssertTrue(probe.waitForExistence(timeout: 30), "no scene probe")
         // (the fixture's unread paper with a PDF, and one with nothing to read: opened only as its details)
         let pdf = "Cell Segmentation in Spatial Transcriptomics.", bare = "Cell segmentation in spatial transcriptomics"
