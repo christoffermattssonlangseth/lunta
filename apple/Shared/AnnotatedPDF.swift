@@ -71,7 +71,7 @@ enum AnnotatedPDF {
                 let noted = !wrote && !m.note.isEmpty
                 if noted { h.contents = m.note; summary.notes += 1 }
                 if let d = m.modified { h.modificationDate = d }
-                page.addAnnotation(h)
+                page.addAnnotation(authorless(h))
                 wrote = true
             }
             if wrote { summary.highlights += 1 } else { summary.notFound += 1 }
@@ -86,7 +86,7 @@ enum AnnotatedPDF {
                 n.contents = note
                 n.iconType = .note
                 n.color = annotationColor(CGColorCompat.rgb(0.98, 0.83, 0.30))
-                first.addAnnotation(n)
+                first.addAnnotation(authorless(n))
                 summary.notes += 1
             }
         }
@@ -97,13 +97,20 @@ enum AnnotatedPDF {
             let toPage = displayToPage(page)
             var n = 0
             for stroke in drawing.strokes {
-                for a in inkAnnotations(stroke, toPage: toPage) { page.addAnnotation(a); n += 1 }
+                for a in inkAnnotations(stroke, toPage: toPage) { page.addAnnotation(authorless(a)); n += 1 }
             }
             if n > 0 { summary.strokes += drawing.strokes.count; summary.inkPages += 1 }
         }
 
         guard let data = doc.dataRepresentation() else { return .failure(.notWritten) }
         return .success((data, summary))
+    }
+
+    /// An annotation of Lunta's own, without an author: PDFKit gives a new annotation the
+    /// account's full name as its author, and the PDF is shared, so the name would go with it.
+    private static func authorless(_ a: PDFAnnotation) -> PDFAnnotation {
+        a.userName = nil
+        return a
     }
 
     /// From the page as shown (crop box, rotation applied, origin top left: where Lunta keeps

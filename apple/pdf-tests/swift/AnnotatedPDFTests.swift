@@ -127,6 +127,9 @@ struct Main {
 
         guard let out = PDFDocument(data: data), out.pageCount == 2 else { print("FAIL the written PDF doesn't open"); exit(1) }
         let p1 = out.page(at: 0)!, p2 = out.page(at: 1)!
+        // the account's name isn't written into the shared PDF as the annotations' author
+        check((p1.annotations + p2.annotations).compactMap(\.userName).filter { !$0.isEmpty }, [], "annotations without an author")
+        check(data.range(of: Data(NSFullUserName().utf8)) == nil, true, "the account's full name isn't in the PDF")
         // the text is still the PDF's own
         check(p1.string?.contains("Spatial transcriptomics maps gene expression") ?? false, true, "the page's text is kept")
         check(p2.rotation, 90, "the page's rotation is kept")
