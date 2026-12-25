@@ -2011,6 +2011,32 @@ desktop and Android apps have it too, on **the same files**:
   follow" (weekly/daily, a toggle per journal, the ones you follow marked, another journal by name), and on the
   Mac/iPhone a Highlights switch on each followed journal. Tests: `cargo test foryou::tests::journal_highlights`
   (recorded Crossref and Europe PMC answers for 16–23 Nov 2026 in `testdata/journals/`).
+- **From the sites you follow** (`feeds.rs`, `SiteFeeds` through UniFFI on every platform; Apple:
+  `apple/Shared/SiteFeeds.swift`): news sites and blogs by their RSS or Atom feed (a lab's blog, a journal's news,
+  a Substack). Follow a Site… takes a site's address or its feed's: the page is looked in for
+  `<link rel="alternate">` of an RSS/Atom/RDF type (a comments feed last), then the usual places (`/feed`,
+  `/feed.xml`, `/rss`, `/rss.xml`, `/atom.xml`, `/index.xml`, … at the root and under the path given, at most 12
+  tries); what is found must parse as a feed, and its title (" — Atom Feed" and the like taken off) names the site;
+  "No feed found at that address." otherwise. The found feed's title and latest post are shown before Follow.
+  RSS 2.0, RSS 1.0/RDF (Science, Nature, bioRxiv) and Atom are read with `convert/xml.rs` (quick-xml; namespace
+  prefixes dropped, so `atom:link` is told from RSS's `<link>` by having no text): title, link (joined to the
+  feed's address), date (RFC 822 with named or numeric zones, ISO 8601, a date alone; Science writes `dc:date`
+  across three lines), authors (`dc:creator`, RSS's "email (Name)", Atom's `author/name`), a summary (style and
+  script blocks and tags out, entities decoded, cut at a word near 300 characters) and a DOI (`prism:doi`,
+  `dc:identifier`, a doi.org, `/doi/10.…` or `/content/10.…` link or `rdf:about`). A post with a DOI is keyed by
+  it and Add adds it by the DOI (as a journal's paper); one without is keyed `url:` + `webmeta::url_key` and Add
+  adds its link as a web page (the reading view). Looked at at the morning time each day (a phone leaves the
+  first two hours to a computer) and again when the last look is 6 h old (`REFRESH`), all sites at once; each
+  request goes straight to the site with the core's agent and is conditional (`metadata::get_conditional`:
+  If-None-Match / If-Modified-Since from the site's last answer; 304 downloads nothing). A site that fails is
+  asked once more after 3 s, given 45 s instead of 20 (as Crossref is); only one failing twice is said ("Lab
+  Notes: … didn't answer in time.", orange, with Retry); none answering leaves the list as it was and the look
+  due. The list: posts from the last 7 days (`WINDOW_DAYS`; a new follow's latest three whatever their date,
+  kept a week from when found), at most 30 a site and 200 in all, newest first, never offered twice (Not for Me
+  is for good). Shared state: `<library>/site-feeds.json` (sites with their validators, the posts, offered keys;
+  unknown keys kept), this device's last problem in `foryou-local.json` (`feeds_problem`). Tests: `cargo test
+  foryou::feeds` (fixtures in `testdata/feeds/`: a Jekyll RSS 2.0, Science's RDF with DOIs, an Atom blog, a broken
+  feed, pages with and without a feed link).
 - **Across science** (`across.rs`, `AcrossScience` through UniFFI on every platform; Apple:
   `apple/Shared/AcrossScience.swift`): each morning (the feed's morning time), the standout new research paper (or
   two, a setting) in each of 13 broad fields (`FIELDS`: OpenAlex's 26 fields folded, plus the Genetics subfields
