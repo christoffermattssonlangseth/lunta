@@ -1828,6 +1828,16 @@ section, speed (0.8–2×), voice; it goes on when the reader closes (Now Playin
   AAC (MediaCodec) into `narration.m4a` + `narration.json`, the Mac's format, so it syncs and plays everywhere.
 - **Made on the Mac:** a paper with `narration.m4a` + `narration.json` plays that, following its timing map, on
   every platform.
+- **The paper's language** (every platform, the Apple apps too): Listen reads a paper in the language of its
+  reading view, `document.documentElement.lang` (the `<html lang>` that `core/src/convert/epub.rs` `language()`
+  guesses: en, sv, da, nb, de, nl, fr, es, it, pt, fi). English or unknown reads as always. Another language uses
+  the system's voice for it (Apple: Premium > Enhanced > default, home region first, sv-SE for Swedish), never the
+  natural voice (Kokoro here is English) or a narration made on the Mac, with its own remembered voice
+  (`narrationVoice.sv`; the voice menu lists that language's voices), and its text made with
+  `text::spoken_in` / `Narrator.spoken(_:language:)`: no English expansions, Swedish ones for Swedish (t.ex.,
+  bl.a., dvs.; the sentence splitter knows them too). No voice for the language on the device: read in English as
+  before, with a line under the player saying how to add one. Reading views made before 1.4.3 have no language (or
+  say "en"): **Remake Reading View** gives them theirs.
 - Tests: `cargo test tts` in `core` (text, pieces, download checks with a fake archive, timings);
   `LUNTA_TTS_DIR=<folder> cargo test tts -- --ignored` speaks with a downloaded voice.
 
