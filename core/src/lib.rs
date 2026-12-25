@@ -985,7 +985,7 @@ impl Library {
     /// was merged into another, or the document was written with another library): same DOI, or
     /// else the same title.
     pub fn find_cited(&self, doi: String, title: String) -> Option<Paper> {
-        self.find_by_doi(doi).or_else(|| self.find_by_title(&title))
+        self.find_by_doi(doi.clone()).or_else(|| self.find_by_title(&PaperMeta { title, doi, ..Default::default() }))
     }
 
     // ---- discovering new papers ----
@@ -994,7 +994,7 @@ impl Library {
     pub fn discover(&self, query: String, limit: u32) -> Result<Vec<metadata::DiscoverHit>> {
         let mut hits = metadata::discover(&query, limit)?;
         for h in hits.iter_mut() {
-            h.in_library = self.find_by_doi(h.meta.doi.clone()).or_else(|| self.find_by_title(&h.meta.title)).map(|p| p.id);
+            h.in_library = self.find_by_doi(h.meta.doi.clone()).or_else(|| self.find_by_title(&h.meta)).map(|p| p.id);
         }
         Ok(hits)
     }
@@ -1004,7 +1004,7 @@ impl Library {
     pub fn author_works(&self, name: String, doi: String, limit: u32) -> Result<metadata::AuthorWorks> {
         let mut a = metadata::author_works(&name, &doi, limit)?;
         for h in a.hits.iter_mut() {
-            h.in_library = self.find_by_doi(h.meta.doi.clone()).or_else(|| self.find_by_title(&h.meta.title)).map(|p| p.id);
+            h.in_library = self.find_by_doi(h.meta.doi.clone()).or_else(|| self.find_by_title(&h.meta)).map(|p| p.id);
         }
         Ok(a)
     }
@@ -1013,7 +1013,7 @@ impl Library {
     pub fn watch_new(&self, kind: metadata::WatchKind, value: String, since: String, limit: u32) -> Result<Vec<metadata::DiscoverHit>> {
         let mut hits = metadata::watch_new(kind, &value, &since, limit)?;
         for h in hits.iter_mut() {
-            h.in_library = self.find_by_doi(h.meta.doi.clone()).or_else(|| self.find_by_title(&h.meta.title)).map(|p| p.id);
+            h.in_library = self.find_by_doi(h.meta.doi.clone()).or_else(|| self.find_by_title(&h.meta)).map(|p| p.id);
         }
         Ok(hits)
     }
@@ -1024,7 +1024,7 @@ impl Library {
         let mut g = foryou::gather::gather_net(&jobs, &since);
         for j in g.jobs.iter_mut() {
             for h in j.hits.iter_mut() {
-                h.in_library = self.find_by_doi(h.meta.doi.clone()).or_else(|| self.find_by_title(&h.meta.title)).map(|p| p.id);
+                h.in_library = self.find_by_doi(h.meta.doi.clone()).or_else(|| self.find_by_title(&h.meta)).map(|p| p.id);
             }
         }
         g
@@ -1035,7 +1035,7 @@ impl Library {
     pub fn orcid_profile(&self, orcid: String) -> Result<metadata::OrcidProfile> {
         let mut p = metadata::orcid_profile(&orcid)?;
         for h in p.works.iter_mut().chain(p.most_cited.iter_mut()) {
-            h.in_library = self.find_by_doi(h.meta.doi.clone()).or_else(|| self.find_by_title(&h.meta.title)).map(|p| p.id);
+            h.in_library = self.find_by_doi(h.meta.doi.clone()).or_else(|| self.find_by_title(&h.meta)).map(|p| p.id);
         }
         Ok(p)
     }
@@ -1045,7 +1045,7 @@ impl Library {
     pub fn citing_new(&self, doi: String, exclude_author: String, since: String, limit: u32) -> Result<Vec<metadata::DiscoverHit>> {
         let mut hits = metadata::citing_new(&doi, &exclude_author, &since, limit)?;
         for h in hits.iter_mut() {
-            h.in_library = self.find_by_doi(h.meta.doi.clone()).or_else(|| self.find_by_title(&h.meta.title)).map(|p| p.id);
+            h.in_library = self.find_by_doi(h.meta.doi.clone()).or_else(|| self.find_by_title(&h.meta)).map(|p| p.id);
         }
         Ok(hits)
     }
@@ -1102,7 +1102,11 @@ impl Library {
                 rep.skipped += 1;
                 continue;
             }
-            let existing = self.find_by_doi(e.meta.doi.clone()).or_else(|| self.find_by_title(&e.meta.title));
+            // the same DOI or other id; else the same title, unless their ids differ (two works)
+            let existing = self
+                .find_by_doi(e.meta.doi.clone())
+                .or_else(|| self.find_by_other_id(&e.meta, None).and_then(|id| self.paper(id)))
+                .or_else(|| self.find_by_title(&e.meta));
             let pdf = e.files.iter().map(PathBuf::from).find(|p| p.exists()).and_then(|p| std::fs::read(p).ok());
             if pdf.is_some() {
                 rep.pdfs_copied += 1;
@@ -1152,14 +1156,17 @@ impl Library {
 }
 
 impl Library {
-    fn find_by_title(&self, title: &str) -> Option<Paper> {
+    /// The paper with `meta`'s title (letters and digits alike, case aside), unless the two
+    /// have DOIs, PubMed IDs, PMCIDs or arXiv ids that differ: then they are two works (an
+    /// erratum, a reply, a part 2), not one (`metadata::ids_conflict`).
+    fn find_by_title(&self, meta: &PaperMeta) -> Option<Paper> {
         let norm = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
-        let want = norm(title);
+        let want = norm(&meta.title);
         if want.len() < 12 {
             return None;
         }
         let g = self.inner.lock().unwrap();
-        let id = g.state.papers.iter().find(|(_, p)| norm(&p.meta.title) == want)?.0.clone();
+        let id = g.state.papers.iter().find(|(_, p)| norm(&p.meta.title) == want && !metadata::ids_conflict(&p.meta, meta))?.0.clone();
         Some(paper_of(&g, &id))
     }
 

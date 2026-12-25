@@ -81,6 +81,25 @@ fn duplicates_by_doi_and_by_a_title_that_differs_a_little() {
 }
 
 #[test]
+fn papers_whose_identifiers_differ_are_not_duplicates() {
+    let (_d, l) = lib();
+    let t = "Spatial transcriptomics of the adult mouse brain reveals regional cell type diversity";
+    // two arXiv preprints (arXiv's DOIs, two ids); two papers with two PubMed IDs; two arXiv ids
+    let _ = add(&l, meta(t, "Ann Ortiz", "2020", "arXiv", "10.48550/arXiv.2001.00001"));
+    let _ = add(&l, meta(t, "Ann Ortiz", "2020", "arXiv", "10.48550/arXiv.2001.00002"));
+    let u = "Single-cell analysis of the developing human retina";
+    let _ = add(&l, PaperMeta { pmid: "111".into(), ..meta(u, "Lee Park", "2021", "Cell Reports", "") });
+    let _ = add(&l, PaperMeta { pmid: "222".into(), ..meta(u, "Lee Park", "2021", "Cell Reports", "") });
+    let v = "Cellular architecture of the developing human cortex";
+    let _ = add(&l, PaperMeta { arxiv: "2101.00001".into(), ..meta(v, "Lee Park", "2021", "Nature", "") });
+    let _ = add(&l, PaperMeta { arxiv: "2101.00002v2".into(), ..meta(v, "Lee Park", "2021", "Nature", "") });
+    assert!(l.tidy_duplicates().is_empty(), "{:#?}", l.tidy_duplicates());
+    // the same arXiv id, another version: one paper
+    let _ = add(&l, PaperMeta { arxiv: "arXiv:2101.00001v3".into(), ..meta(v, "Lee Park", "2021", "Nature", "") });
+    assert_eq!(l.tidy_duplicates().len(), 1);
+}
+
+#[test]
 fn a_preprint_and_its_published_version() {
     let (_d, l) = lib();
     let pre = add(

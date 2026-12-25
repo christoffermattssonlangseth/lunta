@@ -439,6 +439,23 @@ pub fn normalize_doi(s: &str) -> String {
     doi_in(s).unwrap_or_default().to_lowercase()
 }
 
+/// Two papers' PubMed IDs, PMCIDs or arXiv ids (the version left out) that are both there and
+/// differ: they are two works, whatever their titles say.
+pub(crate) fn other_ids_conflict(a: &PaperMeta, b: &PaperMeta) -> bool {
+    let differ = |x: String, y: String| !x.is_empty() && !y.is_empty() && x != y;
+    let pmid = |m: &PaperMeta| m.pmid.trim().trim_start_matches("PMID:").trim().to_string();
+    let pmcid = |m: &PaperMeta| m.pmcid.trim().to_lowercase().trim_start_matches("pmc").to_string();
+    let arxiv = |m: &PaperMeta| arxiv_in(&m.arxiv).or_else(|| arxiv_in(&m.doi)).unwrap_or_default().to_lowercase();
+    differ(pmid(a), pmid(b)) || differ(pmcid(a), pmcid(b)) || differ(arxiv(a), arxiv(b))
+}
+
+/// Two papers whose DOIs, or other identifiers (`other_ids_conflict`), are both there and
+/// differ: not to be taken for one another by their titles.
+pub(crate) fn ids_conflict(a: &PaperMeta, b: &PaperMeta) -> bool {
+    let (x, y) = (normalize_doi(&a.doi), normalize_doi(&b.doi));
+    (!x.is_empty() && !y.is_empty() && x != y) || other_ids_conflict(a, b)
+}
+
 /// An arXiv id: "2101.00001" (bare, "arXiv:", an arxiv.org link or the arXiv DOI; the version
 /// left out) or an old one, "hep-th/9711200", "math.GT/0309136" (bare, or after "arXiv:" or in
 /// a link).

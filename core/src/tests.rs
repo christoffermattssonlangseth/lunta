@@ -386,6 +386,32 @@ fn import_keeps_notes_as_paper_notes_once() {
 }
 
 #[test]
+fn import_does_not_merge_papers_whose_identifiers_differ() {
+    let lib = open(&tmp().join("lib"), "mac");
+    let entry = |title: &str, m: PaperMeta| import::ImportEntry { meta: PaperMeta { title: title.into(), ..m }, ..Default::default() };
+    // a paper in the library, and an entry with its title but another DOI (its erratum), PubMed
+    // ID or arXiv id: two works
+    let cases = [
+        (PaperMeta { doi: "10.1000/original".into(), ..Default::default() }, PaperMeta { doi: "10.1000/erratum".into(), ..Default::default() }),
+        (PaperMeta { pmid: "111".into(), ..Default::default() }, PaperMeta { pmid: "222".into(), ..Default::default() }),
+        (PaperMeta { arxiv: "2101.00001".into(), ..Default::default() }, PaperMeta { arxiv: "2101.00002v1".into(), ..Default::default() }),
+    ];
+    for (i, (have, other)) in cases.into_iter().enumerate() {
+        let title = format!("Spatial transcriptomics of the mouse brain, part {i}");
+        lib.add_paper(PaperMeta { title: title.clone(), ..have.clone() }, None, None, None).unwrap();
+        let r = lib.import_entries(vec![entry(&title, other)]).unwrap();
+        assert_eq!((r.added, r.merged), (1, 0), "{title}");
+    }
+    // the same identifier (another arXiv version) still merges by title
+    let r = lib.import_entries(vec![
+        entry("Spatial transcriptomics of the mouse brain, part 2", PaperMeta { arxiv: "arXiv:2101.00001v2".into(), journal: "J".into(), ..Default::default() }),
+        entry("Spatial transcriptomics of the mouse brain, part 1", PaperMeta { pmid: "111".into(), ..Default::default() }),
+    ]).unwrap();
+    assert_eq!((r.added, r.merged), (0, 2));
+    assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).len(), 6);
+}
+
+#[test]
 fn opens_epub_for_reading() {
     // an EPUB made by the converter: LUNTA_TEST_EPUB=/path/to/attention-is-all-you-need.epub cargo test
     let Ok(path) = std::env::var("LUNTA_TEST_EPUB") else { return };

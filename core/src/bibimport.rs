@@ -497,7 +497,7 @@ impl Library {
         };
         let existing = self
             .find_by_doi(meta.doi.clone())
-            .or_else(|| if meta.doi.is_empty() { self.find_by_title(&meta.title).or_else(keyed) } else { None });
+            .or_else(|| if meta.doi.is_empty() { self.find_by_title(&meta).or_else(keyed) } else { None });
         match existing {
             Some(p) => {
                 let mut m = p.meta.clone();

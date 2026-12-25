@@ -74,8 +74,14 @@ fn alike(a: &Paper, b: &Paper, ua: Option<&PaperUpdates>, ub: Option<&PaperUpdat
         }
         return None;
     }
-    // two different DOIs are two works (a correction, a reply, part 1 and 2), unless arXiv's own
-    if !da.is_empty() && !db.is_empty() && !(da.starts_with("10.48550/") || db.starts_with("10.48550/")) {
+    // two different DOIs are two works (a correction, a reply, part 1 and 2), unless one of them
+    // is arXiv's own (two of arXiv's are two arXiv papers); so are two PubMed IDs, PMCIDs or
+    // arXiv ids
+    let arxiv_doi = |d: &str| d.starts_with("10.48550/");
+    if !da.is_empty() && !db.is_empty() && arxiv_doi(&da) == arxiv_doi(&db) {
+        return None;
+    }
+    if crate::metadata::other_ids_conflict(&a.meta, &b.meta) {
         return None;
     }
     let years_ok = match (year(a), year(b)) {
