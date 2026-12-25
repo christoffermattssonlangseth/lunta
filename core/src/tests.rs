@@ -323,6 +323,63 @@ fn parses_ris_exports() {
 }
 
 #[test]
+fn zotero_keywords_are_imported_as_tags() {
+    // Zotero's own BibTeX: a tab before each field, its tags in keywords
+    let zotero = "@article{smith_spatial_2020,\n\ttitle = {Spatial maps},\n\tdoi = {10.1000/z1},\n\tkeywords = {to read, Methods; spatial},\n}\n";
+    assert!(import::zotero_bibtex(zotero));
+    let e = &import::parse_bibtex(zotero)[0];
+    assert_eq!(e.tags, vec!["to read", "Methods", "spatial"]);
+    assert_eq!(e.meta.keywords, vec!["to read", "Methods", "spatial"]);
+    // Better BibTeX's layout, known by its attachment in Zotero's storage
+    let bbt = "@article{smithSpatial2020,\n  title = {Spatial maps},\n  keywords = {thesis},\n  file = {/Users/me/Zotero/storage/AB12CD/x.pdf}\n}\n";
+    assert_eq!(import::parse_bibtex(bbt)[0].tags, vec!["thesis"]);
+    // a journal's .bib: keywords are the authors', not tags
+    let journal = "@article{Smith2020,\n  title = {Spatial maps},\n  keywords = {spatial transcriptomics, brain},\n}\n";
+    assert!(!import::zotero_bibtex(journal));
+    let e = &import::parse_bibtex(journal)[0];
+    assert!(e.tags.is_empty());
+    assert_eq!(e.meta.keywords.len(), 2);
+    // Mendeley's keywords are the authors' too: its tags are in mendeley-tags (BIB has a Zotero
+    // style file field as well)
+    assert_eq!(import::parse_bibtex(BIB)[0].tags, vec!["MS", "ISS"]);
+    // a tag already there in another case isn't added twice
+    let both = "@article{a,\n\ttitle = {T},\n\ttags = {Methods},\n\tkeywords = {methods, x},\n}\n";
+    assert_eq!(import::parse_bibtex(both)[0].tags, vec!["Methods", "x"]);
+
+    // Zotero's RIS: KW lines are its tags; known by its attachments or access dates with the time
+    let ris = "TY  - JOUR\r\nTI  - Spatial maps\r\nKW  - to read\r\nKW  - Methods\r\nL1  - files/12/Smith 2020.pdf\r\nER  - \r\n";
+    assert!(import::zotero_ris(ris));
+    let e = &import::parse_any(ris)[0];
+    assert_eq!(e.tags, vec!["to read", "Methods"]);
+    assert_eq!(e.meta.keywords, vec!["to read", "Methods"]);
+    let accessed = "TY  - ELEC\nTI  - A page\nY2  - 2024/05/12/14:22:01\nKW  - web\nER  - \n";
+    assert_eq!(import::parse_any(accessed)[0].tags, vec!["web"]);
+    // PubMed's or a journal's RIS: keywords only
+    assert!(import::parse_any(RIS)[0].tags.is_empty());
+    assert_eq!(import::parse_any(RIS)[0].meta.keywords, vec!["scVI"]);
+}
+
+#[test]
+fn exports_write_tags_as_keywords() {
+    let mut p = keyed_paper(PaperMeta { title: "Spatial maps".into(), keywords: vec!["spatial".into(), "brain".into()], ..Default::default() }, "s");
+    p.tags = vec!["to read".into(), "Spatial".into(), "R&D".into()];
+    let bib = export::bibtex(&[p.clone()]);
+    assert!(bib.contains("  keywords = {spatial, brain, to read, R\\&D},\n"), "{bib}");
+    let ris = export::ris(&[p.clone()]);
+    assert!(ris.contains("KW  - spatial\r\nKW  - brain\r\nKW  - to read\r\nKW  - R&D\r\nER  - "), "{ris}");
+    assert_eq!(ris.matches("KW  - ").count(), 4);
+    // the keywords of a paper's own .bib are kept, the tags added to them
+    let own = std::collections::BTreeMap::from([("s".to_string(), vec![("keywords".to_string(), "mine, brain".to_string())])]);
+    let bib = export::bibtex_with(&[p.clone()], export::BibtexOptions::default(), &own);
+    assert!(bib.contains("  keywords = {mine, brain, spatial, to read, R\\&D},\n"), "{bib}");
+    assert_eq!(bib.matches("keywords = ").count(), 1);
+    // no keywords and no tags: no field
+    let bare = keyed_paper(PaperMeta { title: "Bare".into(), ..Default::default() }, "b");
+    assert!(!export::bibtex(&[bare.clone()]).contains("keywords"));
+    assert!(!export::ris(&[bare]).contains("KW  -"));
+}
+
+#[test]
 fn the_same_paper_by_another_id_is_not_added_twice() {
     let lib = open(&tmp().join("lib"), "mac");
     let add = |m: PaperMeta| lib.add_paper(m, None, None, None).unwrap().id;

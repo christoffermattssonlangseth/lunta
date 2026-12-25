@@ -25,7 +25,51 @@ pub struct ImportReport {
 // ---------------------------------------------------------------- BibTeX
 
 pub fn parse_bibtex(text: &str) -> Vec<ImportEntry> {
-    parse_bibtex_raw(text).iter().map(|e| entry_from_bib(&e.kind, &e.fields)).collect()
+    let entries = parse_bibtex_raw(text).iter().map(|e| entry_from_bib(&e.kind, &e.fields)).collect();
+    keywords_as_tags(entries, zotero_bibtex(text))
+}
+
+/// Whether a BibTeX file is Zotero's export, whose `keywords` are the researcher's Zotero tags
+/// (a journal's or Mendeley's `keywords` are the authors' keywords; Mendeley writes its tags in
+/// `mendeley-tags`). Zotero writes no header; it is known by its layout (each field on its own
+/// line after a tab, `\ttitle = {…}`) or by its attachments (`file = {…:application/pdf}`, a
+/// path in Zotero's storage folder). Better BibTeX's layout is the common one, so it is known by
+/// its attachments only.
+pub fn zotero_bibtex(text: &str) -> bool {
+    if text.contains("Mendeley Desktop") || text.contains("mendeley-tags") {
+        return false;
+    }
+    if text.contains(":application/pdf") || text.contains("Zotero/storage") || text.contains("Zotero\\storage") || text.contains("Zotero\\\\storage") {
+        return true;
+    }
+    regex::Regex::new(r"(?m)^@[A-Za-z]+\{[^,\s]*,\r?\n\t[a-z]+ = \{").unwrap().is_match(text)
+}
+
+/// Whether a RIS file is Zotero's export, whose `KW` lines are the researcher's Zotero tags (a
+/// journal's or PubMed's are the authors' keywords or MeSH terms): its attachments (`L1` paths
+/// in Zotero's storage folder, or "files/12/…" next to the export) or its access dates with the
+/// time (`Y2  - 2024/05/12/14:22:01`).
+pub fn zotero_ris(text: &str) -> bool {
+    regex::Regex::new(r"(?m)^(?:L1|L4)  - (?:.*Zotero[/\\]storage|files/\d+/)|^Y2  - \d{4}/\d{2}/\d{2}/\d{2}:\d{2}").unwrap().is_match(text)
+}
+
+/// The entries with their keywords also as tags (`as_tags`: the export is Zotero's), the
+/// keywords kept as they are. A tag already there in another case isn't added twice.
+fn keywords_as_tags(entries: Vec<ImportEntry>, as_tags: bool) -> Vec<ImportEntry> {
+    if !as_tags {
+        return entries;
+    }
+    entries
+        .into_iter()
+        .map(|mut e| {
+            for k in e.meta.keywords.clone() {
+                if !e.tags.iter().any(|t| t.eq_ignore_ascii_case(&k)) {
+                    e.tags.push(k);
+                }
+            }
+            e
+        })
+        .collect()
 }
 
 /// One BibTeX entry as written: its type ("article"), key, fields (LaTeX turned into text) and
@@ -722,7 +766,7 @@ pub fn parse_ris(text: &str) -> Vec<ImportEntry> {
     if !cur.is_empty() {
         out.push(entry_from_ris(&cur));
     }
-    out
+    keywords_as_tags(out, zotero_ris(text))
 }
 
 fn entry_from_ris(f: &[(String, String)]) -> ImportEntry {

@@ -456,8 +456,21 @@ pub fn bibtex_with(papers: &[Paper], options: BibtexOptions, own: &std::collecti
                 field("note", &format!("Accessed {}", m.accessed));
             }
         }
-        // the researcher's own fields win
+        // the paper's keywords and Lunta's tags, as Zotero and JabRef write tags
+        let keywords = keywords_and_tags(&m.keywords, &p.tags);
+        field("keywords", &keywords.iter().map(|k| bib_escape(k)).collect::<Vec<_>>().join(", "));
+        // the researcher's own fields win (their keywords are kept, with the tags added)
         for (k, v) in own.get(&p.id).map(|v| v.as_slice()).unwrap_or(&[]) {
+            if k.eq_ignore_ascii_case("keywords") {
+                let theirs: Vec<String> = v.split([',', ';']).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+                let ours: Vec<String> = keywords.iter().map(|k| bib_escape(k)).collect();
+                let merged = keywords_and_tags(&theirs, &ours).join(", ");
+                match fields.iter_mut().find(|(n, _)| n == "keywords") {
+                    Some(f) => f.1 = merged,
+                    None => fields.push(("keywords".into(), merged)),
+                }
+                continue;
+            }
             match fields.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(k)) {
                 Some(f) => f.1 = v.clone(),
                 None => fields.push((k.clone(), v.clone())),
@@ -535,10 +548,24 @@ pub fn ris(papers: &[Paper]) -> String {
         // the day a web page was read (Zotero's and EndNote's "Accessed")
         line("Y2", &m.accessed.replace('-', "/"));
         line("AB", &m.abstract_text);
-        for k in &m.keywords {
-            line("KW", k);
+        for k in keywords_and_tags(&m.keywords, &p.tags) {
+            line("KW", &k);
         }
         out += "ER  - \r\n\r\n";
+    }
+    out
+}
+
+/// A paper's keywords, then its tags that aren't among them already (in any case): what an
+/// export writes as its keywords (BibTeX `keywords`, RIS `KW`), where Zotero and other reference
+/// managers read their tags.
+pub fn keywords_and_tags(keywords: &[String], tags: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for k in keywords.iter().chain(tags) {
+        let k = k.trim();
+        if !k.is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(k)) {
+            out.push(k.to_string());
+        }
     }
     out
 }
