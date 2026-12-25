@@ -307,6 +307,54 @@ newer system, `plainAnswer` returns nil (New for You ranks without screening or 
 Outline keep their model-free grouping), there is no Summary card and "Read Title and Authors from the
 PDF" is off. SwiftUI modifiers new in 26 go through `Shared/Compat.swift`.
 
+## Lunta with Styrman
+
+[Styrman](https://github.com/christoffermattssonlangseth/styrman) lets you drive Claude Code and Codex sessions on the Mac from your phone,
+and its *forms* (`.styrman/forms/<slug>.toml` in a git checkout) start a session from a few fields filled in on the phone.
+**Set Up with Styrman…** (Mac: the Lunta menu, under Connect AI Agents…; `apple/Mac/StyrmanSetup.swift`, the files in
+`apple/Mac/StyrmanTemplate.swift`) makes a folder for that, `~/Lunta Agent` unless you choose another:
+
+| File | What it does |
+| --- | --- |
+| `.mcp.json` | the `lunta` server, the bundled `lunta-mcp`, as Connect AI Agents… writes it |
+| `.claude/settings.json` | allows `mcp__lunta__*` and WebSearch; denies Bash, Edit, Write, NotebookEdit and WebFetch; `enabledMcpjsonServers: ["lunta"]` |
+| `.codex/config.toml` | `[mcp_servers.lunta]`, `sandbox_mode = "read-only"`, `features.shell_tool = false` |
+| `CLAUDE.md`, `AGENTS.md` | the same guide: Lunta's tools only, quote the paper, cite with `lunta://open?id=…` (`&highlight=…`), put results in the library, never delete without asking, never name a manuscript under confidential review |
+| `.styrman/forms/*.toml` | reading-list, check-references, journal-club, find-missing, highlights-summary, review-draft |
+| `.gitignore` | `.claude/settings.local.json` |
+
+Lunta runs `git init` (`/usr/bin/git`) if the folder isn't a repository and commits the files it wrote, so Styrman sees a
+checkout. It commits as you when git has your `user.email`, else as Lunta, and never signs.
+
+Styrman runs a form only after you accept that exact file, once, in a terminal: the window shows
+`cd "<folder>" && styr forms accept` with Copy and Open Terminal. Any change to a form, even a comment, needs accepting
+again, so Lunta writes the forms on first setup and on **Update Forms** only. Each form's first line is
+`# lunta-forms vN` (Styrman rejects unknown keys, so the version is a comment); Update Forms appears when
+`StyrmanTemplate.formsVersion` is newer than the oldest form in the folder. Bump both when a form changes. A form file
+of your own under one of Lunta's names (no such first line) is left alone. The guides and `.claude/settings.json` are
+written only when missing; `.mcp.json` and the Codex config get Lunta's server merged in, and when the window opens on a
+set-up folder and the app has moved they are pointed at this copy's `lunta-mcp` and committed (no acceptance needed).
+
+How far the restriction goes:
+
+- Claude Code: a deny rule wins over any allow, in any settings file, so the agent can't run commands or write files.
+  It can still read files (Read, Glob, Grep: in the folder without asking, elsewhere only if you approve), and MCP
+  servers you added for your user (`claude mcp add --scope user`) are still there: a project can't hide them, and
+  denying `mcp__*` would deny Lunta's too. The project's `enabledMcpjsonServers` counts only once you have trusted the
+  folder; until then the server waits for approval (start `claude` in the folder once, or approve it with `/mcp`).
+- Codex reads `.codex/config.toml` only in a trusted project (Codex asks the first time). Untrusted, it uses the global
+  `[mcp_servers.lunta]` from Connect AI Agents… and its own sandbox settings. The forms all use Claude.
+
+The forms ask for text (a topic, a paper as a title, DOI or `lunta://` link, a collection's name), numbers and choices,
+and write their results into the library: a collection and a note per paper (reading list, missing papers), a note
+on the paper (reference check), a summary and notes (journal club). The highlights summary and the review draft are the
+session's reply, since lunta-mcp has no note on a collection.
+
+Tests: `node --test apple/styrman-tests/` reads the forms out of StyrmanTemplate.swift and checks each the way Styrman's
+daemon does (`crates/styrd/src/forms_config.rs`: strict TOML, no unknown keys, names, kinds, defaults in range, every
+`{{placeholder}}` a declared field), plus the first line's version, Claude's settings, and that every tool the guide
+and forms name is one lunta-mcp has.
+
 ## Citations in Word and Google Docs
 
 **Lunta › Citations in Word & Google Docs…** sets them up (Windows and Linux: **Settings ▾ › Citations in Word &
