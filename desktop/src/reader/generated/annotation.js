@@ -435,19 +435,55 @@ mark.m-hl.m-flash { box-shadow: 0 0 0 4px rgba(242,180,90,.55); }
   // From the word under the stroke's start to the word under its end. `via`: the stroke's points
   // between them ([x, y, x, y, …]); an end that isn't on text (begun in the margin, lifted beside a
   // figure) is the first or last of them that is.
-  window.luntaSelectionBetween = function(x1, y1, x2, y2, via){
-    var nodes = textNodes(), text = fullText(nodes);
+  function strokeSpan(nodes, text, x1, y1, x2, y2, via){
     var pts = [x1, y1].concat(via || [], [x2, y2]), n = pts.length / 2, a = -1, b = -1, i, j;
     for (i = 0; i < n && a < 0; i++) a = caretOffset(nodes, pts[2 * i], pts[2 * i + 1]);
     for (j = n - 1; j >= i - 1 && b < 0; j--) b = caretOffset(nodes, pts[2 * j], pts[2 * j + 1]);
-    if (a < 0 || b < 0) return '';
+    if (a < 0 || b < 0) return null;
     // whole words at both ends (not into the block before or after)
-    var w = wholeWords(text, blockStarts(nodes), Math.min(a, b), Math.max(a, b));
-    return selectionJSON(text, w[0], w[1]);
+    return wholeWords(text, blockStarts(nodes), Math.min(a, b), Math.max(a, b));
+  }
+  window.luntaSelectionBetween = function(x1, y1, x2, y2, via){
+    var nodes = textNodes(), text = fullText(nodes), w = strokeSpan(nodes, text, x1, y1, x2, y2, via);
+    return w ? selectionJSON(text, w[0], w[1]) : '';
+  };
+  // The words a Pencil stroke covers so far, coloured as it is drawn (the page's text untouched:
+  // a custom highlight, not marks), so the highlight grows under the Pencil instead of appearing
+  // only once it is lifted. Called with no points, it clears; luntaPencilHighlight clears it as
+  // it draws the stroke's real highlight, so nothing blinks between the two.
+  var pencilPreviewColor = null;
+  // the page's custom highlights (window.C·S·S.highlights: the letters together are this script's
+  // placeholder for its style sheet, filled in by Swift)
+  function customHighlights(){ var c = window['css'.toUpperCase()]; return c && c.highlights && window.Highlight ? c.highlights : null; }
+  window.luntaPencilPreview = function(x1, y1, x2, y2, color, via){
+    var hl = customHighlights(); if (!hl) return '';
+    hl.delete('lunta-pencil');
+    if (x1 == null || document.body.classList.contains('listening')) return '';
+    var nodes = textNodes(), text = fullText(nodes), w = strokeSpan(nodes, text, x1, y1, x2, y2, via);
+    if (!w || w[1] <= w[0]) return '';
+    var r = document.createRange(), pos = 0, started = false;
+    for (var i = 0; i < nodes.length; i++) {
+      var len = nodes[i].nodeValue.length;
+      if (!started && w[0] < pos + len) { r.setStart(nodes[i], w[0] - pos); started = true; }
+      if (started && w[1] <= pos + len) { r.setEnd(nodes[i], w[1] - pos); break; }
+      pos += len;
+    }
+    if (!started) return '';
+    var c = /^(yellow|green|blue|pink)$/.test(color) ? color : 'yellow';
+    if (c !== pencilPreviewColor) {
+      var st = document.getElementById('lunta-pencil-style');
+      if (!st) { st = document.createElement('style'); st.id = 'lunta-pencil-style'; (document.head || document.body).appendChild(st); }
+      var bg = { yellow: 'rgba(250,212,77,.45)', green: 'rgba(140,209,122,.45)', blue: 'rgba(122,184,242,.42)', pink: 'rgba(245,143,179,.42)' }[c];
+      st.textContent = '::highlight(lunta-pencil) { background-color: ' + bg + '; }';
+      pencilPreviewColor = c;
+    }
+    hl.set('lunta-pencil', new window.Highlight(r));
+    return 'ok';
   };
   // the stroke's passage coloured at once (as in highlight mode); the app saves it and redraws.
   // `token`: luntaLayoutToken() as the stroke began (nothing is marked if the page has moved since)
   window.luntaPencilHighlight = function(x1, y1, x2, y2, color, via, token){
+    var hl = customHighlights(); if (hl) hl.delete('lunta-pencil');
     if (document.body.classList.contains('listening') || !sameLayout(token)) return '';
     var j = window.luntaSelectionBetween(x1, y1, x2, y2, via); if (!j) return '';
     try { var o = JSON.parse(j), s0 = o.start - base(); wrap(textNodes(), s0, s0 + o.quote.length, { id: '__pending', color: color || 'yellow' }); } catch (x) {}

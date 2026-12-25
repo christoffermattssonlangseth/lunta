@@ -320,6 +320,41 @@ test('Pencil: a stroke from a paragraph\'s first word doesn\'t take in the headi
   assert.equal(quoteOf(p.win.luntaSelectionBetween(2, 50, 40, 50)), 'Alpha');
 });
 
+test('Pencil: the stroke\'s words are coloured as it is drawn, and the highlight takes their place', () => {
+  const shown = new Map();
+  class Highlight { constructor(r) { this.range = r; } }
+  const p = pencilPage({ CSS: { highlights: shown }, Highlight });
+  p.doc.createRange = () => ({
+    setStart(n, i) { this.sn = n; this.si = i; }, setEnd(n, i) { this.en = n; this.ei = i; },
+    getClientRects() { return [{ top: 40, bottom: 60, left: 0, right: 10, height: 20, width: 10 }]; },
+  });
+  const words = () => { const r = shown.get('lunta-pencil')?.range; return r ? r.sn.data.slice(r.si, r.ei) : ''; };
+  // part way along: the words so far, nothing marked in the text yet
+  assert.equal(p.win.luntaPencilPreview(80, 50, 100, 50, 'green', []), 'ok');
+  assert.equal(words(), 'beta');
+  assert.equal(p.marks().length, 0);
+  // further on: more words, in the tool's colour
+  p.win.luntaPencilPreview(80, 50, 130, 52, 'green', []);
+  assert.equal(words(), 'beta gamma');
+  assert.match(p.doc.getElementById('lunta-pencil-style').textContent, /lunta-pencil.*140,209,122/);
+  // lifted: the highlight is drawn and the preview gone, in one step
+  p.win.luntaPencilHighlight(80, 50, 130, 52, 'green', [], p.win.luntaLayoutToken());
+  assert.equal(shown.has('lunta-pencil'), false);
+  assert.deepEqual(p.marks('__pending').map((m) => m.textContent), ['beta gamma']);
+  // off the text, or cleared (a stroke cancelled): nothing shown
+  p.win.luntaPencilPreview(80, 50, 130, 52, 'green', []);
+  p.win.luntaPencilPreview(null);
+  assert.equal(shown.has('lunta-pencil'), false);
+  assert.equal(p.win.luntaPencilPreview(600, 50, 700, 50, 'green', []), '');
+  assert.equal(shown.has('lunta-pencil'), false);
+});
+
+test('Pencil: without CSS highlights (an older WebKit) the stroke still highlights on release', () => {
+  const p = pencilPage();
+  assert.equal(p.win.luntaPencilPreview(80, 50, 130, 52, 'green', []), '');
+  assert.equal(quoteOf(p.win.luntaPencilHighlight(80, 50, 130, 52, 'green', [], p.win.luntaLayoutToken())), 'beta gamma');
+});
+
 test('Pencil: nothing is marked when the page moved after the stroke began', () => {
   const p = pencilPage();
   const token = p.win.luntaLayoutToken();

@@ -24,6 +24,10 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
     /// The stroke's preview, added to as the Pencil moves (not rebuilt from all its points each time).
     private var trailPath = UIBezierPath()
     private var points: [CGPoint] = []
+    /// The stroke's words are being coloured on the page (luntaPencilPreview): one at a time, and
+    /// once more when the Pencil moved meanwhile.
+    private var previewing = false
+    private var previewAgain = false
     /// Where the Pencil hovers.
     private let hoverMark = CAShapeLayer()
     /// Where the Pencil last was (hovering or touching), for a double-tap or a squeeze without a hover pose.
@@ -152,9 +156,10 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
             trailPath = UIBezierPath()
             trailPath.move(to: first)
             trailPath.addLine(to: p)
+            // the highlighter's words light up as it goes (preview): its trail is only a thin guide
             trail.strokeColor = tool == .eraser ? UIColor.systemGray.withAlphaComponent(0.35).cgColor
-                                                : UIColor(color.color).withAlphaComponent(0.45).cgColor
-            trail.lineWidth = tool == .eraser ? 22 : 16
+                                                : UIColor(color.color).withAlphaComponent(0.6).cgColor
+            trail.lineWidth = tool == .eraser ? 22 : 3
             trail.opacity = 1
             drawTrail()
         case .changed:
@@ -163,15 +168,40 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
             points.append(p)
             trailPath.addLine(to: p)
             drawTrail()
+            preview()
         case .ended:
-            guard !pressed, let first = points.first else { endStroke(); return }
+            guard !pressed, let first = points.first else { clearPreview(); endStroke(); return }
             if points.last != p { points.append(p) }
             if tool == .eraser { erase(points, token: layoutToken) }
+            // (the highlight takes the preview's place in one step: luntaPencilHighlight clears it)
             else { highlight(from: first, to: p, via: Array(points.dropFirst().dropLast()), token: layoutToken) }
             endStroke()
         default:
+            clearPreview()
             endStroke()
         }
+    }
+
+    /// Colours the words the stroke covers so far. Sent one at a time (a page busy with the last one
+    /// isn't sent another), with the latest points once it is done; none once the stroke has ended,
+    /// so the stroke's own highlight, sent after, is the last word.
+    private func preview() {
+        guard tool == .highlighter, let v = webView, points.count >= 2, let first = points.first, let last = points.last else { return }
+        if previewing { previewAgain = true; return }
+        previewing = true
+        previewAgain = false
+        let ca = client(first), cb = client(last), rest = clientList(Array(points.dropFirst().dropLast()))
+        let js = "window.luntaPencilPreview ? luntaPencilPreview(\(ca.x), \(ca.y), \(cb.x), \(cb.y), '\(color.rawValue)', \(rest)) : ''"
+        Task { @MainActor in
+            _ = try? await v.evaluateJavaScript(js)
+            previewing = false
+            if previewAgain, !points.isEmpty { preview() } else { previewAgain = false }
+        }
+    }
+
+    private func clearPreview() {
+        previewAgain = false
+        _ = webView?.evaluateJavaScript("window.luntaPencilPreview ? luntaPencilPreview(null) : ''", completionHandler: nil)
     }
 
     private func drawTrail() {

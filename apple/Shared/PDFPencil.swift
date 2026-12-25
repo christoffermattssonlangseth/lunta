@@ -16,6 +16,10 @@ final class PDFPencil: NSObject, UIGestureRecognizerDelegate {
     var onStroke: () -> Void = {}
     private var start: CGPoint?
     private var touchedDown: CGPoint?
+    /// The stroke's words, coloured as it is drawn (annotations of the open PDF only, not saved):
+    /// the highlight grows under the Pencil instead of appearing only once it is lifted.
+    private var preview: [(page: PDFPage, mark: PDFAnnotation)] = []
+    private var previewKey = ""
 
     init(_ v: PDFView, ink: PDFInk) {
         view = v
@@ -66,21 +70,61 @@ final class PDFPencil: NSObject, UIGestureRecognizerDelegate {
         case .began:
             let t = g.translation(in: v)
             start = touchedDown ?? CGPoint(x: p.x - t.x, y: p.y - t.y)
-            v.currentSelection = selection(from: start!, to: p)
+            showPreview(selection(from: start!, to: p))
         case .changed:
             guard let s = start else { return }
-            v.currentSelection = selection(from: s, to: p)
+            showPreview(selection(from: s, to: p))
         case .ended:
             guard let s = start else { return }
             start = nil
             guard let sel = selection(from: s, to: p),
-                  !(sel.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { v.clearSelection(); return }
+                  !(sel.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { clearPreview(); v.clearSelection(); return }
             v.currentSelection = sel
             onStroke()
+            // the highlight is drawn as it is saved: the preview stays until then, so nothing blinks
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                if self?.start == nil { self?.clearPreview() }
+            }
         default:
             start = nil
+            clearPreview()
             v.clearSelection()
         }
+    }
+
+    /// Colours the words a stroke covers so far, line by line, in the Pencil's highlight colour
+    /// (only when they changed: most moves stay within a word).
+    private func showPreview(_ sel: PDFSelection?) {
+        var lines: [(PDFPage, CGRect)] = []
+        for line in sel?.selectionsByLine() ?? [] {
+            for page in line.pages {
+                let b = line.bounds(for: page)
+                if b.width > 0.5, b.height > 0.5 { lines.append((page, b)) }
+            }
+        }
+        let key = lines.map { "\(ObjectIdentifier($0.0).hashValue) \($0.1.integral)" }.joined(separator: ";")
+        guard key != previewKey else { return }
+        removePreview()
+        previewKey = key
+        let c = HighlightColor(rawValue: UserDefaults.standard.string(forKey: "highlightModeColor") ?? "") ?? .yellow
+        let color = UIColor(c.color).withAlphaComponent(0.45)
+        for (page, b) in lines {
+            let h = PDFAnnotation(bounds: b, forType: .highlight, withProperties: nil)
+            h.color = color
+            h.userName = "lunta-pencil"   // (not "lunta:": no highlight of Lunta's, nothing to tap)
+            page.addAnnotation(h)
+            preview.append((page, h))
+        }
+    }
+
+    private func clearPreview() {
+        removePreview()
+        previewKey = ""
+    }
+
+    private func removePreview() {
+        for (page, mark) in preview { page.removeAnnotation(mark) }
+        preview = []
     }
 
     /// The text from the word at `a` to the word at `b` (points in the PDF view), as whole words.
