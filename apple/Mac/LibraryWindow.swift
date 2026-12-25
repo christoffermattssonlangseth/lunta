@@ -7,6 +7,7 @@ struct LibraryWindow: View {
     @Environment(\.openWindow) private var openWindow
     @State private var selection = Set<String>()
     @State private var discoverSelection: String?
+    @State private var trashSelection = Set<String>()
     @State private var addingPaper = false
     @State private var asking = false
     @State private var dropping = false
@@ -36,6 +37,8 @@ struct LibraryWindow: View {
                         DiscoverList(selection: $discoverSelection)
                     } else if model.source == .alerts {
                         WatchInbox(selection: $discoverSelection)
+                    } else if model.source == .trash {
+                        RecentlyDeletedList(selection: $trashSelection)
                     } else {
                         PaperTable(selection: $selection)
                     }
@@ -46,7 +49,9 @@ struct LibraryWindow: View {
             .navigationSplitViewColumnWidth(min: 420, ideal: 560)
         } detail: {
             Group {
-                if model.source == .alerts {
+                if model.source == .trash {
+                    TrashDetail(selection: $trashSelection)
+                } else if model.source == .alerts {
                     if let id = discoverSelection, let f = WatchCenter.shared.finds.first(where: { $0.id == id }) {
                         DiscoverDetail(hit: f.hit)
                     } else if let id = discoverSelection, id.hasPrefix("hl:"), let p = HighlightsCenter.shared.paper(String(id.dropFirst(3))) {
@@ -261,6 +266,11 @@ struct Sidebar: View {
                 Label("Must Read", systemImage: "bookmark").badge(model.counts.mustRead).tag(SidebarItem.mustRead)
                     .modifier(SidebarDrop.Target { items in model.setMustRead(SidebarDrop.paperIDs(items), true) })
                 Label("Unread", systemImage: "smallcircle.filled.circle").badge(model.counts.unread).tag(SidebarItem.unread)
+                // only while it has papers (or is shown)
+                if !model.trashed.isEmpty || model.source == .trash {
+                    Label("Recently Deleted", systemImage: "trash").badge(model.trashed.count).tag(SidebarItem.trash)
+                        .help("Deleted papers, kept for 30 days")
+                }
             }
             Section("Beyond your library") {
                 Label("Discover New Papers", systemImage: "globe.europe.africa").tag(SidebarItem.discover)
@@ -563,6 +573,8 @@ struct SnippetText: View {
 struct PaperMenu: View {
     @EnvironmentObject var model: LibraryModel
     @Environment(\.openWindow) private var openWindow
+    /// The window's: Edit › Undo Delete puts the papers back from Recently Deleted.
+    @Environment(\.undoManager) private var undoManager
     let ids: [String]
 
     var body: some View {
@@ -608,7 +620,8 @@ struct PaperMenu: View {
             Button("Check This Paper's References") { Task { await model.checkPaperReferences(p.id) } }
         }
         Divider()
-        Button("Delete", role: .destructive) { model.delete(ids) }
+        // to Recently Deleted (put back from there, or with Undo)
+        Button("Delete", role: .destructive) { model.delete(ids, undo: undoManager) }
     }
 }
 

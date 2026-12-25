@@ -10,9 +10,9 @@ import LuntaCore
 // menu's Folders & Tags…, Edit Details…), the reader's, so Undo there takes back what was done
 // there. `\.libraryUndo` says which; nil (the Mac) registers nothing, as before.
 //
-// Deleting a paper isn't undoable: the core removes the paper's folder (its PDF, reading view and
-// highlights) on every device, so it is asked about first instead, saying it can't be undone
-// (DeletePapersConfirm; Paper Info's Delete).
+// Deleting a paper moves it to Recently Deleted (its PDF, reading view and highlights kept), so
+// its Undo puts it back (LibraryModel.delete). Delete Now in Recently Deleted is the one delete
+// that can't be undone, and is asked about first (RecentlyDeleted.swift).
 
 private struct LibraryUndoKey: EnvironmentKey { static let defaultValue: UndoManager? = nil }
 extension EnvironmentValues {

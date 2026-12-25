@@ -15,6 +15,8 @@ enum SidebarItem: Hashable {
     case all, starred, mustRead, unread
     case discover
     case alerts
+    /// Recently Deleted: papers deleted in the last 30 days, to put back (RecentlyDeleted.swift).
+    case trash
     case collection(String)
     case tag(String)
     case smart(String)
@@ -58,6 +60,10 @@ final class LibraryModel: ObservableObject {
     @Published var paperUpdates: [String: PaperUpdates] = [:]
     var updateChecksScheduled = false
     @Published var counts = (all: 0, starred: 0, mustRead: 0, unread: 0)
+    /// Recently Deleted, the latest first (RecentlyDeleted.swift).
+    @Published var trashed: [TrashedPaper] = []
+    /// When Recently Deleted was last emptied of papers past their 30 days (purgeTrashIfDue).
+    var lastPurge: Date?
     // Discover: searching beyond the library (OpenAlex)
     @Published var discoverQuery = ""
     @Published var discoverResults: [DiscoverHit] = []
@@ -201,6 +207,7 @@ final class LibraryModel: ObservableObject {
         if problems != addProblems { addProblems = problems }
         let every = lib.papers(filter: PaperFilter(collection: nil, tag: nil, starredOnly: false, unreadOnly: false), sort: .added)
         counts = (every.count, every.filter(\.starred).count, every.filter(\.mustRead).count, every.filter { !$0.read }.count)
+        trashed = lib.trashedPapers()
         #if os(iOS)
         publishSafariIndex()   // what the Safari extension answers "in your library?" from
         publishWidgetLibrary() // what a Home Screen widget shows (WidgetPublish.swift)
@@ -241,7 +248,7 @@ final class LibraryModel: ObservableObject {
     /// Only the paper list (cheap): used for sidebar selection, sorting and search.
     func reloadList() {
         searchTask?.cancel()
-        if source == .discover || source == .alerts { return }
+        if source == .discover || source == .alerts || source == .trash { return }
         let filter = currentFilter()
         let q = query.trimmingCharacters(in: .whitespaces)
         let lib = self.lib
@@ -284,7 +291,7 @@ final class LibraryModel: ObservableObject {
         case .starred: filter.starredOnly = true
         case .mustRead: filter.mustReadOnly = true
         case .unread: filter.unreadOnly = true
-        case .discover, .alerts: break
+        case .discover, .alerts, .trash: break
         case .collection(let id): filter.collection = id
         case .tag(let t): filter.tag = t
         case .smart: break
@@ -300,6 +307,7 @@ final class LibraryModel: ObservableObject {
         case .unread: return "Unread"
         case .discover: return "Discover"
         case .alerts: return "New for You"
+        case .trash: return "Recently Deleted"
         case .collection(let id): return collections.first { $0.id == id }?.name ?? "Collection"
         case .tag(let t): return "#\(t)"
         case .smart(let id): return smartFolder(id)?.name ?? "Smart Folder"
@@ -325,11 +333,13 @@ final class LibraryModel: ObservableObject {
 
     private func refreshFromDisk() {
         if (try? lib.refresh()) == true { reload() }
+        purgeTrashIfDue()
     }
 
     func refresh() {
         downloadSmallFiles()
         if (try? lib.refresh()) == true { reload() }
+        purgeTrashIfDue()
     }
 
     /// iCloud: fetch change logs and full texts eagerly (small); PDFs and reading views on demand.
@@ -494,7 +504,18 @@ final class LibraryModel: ObservableObject {
     func toggleMustRead(_ p: Paper, undo: UndoManager? = nil) { setMustRead([p.id], !p.mustRead, undo: undo) }
     /// Opening a paper marks it read, but keeps it on the Must Read list.
     func markOpened(_ p: Paper) { if !p.read { try? lib.markOpened(id: p.id); reload() } }
-    func delete(_ ids: [String]) { for id in ids { try? lib.deletePaper(id: id) }; reload() }
+    /// Moves papers to Recently Deleted (on every device); Undo puts them back.
+    func delete(_ ids: [String], undo: UndoManager? = nil) {
+        let gone = ids.filter { paper($0) != nil }
+        for id in gone { try? lib.deletePaper(id: id) }
+        reload()
+        guard !gone.isEmpty else { return }
+        let name = Self.undoName("Delete", gone.count)
+        registerUndo(undo, name) { m in
+            m.putBack(gone)
+            m.registerUndo(undo, name) { m in m.delete(gone, undo: undo) }
+        }
+    }
     func setTag(_ p: Paper, _ tag: String, _ on: Bool) { try? lib.setTag(id: p.id, tag: tag, present: on); reload() }
 
     func newCollection(_ name: String) {
@@ -832,7 +853,7 @@ final class LibraryModel: ObservableObject {
         }
         if let there = lib.findByUrl(url: page.url), there.id != id {
             // in the library already by its address (redirected to it, or its canonical one)
-            try? lib.deletePaper(id: id)
+            try? lib.deletePaperNow(id: id)
             paperMoved(id, to: there.id)
             reload()
             return .done(there.id)

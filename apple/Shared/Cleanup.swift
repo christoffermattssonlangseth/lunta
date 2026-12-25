@@ -138,9 +138,11 @@ extension LibraryModel {
 
     /// Folds the other papers of a group into `keep` (the core's merge_papers): details, tags,
     /// folders, stars, read state, highlights, a PDF or reading view it lacks (downloaded from
-    /// iCloud first), a fixed citation key. Then deletes the others.
-    func merge(_ group: DuplicateGroup, keep: String) async {
-        guard let keeper = paper(keep) else { return }
+    /// iCloud first), a fixed citation key. Then moves the others to Recently Deleted. Returns why
+    /// it couldn't (a file only in the cloud, Pencil drawings that would be lost), nothing changed.
+    @discardableResult
+    func merge(_ group: DuplicateGroup, keep: String) async -> String? {
+        guard let keeper = paper(keep) else { return nil }
         let others = group.papers.map(\.id).filter { $0 != keep }
         for o in others {
             guard let other = paper(o) else { continue }
@@ -148,12 +150,14 @@ extension LibraryModel {
             if !keeper.hasEpub, other.hasEpub { _ = await ensureLocal(o, .epub); _ = await ensureLocal(o, .fulltext) }
         }
         let lib = self.lib
+        var problem: String?
         do {
             _ = try await Task.detached { try lib.mergePapers(keep: keep, others: others) }.value
         } catch {
-            errorMessage = "Couldn't merge: \(error.readable)"
+            problem = "Couldn't merge: \(error.readable)"
         }
         reload()
+        return problem
     }
 
     /// Papers whose text runs words together (PDFs that position words without space characters,
@@ -200,6 +204,8 @@ struct CleanupView: View {
     @State private var groups: [DuplicateGroup] = []
     @State private var keep: [String: String] = [:]
     @State private var notes: [String: String] = [:]
+    /// Why a group couldn't be merged (by its id), said under it.
+    @State private var mergeProblems: [String: String] = [:]
     @State private var working: Set<String> = []
     @State private var fixingAll = false
     @State private var editing: EditID?
@@ -218,7 +224,7 @@ struct CleanupView: View {
             } header: {
                 Text("Possible duplicates (\(groups.count))")
             } footer: {
-                Text("Merging keeps one paper and moves tags, folders, highlights, stars and a missing PDF onto it. Not Duplicates stops suggesting a group.")
+                Text("Merging keeps one paper and moves tags, folders, highlights, stars and files it lacks onto it; the others go to Recently Deleted. Not Duplicates stops suggesting a group.")
             }
             if !spacing.isEmpty || remaking {
                 Section {
@@ -303,13 +309,23 @@ struct CleanupView: View {
                 .buttonStyle(.plain)
             }
             if !g.note.isEmpty { Text(g.note).font(.caption).foregroundStyle(.secondary) }
+            if let problem = mergeProblems[g.id] {
+                Text(problem).font(.caption).foregroundStyle(Color.luntaCopper)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             // (one above the other at the accessibility text sizes: side by side, each word broke)
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout())
             layout {
                 Button(working.contains(g.id) ? "Merging…" : "Merge, Keep Selected") {
                     guard let k = keep[g.id] else { return }
                     working.insert(g.id)
-                    Task { await model.merge(g, keep: k); working.remove(g.id); refresh() }
+                    mergeProblems[g.id] = nil
+                    Task {
+                        let problem = await model.merge(g, keep: k)
+                        working.remove(g.id)
+                        mergeProblems[g.id] = problem
+                        refresh()
+                    }
                 }
                 .buttonStyle(.borderedProminent).tint(.luntaTealFill).disabled(working.contains(g.id))
                 Button("Not Duplicates") { model.ignoreDuplicates(g); refresh() }.buttonStyle(.bordered)
