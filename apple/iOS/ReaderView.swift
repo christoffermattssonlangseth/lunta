@@ -458,7 +458,7 @@ struct ReaderView: View {
         .onChange(of: find.shown) { _, shown in withMotion { chromeHidden = shown && paged && mode == .reading } }
         .modifier(ReturnsKeys(find: find.shown, sheet: sheetShown, goTo: goToPage, keys: keysReturn))
         // the paper is touched, clicked or written on: it is being read
-        .onReceive(commands?.readerTouched.eraseToAnyPublisher() ?? Empty<Void, Never>().eraseToAnyPublisher()) { if readPending { markReadNow() } }
+        .onReceive(commands?.readerTouched.eraseToAnyPublisher() ?? Empty<Void, Never>().eraseToAnyPublisher()) { touchedToRead() }
         .task { await setUp() }
         .onAppear {
             shown.on = true
@@ -814,6 +814,17 @@ struct ReaderView: View {
         guard let p = model.paper(paperID), !p.read else { readPending = false; return }
         guard marksReadOnTouch else { model.markOpened(p); return }
         readPending = true
+    }
+
+    /// The reader was touched: the paper is marked read a moment later, once the touch is done
+    /// (marking it reloads the library, which at the touch's own moment lost the note editor a
+    /// long press with the Pencil was opening).
+    private func touchedToRead() {
+        guard readPending else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.5))
+            if readPending { markReadNow() }
+        }
     }
 
     private func markReadNow() {
