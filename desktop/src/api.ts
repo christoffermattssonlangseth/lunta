@@ -19,10 +19,12 @@ export interface Paper {
   has_audio?: boolean;
 }
 export interface Row { paper: Paper; snippet: string; }
+/** A paper in Recently Deleted: when it was deleted, and when it is deleted for good (Unix ms). */
+export interface TrashedPaper { paper: Paper; trashed_at: number; purge_at: number; }
 export interface Folder { id: string; name: string; parent: string | null; paper_count: number; }
-export interface Sidebar { all: number; starred: number; must_read: number; unread: number; folders: Folder[]; tags: string[]; smart: [string, string][]; }
+export interface Sidebar { all: number; starred: number; must_read: number; unread: number; trashed: number; folders: Folder[]; tags: string[]; smart: [string, string][]; }
 export interface Info { library: string | null; opened: boolean; error: string | null; device_id: string; device_label: string; storage: 'drive' | 'folder'; }
-export interface Source { kind: 'all' | 'starred' | 'must_read' | 'unread' | 'folder' | 'tag' | 'smart' | 'foryou'; id?: string; }
+export interface Source { kind: 'all' | 'starred' | 'must_read' | 'unread' | 'folder' | 'tag' | 'smart' | 'foryou' | 'trash'; id?: string; }
 export interface TocItem { title: string; level: number; anchor: string; }
 export interface Book { path: string; toc: TocItem[]; }
 export interface Annotation {
@@ -51,7 +53,13 @@ export const api = {
   renameFolder: (id: string, name: string) => invoke<void>('rename_folder', { id, name }),
   moveFolder: (id: string, parent: string | null) => invoke<void>('move_folder', { id, parent }),
   deleteFolder: (id: string) => invoke<void>('delete_folder', { id }),
+  /** To Recently Deleted (its files kept for 30 days). */
   deletePaper: (id: string) => invoke<void>('delete_paper', { id }),
+  /** Recently Deleted, the latest first. */
+  trashedPapers: () => invoke<TrashedPaper[]>('trashed_papers'),
+  restorePaper: (id: string) => invoke<Paper>('restore_paper', { id }),
+  /** Deletes for good, its files too, on every device. */
+  deletePaperNow: (id: string) => invoke<void>('delete_paper_now', { id }),
   cite: (ids: string[], style: CiteStyle) => invoke<string>('cite', { ids, style }),
   setCiteKey: (id: string, key: string) => invoke<string>('set_cite_key', { id, key }),
   /** .bib files kept up to date on this device: '*' (all papers) or folder id -> path. */

@@ -38,6 +38,7 @@ use lunta_core::Library;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::http::{header, Response, StatusCode};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -149,6 +150,14 @@ struct Row {
     snippet: String,
 }
 
+/// A paper in Recently Deleted: when it was deleted, and when it is deleted for good (Unix ms).
+#[derive(Serialize)]
+struct TrashedDto {
+    paper: PaperDto,
+    trashed_at: i64,
+    purge_at: i64,
+}
+
 #[derive(Serialize)]
 struct Info {
     library: Option<String>,
@@ -174,6 +183,8 @@ struct Sidebar {
     starred: usize,
     must_read: usize,
     unread: usize,
+    /// Papers in Recently Deleted.
+    trashed: usize,
     folders: Vec<Folder>,
     tags: Vec<String>,
     smart: Vec<(String, String)>,
@@ -234,11 +245,26 @@ async fn choose_library(app: AppHandle, state: State<'_, AppState>, path: String
     Ok(())
 }
 
-/// Picks up changes synced from other devices. True if anything changed.
+/// When `refresh` last deleted for good the papers 30 days in Recently Deleted, Unix ms.
+static LAST_PURGE: AtomicI64 = AtomicI64::new(0);
+
+/// Picks up changes synced from other devices, then (at most once an hour: it reads every
+/// device's log) deletes for good the papers 30 days in Recently Deleted. True if anything changed.
 #[tauri::command]
 async fn refresh(state: State<'_, AppState>) -> R<bool> {
     let lib = state.lib()?;
-    tauri::async_runtime::spawn_blocking(move || lib.refresh().map_err(err)).await.map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || -> R<bool> {
+        let changed = lib.refresh().map_err(err)?;
+        let now = lunta_core::model::now_ms();
+        let mut purged = false;
+        if now - LAST_PURGE.load(Ordering::SeqCst) >= 60 * 60 * 1000 {
+            LAST_PURGE.store(now, Ordering::SeqCst);
+            purged = lib.purge_trash(now).map(|gone| !gone.is_empty()).unwrap_or(false);
+        }
+        Ok(changed || purged)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -256,6 +282,7 @@ async fn sidebar(state: State<'_, AppState>) -> R<Sidebar> {
         starred: every.iter().filter(|p| p.starred).count(),
         must_read: every.iter().filter(|p| p.must_read).count(),
         unread: every.iter().filter(|p| !p.read).count(),
+        trashed: lib.trashed_papers().len(),
         folders,
         tags: lib.tags(),
         smart,
@@ -408,10 +435,35 @@ async fn delete_folder(state: State<'_, AppState>, id: String) -> R<()> {
     state.lib()?.delete_collection(id).map_err(err)
 }
 
+/// Moves a paper to Recently Deleted (on every device), its files kept for 30 days.
 #[tauri::command]
 async fn delete_paper(state: State<'_, AppState>, id: String) -> R<()> {
     state.books.lock().unwrap().remove(&id);
     state.lib()?.delete_paper(id).map_err(err)
+}
+
+/// Recently Deleted, the latest first.
+#[tauri::command]
+async fn trashed_papers(state: State<'_, AppState>) -> R<Vec<TrashedDto>> {
+    Ok(state
+        .lib()?
+        .trashed_papers()
+        .into_iter()
+        .map(|t| TrashedDto { paper: t.paper.into(), trashed_at: t.trashed_at, purge_at: t.purge_at })
+        .collect())
+}
+
+/// Puts a paper back from Recently Deleted, as it was.
+#[tauri::command]
+async fn restore_paper(state: State<'_, AppState>, id: String) -> R<PaperDto> {
+    state.lib()?.restore_paper(id).map(PaperDto::from).map_err(err)
+}
+
+/// Deletes a paper for good, its files too, on every device (Recently Deleted's Delete Now).
+#[tauri::command]
+async fn delete_paper_now(state: State<'_, AppState>, id: String) -> R<()> {
+    state.books.lock().unwrap().remove(&id);
+    state.lib()?.delete_paper_now(id).map_err(err)
 }
 
 /// Reference text in a citation style (CitationStyle keys: apa, harvard, …), or BibTeX / RIS, or
@@ -1027,6 +1079,9 @@ pub fn run() {
             move_folder,
             delete_folder,
             delete_paper,
+            trashed_papers,
+            restore_paper,
+            delete_paper_now,
             cite,
             add_paper,
             retry_add,
