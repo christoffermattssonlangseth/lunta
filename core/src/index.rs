@@ -32,6 +32,17 @@ impl Index {
                  tokenize = 'unicode61 remove_diacritics 2');
              CREATE TABLE IF NOT EXISTS indexed(paper_id TEXT PRIMARY KEY, sig TEXT NOT NULL);",
         )?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < 1 {
+            // Before version 1 a full text that could not be read was indexed as empty under its
+            // file's signature, so it was never read again. Those rows (a full text on disk, none
+            // in the index) are forgotten here and indexed again.
+            db.execute_batch(
+                "DELETE FROM indexed WHERE sig NOT LIKE 'quick-%' AND sig NOT LIKE '%-0'
+                     AND paper_id IN (SELECT paper_id FROM docs WHERE fulltext = '');
+                 PRAGMA user_version = 1;",
+            )?;
+        }
         Ok(Index { db })
     }
 

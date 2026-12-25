@@ -2290,3 +2290,51 @@ fn a_pdf_highlight_keeps_its_page_spans_and_older_ones_read_without() {
     assert_eq!(get("old-1").spans, "");
     assert_eq!(get("old-1").quote, "made before spans");
 }
+
+#[test]
+fn fulltext_index_retries_a_text_it_could_not_read() {
+    let root = tmp().join("lib");
+    let mac = open(&root, "mac");
+    let p = mac.add_paper(sample(), None, None, Some("remyelination by oligodendrocytes".into())).unwrap();
+    let path = PathBuf::from(mac.file_path(p.id.clone(), FileKind::Fulltext).unwrap());
+    let good = std::fs::read(&path).unwrap();
+    // the other device finds the file unreadable (here: not UTF-8, the same length)
+    let mut bad = good.clone();
+    bad[0] = 0xff;
+    std::fs::write(&path, &bad).unwrap();
+    let phone = open(&root, "phone");
+    assert_eq!(phone.index_fulltext(50).unwrap(), 0);
+    // the round is over; once the file reads, the next round indexes it
+    std::fs::write(&path, &good).unwrap();
+    assert_eq!(phone.index_fulltext(50).unwrap(), 1);
+    assert_eq!(phone.search("remyelination".into(), 10).unwrap().len(), 1);
+    // reindex() does the same
+    std::fs::write(&path, &bad).unwrap();
+    // (an edit reindexes the paper, reading its text again)
+    mac.update_meta(p.id.clone(), PaperMeta { abstract_text: "Lesions.".into(), ..sample() }).unwrap();
+    std::fs::write(&path, &good).unwrap();
+    assert_eq!(mac.index_fulltext(50).unwrap(), 1);
+    assert_eq!(mac.search("remyelination".into(), 10).unwrap().len(), 1);
+}
+
+#[test]
+fn fulltext_index_repairs_rows_stored_empty_by_older_versions() {
+    let root = tmp().join("lib");
+    let mac = open(&root, "mac");
+    let p = mac.add_paper(sample(), None, None, Some("remyelination by oligodendrocytes".into())).unwrap();
+    let cache = root.parent().unwrap().join("lib-cache-mac").join("index.sqlite");
+    {
+        // what an older version left after a failed read: no text, the file's signature
+        let mut g = mac.inner.lock().unwrap();
+        let notes = notes_text(&g.state, &p.id);
+        let len = std::fs::metadata(g.store.file_path(&p.id, FileKind::Fulltext)).unwrap().len();
+        let meta = g.state.papers[&p.id].meta.clone();
+        g.index.upsert(&p.id, &meta, &notes, "", &index::signature(&meta, &notes, len)).unwrap();
+    }
+    drop(mac);
+    rusqlite::Connection::open(&cache).unwrap().execute_batch("PRAGMA user_version = 0;").unwrap();
+    let mac = open(&root, "mac");
+    assert_eq!(mac.index_fulltext(50).unwrap(), 1);
+    assert_eq!(mac.search("remyelination".into(), 10).unwrap().len(), 1);
+}
+

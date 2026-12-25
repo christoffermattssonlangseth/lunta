@@ -94,6 +94,9 @@ struct Inner {
     cache: PathBuf,
     /// paper id -> (has PDF, has reading view); refreshed by reindex(), avoids disk checks per listing
     files: std::collections::HashMap<String, (bool, bool, bool)>,
+    /// paper id -> index signature whose full text could not be read in this round of
+    /// `index_fulltext` (not downloaded yet, unreadable): skipped until the round ends, then tried again
+    ft_failed: std::collections::HashMap<String, String>,
 }
 
 /// Receives short progress lines ("Looking up 10.1038/…", "Making the reading view…") from long
@@ -122,7 +125,7 @@ impl Library {
         let index = index::Index::open(&PathBuf::from(&cache_dir).join("index.sqlite"))?;
         // what names and DOIs are on OpenAlex, kept on this device (New for You asks once)
         foryou::gather::use_cache_dir(&PathBuf::from(&cache_dir));
-        let lib = Library { inner: Mutex::new(Inner { store, state, index, cache: PathBuf::from(&cache_dir), files: Default::default() }), finishing: Default::default() };
+        let lib = Library { inner: Mutex::new(Inner { store, state, index, cache: PathBuf::from(&cache_dir), files: Default::default(), ft_failed: Default::default() }), finishing: Default::default() };
         lib.reindex_quick()?;
         Ok(Arc::new(lib))
     }
@@ -184,6 +187,9 @@ impl Library {
                     continue;
                 }
                 let sig = index::signature(&p.meta, &notes, len);
+                if g.ft_failed.get(id) == Some(&sig) {
+                    continue;
+                }
                 if g.index.signature_of(id)?.as_deref() != Some(sig.as_str()) {
                     v.push((id.clone(), p.meta.clone(), notes, path, len));
                     if v.len() as u32 >= max {
@@ -195,11 +201,26 @@ impl Library {
         };
         let mut n = 0;
         for (id, meta, notes, path, len) in todo {
+            let sig = index::signature(&meta, &notes, len);
             // read without holding the lock: this may block while iCloud downloads the file
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let read = std::fs::read_to_string(&path);
             let mut g = self.inner.lock().unwrap();
-            g.index.upsert(&id, &meta, &notes, &text, &index::signature(&meta, &notes, len))?;
-            n += 1;
+            match read {
+                Ok(text) => {
+                    g.index.upsert(&id, &meta, &notes, &text, &sig)?;
+                    g.ft_failed.remove(&id);
+                    n += 1;
+                }
+                // not recorded as indexed (it would never be read again until the file changed);
+                // the paper keeps the row it had (metadata and notes at least)
+                Err(_) => {
+                    g.ft_failed.insert(id, sig);
+                }
+            }
+        }
+        if n == 0 {
+            // the round is over (0 ends the callers' loops): what failed in it is tried again in the next
+            self.inner.lock().unwrap().ft_failed.clear();
         }
         Ok(n)
     }
@@ -218,8 +239,13 @@ impl Library {
             if g.index.signature_of(id)?.as_deref() == Some(sig.as_str()) {
                 continue;
             }
-            let fulltext = std::fs::read_to_string(&ft_path).unwrap_or_default();
-            g.index.upsert(id, &meta, &notes, &fulltext, &sig)?;
+            match std::fs::read_to_string(&ft_path) {
+                Ok(fulltext) => g.index.upsert(id, &meta, &notes, &fulltext, &sig)?,
+                // unreadable (not downloaded yet, damaged): metadata and notes only, under the quick
+                // signature, so `index_fulltext` reads the text again later
+                Err(_) if ft_len > 0 => g.index.upsert(id, &meta, &notes, "", &format!("quick-{}", index::signature(&meta, &notes, 0)))?,
+                Err(_) => g.index.upsert(id, &meta, &notes, "", &sig)?,
+            }
             n += 1;
         }
         let files = ids
