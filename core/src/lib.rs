@@ -305,7 +305,8 @@ impl Library {
         let id = existing.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         {
             let mut g = self.inner.lock().unwrap();
-            if let Some(d) = &pdf {
+            // a paper already in the library keeps the PDF it has (Replace PDF changes it)
+            if let Some(d) = pdf.as_ref().filter(|_| existing.is_none() || !g.store.has_file(&id, FileKind::Pdf)) {
                 g.store.write_file(&id, FileKind::Pdf, d)?;
             }
             if let Some(d) = &epub {
@@ -514,6 +515,18 @@ impl Library {
         }
         self.reindex()?;
         Ok(())
+    }
+
+    /// Gives a paper `data` as its PDF only if it has none (on this device or in the cloud): a
+    /// PDF it has is kept, so adding a paper again doesn't swap the file its highlights were made
+    /// in (Replace PDF is for that). True if the PDF was given.
+    #[cfg_attr(not(feature = "convert"), allow(dead_code))]
+    pub(crate) fn attach_pdf_if_missing(&self, id: String, data: Vec<u8>) -> Result<bool> {
+        if self.inner.lock().unwrap().store.has_file(&id, FileKind::Pdf) {
+            return Ok(false);
+        }
+        self.attach_file(id, FileKind::Pdf, data)?;
+        Ok(true)
     }
 
     /// Paper files that are in the library's cloud folder but not on this device: a Google Drive

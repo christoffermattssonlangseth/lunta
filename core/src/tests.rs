@@ -386,6 +386,25 @@ fn import_keeps_notes_as_paper_notes_once() {
 }
 
 #[test]
+fn adding_a_paper_again_keeps_its_pdf() {
+    let lib = open(&tmp().join("lib"), "mac");
+    let m = || PaperMeta { title: "Spatial transcriptomics of the mouse brain".into(), doi: "10.1000/keep".into(), ..Default::default() };
+    let pdf = |id: &str| std::fs::read(lib.file_path(id.into(), FileKind::Pdf).unwrap()).unwrap();
+    let p = lib.add_paper(m(), Some(b"%PDF-1.7 first".to_vec()), None, None).unwrap();
+    // added again with another PDF (by its DOI, as Add PDF does, or by the details)
+    assert!(!lib.attach_pdf_if_missing(p.id.clone(), b"%PDF-1.7 second".to_vec()).unwrap());
+    assert_eq!(lib.add_paper(m(), Some(b"%PDF-1.7 third".to_vec()), None, None).unwrap().id, p.id);
+    assert_eq!(pdf(&p.id), b"%PDF-1.7 first");
+    // a paper without a PDF (or whose file is gone) gets it
+    let q = lib.add_paper(PaperMeta { title: "Another paper".into(), doi: "10.1000/nopdf".into(), ..Default::default() }, None, None, None).unwrap();
+    assert!(lib.attach_pdf_if_missing(q.id.clone(), b"%PDF-1.7 given".to_vec()).unwrap());
+    assert_eq!(pdf(&q.id), b"%PDF-1.7 given");
+    std::fs::remove_file(lib.file_path(q.id.clone(), FileKind::Pdf).unwrap()).unwrap();
+    lib.add_paper(PaperMeta { title: "Another paper".into(), doi: "10.1000/nopdf".into(), ..Default::default() }, Some(b"%PDF-1.7 again".to_vec()), None, None).unwrap();
+    assert_eq!(pdf(&q.id), b"%PDF-1.7 again");
+}
+
+#[test]
 fn import_does_not_merge_papers_whose_identifiers_differ() {
     let lib = open(&tmp().join("lib"), "mac");
     let entry = |title: &str, m: PaperMeta| import::ImportEntry { meta: PaperMeta { title: title.into(), ..m }, ..Default::default() };
