@@ -703,6 +703,39 @@ impl Library {
         self.delete_for_good(&id)
     }
 
+    /// Deletes for good the papers that have been in Recently Deleted for `TRASH_DAYS` days or
+    /// more at `now` (Unix ms; the apps pass the current time, after `refresh`). Reads every
+    /// device's log first, and checks each paper again just before deleting it, so a paper put
+    /// back on another device (and synced here) is never deleted. Does nothing while a log is
+    /// still an iCloud placeholder or a log has damaged records (either could hide a paper put
+    /// back). Returns the ids deleted; calling it again deletes nothing more.
+    pub fn purge_trash(&self, now: i64) -> Result<Vec<String>> {
+        let mut done = vec![];
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.state = g.store.replay()?;
+            let ops_dir = g.store.root.join("ops");
+            let unread_log = g.store.placeholders().iter().any(|p| std::path::Path::new(p).parent() == Some(ops_dir.as_path()));
+            if unread_log || !g.store.problems.is_empty() {
+                drop(g);
+                self.reindex_quick()?;
+                return Ok(done);
+            }
+            let due: Vec<String> = g.state.trashed.iter().filter(|(_, t)| now - t.at >= TRASH_MS).map(|(id, _)| id.clone()).collect();
+            for id in due {
+                // each write reads the logs again: what was synced meanwhile counts
+                if !g.state.trashed.get(&id).is_some_and(|t| now - t.at >= TRASH_MS) {
+                    continue;
+                }
+                g.write(OpKind::DeletePaper { paper: id.clone() })?;
+                g.remove_paper_files(&id);
+                done.push(id);
+            }
+        }
+        self.reindex_quick()?;
+        Ok(done)
+    }
+
     // ---- tags & collections ----
 
     pub fn tags(&self) -> Vec<String> {

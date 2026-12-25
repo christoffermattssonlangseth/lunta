@@ -2484,6 +2484,65 @@ fn a_restored_paper_whose_key_was_taken_gets_a_free_one() {
 }
 
 #[test]
+fn recently_deleted_is_emptied_after_thirty_days_and_never_of_a_restored_paper() {
+    let root = tmp().join("lib");
+    let mac = open(&root, "mac");
+    let gone = mac.add_paper(sample_doi("10.1/gone"), Some(b"%PDF-1.7 a".to_vec()), None, None).unwrap();
+    let back = mac.add_paper(sample_doi("10.1/back"), Some(b"%PDF-1.7 b".to_vec()), None, None).unwrap();
+    let kept = mac.add_paper(sample_doi("10.1/kept"), None, None, None).unwrap();
+    mac.delete_paper(gone.id.clone()).unwrap();
+    mac.delete_paper(back.id.clone()).unwrap();
+    let at = mac.trashed_papers().iter().find(|t| t.paper.id == gone.id).unwrap().trashed_at;
+    // put back on another device
+    let phone = open(&root, "phone");
+    phone.restore_paper(back.id.clone()).unwrap();
+
+    // before 30 days: nothing
+    assert!(mac.purge_trash(at + TRASH_MS - 1).unwrap().is_empty());
+    assert_eq!(mac.trashed_papers().len(), 1, "the Mac read the phone's log first");
+    assert!(root.join(format!("papers/{}/paper.pdf", gone.id)).exists());
+    // after: deleted for good, files and all, on every device
+    let far = at + TRASH_MS;
+    assert_eq!(mac.purge_trash(far).unwrap(), vec![gone.id.clone()]);
+    assert!(mac.trashed_papers().is_empty());
+    assert!(!root.join(format!("papers/{}", gone.id)).exists());
+    assert!(mac.restore_paper(gone.id.clone()).is_err());
+    // the restored one, and the one never deleted, stay
+    assert!(mac.paper(back.id.clone()).unwrap().has_pdf);
+    assert!(mac.paper(kept.id.clone()).is_some());
+    assert!(root.join(format!("papers/{}/paper.pdf", back.id)).exists());
+    // again: nothing more
+    assert!(mac.purge_trash(far).unwrap().is_empty());
+    assert!(phone.refresh().unwrap());
+    assert!(phone.trashed_papers().is_empty());
+    assert!(phone.paper(gone.id.clone()).is_none());
+    assert!(phone.purge_trash(far * 2).unwrap().is_empty());
+    assert_eq!(phone.papers(PaperFilter::default(), SortKey::Added).len(), 2);
+
+    // a paper deleted again later counts from then
+    phone.delete_paper(back.id.clone()).unwrap();
+    let again = phone.trashed_papers()[0].trashed_at;
+    assert!(again > at);
+    assert!(phone.purge_trash(again + TRASH_MS - 1).unwrap().is_empty());
+    assert_eq!(phone.purge_trash(again + TRASH_MS).unwrap(), vec![back.id.clone()]);
+}
+
+#[test]
+fn recently_deleted_waits_for_unread_logs() {
+    let root = tmp().join("lib");
+    let mac = open(&root, "mac");
+    let p = mac.add_paper(sample(), None, None, None).unwrap();
+    mac.delete_paper(p.id.clone()).unwrap();
+    let at = mac.trashed_papers()[0].trashed_at;
+    // another device's log iCloud hasn't downloaded yet may have it put back
+    std::fs::write(root.join("ops").join(".ipad.jsonl.icloud"), b"").unwrap();
+    assert!(mac.purge_trash(at + 2 * TRASH_MS).unwrap().is_empty());
+    assert_eq!(mac.trashed_papers().len(), 1);
+    std::fs::remove_file(root.join("ops").join(".ipad.jsonl.icloud")).unwrap();
+    assert_eq!(mac.purge_trash(at + 2 * TRASH_MS).unwrap(), vec![p.id]);
+}
+
+#[test]
 fn logs_with_recently_deleted_and_newer_ops_replay() {
     // a log as an older version writes it (no set_trashed), and a newer device's
     let root = tmp().join("lib");
