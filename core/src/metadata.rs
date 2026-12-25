@@ -341,6 +341,63 @@ pub(crate) fn get_page(url: &str) -> Result<(String, String, Vec<u8>)> {
     Ok((final_url, content_type, body))
 }
 
+/// What a conditional GET brought: the page, or `not_modified` (HTTP 304: as it was when the
+/// validators were given).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ConditionalPage {
+    /// the address after redirects
+    pub url: String,
+    pub not_modified: bool,
+    pub content_type: String,
+    pub body: Vec<u8>,
+    /// the validators to give next time ("" when the server gave none)
+    pub etag: String,
+    pub last_modified: String,
+}
+
+/// A site's feed (or the page to find it in), fetched straight from the site with the same agent
+/// and User-Agent, given up after `limit`. With `etag` / `last_modified` from the last time the
+/// request is conditional (If-None-Match, If-Modified-Since): a feed that hasn't changed answers
+/// 304 and nothing is downloaded. For the sites you follow in New for You (foryou/feeds.rs).
+pub(crate) fn get_conditional(url: &str, etag: &str, last_modified: &str, limit: Duration) -> Result<ConditionalPage> {
+    use ureq::ResponseExt;
+    let host = url.split('/').nth(2).unwrap_or("the site").to_string();
+    let mut req = agent()
+        .get(url)
+        .header("User-Agent", UA)
+        .header("Accept", "application/rss+xml, application/atom+xml, application/rdf+xml;q=0.9, application/xml;q=0.8, text/xml;q=0.8, text/html;q=0.7, */*;q=0.5");
+    if !etag.is_empty() {
+        req = req.header("If-None-Match", etag);
+    }
+    if !last_modified.is_empty() {
+        req = req.header("If-Modified-Since", last_modified);
+    }
+    let mut r = req.config().http_status_as_error(false).timeout_global(Some(limit)).build().call().map_err(|e| match e {
+        ureq::Error::Timeout(_) => CoreError::Network(format!("{host} didn't answer in time")),
+        e => CoreError::Network(format!("Couldn't open {host}: {e}")),
+    })?;
+    let code = r.status().as_u16();
+    let new_etag = r.headers().get("etag").and_then(|v| v.to_str().ok()).unwrap_or("").trim().to_string();
+    let new_modified = r.headers().get("last-modified").and_then(|v| v.to_str().ok()).unwrap_or("").trim().to_string();
+    let content_type = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_lowercase();
+    let final_url = r.get_uri().to_string();
+    if code == 304 {
+        return Ok(ConditionalPage {
+            url: final_url,
+            not_modified: true,
+            content_type,
+            body: vec![],
+            etag: if new_etag.is_empty() { etag.to_string() } else { new_etag },
+            last_modified: if new_modified.is_empty() { last_modified.to_string() } else { new_modified },
+        });
+    }
+    if !(200..300).contains(&code) {
+        return Err(CoreError::Network(format!("{host} answered HTTP {code}")));
+    }
+    let body = r.body_mut().with_config().limit(10 * 1024 * 1024).read_to_vec().map_err(|e| CoreError::Network(e.to_string()))?;
+    Ok(ConditionalPage { url: final_url, not_modified: false, content_type, body, etag: new_etag, last_modified: new_modified })
+}
+
 pub(crate) fn get_json(url: &str) -> Result<Value> {
     get_json_within(url, None)
 }

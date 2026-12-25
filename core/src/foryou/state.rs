@@ -446,6 +446,8 @@ pub struct LocalState {
     pub across_problem: String,
     /// what went wrong in this device's latest From your library run, "" if nothing
     pub from_library_problem: String,
+    /// what went wrong in this device's latest look at the sites you follow, "" if nothing
+    pub feeds_problem: String,
 }
 
 impl LocalState {
