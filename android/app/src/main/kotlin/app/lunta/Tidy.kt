@@ -130,11 +130,18 @@ class LibraryTidy(private val model: AppModel) {
 
     // ---- duplicates ----
 
-    /** Merges the group into [keep] (not undoable: the dialog asks first). */
+    /** Merges the group into [keep]; the others go to Recently Deleted (the dialog asks first). A
+     *  merge the core refuses (a file only in Google Drive, Pencil drawings that would be lost)
+     *  changes nothing and says why. */
     fun merge(group: DuplicateGroup, keep: String) {
         val lib = model.library ?: return
         run("merge", "Merging…") {
-            val p = withContext(Dispatchers.IO) { lib.mergePapers(keep, group.paperIds.filter { it != keep }) }
+            val p = try {
+                withContext(Dispatchers.IO) { lib.mergePapers(keep, group.paperIds.filter { it != keep }) }
+            } catch (e: Exception) {
+                message = "Couldn't merge: ${e.message ?: e}"
+                return@run
+            }
             message = "Merged into “${p.meta.title}”."
             model.reload()
             refresh()

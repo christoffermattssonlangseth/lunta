@@ -99,7 +99,7 @@ fun TidyDialog(model: AppModel) {
             title = { Text("Merge ${g.paperIds.size} papers?") },
             text = {
                 Text(
-                    "“${kept?.meta?.title ?: "The selected paper"}” is kept. ${g.note}\n\nThe other ${if (g.paperIds.size == 2) "paper is" else "papers are"} then deleted. This can't be undone.",
+                    "“${kept?.meta?.title ?: "The selected paper"}” is kept. ${g.note}\n\nThe other ${if (g.paperIds.size == 2) "paper goes" else "papers go"} to Recently Deleted.",
                 )
             },
             confirmButton = { TextButton({ merging = null; model.tidy.merge(g, keep) }) { Text("Merge") } },

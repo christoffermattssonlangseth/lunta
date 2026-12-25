@@ -82,6 +82,7 @@ private fun AppNav(model: AppModel) {
         when (s) {
             Screen.Home -> HomeScreen(model)
             is Screen.Papers -> if (s.place == Place.ForYou) app.lunta.foryou.ForYouScreen(model) else PapersScreen(model, s.place)
+            Screen.Trash -> TrashScreen(model)
             is Screen.ForYouFind -> app.lunta.foryou.ForYouFindScreen(model, s.key)
             is Screen.Info -> InfoScreen(model, s.id)
             is Screen.Reader -> ReaderScreen(model, s.id, s.pdf)
@@ -90,4 +91,4 @@ private fun AppNav(model: AppModel) {
     }
 }
 
-private fun depth(s: Screen) = when (s) { Screen.Home -> 0; is Screen.Papers -> 1; is Screen.Info -> 2; is Screen.Reader -> 3; is Screen.Journal -> 4; is Screen.ForYouFind -> 2 }
+private fun depth(s: Screen) = when (s) { Screen.Home -> 0; is Screen.Papers -> 1; Screen.Trash -> 1; is Screen.Info -> 2; is Screen.Reader -> 3; is Screen.Journal -> 4; is Screen.ForYouFind -> 2 }
