@@ -1,5 +1,6 @@
 package app.lunta.foryou
 
+import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -54,6 +55,14 @@ class ForYouModel(private val model: AppModel) {
     /** the digest last asked for (once per set of papers and run of the app) */
     private var digestTried: String? = null
 
+    // "From the sites you follow" (the core's SiteFeeds: news sites' and blogs' RSS/Atom feeds)
+    var sites by mutableStateOf<SiteFeedsView?>(null)
+        private set
+    var sitesRunning by mutableStateOf(false)
+        private set
+    private var sfCore: SiteFeeds? = null
+    private var sfLib: Library? = null
+
     // "Across science" (the core's AcrossScience, across-science.json)
     var across by mutableStateOf<AcrossView?>(null)
         private set
@@ -83,6 +92,16 @@ class ForYouModel(private val model: AppModel) {
             flLib = lib
         }
         return flCore
+    }
+
+    @Synchronized
+    fun siteFeedsCore(): SiteFeeds? {
+        val lib = model.library ?: return null
+        if (sfCore == null || sfLib !== lib) {
+            sfCore = SiteFeeds(lib, model.libraryDir().absolutePath, File(model.app.filesDir, "foryou").also { it.mkdirs() }.absolutePath)
+            sfLib = lib
+        }
+        return sfCore
     }
 
     @Synchronized
@@ -132,6 +151,7 @@ class ForYouModel(private val model: AppModel) {
             val (v, c) = withContext(Dispatchers.IO) { h.view(now, tz(now)) to h.choices() }
             highlights = v; journalChoices = c
         }
+        siteFeedsCore()?.let { f -> sites = withContext(Dispatchers.IO) { f.view(now, tz(now)) } }
         acrossCore()?.let { a ->
             val (v, c) = withContext(Dispatchers.IO) { a.view(now, tz(now)) to a.fields() }
             across = v; acrossFields = c
@@ -154,6 +174,8 @@ class ForYouModel(private val model: AppModel) {
             if (withContext(Dispatchers.IO) { fy.isDue(now, tz(now), true) }) runNow() else summarizeIfNeeded()
             val h = highlightsCore()
             if (h != null && withContext(Dispatchers.IO) { h.isDue(now, tz(now), true) }) runHighlights() else writeHighlightsDigest()
+            val sf = siteFeedsCore()
+            if (sf != null && withContext(Dispatchers.IO) { sf.isDue(now, tz(now), true) }) runSites()
             val a = acrossCore()
             if (a != null && withContext(Dispatchers.IO) { a.isDue(now, tz(now), true) }) runAcross() else writeAcrossDigest()
             val l = fromLibraryCore()
@@ -422,6 +444,103 @@ class ForYouModel(private val model: AppModel) {
             }
         }
     }
+
+    // ---- the sites you follow ----
+
+    /** Looks at every site you follow now (each site's own feed: seconds). */
+    fun runSites() {
+        val f = siteFeedsCore() ?: return
+        if (sitesRunning) return
+        sitesRunning = true
+        model.scope.launch {
+            try {
+                withContext(Dispatchers.IO) { f.run(System.currentTimeMillis()) }
+                reload()
+                model.syncNow()
+            } catch (e: Exception) {
+                model.error = "Couldn't look at the sites you follow: ${e.message ?: e}"
+            } finally {
+                sitesRunning = false
+            }
+        }
+    }
+
+    /** The feed at a site's or a feed's address, to show before following it; or the problem to show. */
+    suspend fun findSite(address: String): Result<FeedPreview> {
+        val f = siteFeedsCore() ?: return Result.failure(IllegalStateException("The library isn't open yet."))
+        return try {
+            Result.success(withContext(Dispatchers.IO) { f.findFeed(address.trim()) })
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(problemText(e)))
+        }
+    }
+
+    /** Follows the feed at an address (its latest posts are in the list at once); the problem to show, or null. */
+    suspend fun followSite(address: String): String? {
+        val f = siteFeedsCore() ?: return "The library isn't open yet."
+        return try {
+            withContext(Dispatchers.IO) { f.followFeed(address.trim(), System.currentTimeMillis()) }
+            reload()
+            model.syncNow()
+            null
+        } catch (e: Exception) {
+            problemText(e)
+        }
+    }
+
+    fun unfollowSite(id: String) {
+        val f = siteFeedsCore() ?: return
+        model.scope.launch {
+            try { withContext(Dispatchers.IO) { f.unfollowFeed(id) } } catch (e: Exception) { model.error = e.message ?: e.toString() }
+            reload()
+            model.syncNow()
+        }
+    }
+
+    fun dismissSite(key: String) {
+        val f = siteFeedsCore() ?: return
+        model.scope.launch { withContext(Dispatchers.IO) { runCatching { f.dismiss(key) } }; reload() }
+    }
+
+    /** Add to Library: a post with a DOI as that paper (as for a find), any other as a web page. */
+    fun addSite(p: SiteItemView) {
+        val f = siteFeedsCore() ?: return
+        val lib = model.library ?: return
+        val busy = "sf:" + p.key
+        if (busy in adding) return
+        adding = adding + busy
+        model.scope.launch {
+            try {
+                val id = (if (p.doi.isNotBlank()) {
+                    withContext(Dispatchers.IO) {
+                        p.inLibrary
+                            ?: lib.findByDoi(p.doi)?.id
+                            ?: model.addQuickly(p.doi, f.itemMeta(p.key))   // in the library at once, the rest after
+                            ?: f.itemMeta(p.key)?.let { lib.addPaper(it, null, null, null).id }
+                    }
+                } else {
+                    p.inLibrary ?: run {
+                        model.status = "Reading ${Uri.parse(p.link).host ?: p.link}…"
+                        val out = withContext(Dispatchers.IO) { lib.addWebPage(p.link, null, null) }
+                        out.note?.let { model.info = "Added “${out.paper.meta.title}”, but no reading view could be made: $it" }
+                        out.paper.id
+                    }
+                }) ?: throw IllegalStateException("Couldn't add “${p.title}”.")
+                withContext(Dispatchers.IO) { f.added(p.key, id) }
+                model.status = null
+                model.reload()
+                reload()
+            } catch (e: Exception) {
+                model.status = null
+                model.error = e.message ?: e.toString()
+            } finally {
+                adding = adding - busy
+            }
+        }
+    }
+
+    private fun problemText(e: Exception): String =
+        (e.message ?: e.toString()).removePrefix("Invalid: ").removePrefix("invalid: ")
 
     /** Looks for new papers now (with the model when it may run here). */
     fun runNow() {

@@ -51,6 +51,7 @@ fun ForYouScreen(model: AppModel) {
     var settingsOpen by remember { mutableStateOf(false) }
     var earlierOpen by remember { mutableStateOf(false) }
     var highlightsAll by remember { mutableStateOf(false) }
+    var sitesAll by remember { mutableStateOf(false) }
     val askNotifications = notificationAsker(ctx)
     LaunchedEffect(Unit) {
         fy.reload()
@@ -109,6 +110,7 @@ fun ForYouScreen(model: AppModel) {
             }
             if (feed.hasSetup) fromYourLibrary(model)
             if (feed.hasSetup) journalHighlights(model, highlightsAll, { highlightsAll = !highlightsAll }) { settingsOpen = true }
+            if (feed.hasSetup) siteFeeds(model, sitesAll, { sitesAll = !sitesAll }) { settingsOpen = true }
             if (feed.hasSetup) acrossScience(model)
             if (feed.earlier.isNotEmpty()) {
                 item {
@@ -545,6 +547,7 @@ fun ForYouSettingsSheet(model: AppModel, onDismiss: () -> Unit, onSaved: () -> U
 
             FromLibrarySettings(fy)
             JournalHighlightsSettings(fy)
+            SiteFeedsSettings(fy)
             AcrossScienceSettings(fy)
 
             Spacer(Modifier.height(16.dp))
