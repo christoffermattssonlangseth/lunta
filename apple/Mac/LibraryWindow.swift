@@ -51,6 +51,8 @@ struct LibraryWindow: View {
                         DiscoverDetail(hit: f.hit)
                     } else if let id = discoverSelection, id.hasPrefix("hl:"), let p = HighlightsCenter.shared.paper(String(id.dropFirst(3))) {
                         DiscoverDetail(hit: p.hit)
+                    } else if let id = discoverSelection, id.hasPrefix("sf:"), let p = SiteFeedsCenter.shared.item(String(id.dropFirst(3))), p.isPaper {
+                        DiscoverDetail(hit: p.hit)
                     } else if let id = discoverSelection, id.hasPrefix("as:"), let p = AcrossCenter.shared.paper(String(id.dropFirst(3))) {
                         DiscoverDetail(hit: p.hit)
                     } else if let id = discoverSelection, id.hasPrefix("fl:"), let p = FromLibraryCenter.shared.paper(String(id.dropFirst(3))) {
