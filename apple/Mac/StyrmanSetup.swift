@@ -221,6 +221,14 @@ struct StyrmanSetupView: View {
 
     // MARK: git
 
+    enum StyrmanSetupError: LocalizedError {
+        case noCommandLineTools
+        var errorDescription: String? {
+            "Styrman needs the folder to be a git repository, and git comes with Apple's command line tools. "
+            + "Install them (run xcode-select --install in Terminal), then choose Set Up again."
+        }
+    }
+
     static let git = "/usr/bin/git"
 
     /// Commits the files (git init first if the folder isn't a repository yet), so Styrman sees a checkout with
@@ -228,6 +236,11 @@ struct StyrmanSetupView: View {
     static func commit(_ paths: [String], in folder: URL, message: String) async throws {
         guard !paths.isEmpty else { return }
         let dir = folder.path
+        // without Apple's command line tools /usr/bin/git is only the installer's stub: no repository, and
+        // Styrman would never find the forms
+        if (try? await AgentConnectView.run("/usr/bin/xcode-select", ["-p"])) == nil {
+            throw StyrmanSetupError.noCommandLineTools
+        }
         if !FileManager.default.fileExists(atPath: folder.appendingPathComponent(".git").path) {
             try await AgentConnectView.run(git, ["-C", dir, "init"])
         }

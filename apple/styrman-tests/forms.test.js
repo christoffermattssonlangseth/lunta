@@ -187,11 +187,14 @@ test('the parser rejects what Styrman would', () => {
   assert.throws(() => parseToml('title = "a\n'));
 });
 
-test("Claude's settings allow Lunta's tools and deny the ones that run commands or change files", () => {
+test("Claude's settings allow Lunta's tools, writing only in drafts/, and deny running commands", () => {
   const s = JSON.parse(rawString('claudeSettings'));
   assert.deepEqual(s.enabledMcpjsonServers, ['lunta']);
   assert.ok(s.permissions.allow.includes('mcp__lunta__*'));
-  for (const t of ['Bash', 'Edit', 'Write', 'NotebookEdit']) assert.ok(s.permissions.deny.includes(t), t);
+  for (const t of ['Bash', 'NotebookEdit', 'WebFetch']) assert.ok(s.permissions.deny.includes(t), t);
+  // files only in drafts/ without asking (anything else asks on the phone); no blanket Edit or Write
+  const edits = s.permissions.allow.filter((r) => /^(Edit|Write)\b/.test(r));
+  assert.deepEqual(edits, ['Edit(/drafts/**)']);
 });
 
 test('the agent guide names only tools lunta-mcp has', () => {

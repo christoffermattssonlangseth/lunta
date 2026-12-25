@@ -52,8 +52,8 @@ enum StyrmanTemplate {
 {
   "enabledMcpjsonServers": ["lunta"],
   "permissions": {
-    "allow": ["mcp__lunta__*", "WebSearch"],
-    "deny": ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch"]
+    "allow": ["mcp__lunta__*", "WebSearch", "Edit(/drafts/**)"],
+    "deny": ["Bash", "NotebookEdit", "WebFetch"]
   }
 }
 """#
@@ -77,6 +77,7 @@ shell_tool = false
 
     static let gitignore = #"""
 .claude/settings.local.json
+drafts/
 """#
 
     /// CLAUDE.md and AGENTS.md (the same text: Claude Code reads the first, Codex the second).
@@ -88,7 +89,8 @@ through Styrman, work on the owner's Lunta library: their scientific papers, hig
 
 ## How to work
 
-- Use only the `lunta` tools. There is nothing else to do in this folder: don't create, edit or run files here.
+- Use only the `lunta` tools. Don't create, edit or run files here, except a long result (a review draft, a long
+  summary) written as Markdown into `drafts/`, with its full path in your reply.
 - Find papers with `search_papers` and `list_papers`, then work from their ids. `library_overview` lists the tags and
   collections; `find_new_papers` searches the published literature beyond the library.
 - Read the paper (`read_paper`, with `query` for the passages you need) rather than answering from memory, and quote
@@ -279,7 +281,9 @@ Summarise the owner's highlights and notes. Scope: {{scope}}. Collection (when t
    or the owner's note marked as theirs, each cited with its paper (authors, year) as
    [Author Year](lunta://open?id=<paper_id>&highlight=<highlight_id>). Never present your own words as a highlight.
 3. After the themes: two or three lines on what stands out (open questions, contradictions, papers to go back to).
-4. Lunta has no note for a set of papers, so the summary is your reply: don't add notes or change anything.
+4. Lunta has no note for a set of papers, so the summary is your reply: don't add notes or change anything in
+   Lunta. When it is longer than a screen, also write it to drafts/highlights-<date>.md in this folder (the only
+   place you may write files) and give that file's full path in your reply.
 """
 
 [[fields]]
@@ -315,7 +319,9 @@ Write a draft literature review of the papers in the collection {{collection}}. 
    the papers agree and disagree, the gaps, and a short conclusion. Cite each claim author-year as a link,
    [Smith et al. 2021](lunta://open?id=<paper id>), and keep numbers as the papers state them.
 4. End with a References list from cite (the papers you cited, style apa).
-5. Lunta has no note for a collection, so the draft is your reply, in full. Don't add notes or change anything.
+5. Lunta has no note for a collection, so write the draft to drafts/review-<collection>-<date>.md in this folder
+   (the only place you may write files; lower case, hyphens for spaces) and give that file's full path in your
+   reply with a short outline of it. Don't add notes or change anything in Lunta.
 """
 
 [[fields]]
