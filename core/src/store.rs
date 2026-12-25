@@ -396,6 +396,9 @@ impl Store {
                     Ok(op) => ops.push(op),
                     // a partially synced or written last line is skipped and picked up on the next refresh
                     Err(_) if i + 1 == lines.len() && !text.ends_with('\n') => {}
+                    // an op a newer version wrote (one this version doesn't know) isn't damage: skipped
+                    // quietly, as every version skips what was added after it
+                    Err(e) if written_by_newer(&e) => {}
                     Err(_) => {
                         let name = p.file_name().map_or(String::new(), |n| n.to_string_lossy().to_string());
                         self.problems.push((name, i as u32 + 1));
@@ -434,6 +437,12 @@ impl Store {
         }
         out
     }
+}
+
+/// A record that is sound JSON but names an op (or a kind of something) this version doesn't
+/// know: a newer version's, not a damaged one.
+fn written_by_newer(e: &serde_json::Error) -> bool {
+    e.is_data() && e.to_string().contains("unknown variant")
 }
 
 fn file_sig(p: &Path) -> Option<(u64, i64)> {
