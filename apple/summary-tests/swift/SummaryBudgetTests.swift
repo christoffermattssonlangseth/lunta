@@ -1,4 +1,4 @@
-// Test driver for SummaryThrottle and SummaryBudget in apple/Shared/SummaryWriter.swift (run by summary-budget.test.js).
+// Test driver for SummaryThrottle, SummaryBudget and the summary's key and source in apple/Shared/SummaryWriter.swift (run by summary-budget.test.js).
 import Foundation
 
 var failures = 0
@@ -27,6 +27,13 @@ struct Main {
         check(SummaryBudget.allowsAutomatic(lowPower: false, thermal: .serious), false, "serious: no")
         check(SummaryBudget.allowsAutomatic(lowPower: false, thermal: .critical), false, "critical: no")
         check(SummaryBudget.stillBeforeStart >= 1000, true, "the page is still a second or more before the model starts")
+
+        // the summary's key and source, as prompt.rs (core/src/llm/tests.rs has the same vectors)
+        check(SummaryWriter.sourceHash("hello"), "102314ecf9835118feec62eb", "the key: SHA-256 of summary-v2 and the source")
+        check(SummaryWriter.sourceHash("Abstract:\nWe did.\n\nFrom the discussion:\nIt worked."), "3ec9c939c69191384960538f", "the key: the abstract part alone")
+        let full = "Abstract:\nWe did X.\nThen Y.\n\nFrom the end of the introduction (the aims):\nHere we ask.\n\nFrom the discussion:\nIt worked."
+        check(SummaryWriter.source(full), "Abstract:\nWe did X.\nThen Y.", "made from the abstract")
+        check(SummaryWriter.source("The beginning of the paper:\nWe did X."), "The beginning of the paper:\nWe did X.", "no abstract: all of it")
 
         if failures == 0 { print("all passed") } else { print("\(failures) failed"); exit(1) }
     }

@@ -11,6 +11,9 @@ enum SummaryWriter {
     /// Tokens kept free for the answer (3–4 sentences are about 120–180).
     static let answerTokens = 300
 
+    /// Since 1.4.4 the summary evaluation's best variant (eval/summaries/README.md, "abstract +
+    /// careful + greedy"): the instructions with the careful wording at the end, the abstract alone
+    /// (source) and temperature 0. Word for word prompt.rs SUMMARY_INSTRUCTIONS.
     static let instructions = """
         You summarize scientific papers for researchers. You get excerpts from one paper: its abstract, \
         the aims from the end of its introduction, and the start of its discussion and conclusion. \
@@ -18,18 +21,41 @@ enum SummaryWriter {
         the question, the approach, and the main findings, with key numbers when the excerpts give them. \
         Use only the excerpts and the paper's own terms. Leave out background, praise and hype. \
         Start with the substance: never begin with "This paper", "This study", "The study", "The authors" or "In this". \
-        No title, no list, no headings, no preamble.
+        No title, no list, no headings, no preamble. \
+        Every claim must be stated exactly as the excerpts state it. \
+        For a comparison, keep who was compared with whom and which way the difference goes; \
+        say which group, method or measure a number belongs to, and give a number only with what it measures. \
+        When unsure about a detail, leave it out rather than guess.
         """
+
+    /// Which prompt a saved summary was made with, part of its key (sourceHash; prompt.rs
+    /// SUMMARY_VERSION): one made with another (1.4.3 and before: none) is made again.
+    static let version = 2
+
+    /// What the summary is made from, out of luntaSummarySource's text: its abstract part alone
+    /// (from "Abstract:" to the next part, "From the …"), or all of it when the paper has none
+    /// (prompt.rs summary_source, the same text on every device).
+    static func source(_ full: String) -> String {
+        guard let start = full.range(of: "Abstract:", options: .literal) else { return full }
+        let rest = full[start.lowerBound...]
+        let end = rest.range(of: "\nFrom ", options: .literal)?.lowerBound ?? rest.endIndex
+        return String(rest[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The summary was made from the abstract (the card's note says so).
+    static func fromAbstract(_ full: String) -> Bool { full.contains("Abstract:") }
 
     static func prompt(title: String, source: String) -> String {
         let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
         return (t.isEmpty ? "" : "Title: \(t)\n\n") + source + "\n\nSummarize this paper in 3 or 4 sentences."
     }
 
-    /// The key a saved summary is kept under: a different reading view (remade, or from another
-    /// source) gives a different text, so its summary is made again.
-    static func sourceHash(_ source: String) -> String {
-        SHA256.hash(data: Data(source.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+    /// The key a saved summary is kept under, from luntaSummarySource's text: the prompt's version
+    /// and what the summary is made from (source), as prompt.rs source_hash. A different abstract
+    /// (a remade reading view) or another prompt gives a different key, so the summary is made again.
+    static func sourceHash(_ full: String) -> String {
+        let keyed = "summary-v\(version)\n" + source(full)
+        return SHA256.hash(data: Data(keyed.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
     }
 
     /// The model's answer as one plain paragraph: no thinking trace, markdown, label or quotes.
@@ -78,7 +104,8 @@ enum SummaryWriter {
     static func write(_ session: LanguageModelSession, prompt: String,
                       partial: @MainActor (String) -> Void) async throws -> String? {
         var last = ""
-        let options = GenerationOptions(temperature: 0.2, maximumResponseTokens: answerTokens)
+        // temperature 0: the likeliest words, the same summary every time (the evaluation's "greedy")
+        let options = GenerationOptions(temperature: 0, maximumResponseTokens: answerTokens)
         for try await snap in session.streamResponse(to: prompt, options: options) {
             try Task.checkCancellation()
             let t = clean(snap.content)
