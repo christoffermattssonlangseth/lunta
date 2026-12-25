@@ -77,6 +77,11 @@ p.onb-foot { font-size: 12px; margin: 14px 0 0; }
 .sync-line { margin: 14px 6px 0; font-size: 11px; color: var(--dim); cursor: pointer; }
 .sync-line.error { color: #c0392b; }
 .sync-line:hover { text-decoration: underline; }
+/* damaged records in the change logs (main.ts logProblemsLine) */
+.log-problems { margin: 10px 6px 0; font-size: 11px; color: var(--dim); }
+.log-problems p { margin: 0 0 3px; }
+.log-problems button.link { all: unset; cursor: pointer; color: var(--accent-text, #2a7a8c); text-decoration: underline; }
+.log-problems-list { margin: 4px 0 0; padding-left: 14px; font-family: ui-monospace, Menlo, Consolas, monospace; user-select: text; }
 .storage-body { display: flex; flex-direction: column; gap: 8px; max-height: 70vh; overflow-y: auto; }
 .storage-body p { margin: 0; }
 .storage-choice { display: flex; gap: 8px; align-items: flex-start; margin-top: 6px; }

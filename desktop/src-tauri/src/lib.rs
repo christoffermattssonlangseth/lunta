@@ -241,6 +241,12 @@ async fn refresh(state: State<'_, AppState>) -> R<bool> {
     tauri::async_runtime::spawn_blocking(move || lib.refresh().map_err(err)).await.map_err(err)?
 }
 
+/// Damaged records in the library's change logs ({log, line}), as of the last refresh (core log_problems).
+#[tauri::command]
+async fn log_problems(state: State<'_, AppState>) -> R<Vec<lunta_core::model::LogProblem>> {
+    Ok(state.lib()?.log_problems())
+}
+
 #[tauri::command]
 async fn sidebar(state: State<'_, AppState>) -> R<Sidebar> {
     let lib = state.lib()?;
@@ -1026,6 +1032,7 @@ pub fn run() {
             drivesync::storage_use_drive,
             refresh,
             sidebar,
+            log_problems,
             list,
             paper,
             smart_folders,

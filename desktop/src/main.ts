@@ -68,8 +68,12 @@ async function showLibrary() {
 
 // ---- loading ----
 
+/** Damaged records in the library's change logs (core log_problems), read again with each reload. */
+let logProblems: { log: string; line: number }[] = [];
+
 async function reload() {
   await loadUpdates();   // what the checks found: badges, the details' banner (checks.ts)
+  logProblems = await api.logProblems().catch(() => []);
   side = await api.sidebar();
   bibFiles = await api.bibFiles().catch(() => ({}));
   renderSidebar();
@@ -187,7 +191,22 @@ function renderSidebar() {
     s.tags.length ? h('h4', { text: 'Tags' }) : null,
     ...s.tags.map((t) => place(t, { kind: 'tag', id: t }, undefined, '#', { onmenu: (e) => menu(e.clientX, e.clientY, [outlineItem({ kind: 'tag', id: t }, `the papers tagged “${t}”`)]) })),
     syncLine(),
+    logProblemsLine(),
   );
+}
+
+/** The sidebar's foot, when the library's change logs have damaged records: what that means, and
+ *  Show Details with each one's file and line. Nothing when all is well. */
+function logProblemsLine(): HTMLElement | null {
+  const n = logProblems.length;
+  if (!n) return null;
+  const text = `${n === 1 ? '1 damaged record' : `${n} damaged records`} in the library’s change log. Nothing was lost on this device, but changes in them weren’t applied.`;
+  const list = h('ul.log-problems-list', { hidden: true }, logProblems.map((p) => h('li', { text: `ops/${p.log}, line ${p.line}` })));
+  const toggle = h('button.link', { text: 'Show Details', onclick: () => {
+    list.hidden = !list.hidden;
+    toggle.textContent = list.hidden ? 'Show Details' : 'Hide Details';
+  } });
+  return h('div.log-problems', {}, h('p', { text: `⚠︎ ${text}` }), toggle, list);
 }
 
 async function newSmart() {

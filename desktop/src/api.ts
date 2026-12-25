@@ -43,6 +43,8 @@ export const api = {
   chooseLibrary: (path: string) => invoke<void>('choose_library', { path }),
   refresh: () => invoke<boolean>('refresh'),
   sidebar: () => invoke<Sidebar>('sidebar'),
+  /** Damaged records in the library's change logs (the file in ops/, its line from 1), as of the last refresh. */
+  logProblems: () => invoke<{ log: string; line: number }[]>('log_problems'),
   list: (source: Source, query: string, sort: string) => invoke<Row[]>('list', { source, query, sort }),
   paper: (id: string) => invoke<Paper | null>('paper', { id }),
   setRead: (id: string, read: boolean) => invoke<void>('set_read', { id, read }),
