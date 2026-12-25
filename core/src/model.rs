@@ -48,6 +48,15 @@ impl PaperMeta {
 /// or whose details couldn't be found (`problem`: its page has Retry). Kept in the library's logs
 /// (`OpKind::SetAdding`), so an add cut short by the app being closed goes on when it is opened
 /// again (`Library::adds_to_resume`), and Retry is still there.
+/// A damaged record in a device's change log (`Library::log_problems`).
+#[derive(uniffi::Record, Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct LogProblem {
+    /// The log file, in the library's "ops" folder ("<device>.jsonl").
+    pub log: String,
+    /// Its line number, from 1.
+    pub line: u32,
+}
+
 #[derive(uniffi::Record, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct PendingAdd {

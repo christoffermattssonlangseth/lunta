@@ -2365,3 +2365,24 @@ fn search_among_finds_a_collections_matches_below_the_rest_of_the_library() {
     assert!(mac.search_among("microglia year:1999".into(), 10, vec![ours.id.clone()]).unwrap().is_empty());
 }
 
+#[test]
+fn damaged_log_records_are_reported_and_kept() {
+    let root = tmp().join("lib");
+    let mac = open(&root, "mac");
+    mac.add_paper(sample(), None, None, None).unwrap();
+    assert!(mac.log_problems().is_empty());
+    let log = root.join("ops").join("mac.jsonl");
+    let good = std::fs::read_to_string(&log).unwrap();
+    // a damaged record in the middle, and a last line cut short (an append that didn't finish)
+    let damaged = format!("{{\"at\": 12, \"devi\x00ce\n{good}{{\"at\":1");
+    std::fs::write(&log, &damaged).unwrap();
+    let phone = open(&root, "phone");
+    assert_eq!(phone.papers(PaperFilter::default(), SortKey::Added).len(), 1);
+    assert_eq!(phone.log_problems(), vec![LogProblem { log: "mac.jsonl".into(), line: 1 }]);
+    // never deleted or rewritten
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), damaged);
+    // a cut-short last line alone is no problem
+    std::fs::write(&log, format!("{good}{{\"at\":1")).unwrap();
+    assert!(phone.refresh().unwrap());
+    assert!(phone.log_problems().is_empty());
+}

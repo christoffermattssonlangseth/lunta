@@ -291,6 +291,10 @@ pub struct Store {
     /// Paper files in the library's cloud folder that are not on this device ("papers/<id>/paper.pdf"):
     /// a Google Drive library synced on demand (`Library::set_remote_files`). Count as present.
     pub remote: BTreeSet<String>,
+    /// Damaged records found by the last replay: (log file name, line number from 1). Skipped,
+    /// never deleted or rewritten. A partly written last line (an append cut short, a file still
+    /// syncing) is not counted.
+    pub problems: Vec<(String, u32)>,
 }
 
 impl Store {
@@ -300,7 +304,7 @@ impl Store {
         }
         fs::create_dir_all(root.join("papers"))?;
         fs::create_dir_all(root.join("ops"))?;
-        Ok(Store { root: root.to_path_buf(), device: device.to_string(), seen: HashMap::new(), remote: BTreeSet::new() })
+        Ok(Store { root: root.to_path_buf(), device: device.to_string(), seen: HashMap::new(), remote: BTreeSet::new(), problems: Vec::new() })
     }
 
     pub fn paper_dir(&self, id: &str) -> PathBuf {
@@ -380,12 +384,22 @@ impl Store {
         let (logs, _) = self.logs()?;
         let mut ops: Vec<Op> = Vec::new();
         self.seen.clear();
+        self.problems.clear();
         for p in logs {
             let text = fs::read_to_string(&p)?;
-            for line in text.lines() {
-                // a partially synced last line is skipped and picked up on the next refresh
-                if let Ok(op) = serde_json::from_str::<Op>(line) {
-                    ops.push(op);
+            let lines: Vec<&str> = text.lines().collect();
+            for (i, line) in lines.iter().enumerate() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                match serde_json::from_str::<Op>(line) {
+                    Ok(op) => ops.push(op),
+                    // a partially synced or written last line is skipped and picked up on the next refresh
+                    Err(_) if i + 1 == lines.len() && !text.ends_with('\n') => {}
+                    Err(_) => {
+                        let name = p.file_name().map_or(String::new(), |n| n.to_string_lossy().to_string());
+                        self.problems.push((name, i as u32 + 1));
+                    }
                 }
             }
             if let Some(sig) = file_sig(&p) {

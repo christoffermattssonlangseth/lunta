@@ -925,6 +925,13 @@ impl Library {
 
 #[uniffi::export]
 impl Library {
+    /// Damaged records in the library's change logs, found when they were last read: skipped
+    /// (what they recorded is missing from the library), left as they are in the files. Empty
+    /// when all is well. A last line still being written or synced is not a problem.
+    pub fn log_problems(&self) -> Vec<LogProblem> {
+        let g = self.inner.lock().unwrap();
+        g.store.problems.iter().map(|(log, line)| LogProblem { log: log.clone(), line: *line }).collect()
+    }
 
     /// BibTeX for the papers, with their citation keys (which this fixes, if they weren't yet).
     pub fn export_bibtex(&self, ids: Vec<String>) -> String {
@@ -1346,8 +1353,10 @@ fn has_key_details(m: &PaperMeta) -> bool {
 /// code path for local and synced changes (and picks up anything synced meanwhile); it is fast
 /// for libraries of thousands of papers. Switch to incremental apply if that ever changes.
 fn apply_local(g: &mut Inner, _op: &store::Op) {
-    if let Ok(st) = g.store.replay() {
-        g.state = st;
+    // the write itself is done; a failed replay leaves the state as it was until the next refresh
+    match g.store.replay() {
+        Ok(st) => g.state = st,
+        Err(e) => eprintln!("lunta: reading the library's logs again after a change failed: {e}"),
     }
 }
 

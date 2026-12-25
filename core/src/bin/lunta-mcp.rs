@@ -595,7 +595,7 @@ fn tools() -> Value {
         t("check_citation", "Check Citations: the passages of each cited paper (in the library) that best match a sentence citing it, to judge whether the paper plausibly supports the claim. Per paper: which text was searched (full_text, or abstract only: then say the paper may say more), and the top 3 passages word for word with their section and word_overlap (the share of the claim's content words in the passage, 0–1; BM25 ranked). No model here and no verdict: you judge. Report Supported / Partly supported / Not found in this paper / Contradicted only with a passage quoted exactly as evidence, and never as certain (Lunta proposes, the researcher decides). Pass the sentence with its citation taken out; `context` is the sentence before it. Read-only, on this computer.",
           json!({"claim": {"type": "string", "description": "The citing sentence (citations taken out)"}, "paper_ids": ids,
                  "context": {"type": "string", "description": "The sentence before it (optional)"}}), &["claim", "paper_ids"], true),
-        t("library_status", "Papers in the library flagged by Lunta's checks: retracted, withdrawn, corrected or with an expression of concern (Crossref and Retraction Watch notices), and preprints that have been published (with the published version), linked to it, or switched to it. Read-only; the apps check weekly.",
+        t("library_status", "Papers in the library flagged by Lunta's checks: retracted, withdrawn, corrected or with an expression of concern (Crossref and Retraction Watch notices), and preprints that have been published (with the published version), linked to it, or switched to it. Also lists damaged records in the library's change logs, if any (skipped, left in the files). Read-only; the apps check weekly.",
           json!({"id": {"type": "string", "description": "Only this paper"}}), &[], true),
     ])
 }
@@ -1038,7 +1038,13 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
                 list.push(v);
             }
             list.sort_by_key(|v| v["title"].as_str().unwrap_or("").to_lowercase());
-            Ok(json!({"papers": list, "note": "From Lunta's checks of Crossref (with Retraction Watch), bioRxiv, arXiv and OpenAlex, run weekly by the apps."}))
+            let mut out = json!({"papers": list, "note": "From Lunta's checks of Crossref (with Retraction Watch), bioRxiv, arXiv and OpenAlex, run weekly by the apps."});
+            let problems = lib.log_problems();
+            if !problems.is_empty() {
+                out["log_problems"] = json!(problems.iter().map(|p| json!({"log": format!("ops/{}", p.log), "line": p.line})).collect::<Vec<_>>());
+                out["log_problems_note"] = json!("Damaged records in the library's change logs: Lunta skipped them, so what they recorded (an edit, a note, a highlight) is missing. The files are left as they are.");
+            }
+            Ok(out)
         }
         _ => Err(format!("unknown tool {name}")),
     }
