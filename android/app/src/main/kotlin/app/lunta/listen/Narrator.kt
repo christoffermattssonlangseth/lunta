@@ -15,6 +15,7 @@ import android.media.PlaybackParams
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -67,6 +68,14 @@ object Narrator {
     var voice by mutableStateOf("af_heart"); private set
     /** A line under the player: "offer" (system voice; download the natural one), "novoice", or a message. */
     var note by mutableStateOf<String?>(null)
+    /** The language the paper is read in (two letters, from its reading view's `<html lang>`). Not
+     *  English: the phone's voice for it, never the (English) natural voice. */
+    var language by mutableStateOf("en"); private set
+    /** "No Swedish voice: add one in …": the phone has none, so the paper is read in English as before. */
+    var languageNote by mutableStateOf<String?>(null); private set
+    /** The phone's voices for [language] while such a paper plays (the speed menu lists them), and the one used. */
+    var systemVoices by mutableStateOf<List<Voice>>(emptyList()); private set
+    var systemVoice by mutableStateOf<String?>(null); private set
     /** The paper whose reader shows the player now (the library's Now Playing bar steps aside for it). */
     var readerPaper by mutableStateOf<String?>(null); private set
     var voiceStatus by mutableStateOf<VoiceStatus?>(null); private set
@@ -107,21 +116,30 @@ object Narrator {
      * Starts reading a paper. [pageItems]: luntaNarration(false) from its reading view; [fromId]: the
      * paragraph the reader is looking at; [recorded]: narration.m4a and narration.json, when it has them.
      */
-    fun start(id: String, paperTitle: String, pageItems: List<NarrationSegment>, fromId: String, recorded: Pair<String, String>?) {
+    fun start(id: String, paperTitle: String, pageItems: List<NarrationSegment>, fromId: String, recorded: Pair<String, String>?, lang: String = "") {
         stop()
         paperId = id
         title = paperTitle
         note = null
         main.launch {
-            if (recorded != null && loadRecorded(recorded, pageItems)) {
+            // the paper's language: the phone's voice for it, or English (as before) if it has none
+            val wanted = languageCode(lang)
+            language = "en"
+            languageNote = null
+            systemVoices = emptyList()
+            systemVoice = null
+            if (wanted != "en") {
+                if (systemReady() && useLanguage(wanted)) language = wanted
+                else languageNote = "No ${displayLanguage(wanted)} voice: add one in Settings › Text-to-speech (Google Speech Services)."
+            }
+            if (language == "en" && ttsState == 1) tts?.let { useEnglish(it) }     // after a paper in another language
+            if (language != "en") {
+                items = prepare(pageItems, language)
+                mode = Mode.System
+            } else if (recorded != null && loadRecorded(recorded, pageItems)) {
                 mode = Mode.Recorded
             } else {
-                items = withContext(Dispatchers.Default) {
-                    pageItems.mapNotNull { s ->
-                        val said = ttsSpoken(s.text, s.kind)
-                        if (said.isBlank()) null else Item(s.id, s.kind, s.text, ttsChunks(said, 300u))
-                    }
-                }
+                items = prepare(pageItems, "en")
                 val st = withContext(Dispatchers.IO) { natural.status() }
                 voiceStatus = st
                 mode = if (st.installed) Mode.Natural else Mode.System
@@ -136,6 +154,14 @@ object Narrator {
             val from = items.indexOfFirst { it.id == fromId }.coerceAtLeast(0)
             if (note == "novoice") { index = from; refresh(); return@launch }
             play(from)
+        }
+    }
+
+    /** The reading view's items as the voice will say them, in the paper's language (core/src/tts/text.rs). */
+    private suspend fun prepare(pageItems: List<NarrationSegment>, lang: String): List<Item> = withContext(Dispatchers.Default) {
+        pageItems.mapNotNull { s ->
+            val said = if (lang == "en") ttsSpoken(s.text, s.kind) else ttsSpokenIn(s.text, s.kind, lang)
+            if (said.isBlank()) null else Item(s.id, s.kind, s.text, ttsChunks(said, 300u))
         }
     }
 
@@ -425,8 +451,7 @@ object Narrator {
             tts = TextToSpeech(app) { status ->
                 ttsState = if (status == TextToSpeech.SUCCESS) 1 else -1
                 if (ttsState == 1) tts?.let { t ->
-                    val ok = t.isLanguageAvailable(Locale.US) >= TextToSpeech.LANG_AVAILABLE
-                    t.language = if (ok) Locale.US else Locale.ENGLISH
+                    useEnglish(t)
                     t.setAudioAttributes(attributes)
                     t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(id: String?) {}
@@ -439,6 +464,54 @@ object Narrator {
         }
         repeat(50) { if (ttsState != 0) return ttsState == 1; delay(100) }
         return ttsState == 1
+    }
+
+    private fun useEnglish(t: TextToSpeech) {
+        val ok = t.isLanguageAvailable(Locale.US) >= TextToSpeech.LANG_AVAILABLE
+        t.language = if (ok) Locale.US else Locale.ENGLISH
+    }
+
+    /** The language a page's `<html lang>` names, as two letters ("sv-SE" → "sv"); English when unknown. */
+    private fun languageCode(tag: String): String {
+        val code = tag.lowercase(Locale.ROOT).split('-', '_').first()
+        return if (Regex("[a-z]{2,3}").matches(code)) code else "en"
+    }
+
+    /** The language's name in English ("Swedish"). */
+    private fun displayLanguage(code: String): String =
+        runCatching { Locale.Builder().setLanguage(code).build().getDisplayLanguage(Locale.ENGLISH) }.getOrNull()?.ifBlank { null } ?: code
+
+    private fun voiceKey(lang: String) = if (lang == "en") "narrationVoice" else "narrationVoice.$lang"
+
+    /** Sets the phone's voice to [code]'s (the one picked for it before, or the best: its home region,
+     *  on the phone, highest quality); false if the phone has no voice for it. */
+    private fun useLanguage(code: String): Boolean {
+        val t = tts ?: return false
+        val region = mapOf("sv" to "SE", "da" to "DK", "nb" to "NO", "en" to "US")[code] ?: code.uppercase(Locale.ROOT)
+        val home = runCatching { Locale.Builder().setLanguage(code).setRegion(region).build() }.getOrElse { Locale.Builder().setLanguage(code).build() }
+        val avail = t.isLanguageAvailable(home)
+        if (avail < TextToSpeech.LANG_AVAILABLE) return false
+        val codes = if (code == "nb") setOf("nb", "no") else setOf(code)
+        val list = runCatching { t.voices?.toList() }.getOrNull().orEmpty()
+            .filter { v -> v.locale.language in codes && TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in v.features }
+            .sortedWith(compareByDescending<Voice> { it.locale.country == region }
+                .thenByDescending { !it.isNetworkConnectionRequired }
+                .thenByDescending { it.quality })
+        systemVoices = list
+        val saved = prefs().getString(voiceKey(code), null)
+        val v = list.firstOrNull { it.name == saved } ?: list.firstOrNull()
+        if (v != null) t.voice = v else t.language = home
+        systemVoice = v?.name
+        return true
+    }
+
+    /** Picks the phone's voice for the paper's language (remembered for that language). */
+    fun changeSystemVoice(name: String) {
+        val v = systemVoices.firstOrNull { it.name == name } ?: return
+        tts?.voice = v
+        systemVoice = name
+        prefs().edit { putString(voiceKey(language), name) }
+        if (mode == Mode.System && playing) speakSystem()
     }
 
     private fun speakSystem() {
@@ -530,7 +603,7 @@ object Narrator {
                 }
                 voiceStatus = withContext(Dispatchers.IO) { natural.status() }
                 // a paper being read in the phone's voice goes on in the natural one
-                if (items.isNotEmpty() && mode == Mode.System && voiceStatus?.installed == true) {
+                if (items.isNotEmpty() && mode == Mode.System && voiceStatus?.installed == true && language == "en") {
                     val was = playing
                     pause()
                     mode = Mode.Natural
