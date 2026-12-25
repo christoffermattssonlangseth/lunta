@@ -361,7 +361,9 @@ struct LuntaCommands: Commands {
             Button("Add PDF Privately…") { addPDFs(privately: true) }
                 .keyboardShortcut("o", modifiers: [.command, .option])
             Divider()
-            Button("Import from Zotero, Mendeley, ReadCube, EndNote… (BibTeX / RIS)") { importExport() }
+            // Zotero's own library, read from its data folder (ZoteroImport.swift)
+            Button("Import from Zotero…") { NotificationCenter.default.post(name: .luntaImportZotero, object: nil) }
+            Button("Import from Mendeley, ReadCube, EndNote… (BibTeX / RIS)") { importExport() }
                 .keyboardShortcut("i", modifiers: [.command, .shift])
             Button("Import Folder of PDFs…") { importPDFFolder() }
             Button("Import BibTeX (Keep Citation Keys)…") { importBibKeepingKeys(model: model) }
@@ -428,4 +430,5 @@ struct LuntaCommands: Commands {
 
 extension Notification.Name {
     static let luntaAddPaper = Notification.Name("luntaAddPaper")
+    static let luntaImportZotero = Notification.Name("luntaImportZotero")
 }

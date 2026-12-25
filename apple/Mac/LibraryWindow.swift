@@ -8,6 +8,7 @@ struct LibraryWindow: View {
     @State private var selection = Set<String>()
     @State private var discoverSelection: String?
     @State private var addingPaper = false
+    @State private var importingZotero = false
     @State private var asking = false
     @State private var dropping = false
     @State private var editing: EditTarget?
@@ -72,7 +73,7 @@ struct LibraryWindow: View {
                     MultiSelection(ids: Array(selection))
                 } else {
                     ContentUnavailableView("No paper selected", systemImage: "doc.text",
-                                           description: Text("Add papers with ⇧⌘N, or import your library from Zotero, Mendeley, ReadCube or EndNote with ⇧⌘I."))
+                                           description: Text("Add papers with ⇧⌘N, import your Zotero library with File › Import from Zotero…, or import from Mendeley, ReadCube or EndNote with ⇧⌘I."))
                 }
             }
             // never narrower than the toolbar's search field above it, and a solid edge under the
@@ -120,6 +121,7 @@ struct LibraryWindow: View {
                 selection = [id]
             }
         }
+        .sheet(isPresented: $importingZotero) { ZoteroImportSheet().environmentObject(model) }   // File › Import from Zotero… (ZoteroImport.swift)
         .sheet(item: $model.bibImport) { r in
             BibImportReportView(result: r) { BibFiles.shared.choose(source: r.folderID, name: r.folder, model: model) }
         }
@@ -128,6 +130,7 @@ struct LibraryWindow: View {
         .modifier(EditSheet(editing: $editing))
         .followsMovedPapers($selection)   // a paper just added that was in the library already
         .onReceive(NotificationCenter.default.publisher(for: .luntaAddPaper)) { _ in addingPaper = true }
+        .onReceive(NotificationCenter.default.publisher(for: .luntaImportZotero)) { _ in importingZotero = true }
         .onReceive(NotificationCenter.default.publisher(for: .luntaAskCompare)) { n in
             guard let ids = n.object as? [String] else { return }
             asking = true
@@ -506,7 +509,7 @@ struct PaperTable: View {
             if model.papers.isEmpty {
                 if model.query.isEmpty {
                     ContentUnavailableView("No papers", systemImage: "books.vertical",
-                                           description: Text("Add a paper (⇧⌘N), drop PDFs here, or import from Zotero, Mendeley, ReadCube or EndNote (⇧⌘I)."))
+                                           description: Text("Add a paper (⇧⌘N), drop PDFs here, import your Zotero library (File › Import from Zotero…), or import from Mendeley, ReadCube or EndNote (⇧⌘I)."))
                 } else {
                     ContentUnavailableView.search(text: model.query)
                 }
