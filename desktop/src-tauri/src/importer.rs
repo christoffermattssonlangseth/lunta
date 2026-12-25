@@ -154,3 +154,92 @@ pub fn make_reading_views(app: AppHandle, state: State<'_, AppState>, ids: Optio
     });
     Ok(true)
 }
+
+// ---- Import › From Zotero…: Zotero's own library, from its data folder (core/src/zotero.rs)
+
+/// Where Zotero's data folder is on this computer (from its settings, else ~/Zotero).
+#[derive(Serialize)]
+pub struct ZoteroFolder {
+    data_dir: Option<String>,
+    base_attachment_dir: Option<String>,
+}
+
+/// What the Zotero import brought, for the report in the window.
+#[derive(Serialize)]
+pub struct ZoteroSummary {
+    added: u32,
+    matched: u32,
+    skipped_deleted: u32,
+    skipped_not_papers: u32,
+    skipped_removed_in_lunta: u32,
+    group_items_skipped: u32,
+    collections: u32,
+    notes: u32,
+    highlights: u32,
+    page_notes: u32,
+    annotations_skipped: u32,
+    files_attached: u32,
+    files_missing: u32,
+    other_pdfs: Vec<String>,
+    problems: Vec<String>,
+    paper_ids: Vec<String>,
+}
+
+/// The core's "Importing 3 of 120: …", as "import-progress" events (no counts: the message has them).
+struct ZoteroEmit(AppHandle);
+
+impl lunta_core::ProgressListener for ZoteroEmit {
+    fn on_progress(&self, message: String) {
+        let _ = self.0.emit("import-progress", Progress { message, done: 0, total: 0 });
+    }
+}
+
+/// Zotero's data folder and base folder of linked files, found from its settings.
+#[tauri::command]
+pub async fn zotero_locate() -> R<ZoteroFolder> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let l = lunta_core::zotero::zotero_locate(None);
+        ZoteroFolder { data_dir: l.data_dir, base_attachment_dir: l.base_attachment_dir }
+    })
+    .await
+    .map_err(err)
+}
+
+/// True if the picked folder is a Zotero data folder (it has zotero.sqlite).
+#[tauri::command]
+pub fn zotero_is_data_dir(path: String) -> bool {
+    lunta_core::zotero::zotero_is_data_dir(path)
+}
+
+/// Imports the Zotero library in `data_dir` (a copy of its database is read; Zotero is not
+/// changed). Importing again adds only what is new. Reading views are left to the window
+/// (`make_reading_views` with the summary's paper_ids).
+#[tauri::command]
+pub async fn import_zotero(app: AppHandle, state: State<'_, AppState>, data_dir: String, include_groups: bool, automatic_tags: bool) -> R<ZoteroSummary> {
+    let lib = state.lib()?;
+    let progress: Arc<dyn lunta_core::ProgressListener> = Arc::new(ZoteroEmit(app));
+    // base_attachment_dir None: from Zotero's settings
+    let options = lunta_core::zotero::ZoteroImportOptions { include_groups, automatic_tags, base_attachment_dir: None };
+    tauri::async_runtime::spawn_blocking(move || {
+        lib.import_zotero(data_dir, options, Some(progress)).map_err(err).map(|r| ZoteroSummary {
+            added: r.added,
+            matched: r.matched,
+            skipped_deleted: r.skipped_deleted,
+            skipped_not_papers: r.skipped_not_papers,
+            skipped_removed_in_lunta: r.skipped_removed_in_lunta,
+            group_items_skipped: r.group_items_skipped,
+            collections: r.collections,
+            notes: r.notes,
+            highlights: r.highlights,
+            page_notes: r.page_notes,
+            annotations_skipped: r.annotations_skipped,
+            files_attached: r.files_attached,
+            files_missing: r.files_missing,
+            other_pdfs: r.other_pdfs,
+            problems: r.problems,
+            paper_ids: r.paper_ids,
+        })
+    })
+    .await
+    .map_err(err)?
+}

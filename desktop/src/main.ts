@@ -13,7 +13,7 @@ import { startUpdateChecks, checkNow, updatesApi } from './updates';
 import { aiSettingsDialog, libraryAskButton, setAskOpener } from './ai';
 import { setOpenPaper, voiceDialog } from './listen';
 import { showForYou, hideForYou, forYouCount, setForYouHooks, startForYou, watchItems } from './foryou';
-import { importLibrary, importPdfFolder, makeMissingReadingViews, setImportReload } from './importer';
+import { importLibrary, importPdfFolder, importZotero, makeMissingReadingViews, setImportReload } from './importer';
 import { resolveTexCitations } from './texresolve';
 import { checkTexCitations } from './claims';
 import { loadUpdates, updatesBadge, updatesBanner, checkMenuItems, paperCheckItems, folderCheckItem, setChecksReload } from './checks';
@@ -635,7 +635,8 @@ listen<string>('open', async (e) => {
 $('#add').onclick = addPaper;
 // importing a library or a folder of PDFs (importer.ts), as the Mac's File menu has it
 const importItems = (): MenuItem[] => [
-  { label: 'Import Library (Zotero, Mendeley, ReadCube, EndNote…)…', action: importLibrary },
+  { label: 'Import from Zotero…', action: importZotero },
+  { label: 'Import Library (Mendeley, ReadCube, EndNote… BibTeX / RIS)…', action: importLibrary },
   { label: 'Import Folder of PDFs…', action: importPdfFolder },
   '-',
   { label: 'Resolve Citations in a .tex File…', action: () => resolveTex(null) },
