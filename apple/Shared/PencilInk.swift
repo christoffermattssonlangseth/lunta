@@ -36,9 +36,10 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
     @Published var markup = false { didSet { if markup != oldValue { applyMarkup() } } }
     #if DEBUG
     /// UI tests (InkStrokeTests): `-inkAnyInput` lets a finger draw (the simulator has no Pencil), and
-    /// the Markup button's accessibility value says how many strokes page 1 has.
+    /// the Markup button's accessibility value says how many strokes page 1 has (and page 2, once it has any).
     static let anyInput = ProcessInfo.processInfo.arguments.contains("-inkAnyInput")
     @Published private(set) var testStrokes = 0
+    @Published private(set) var testStrokes2 = 0
     #endif
 
     /// The paper's folder (where the PDF is).
@@ -269,6 +270,7 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
         if !loadedFiles { drawnBeforeLoad.insert(page) }
         #if DEBUG
         if Self.anyInput, page == 0 { testStrokes = d.strokes.count }
+        if Self.anyInput, page == 1 { testStrokes2 = d.strokes.count }
         #endif
         pending[page]?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.save(page) }
@@ -331,6 +333,51 @@ final class PDFInk: NSObject, ObservableObject, PDFPageOverlayViewProvider {
         for (i, w) in pending { w.cancel(); save(i) }
         for i in revisions.needingWrite where pending[i] == nil { save(i) }
     }
+
+    #if os(iOS)
+    /// A stroke drawn over the edge of its page, onto the page above or below: the parts over
+    /// another page are drawn on that page too (each page keeps its own drawing, so a stroke over
+    /// the break was cut off where its page ended). The part over the gap between the pages, on no
+    /// page, is left out. The stroke itself stays on its first page, which shows only its own part.
+    fileprivate func carryOver(_ stroke: PKStroke, from o: InkOverlay) {
+        guard let v = pdfView, let doc = v.document else { return }
+        let points = Array(stroke.path)
+        let inside = o.bounds.insetBy(dx: -0.5, dy: -0.5)
+        guard points.contains(where: { !inside.contains($0.location.applying(stroke.transform)) }) else { return }
+        var parts: [Int: [[PKStrokePoint]]] = [:]
+        var run: [PKStrokePoint] = [], runPage = -1
+        func close() {
+            if runPage >= 0, !run.isEmpty { parts[runPage, default: []].append(run) }
+            run = []; runPage = -1
+        }
+        for pt in points {
+            let local = pt.location.applying(stroke.transform)
+            if inside.contains(local) { close(); continue }
+            let inView = o.convert(local, to: v)
+            guard let page = v.page(for: inView, nearest: false) else { close(); continue }
+            let i = doc.index(for: page)
+            guard i != o.page, let other = overlays[i] else { close(); continue }
+            if i != runPage { close(); runPage = i }
+            let there = v.convert(inView, to: other)
+            run.append(PKStrokePoint(location: there, timeOffset: pt.timeOffset, size: pt.size, opacity: pt.opacity,
+                                     force: pt.force, azimuth: pt.azimuth, altitude: pt.altitude, secondaryScale: pt.secondaryScale))
+        }
+        close()
+        for (i, runs) in parts {
+            guard let other = overlays[i] else { continue }
+            let strokes = runs.filter { $0.count >= 2 }.map {
+                PKStroke(ink: stroke.ink, path: PKStrokePath(controlPoints: $0, creationDate: stroke.path.creationDate),
+                         transform: .identity, mask: nil, randomSeed: stroke.randomSeed)
+            }
+            if !strokes.isEmpty { other.add(strokes) }
+        }
+    }
+
+    /// Strokes gone from a page (undone, erased): their parts on the other pages go too.
+    fileprivate func uncarry(_ keys: Set<String>, from o: InkOverlay) {
+        for (i, other) in overlays where i != o.page { other.remove(keys: keys) }
+    }
+    #endif
 
     // MARK: PDFPageOverlayViewProvider
 
@@ -453,6 +500,12 @@ final class InkOverlay: PKCanvasView {
     private weak var owner: PDFInk?
     /// The drawing in page space.
     private var pageDrawing = PKDrawing()
+    /// The strokes on the canvas when the last change was heard (InkOverlay.key): one more at the
+    /// end is a stroke just drawn; one gone takes its parts on other pages with it.
+    private var strokeKeys: [String] = []
+
+    /// A stroke's identity: its parts carried to other pages have the same one.
+    static func key(_ s: PKStroke) -> String { "\(s.randomSeed)/\(s.path.creationDate.timeIntervalSinceReferenceDate)" }
     private var shownWidth: CGFloat = 0
     private var applying = false
     /// The canvas's delegate: a separate object (a scroll view that is its own delegate can loop
@@ -486,7 +539,34 @@ final class InkOverlay: PKCanvasView {
         shownWidth = bounds.width
         applying = true
         drawing = d.transformed(using: CGAffineTransform(scaleX: scale, y: scale))
+        strokeKeys = drawing.strokes.map(Self.key)
         applying = false
+    }
+
+    /// Parts of a stroke drawn on another page (canvas coordinates), saved with this page's drawing.
+    /// They have no Undo of their own: undoing (or erasing) the stroke takes them away (uncarry).
+    fileprivate func add(_ strokes: [PKStroke]) {
+        var d = drawing
+        d.strokes.append(contentsOf: strokes)
+        replace(d)
+    }
+
+    /// The parts of these strokes (by key) carried here from another page are taken away.
+    fileprivate func remove(keys: Set<String>) {
+        var d = drawing
+        let n = d.strokes.count
+        d.strokes.removeAll { keys.contains(Self.key($0)) }
+        if d.strokes.count != n { replace(d) }
+    }
+
+    private func replace(_ d: PKDrawing) {
+        applying = true
+        drawing = d
+        applying = false
+        strokeKeys = d.strokes.map(Self.key)
+        let s = scale
+        pageDrawing = d.transformed(using: CGAffineTransform(scaleX: 1 / s, y: 1 / s))
+        owner?.changed(page, pageDrawing)
     }
 
     override func layoutSubviews() {
@@ -498,13 +578,25 @@ final class InkOverlay: PKCanvasView {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
         owner?.pickerFollows()
+        // the stroke shows as it goes on past the page (over the gap, onto the next page) …
+        clipsToBounds = false
     }
 
     fileprivate func drawingDidChange() {
         guard !applying, bounds.width > 0 else { return }
+        // … and once drawn, each page shows its own part (the part over the next page is carried there)
+        clipsToBounds = true
         let s = scale
         pageDrawing = drawing.transformed(using: CGAffineTransform(scaleX: 1 / s, y: 1 / s))
+        let keys = drawing.strokes.map(Self.key)
+        let drawn = keys.count == strokeKeys.count + 1 && Array(keys.dropLast()) == strokeKeys ? drawing.strokes.last : nil
+        let gone = Set(strokeKeys).subtracting(keys)
+        strokeKeys = keys
         owner?.changed(page, pageDrawing)
+        // a stroke drawn (or brought back by Redo) over the page's edge: its parts on the other pages;
+        // one undone or erased: its parts there go with it
+        if let drawn { owner?.carryOver(drawn, from: self) }
+        if !gone.isEmpty { owner?.uncarry(gone, from: self) }
     }
 }
 
@@ -518,7 +610,10 @@ private final class InkCanvasWatcher: NSObject, PKCanvasViewDelegate {
 struct PDFMarkupButton: View {
     @ObservedObject var ink: PDFInk
     #if DEBUG
-    private var testValue: String { PDFInk.anyInput ? "\(ink.testStrokes) strokes on page 1" : "" }
+    private var testValue: String {
+        guard PDFInk.anyInput else { return "" }
+        return "\(ink.testStrokes) strokes on page 1" + (ink.testStrokes2 > 0 ? ", \(ink.testStrokes2) on page 2" : "")
+    }
     #else
     private var testValue: String { "" }
     #endif
