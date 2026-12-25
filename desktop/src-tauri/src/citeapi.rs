@@ -4,7 +4,8 @@
 //! `/cite/…` there), so `extension/gdocs` works the same with either app:
 //!
 //!   GET  /cite/status                       → {ok, papers, api}
-//!   GET  /cite/search?q=…[&limit=n]         → [item]  (item: id, title, authors, families, year, journal, doi, meta)
+//!   GET  /cite/search?q=…[&limit=n]         → [item]  (item: id, title, authors, families, year, journal, doi, meta;
+//!                                                       retracted, concern, notice when the checks found one)
 //!   POST /cite/bibliography {style, ids, papers?}
 //!        → {entries: [item + entry]}; an id the library lacks is formatted from `papers[id]` (the
 //!          details the document keeps) as {fromDocument: true}, or found again by DOI or title
@@ -64,7 +65,7 @@ pub(crate) fn route(lib: &Library, cache_dir: &str, method: &str, path: &str, qu
                     papers.push(h.paper);
                 }
             }
-            (200, Value::Array(papers.iter().take(limit as usize).map(item).collect()))
+            (200, Value::Array(papers.iter().take(limit as usize).map(|p| with_notice(lib, item(p), &p.id)).collect()))
         }
         ("POST", "/cite/bibliography") => {
             let Some(j) = object(body) else { return error(400, "Expected {style, ids}.") };
@@ -177,7 +178,8 @@ pub(crate) fn route(lib: &Library, cache_dir: &str, method: &str, path: &str, qu
             } else {
                 return error(400, "Expected {cite} or {query}.");
             };
-            (200, json!({"candidates": found.candidates.iter().map(candidate_json).collect::<Vec<_>>(), "exact": found.exact, "note": found.note}))
+            let candidates: Vec<Value> = found.candidates.iter().map(|c| with_notice(lib, candidate_json(c), &c.paper_id)).collect();
+            (200, json!({"candidates": candidates, "exact": found.exact, "note": found.note}))
         }
         ("POST", "/cite/add") => {
             let Some(m) = object(body).and_then(|j| j.get("meta").and_then(Value::as_object).cloned()).and_then(|m| meta(&m)) else {
@@ -297,6 +299,25 @@ fn short_list(a: &[String]) -> Vec<String> {
     } else {
         a.to_vec()
     }
+}
+
+/// A paper the writer may pick to cite, with what the checks found that they should know first
+/// (CitationAPI.withNotice on the Mac): `retracted` (retracted, withdrawn or removed) or `concern`
+/// (an expression of concern), and `notice`, the sentence ("This paper was retracted on 6 February
+/// 2010."). The add-ins ask before citing it. Nothing is added for any other paper.
+fn with_notice(lib: &Library, mut d: Value, id: &str) -> Value {
+    use lunta_core::checks::{level, notice_sentence, NoticeLevel};
+    if id.is_empty() {
+        return d;
+    }
+    let Some(u) = lib.paper_updates(id.to_string()) else { return d };
+    let l = level(&u.notices);
+    if l == NoticeLevel::Retracted || l == NoticeLevel::Concern {
+        d["retracted"] = json!(l == NoticeLevel::Retracted);
+        d["concern"] = json!(l == NoticeLevel::Concern);
+        d["notice"] = json!(notice_sentence(&u.notices, "This paper"));
+    }
+    d
 }
 
 /// What the extension gets for a paper. `meta` is what a document keeps of the papers it cites.

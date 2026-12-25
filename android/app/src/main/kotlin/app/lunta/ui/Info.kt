@@ -40,6 +40,14 @@ fun InfoScreen(model: AppModel, id: String) {
     var deleting by remember { mutableStateOf(false) }
     var remaking by remember { mutableStateOf(false) }
     var citation by remember { mutableStateOf<Pair<String, String>?>(null) }
+    // a citation of a retracted paper, waiting for Cite Anyway: (label, text, the warning)
+    var askCite by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+    fun copyCitation(label: String, text: String) {
+        val warning = model.checks.citeWarning(p)
+        if (warning != null) { askCite = Triple(label, text, warning); return }
+        copyText(ctx, "$label citation", text)
+        citation = label to text
+    }
     var menu by remember { mutableStateOf(false) }
     val files by produceState(emptySet<String>(), p.id, p.hasEpub, p.hasPdf) { value = model.availableFiles(p.id) }
     val hasEpub = p.hasEpub || "book.epub" in files
@@ -179,17 +187,11 @@ fun InfoScreen(model: AppModel, id: String) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for ((style, label) in listOf(CitationStyle.APA to "APA", CitationStyle.VANCOUVER to "Vancouver", CitationStyle.NATURE to "Nature")) {
                     OutlinedButton({
-                        model.cite(p, style)?.let { text ->
-                            copyText(ctx, label, text)
-                            citation = label to text
-                        }
+                        model.cite(p, style)?.let { text -> copyCitation(label, text) }
                     }, contentPadding = PaddingValues(horizontal = 12.dp)) { Text(label) }
                 }
                 OutlinedButton({
-                    model.latexCite(p)?.let { text ->
-                        copyText(ctx, "\\cite", text)
-                        citation = "\\cite" to text
-                    }
+                    model.latexCite(p)?.let { text -> copyCitation("\\cite", text) }
                 }, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("\\cite") }
             }
             if (p.citeKey.isNotEmpty()) Text(
@@ -219,6 +221,15 @@ fun InfoScreen(model: AppModel, id: String) {
             }
         }
     }
+    askCite?.let { (label, text, warning) ->
+        AlertDialog(
+            onDismissRequest = { askCite = null },
+            title = { Text("Cite a retracted paper?") },
+            text = { Text(warning) },
+            confirmButton = { TextButton({ askCite = null; copyText(ctx, "$label citation", text); citation = label to text }) { Text("Cite Anyway") } },
+            dismissButton = { TextButton({ askCite = null }) { Text("Cancel") } },
+        )
+    }
     if (organizing) OrganizeSheet(model, p.id) { organizing = false }
     if (remaking) AlertDialog(
         onDismissRequest = { remaking = false },
@@ -246,5 +257,5 @@ private fun SectionTitle(text: String, modifier: Modifier = Modifier) =
 
 fun copyText(ctx: Context, label: String, text: String) {
     (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText(label, text))
-    Toast.makeText(ctx, "Copied $label citation", Toast.LENGTH_SHORT).show()
+    Toast.makeText(ctx, "Copied $label", Toast.LENGTH_SHORT).show()
 }

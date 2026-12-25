@@ -63,6 +63,16 @@ function level(notices: EditorialNotice[]): 'retracted' | 'concern' | 'corrected
   return '';
 }
 
+/** "This paper was retracted (Nature, 2020). Cite it anyway?" for a paper the checks found retracted or
+ *  with an expression of concern; '' for any other (common.js citeWarning in the add-ins). */
+export function citeWarning(id: string, journal = '', year = ''): string {
+  const u = updates[id];
+  const l = u ? level(u.notices) : '';
+  if (l !== 'retracted' && l !== 'concern') return '';
+  const where = [journal, year].filter(Boolean).join(', ');
+  return `This paper ${l === 'retracted' ? 'was retracted' : 'has an expression of concern'}${where ? ` (${where})` : ''}. Cite it anyway?`;
+}
+
 function mainNotice(notices: EditorialNotice[]): EditorialNotice | undefined {
   const rank = (n: EditorialNotice) => RETRACTED.includes(n.kind) ? 3 : CONCERN.includes(n.kind) ? 2 : CORRECTED.includes(n.kind) ? 1 : 0;
   return [...notices].filter((n) => rank(n) > 0).sort((a, b) => rank(b) - rank(a) || b.date.localeCompare(a.date))[0];

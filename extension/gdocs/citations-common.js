@@ -1428,7 +1428,46 @@ var LuntaCite = (function () {
   /** A search hit's line under the title: "Smith, Lee, Wu et al. · 2020 · Nature". */
   function hitMeta(h) {
     var a = h.authors || [];
-    return [a.slice(0, 3).join(', ') + (a.length > 3 ? ' et al.' : ''), h.year, h.journal].filter(Boolean).join(' · ');
+    return [h.retracted ? 'Retracted' : h.concern ? 'Expression of concern' : '',
+      a.slice(0, 3).join(', ') + (a.length > 3 ? ' et al.' : ''), h.year, h.journal].filter(Boolean).join(' · ');
+  }
+
+  /** What a writer should know before citing a search hit: Lunta's /search marks the papers its checks
+   *  found retracted (`retracted`) or with an expression of concern (`concern`). '' for any other paper. */
+  function citeWarning(h) {
+    if (!h || !(h.retracted || h.concern)) return '';
+    var where = [h.journal, h.year].filter(Boolean).join(', ');
+    return 'This paper ' + (h.retracted ? 'was retracted' : 'has an expression of concern') + (where ? ' (' + where + ')' : '') + '. Cite it anyway?';
+  }
+
+  /** A search hit clicked: picked, or unpicked if it was. A paper with a citeWarning is picked only after
+   *  the writer says so: the warning shows under the hit, with Cite Anyway and Cancel. `picked`: the list,
+   *  or a function giving it (a panel that starts a new list after inserting). `done` after a change. */
+  function togglePick(doc, hitEl, h, picked, done) {
+    var list = function () { return typeof picked === 'function' ? picked() : picked; };
+    var i = list().findIndex(function (p) { return p.id === h.id; });
+    if (i >= 0) { list().splice(i, 1); done(); return; }
+    var warning = citeWarning(h);
+    if (!warning) { list().push(h); done(); return; }
+    if (hitEl.querySelector('.cite-warn')) return;   // already asking
+    var el = function (tag, cls, text) { var e = doc.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+    var box = el('div', 'cite-warn');
+    box.appendChild(el('div', 'cite-warn-t', warning));
+    // when it happened, as the checks found it ("This paper was retracted on 6 February 2010.")
+    if (h.notice) box.appendChild(el('div', 'cite-warn-n', h.notice));
+    var b = el('div', 'buttons');
+    var go = el('button', 'btn cite-warn-go', 'Cite Anyway'), no = el('button', 'btn cite-warn-no', 'Cancel');
+    go.type = 'button'; no.type = 'button';
+    go.onclick = function (e) {
+      if (e && e.stopPropagation) e.stopPropagation();
+      box.remove();
+      if (!list().some(function (p) { return p.id === h.id; })) list().push(h);
+      done();
+    };
+    no.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); box.remove(); };
+    b.appendChild(go); b.appendChild(no);
+    box.appendChild(b);
+    hitEl.appendChild(box);
   }
 
   /** "Smith 2020; Lee 2021" for the papers picked for a citation. */
@@ -1453,7 +1492,7 @@ var LuntaCite = (function () {
     convertPlan: convertPlan, convertSummary: convertSummary, convertResolve: convertResolve, convertReview: convertReview, convertDone: convertDone, formatJournal: formatJournal, unknownMessage: unknownMessage, summary: summary,
     request: request, describe: describe,
     isJournal: isJournal, isStyle: isStyle, styleName: styleName, fillStyles: fillStyles, showJournals: showJournals,
-    rememberJournal: rememberJournal, hitMeta: hitMeta, pickedLabel: pickedLabel, useStorage: useStorage,
+    rememberJournal: rememberJournal, hitMeta: hitMeta, pickedLabel: pickedLabel, citeWarning: citeWarning, togglePick: togglePick, useStorage: useStorage,
     claimSites: claimSites, claimBody: claimBody, claimKey: claimKey, claimDecisions: claimDecisions, rememberClaim: rememberClaim, runClaims: runClaims,
     claimVerdict: claimVerdict, claimCounts: claimCounts, claimSummary: claimSummary, claimsReview: claimsReview, parseOpenLink: parseOpenLink,
     CLAIM_PRIVACY: CLAIM_PRIVACY, strayText: strayText, strayNote: strayNote, PLAIN_WARNING: PLAIN_WARNING, plainDone: plainDone
