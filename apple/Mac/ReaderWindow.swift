@@ -604,9 +604,15 @@ struct ReaderWindow: View {
             guard !items.isEmpty else { return }
             // natural (neural) narration when it has been rendered, otherwise the system voice
             let title = model.paper(paperID)?.meta.title ?? ""
+            // the paper's language: not English, its own system voice (the natural voice is English);
+            // English too when the Mac has no voice for it (with a note under the player)
+            let language = await controller.pageLanguage()
+            narrator.setLanguage(language)
+            if narrator.language != "en" {
+                narrator.load(items, title: title)
             // (a book read chapter by chapter is read one chapter at a time: a narration rendered
             // for the whole book doesn't follow its pages)
-            if chapters == nil, await model.loadNeuralNarration(paperID, into: narrator, pageItems: items) {
+            } else if chapters == nil, await model.loadNeuralNarration(paperID, into: narrator, pageItems: items) {
                 // a full natural-voice narration was rendered earlier
             } else if KokoroLive.shared.installed {
                 // natural voice, made paragraph by paragraph as it plays
