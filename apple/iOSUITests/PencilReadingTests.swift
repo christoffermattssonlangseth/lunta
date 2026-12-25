@@ -52,6 +52,30 @@ final class PencilReadingTests: XCTestCase {
         XCTAssertEqual(shown(), next, "the page didn't turn once (from \(before) to \(label.label))")
     }
 
+    /// In pages, a Pencil stroke rested at the screen's right edge turns the page and carries on:
+    /// lifted there, the words it covered on the page before are one highlight.
+    func testPencilRestsAtEdge() throws {
+        let f = try openParagraph(opening: "Cells in the developing cortex", paged: true, pencil: true)
+        let page = app.webViews.firstMatch
+        let label = page.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[0-9]+(–[0-9]+)? of [0-9]+")).firstMatch
+        XCTAssertTrue(label.waitForExistence(timeout: 5))
+        let before = label.label, had = quotes()
+        let first = try XCTUnwrap(Int(before.prefix(while: { $0.isNumber })))
+        let next = first + (before.contains("–") ? 2 : 1)
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let y = f.minY + min(10, f.height / 2)
+        let word = origin.withOffset(CGVector(dx: f.minX + 4, dy: y))
+        let edge = origin.withOffset(CGVector(dx: page.frame.maxX - 8, dy: y))
+        word.press(forDuration: 0.05, thenDragTo: edge, withVelocity: .slow, thenHoldForDuration: 2.2)
+        let shown = { Int(label.label.prefix(while: { $0.isNumber })) }
+        for _ in 0..<10 where shown() != next { Thread.sleep(forTimeInterval: 0.5) }
+        XCTAssertEqual(shown(), next, "the page didn't turn once (from \(before) to \(label.label))")
+        Thread.sleep(forTimeInterval: 1.5)
+        let added = quotes().subtracting(had)
+        XCTAssertEqual(added.count, 1, "the stroke rested at the edge didn't save one highlight: \(added)")
+        XCTAssertTrue((added.first ?? "").hasPrefix("Cells in"), "it highlighted “\(added.first ?? "")” instead")
+    }
+
     /// In pages, strokes over several paragraphs: both columns, two pages on, each stroke along a
     /// paragraph's first line. A user saw the Pencil highlight the wrong lines in pages only.
     /// Each highlight must start with the paragraph's first words.

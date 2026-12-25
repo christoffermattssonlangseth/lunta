@@ -349,6 +349,25 @@ test('Pencil: the stroke\'s words are coloured as it is drawn, and the highlight
   assert.equal(shown.has('lunta-pencil'), false);
 });
 
+test('Pencil: resting at the edge in pages turns the page, and the stroke carries what it covered', () => {
+  const p = pencilPage();
+  let went = null;
+  p.win.luntaPageInfo = () => ({ page: 0, pages: 3, cols: 1 });
+  p.win.luntaGoToPage = (n) => { went = n; };
+  const carry = JSON.parse(p.win.luntaPencilTurn(1, 80, 50, 130, 52, [], null));
+  assert.equal(went, 1);
+  // lifted at the edge (off the text): the passage carried is the highlight
+  assert.equal(quoteOf(p.win.luntaSelectionBetween(600, 50, 700, 50, [], carry)), 'beta gamma');
+  // carried on over later text: one passage from the first page's words to the new ones
+  const q = quoteOf(p.win.luntaSelectionBetween(30, 220, 170, 270, [40, 240, 85, 268], carry));
+  assert.ok(q.startsWith('beta gamma') && q.endsWith('zeta eta'), q);
+  // no page that way, or nothing covered yet: no turn
+  p.win.luntaPageInfo = () => ({ page: 2, pages: 3, cols: 1 }); went = null;
+  assert.equal(p.win.luntaPencilTurn(1, 80, 50, 130, 52, [], null), '');
+  assert.equal(p.win.luntaPencilTurn(-1, 600, 50, 700, 50, [], null), '');
+  assert.equal(went, null);
+});
+
 test('Pencil: without CSS highlights (an older WebKit) the stroke still highlights on release', () => {
   const p = pencilPage();
   assert.equal(p.win.luntaPencilPreview(80, 50, 130, 52, 'green', []), '');

@@ -479,17 +479,32 @@ extension ReaderAssets {
       var wordChar = /[\p{L}\p{N}\p{M}_'’\-]/u;
       // From the word under the stroke's start to the word under its end. `via`: the stroke's points
       // between them ([x, y, x, y, …]); an end that isn't on text (begun in the margin, lifted beside a
-      // figure) is the first or last of them that is.
-      function strokeSpan(nodes, text, x1, y1, x2, y2, via){
+      // figure) is the first or last of them that is. `carry`: the passage the stroke covered on the
+      // pages before (luntaPencilTurn), [start, end]: the span reaches over it too.
+      function strokeSpan(nodes, text, x1, y1, x2, y2, via, carry){
         var pts = [x1, y1].concat(via || [], [x2, y2]), n = pts.length / 2, a = -1, b = -1, i, j;
         for (i = 0; i < n && a < 0; i++) a = caretOffset(nodes, pts[2 * i], pts[2 * i + 1]);
         for (j = n - 1; j >= i - 1 && b < 0; j--) b = caretOffset(nodes, pts[2 * j], pts[2 * j + 1]);
-        if (a < 0 || b < 0) return null;
+        var c = carry && carry.length === 2 && carry[1] > carry[0] ? carry : null;
+        if (a < 0 || b < 0) return c ? [c[0], c[1]] : null;
+        var s = Math.min(a, b), e = Math.max(a, b);
+        if (c) { s = Math.min(s, c[0]); e = Math.max(e, c[1]); }
         // whole words at both ends (not into the block before or after)
-        return wholeWords(text, blockStarts(nodes), Math.min(a, b), Math.max(a, b));
+        return wholeWords(text, blockStarts(nodes), s, e);
       }
-      window.luntaSelectionBetween = function(x1, y1, x2, y2, via){
-        var nodes = textNodes(), text = fullText(nodes), w = strokeSpan(nodes, text, x1, y1, x2, y2, via);
+      // The Pencil rested at the screen's edge in pages: the page turns (if there is one that way)
+      // and the stroke carries on there. Returns the passage covered so far, [start, end] as JSON,
+      // for the rest of the stroke to carry (or '' when no page turned).
+      window.luntaPencilTurn = function(dir, x1, y1, x2, y2, via, carry){
+        var info = window.luntaPageInfo && window.luntaPageInfo();
+        if (!info || !dir || info.page + dir < 0 || info.page + dir > info.pages - 1) return '';
+        var nodes = textNodes(), text = fullText(nodes), w = strokeSpan(nodes, text, x1, y1, x2, y2, via, carry);
+        if (!w || w[1] <= w[0]) return '';
+        window.luntaGoToPage(info.page + dir, true, true);
+        return JSON.stringify(w);
+      };
+      window.luntaSelectionBetween = function(x1, y1, x2, y2, via, carry){
+        var nodes = textNodes(), text = fullText(nodes), w = strokeSpan(nodes, text, x1, y1, x2, y2, via, carry);
         return w ? selectionJSON(text, w[0], w[1]) : '';
       };
       // The words a Pencil stroke covers so far, coloured as it is drawn (the page's text untouched:
@@ -500,11 +515,11 @@ extension ReaderAssets {
       // the page's custom highlights (window.C·S·S.highlights: the letters together are this script's
       // placeholder for its style sheet, filled in by Swift)
       function customHighlights(){ var c = window['css'.toUpperCase()]; return c && c.highlights && window.Highlight ? c.highlights : null; }
-      window.luntaPencilPreview = function(x1, y1, x2, y2, color, via){
+      window.luntaPencilPreview = function(x1, y1, x2, y2, color, via, carry){
         var hl = customHighlights(); if (!hl) return '';
         hl.delete('lunta-pencil');
         if (x1 == null || document.body.classList.contains('listening')) return '';
-        var nodes = textNodes(), text = fullText(nodes), w = strokeSpan(nodes, text, x1, y1, x2, y2, via);
+        var nodes = textNodes(), text = fullText(nodes), w = strokeSpan(nodes, text, x1, y1, x2, y2, via, carry);
         if (!w || w[1] <= w[0]) return '';
         var r = document.createRange(), pos = 0, started = false;
         for (var i = 0; i < nodes.length; i++) {
@@ -527,10 +542,10 @@ extension ReaderAssets {
       };
       // the stroke's passage coloured at once (as in highlight mode); the app saves it and redraws.
       // `token`: luntaLayoutToken() as the stroke began (nothing is marked if the page has moved since)
-      window.luntaPencilHighlight = function(x1, y1, x2, y2, color, via, token){
+      window.luntaPencilHighlight = function(x1, y1, x2, y2, color, via, token, carry){
         var hl = customHighlights(); if (hl) hl.delete('lunta-pencil');
         if (document.body.classList.contains('listening') || !sameLayout(token)) return '';
-        var j = window.luntaSelectionBetween(x1, y1, x2, y2, via); if (!j) return '';
+        var j = window.luntaSelectionBetween(x1, y1, x2, y2, via, carry); if (!j) return '';
         try { var o = JSON.parse(j), s0 = o.start - base(); wrap(textNodes(), s0, s0 + o.quote.length, { id: '__pending', color: color || 'yellow' }); } catch (x) {}
         return j;
       };

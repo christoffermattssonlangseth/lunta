@@ -28,6 +28,15 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
     /// once more when the Pencil moved meanwhile.
     private var previewing = false
     private var previewAgain = false
+    /// In pages, the Pencil resting at the screen's left or right edge turns the page and the stroke
+    /// carries on there (as a selection dragged to the edge does: SelectionDragWatcher's timings).
+    /// `carry`: the passage covered on the pages before, as the page's text offsets [start, end].
+    private var carry: [Int]?
+    private var edgeWait: Task<Void, Never>?
+    private var edgeRest: CGPoint?
+    private var turns = 0
+    /// A turn is sliding: the stroke's points start again once it has settled.
+    private var turning = false
     /// Where the Pencil hovers.
     private let hoverMark = CAShapeLayer()
     /// Where the Pencil last was (hovering or touching), for a double-tap or a squeeze without a hover pose.
@@ -153,6 +162,9 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
             let t = g.translation(in: v)
             let first = touchedDown ?? CGPoint(x: p.x - t.x, y: p.y - t.y)
             points = [first, p]
+            carry = nil
+            turns = 0
+            turning = false
             trailPath = UIBezierPath()
             trailPath.move(to: first)
             trailPath.addLine(to: p)
@@ -163,20 +175,34 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
             trail.opacity = 1
             drawTrail()
         case .changed:
-            guard !pressed, let last = points.last else { return }
+            guard !pressed, !turning, let last = points.last else { return }
+            watchEdge(p)
             guard hypot(p.x - last.x, p.y - last.y) >= 1 else { return }
             points.append(p)
             trailPath.addLine(to: p)
             drawTrail()
             preview()
         case .ended:
+            stopEdgeWait()
             guard !pressed, let first = points.first else { clearPreview(); endStroke(); return }
             if points.last != p { points.append(p) }
+            if turning {
+                // lifted while the page slides over: the passage carried so far is the highlight
+                let tok = layoutToken
+                Task { @MainActor [weak self] in
+                    _ = await tok?.value
+                    guard let self, let c = self.carry else { self?.clearPreview(); return }
+                    self.highlight(from: p, to: p, token: tok, carry: c)
+                }
+                endStroke()
+                return
+            }
             if tool == .eraser { erase(points, token: layoutToken) }
             // (the highlight takes the preview's place in one step: luntaPencilHighlight clears it)
-            else { highlight(from: first, to: p, via: Array(points.dropFirst().dropLast()), token: layoutToken) }
+            else { highlight(from: first, to: p, via: Array(points.dropFirst().dropLast()), token: layoutToken, carry: carry) }
             endStroke()
         default:
+            stopEdgeWait()
             clearPreview()
             endStroke()
         }
@@ -191,11 +217,68 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
         previewing = true
         previewAgain = false
         let ca = client(first), cb = client(last), rest = clientList(Array(points.dropFirst().dropLast()))
-        let js = "window.luntaPencilPreview ? luntaPencilPreview(\(ca.x), \(ca.y), \(cb.x), \(cb.y), '\(color.rawValue)', \(rest)) : ''"
+        let js = "window.luntaPencilPreview ? luntaPencilPreview(\(ca.x), \(ca.y), \(cb.x), \(cb.y), '\(color.rawValue)', \(rest), \(carryJS)) : ''"
         Task { @MainActor in
             _ = try? await v.evaluateJavaScript(js)
             previewing = false
             if previewAgain, !points.isEmpty { preview() } else { previewAgain = false }
+        }
+    }
+
+    private var carryJS: String { carry.map { "[\($0[0]),\($0[1])]" } ?? "null" }
+
+    /// The highlighter at the left or right edge of the screen: once it has rested there (moving no
+    /// more than a few points) the page turns that way and the stroke carries on.
+    private func watchEdge(_ p: CGPoint) {
+        guard tool == .highlighter, let v = webView else { return }
+        let dir = p.x < v.bounds.minX + SelectionDragWatcher.edge ? -1 : p.x > v.bounds.maxX - SelectionDragWatcher.edge ? 1 : 0
+        guard dir != 0 else { stopEdgeWait(); return }
+        if let r = edgeRest, edgeWait != nil, hypot(p.x - r.x, p.y - r.y) <= SelectionDragWatcher.still { return }
+        edgeWait?.cancel()
+        edgeRest = p
+        let hold = turns == 0 ? SelectionDragWatcher.hold : SelectionDragWatcher.repeatHold
+        edgeWait = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(hold))
+            guard !Task.isCancelled, let self else { return }
+            self.edgeWait = nil
+            self.turnPage(dir)
+        }
+    }
+
+    private func stopEdgeWait() {
+        edgeWait?.cancel()
+        edgeWait = nil
+        edgeRest = nil
+    }
+
+    private func turnPage(_ dir: Int) {
+        guard let v = webView, !points.isEmpty, !turning, let first = points.first, let last = points.last else { return }
+        let ca = client(first), cb = client(last), rest = clientList(Array(points.dropFirst().dropLast()))
+        let js = "window.luntaPencilTurn ? luntaPencilTurn(\(dir), \(ca.x), \(ca.y), \(cb.x), \(cb.y), \(rest), \(carryJS)) : ''"
+        turning = true
+        let token = Task<String?, Never> { @MainActor in
+            guard let json = try? await v.evaluateJavaScript(js) as? String, let d = json.data(using: .utf8),
+                  let span = try? JSONDecoder().decode([Int].self, from: d), span.count == 2 else { return nil }
+            // the page slides over (at once with Reduce Motion); the stroke starts again from where it rests
+            try? await Task.sleep(for: .milliseconds(UIAccessibility.isReduceMotionEnabled ? 120 : 520))
+            return json
+        }
+        let before = layoutToken
+        layoutToken = Task { @MainActor [weak self] in
+            guard let json = await token.value, let self else { self?.turning = false; return await before?.value }
+            if let d = json.data(using: .utf8), let span = try? JSONDecoder().decode([Int].self, from: d) { self.carry = span }
+            self.turns += 1
+            self.turning = false
+            if !self.points.isEmpty, let at = self.lastPencil {
+                self.points = [at]
+                self.trailPath = UIBezierPath()
+                self.trailPath.move(to: at)
+                self.drawTrail()
+                // still resting at the edge: the next page turns after a longer rest
+                self.edgeRest = nil
+                self.watchEdge(at)
+            }
+            return try? await v.evaluateJavaScript("window.luntaLayoutToken ? luntaLayoutToken() : ''") as? String
         }
     }
 
@@ -243,12 +326,13 @@ final class PencilReader: NSObject, UIGestureRecognizerDelegate, UIPencilInterac
 
     /// Highlights the text between two points of the web view (in the highlight-mode colour). `via`:
     /// the stroke's points between them; `token`: the page's layout as the stroke began.
-    func highlight(from a: CGPoint, to b: CGPoint, via: [CGPoint] = [], token: Task<String?, Never>? = nil) {
+    func highlight(from a: CGPoint, to b: CGPoint, via: [CGPoint] = [], token: Task<String?, Never>? = nil, carry: [Int]? = nil) {
         guard let v = webView else { return }
         let ca = client(a), cb = client(b), c = color, rest = clientList(via)
+        let cj = carry.map { "[\($0[0]),\($0[1])]" } ?? "null"
         Task {
             let t = await token?.value ?? ""
-            let js = "luntaPencilHighlight(\(ca.x), \(ca.y), \(cb.x), \(cb.y), '\(c.rawValue)', \(rest), \(Self.jsString(t)))"
+            let js = "luntaPencilHighlight(\(ca.x), \(ca.y), \(cb.x), \(cb.y), '\(c.rawValue)', \(rest), \(Self.jsString(t)), \(cj))"
             guard let json = try? await v.evaluateJavaScript(js) as? String, let d = json.data(using: .utf8),
                   let sel = try? JSONDecoder().decode(PageSelection.self, from: d) else { return }
             v.controller?.onPencil?(.highlight(c), sel)
