@@ -461,3 +461,112 @@ fn record_tidy_fixtures() {
     println!("{r:#?}");
     check_dois(&r, &ids);
 }
+
+fn note(paper: &str, quote: &str) -> Annotation {
+    Annotation {
+        id: String::new(),
+        paper_id: paper.into(),
+        kind: AnnotationKind::Highlight,
+        color: "green".into(),
+        location: "epub:ch01.xhtml".into(),
+        position: "{}".into(),
+        quote: quote.into(),
+        prefix: String::new(),
+        suffix: String::new(),
+        note: "check this".into(),
+        created: 0,
+        modified: 0,
+        spans: String::new(),
+    }
+}
+
+#[test]
+fn merging_moves_the_others_to_recently_deleted_with_their_files_copied() {
+    let (d, l) = lib();
+    let papers = d.path().join("lib").join("papers");
+    let keep = add(&l, meta(KUKANJA, "Petra Kukanja", "2024-04-11", "Cell", "10.1016/j.cell.2024.02.030"));
+    let other = l.add_paper(meta(KUKANJA, "Petra Kukanja", "2024", "", ""), Some(b"%PDF-1.7 x".to_vec()), Some(b"epub".to_vec()), None).unwrap().id;
+    // narration of its reading view, Pencil drawings on its PDF, a file Lunta doesn't know
+    let dir = papers.join(&other);
+    for (n, data) in [("narration.m4a", "audio"), ("narration.json", "{}"), ("ink-page-3.drawing", "ink"), ("notes.md", "mine")] {
+        std::fs::write(dir.join(n), data).unwrap();
+    }
+    l.save_annotation(note(&other, "lesions expand")).unwrap();
+
+    l.merge_papers(keep.clone(), vec![other.clone()]).unwrap();
+    let kept = papers.join(&keep);
+    for n in ["paper.pdf", "book.epub", "narration.m4a", "narration.json", "ink-page-3.drawing", "notes.md"] {
+        assert_eq!(std::fs::read(kept.join(n)).unwrap(), std::fs::read(dir.join(n)).unwrap(), "{n}");
+    }
+    // the other is in Recently Deleted, its folder as it was
+    assert!(l.paper(other.clone()).is_none());
+    assert_eq!(l.trashed_papers().iter().map(|t| t.paper.id.clone()).collect::<Vec<_>>(), vec![other.clone()]);
+    assert!(dir.join("paper.pdf").exists() && dir.join("ink-page-3.drawing").exists());
+    assert_eq!(l.annotations(keep.clone()).len(), 1);
+    assert!(l.tidy_duplicates().is_empty());
+
+    // put back, it has its own highlight; merged again, nothing is doubled
+    l.restore_paper(other.clone()).unwrap();
+    assert_eq!(l.annotations(other.clone()).len(), 1);
+    assert_eq!(l.annotations(keep.clone()).len(), 1);
+    assert_eq!(l.tidy_duplicates().len(), 1);
+    l.merge_papers(keep.clone(), vec![other.clone()]).unwrap();
+    assert_eq!(l.annotations(keep.clone()).len(), 1);
+    assert_eq!(l.trashed_papers().len(), 1);
+}
+
+#[test]
+fn merging_refuses_when_a_file_to_copy_is_not_on_this_device() {
+    let (d, l) = lib();
+    let papers = d.path().join("lib").join("papers");
+    let keep = add(&l, meta(KUKANJA, "Petra Kukanja", "2024-04-11", "Cell", "10.1016/j.cell.2024.02.030"));
+    let other = add(&l, meta(KUKANJA, "Petra Kukanja", "2024", "", ""));
+    let dir = papers.join(&other);
+    std::fs::create_dir_all(&dir).unwrap();
+    // its PDF only in iCloud
+    std::fs::write(dir.join(".paper.pdf.icloud"), b"").unwrap();
+    let e = l.merge_papers(keep.clone(), vec![other.clone()]).unwrap_err();
+    assert!(e.to_string().contains("isn't on this device yet (paper.pdf)"), "{e}");
+    // nothing changed
+    assert!(l.paper(other.clone()).is_some());
+    assert!(l.trashed_papers().is_empty());
+    assert!(!papers.join(&keep).join("paper.pdf").exists());
+    // only in the Google Drive folder of a library synced on demand: the same
+    std::fs::remove_file(dir.join(".paper.pdf.icloud")).unwrap();
+    l.set_remote_files(vec![format!("papers/{other}/book.epub")]);
+    let e = l.merge_papers(keep.clone(), vec![other.clone()]).unwrap_err();
+    assert!(e.to_string().contains("(book.epub)"), "{e}");
+    assert!(l.paper(other.clone()).is_some());
+    // once it is here, it is merged
+    l.set_remote_files(vec![]);
+    std::fs::write(dir.join("book.epub"), b"epub").unwrap();
+    l.merge_papers(keep.clone(), vec![other.clone()]).unwrap();
+    assert_eq!(std::fs::read(papers.join(&keep).join("book.epub")).unwrap(), b"epub");
+    assert!(l.paper(other.clone()).is_none());
+}
+
+#[test]
+fn merging_refuses_pencil_drawings_that_would_be_lost_or_misplaced() {
+    let (d, l) = lib();
+    let papers = d.path().join("lib").join("papers");
+    let keep = l.add_paper(meta(KUKANJA, "Petra Kukanja", "2024-04-11", "Cell", "10.1016/j.cell.2024.02.030"), Some(b"%PDF-1.7 published".to_vec()), None, None).unwrap().id;
+    let other = l.add_paper(meta(KUKANJA, "Petra Kukanja", "2024", "", ""), Some(b"%PDF-1.7 preprint".to_vec()), None, None).unwrap().id;
+    let (kd, od) = (papers.join(&keep), papers.join(&other));
+    std::fs::write(od.join("ink-page-1.drawing"), b"strokes").unwrap();
+    // drawn on another PDF: they would land on the wrong pages
+    let e = l.merge_papers(keep.clone(), vec![other.clone()]).unwrap_err();
+    assert!(e.to_string().contains("another PDF"), "{e}");
+    assert!(l.paper(other.clone()).is_some());
+    // the same PDF, both drawn on page 1, differently: can't be combined here
+    std::fs::copy(kd.join("paper.pdf"), od.join("paper.pdf")).unwrap();
+    std::fs::write(kd.join("ink-page-1.drawing"), b"other strokes").unwrap();
+    let e = l.merge_papers(keep.clone(), vec![other.clone()]).unwrap_err();
+    assert!(e.to_string().contains("page 1"), "{e}");
+    assert!(l.paper(other.clone()).is_some());
+    // the same drawing on page 1, another on page 2: merged, page 2 copied
+    std::fs::write(kd.join("ink-page-1.drawing"), b"strokes").unwrap();
+    std::fs::write(od.join("ink-page-2.drawing"), b"page two").unwrap();
+    l.merge_papers(keep.clone(), vec![other.clone()]).unwrap();
+    assert_eq!(std::fs::read(kd.join("ink-page-2.drawing")).unwrap(), b"page two");
+    assert_eq!(std::fs::read(kd.join("paper.pdf")).unwrap(), b"%PDF-1.7 published");
+}
