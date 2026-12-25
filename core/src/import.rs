@@ -494,7 +494,9 @@ pub(crate) fn entry_from_bib(kind: &str, f: &[(String, String)]) -> ImportEntry 
         // the access date is kept as such, not as a note
         note = regex::Regex::new(r"(?i)\s*(?:accessed|retrieved|visited)(?: on)?:?\s*[^.;]+[.;]?").unwrap().replace(&note, "").trim().to_string();
     }
-    ImportEntry { meta, files, tags, note: get("annote") + &note }
+    // annote and note both kept, a blank line between them
+    let note = [get("annote"), note].into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
+    ImportEntry { meta, files, tags, note }
 }
 
 fn split_bib_authors(s: &str) -> Vec<String> {

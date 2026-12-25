@@ -363,6 +363,29 @@ fn import_merges_duplicates_and_copies_pdfs() {
 }
 
 #[test]
+fn import_keeps_notes_as_paper_notes_once() {
+    let lib = open(&tmp().join("lib"), "mac");
+    let bib = "@article{a, title={Spatial transcriptomics of the mouse brain}, doi={10.1000/notes1}, annote={Read for the methods}}\n";
+    let ris = "TY  - JOUR\nTI  - Single-cell variational inference of gene expression\nDO  - 10.1000/notes2\nN1  - Compare with scVI\nER  - \n";
+    let notes = |doi: &str| {
+        let p = lib.find_by_doi(doi.into()).unwrap();
+        lib.annotations(p.id).into_iter().filter(|a| a.quote.is_empty()).map(|a| a.note).collect::<Vec<_>>()
+    };
+    let mut entries = import::parse_bibtex(bib);
+    entries.extend(import::parse_any(ris));
+    lib.import_entries(entries).unwrap();
+    assert_eq!(notes("10.1000/notes1"), vec!["Read for the methods"]);
+    assert_eq!(notes("10.1000/notes2"), vec!["Compare with scVI"]);
+    let a = &lib.annotations(lib.find_by_doi("10.1000/notes1".into()).unwrap().id)[0];
+    assert_eq!((a.kind.clone(), a.location.as_str()), (AnnotationKind::Note, "paper"));
+    // importing the same file again doesn't add the note twice
+    lib.import_entries(import::parse_bibtex(bib)).unwrap();
+    lib.import_entries(import::parse_any(ris)).unwrap();
+    assert_eq!(notes("10.1000/notes1").len(), 1);
+    assert_eq!(notes("10.1000/notes2").len(), 1);
+}
+
+#[test]
 fn opens_epub_for_reading() {
     // an EPUB made by the converter: LUNTA_TEST_EPUB=/path/to/attention-is-all-you-need.epub cargo test
     let Ok(path) = std::env::var("LUNTA_TEST_EPUB") else { return };

@@ -1130,6 +1130,16 @@ impl Library {
             for t in &e.tags {
                 let _ = self.set_tag(paper.id.clone(), t.clone(), true);
             }
+            // the entry's note, as a note on the whole paper (an empty quote), once: importing the
+            // file again finds it there
+            let note = e.note.trim();
+            if !note.is_empty() && !self.annotations(paper.id.clone()).iter().any(|a| a.quote.trim().is_empty() && a.note.trim() == note) {
+                self.save_annotation(Annotation {
+                    id: String::new(), paper_id: paper.id.clone(), kind: AnnotationKind::Note, color: "yellow".into(),
+                    location: "paper".into(), position: String::new(), quote: String::new(), prefix: String::new(),
+                    suffix: String::new(), note: note.to_string(), created: 0, modified: 0, spans: String::new(),
+                })?;
+            }
             rep.paper_ids.push(paper.id);
         }
         Ok(rep)
