@@ -57,6 +57,8 @@ export const api = {
   deleteFolder: (id: string) => invoke<void>('delete_folder', { id }),
   deletePaper: (id: string) => invoke<void>('delete_paper', { id }),
   cite: (ids: string[], style: CiteStyle) => invoke<string>('cite', { ids, style }),
+  /** Copy with Citation: “quote” (Smith et al., 2021) and the paper's lunta:// link (`annotation`: a highlight's id, or ''). */
+  quoteWithCitation: (id: string, quote: string, annotation = '') => invoke<string>('quote_with_citation', { id, quote, annotation }),
   setCiteKey: (id: string, key: string) => invoke<string>('set_cite_key', { id, key }),
   /** .bib files kept up to date on this device: '*' (all papers) or folder id -> path. */
   bibFiles: () => invoke<Record<string, string>>('bib_files'),

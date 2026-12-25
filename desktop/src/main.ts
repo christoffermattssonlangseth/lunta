@@ -388,7 +388,9 @@ function citeItems(ids: string[]): MenuItem[] {
   return [c('apa', 'APA'), c('harvard', 'Harvard'), c('chicago', 'Chicago'), c('cell', 'Cell'), c('mla', 'MLA'),
     c('vancouver', 'Vancouver'), c('ieee', 'IEEE'), c('ama', 'AMA'), c('nature', 'Nature'), c('science', 'Science'),
     c('pnas', 'PNAS'), c('acs', 'ACS'), c('bibtex', 'BibTeX'), c('ris', 'RIS'),
-    { label: 'Copy \\cite{…}', action: async () => { if (await citeAnyway(ids)) copy(await api.cite(ids, 'latex'), '\\cite'); } }];
+    { label: 'Copy \\cite{…}', action: async () => { if (await citeAnyway(ids)) copy(await api.cite(ids, 'latex'), '\\cite'); } },
+    // the paper's link in the apps (lunta://open?id=…, as the Mac and the agents give it), to paste into notes
+    ...(ids.length === 1 ? ['-' as const, { label: 'Copy Link', action: () => copy(`lunta://open?id=${ids[0]}`, 'link') }] : [])];
 }
 
 /** The paper's citation key, editable (Enter or leaving the field saves it). */

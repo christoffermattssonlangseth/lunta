@@ -257,7 +257,8 @@ function render() {
     playerBar(),
     h('div#resume', { hidden: true }),
     h('div#selbar', { hidden: true }, COLORS.map((c) => h(`button.swatch.c-${c}`, { title: `Highlight ${c}`, onmousedown: (e: Event) => { e.preventDefault(); highlight(c); } })),
-      h('button', { text: 'Note…', onmousedown: (e: Event) => { e.preventDefault(); noteOnSelection(); } })),
+      h('button', { text: 'Note…', onmousedown: (e: Event) => { e.preventDefault(); noteOnSelection(); } }),
+      h('button', { text: 'Copy with Citation', title: 'The passage in quotes, cited, with the paper’s link', onmousedown: (e: Event) => { e.preventDefault(); copySelectionWithCitation(); } })),
   );
   modeButton();
   figuresButton();
@@ -662,6 +663,20 @@ async function highlight(color: string) {
   } catch (e) { status(String(e), 'error'); }
 }
 
+/** The selected passage in curly quotes, cited author–year, and the paper's lunta:// link (core quote_with_citation). */
+async function copySelectionWithCitation() {
+  if (!paper) return;
+  const sel = await pageSelection();
+  const quote = sel?.quote || (await run<string>('String(window.getSelection() || "")')) || '';
+  if (!quote.trim()) { status('Select some text first.'); return; }
+  try { copy(await api.quoteWithCitation(paper.id, quote), 'the quote with its citation'); } catch (e) { status(String(e), 'error'); }
+}
+
+/** A highlight, cited (as copySelectionWithCitation), its link opening the paper at it. */
+async function copyHighlightWithCitation(a: Annotation) {
+  try { copy(await api.quoteWithCitation(a.paper_id, a.quote, a.id), 'the quote with its citation'); } catch (e) { status(String(e), 'error'); }
+}
+
 async function noteOnSelection() {
   if (!paper) return;
   const sel = await pageSelection();
@@ -831,6 +846,7 @@ function openEditor(a: Annotation) {
       h('h4', { text: 'Note' }), note,
       h('div.buttons', {},
         h('button', { text: 'Copy Quote', onclick: () => copy(a.quote.trim(), 'the quote') }),
+        h('button', { text: 'Copy with Citation', onclick: () => copyHighlightWithCitation(a) }),
         h('button.danger', { text: 'Delete Highlight', onclick: async () => { close(); await api.deleteAnnotation(a.paper_id, a.id); refreshHighlights(); } }),
         h('div.spacer'),
         h('button', { text: 'Cancel', onclick: close }),

@@ -242,6 +242,16 @@ private fun EpubReader(model: AppModel, paper: Paper) {
         return withContext(Dispatchers.IO) { lib.saveAnnotation(a) }
     }
 
+    /** Copy with Citation: the selected passage in curly quotes, cited author–year, with the paper's lunta://
+     *  link on the next line (core quote_with_citation). */
+    suspend fun copySelectionWithCitation() {
+        val quote = jsString("luntaSelection()")()?.let { runCatching { JSONObject(it).optString("quote") }.getOrNull() }?.takeIf { it.isNotBlank() }
+            ?: jsString("String(window.getSelection() || '')")()?.takeIf { it.isNotBlank() }
+            ?: run { model.info = "Select some text first."; return }
+        val text = withContext(Dispatchers.IO) { lib.quoteWithCitation(id, quote, "") } ?: return
+        copyText(ctx, "quote with its citation", text)
+    }
+
     suspend fun addHighlight(color: String, thenEdit: Boolean = false) {
         val sel = jsString("luntaSelection()")() ?: run { model.info = "Select some text first, then highlight it."; return }
         val saved = saveSelection(JSONObject(sel), color)
@@ -574,6 +584,7 @@ private fun EpubReader(model: AppModel, paper: Paper) {
                         Box(Modifier.size(34.dp).clip(CircleShape).background(HighlightColors.getValue(c)).clickable { scope.launch { addHighlight(c) } }.semantics { contentDescription = "Highlight $c" })
                     }
                     TextButton({ scope.launch { addHighlight("yellow", thenEdit = true) } }) { Icon(Icons.Outlined.EditNote, null); Spacer(Modifier.width(4.dp)); Text("Note") }
+                    IconButton({ scope.launch { copySelectionWithCitation() } }) { Icon(Icons.Filled.FormatQuote, "Copy with citation") }
                 }
             }
         }
@@ -818,6 +829,9 @@ private fun EpubReader(model: AppModel, paper: Paper) {
                 }
                 editing = null; model.reload(); refreshHighlights()
             }
+        }, onCopyCited = {
+            // the link opens the paper at this highlight on the Mac
+            scope.launch { withContext(Dispatchers.IO) { lib.quoteWithCitation(a.paperId, a.quote, a.id) }?.let { copyText(ctx, "quote with its citation", it) } }
         })
     }
 
@@ -866,7 +880,7 @@ private fun FindBar(query: String, onQuery: (String) -> Unit, result: FindResult
 }
 
 @Composable
-private fun AnnotationDialog(a: Annotation, ctx: android.content.Context, onDismiss: () -> Unit, onDelete: () -> Unit, onSave: (String, String) -> Unit) {
+private fun AnnotationDialog(a: Annotation, ctx: android.content.Context, onDismiss: () -> Unit, onDelete: () -> Unit, onSave: (String, String) -> Unit, onCopyCited: () -> Unit = {}) {
     var color by remember { mutableStateOf(a.color.ifBlank { "yellow" }) }
     var note by remember { mutableStateOf(a.note.trim()) }
     AlertDialog(
@@ -888,6 +902,7 @@ private fun AnnotationDialog(a: Annotation, ctx: android.content.Context, onDism
                 OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), label = { Text("Note") }, minLines = 3)
                 Row {
                     TextButton({ copyText(ctx, "quote", a.quote.trim()) }) { Text("Copy quote") }
+                    TextButton({ onCopyCited() }) { Text("With citation") }
                     TextButton(onDelete, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete") }
                 }
             }

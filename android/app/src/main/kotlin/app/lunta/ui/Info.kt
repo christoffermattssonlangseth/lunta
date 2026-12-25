@@ -76,6 +76,8 @@ fun InfoScreen(model: AppModel, id: String) {
                             DropdownMenuItem({ Text("Folders & tags…") }, { menu = false; organizing = true })
                             DropdownMenuItem({ Text("Share as BibTeX") }, { menu = false; LibraryImport.share(model, ctx, listOf(p.id), ris = false, name = p.citeKey.ifBlank { p.meta.title }) })
                             DropdownMenuItem({ Text("Share as RIS") }, { menu = false; LibraryImport.share(model, ctx, listOf(p.id), ris = true, name = p.citeKey.ifBlank { p.meta.title }) })
+                            // the paper's link in the apps (lunta://open?id=…, as the Mac and the agents give it)
+                            DropdownMenuItem({ Text("Copy link") }, { menu = false; copyText(ctx, "link", "lunta://open?id=${p.id}") })
                             // replaces the reading view there is: asks first
                             if (hasEpub) DropdownMenuItem({ Text("Remake reading view…") }, { menu = false; remaking = true })
                             DropdownMenuItem({ Text("Delete paper…") }, { menu = false; deleting = true })

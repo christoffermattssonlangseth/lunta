@@ -576,6 +576,8 @@ struct PaperMenu: View {
             Divider()
             CiteMenu(ids: ids)
             Button(model.latexCiteMenuTitle(ids)) { model.copyLatexCite(ids) }
+            // the paper's link in the apps (lunta://open?id=…), to paste into notes or a message
+            Button("Copy Link") { copyToPasteboard("lunta://open?id=\(id)") }
         } else {
             Button("Share \(ids.count) Papers…") { NotificationCenter.default.post(name: .luntaSharePapers, object: ids) }
             Button("Copy BibTeX") { copyToPasteboard(model.bibtex(ids)) }

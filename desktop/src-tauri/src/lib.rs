@@ -428,6 +428,14 @@ async fn cite(state: State<'_, AppState>, ids: Vec<String>, style: String) -> R<
     })
 }
 
+/// Copy with Citation: “quote” (Smith et al., 2021), and the paper's lunta:// link on the next line
+/// (with the highlight, when `annotation` is one's id; core quote_with_citation).
+#[tauri::command]
+async fn quote_with_citation(state: State<'_, AppState>, id: String, quote: String, annotation: String) -> R<String> {
+    let lib = state.lib()?;
+    lib.quote_with_citation(id, quote, annotation).ok_or_else(|| "That paper isn't in the library.".to_string())
+}
+
 /// The .bib files kept up to date on this device: "*" (all papers) or folder id -> path.
 #[tauri::command]
 async fn bib_files(state: State<'_, AppState>) -> R<std::collections::BTreeMap<String, String>> {
@@ -1038,6 +1046,7 @@ pub fn run() {
             delete_folder,
             delete_paper,
             cite,
+            quote_with_citation,
             add_paper,
             retry_add,
             resume_adds,

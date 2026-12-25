@@ -1023,6 +1023,19 @@ impl Library {
         self.paper(id).map(|p| export::citation(&p, style))
     }
 
+    /// Copy with Citation: a passage of the paper in curly quotes with an author–year citation, and
+    /// on a second line the paper's link in the apps (`lunta://open?id=…`, with `&highlight=…` for
+    /// a saved highlight, which the Mac opens at it):
+    ///
+    ///     “Cells were washed twice.” (Smith et al., 2021)
+    ///     lunta://open?id=…&highlight=…
+    ///
+    /// `annotation`: the highlight's id, or "" for a selection. None for a paper not in the library.
+    pub fn quote_with_citation(&self, paper: String, quote: String, annotation: String) -> Option<String> {
+        let p = self.paper(paper)?;
+        Some(export::quote_with_citation(&p, &quote, &annotation))
+    }
+
     /// Citations (each a list of paper ids, in document order) and the reference list in a journal
     /// style from the CSL catalogue (`style_id` as `csl_search` gives it). Styles are fetched once
     /// into `cache_dir` (blocking: call off the main thread the first time a style is used).

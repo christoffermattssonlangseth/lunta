@@ -2447,3 +2447,20 @@ fn damaged_log_records_are_reported_and_kept() {
     assert!(phone.refresh().unwrap());
     assert!(phone.log_problems().is_empty());
 }
+
+#[test]
+fn copy_with_citation_quotes_the_passage_cites_it_and_links_the_paper() {
+    let root = tmp().join("lib");
+    let lib = open(&root, "mac");
+    let p = lib.add_paper(sample(), None, None, None).unwrap();
+    // one line, in curly quotes (the passage's own quotation marks left to them), cited author–year
+    let t = lib.quote_with_citation(p.id.clone(), "  “Cells were\n washed twice.” ".into(), "".into()).unwrap();
+    assert_eq!(t, format!("“Cells were washed twice.” (Kukanja et al., 2024)\nlunta://open?id={}", p.id));
+    // a saved highlight: the link opens the paper at it
+    let t = lib.quote_with_citation(p.id.clone(), "x".into(), "ab-12".into()).unwrap();
+    assert!(t.ends_with(&format!("lunta://open?id={}&highlight=ab-12", p.id)), "{t}");
+    assert!(lib.quote_with_citation("nope".into(), "x".into(), "".into()).is_none());
+    let two = PaperMeta { authors: vec!["A. Smith".into(), "B. Lee".into()], date: "2019".into(), ..Default::default() };
+    assert_eq!(export::in_text_citation(&two), "(Smith & Lee, 2019)");
+    assert_eq!(export::in_text_citation(&PaperMeta { title: "Atlas".into(), ..Default::default() }), "(“Atlas”, n.d.)");
+}
