@@ -842,6 +842,19 @@ impl Library {
     /// the query's other words are searched as usual (with only identifiers: the full texts that
     /// mention them, after).
     pub fn search(&self, query: String, limit: u32) -> Result<Vec<SearchHit>> {
+        self.search_impl(query, limit, None)
+    }
+
+    /// `search` among these papers only (a collection, a tag, a smart folder): the best `limit`
+    /// matches among them, best first, with snippets. Searching the whole library and filtering
+    /// after missed a collection's papers when the rest of the library had more, better matches.
+    pub fn search_among(&self, query: String, limit: u32, ids: Vec<String>) -> Result<Vec<SearchHit>> {
+        self.search_impl(query, limit, Some(ids.into_iter().collect()))
+    }
+}
+
+impl Library {
+    fn search_impl(&self, query: String, limit: u32, only: Option<std::collections::HashSet<String>>) -> Result<Vec<SearchHit>> {
         let (filters, query) = index::query_filters(&query);
         let g = self.inner.lock().unwrap();
         // only filters ("tag:atlas year:2021"): every paper they allow, newest first
@@ -849,8 +862,12 @@ impl Library {
             if filters.is_empty() {
                 return Ok(vec![]);
             }
-            let mut ps: Vec<(&String, &store::PaperState)> =
-                g.state.papers.iter().filter(|(_, p)| p.adding.is_none() && filters.allows(&p.meta.year(), &p.tags)).collect();
+            let mut ps: Vec<(&String, &store::PaperState)> = g
+                .state
+                .papers
+                .iter()
+                .filter(|(id, p)| p.adding.is_none() && filters.allows(&p.meta.year(), &p.tags) && only.as_ref().map_or(true, |o| o.contains(*id)))
+                .collect();
             ps.sort_by(|a, b| b.1.added.cmp(&a.1.added));
             return Ok(ps
                 .into_iter()
@@ -858,9 +875,9 @@ impl Library {
                 .map(|(id, _)| SearchHit { paper: paper_of(&g, id), snippet: String::new(), score: 0.0 })
                 .collect());
         }
-        let allowed = |id: &str| g.state.papers.get(id).is_some_and(|p| filters.allows(&p.meta.year(), &p.tags));
-        // with filters, the text search looks further down its ranking for papers they allow
-        let wide = if filters.is_empty() { limit } else { limit.saturating_mul(20).max(500) };
+        let allowed = |id: &str| {
+            only.as_ref().map_or(true, |o| o.contains(id)) && g.state.papers.get(id).is_some_and(|p| filters.allows(&p.meta.year(), &p.tags))
+        };
         let (ids, rest) = index::query_ids(&query);
         let mut out: Vec<SearchHit> = Vec::new();
         let mut words = rest;
@@ -889,7 +906,10 @@ impl Library {
         out.truncate(limit as usize);
         let left = limit.saturating_sub(out.len() as u32);
         if left > 0 && !words.is_empty() {
-            let hits = g.index.search(&words.join(" "), wide)?;
+            // with filters or a set of papers, the whole ranking is filtered before it is cut
+            let keep = |id: &str| allowed(id) && !out.iter().any(|h| h.paper.id == id);
+            let filtered = !filters.is_empty() || only.is_some();
+            let hits = g.index.search_where(&words.join(" "), limit, filtered.then_some(&keep as &dyn Fn(&str) -> bool))?;
             for (id, snippet, score) in hits {
                 if out.len() >= limit as usize {
                     break;
@@ -901,6 +921,10 @@ impl Library {
         }
         Ok(out)
     }
+}
+
+#[uniffi::export]
+impl Library {
 
     /// BibTeX for the papers, with their citation keys (which this fixes, if they weren't yet).
     pub fn export_bibtex(&self, ids: Vec<String>) -> String {

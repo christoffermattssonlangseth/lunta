@@ -36,7 +36,7 @@ mod updates;
 use lunta_core::model::{Annotation, AnnotationKind, CitationStyle, FileKind, Paper, PaperFilter, PaperMeta, SortKey};
 use lunta_core::Library;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tauri::http::{header, Response, StatusCode};
@@ -292,13 +292,14 @@ async fn list(state: State<'_, AppState>, source: Source, query: String, sort: S
         if q.is_empty() {
             return Ok(base.into_iter().map(|p| Row { paper: p.into(), snippet: String::new() }).collect());
         }
-        let allowed: HashSet<String> = base.iter().map(|p| p.id.clone()).collect();
-        let hits = lib.search(q.to_string(), 300).map_err(err)?;
-        Ok(hits
-            .into_iter()
-            .filter(|h| allowed.contains(&h.paper.id))
-            .map(|h| Row { paper: h.paper.into(), snippet: h.snippet })
-            .collect())
+        // searched among this view's papers (the library's best 300, filtered after, missed
+        // lower-ranked matches in a folder or tag)
+        let hits = if source.kind == "all" {
+            lib.search(q.to_string(), 300).map_err(err)?
+        } else {
+            lib.search_among(q.to_string(), 300, base.iter().map(|p| p.id.clone()).collect()).map_err(err)?
+        };
+        Ok(hits.into_iter().map(|h| Row { paper: h.paper.into(), snippet: h.snippet }).collect())
     })
     .await
     .map_err(err)?

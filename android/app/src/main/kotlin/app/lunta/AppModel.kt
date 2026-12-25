@@ -438,7 +438,10 @@ class AppModel(val app: Application) {
             }
             if (q.isEmpty()) base.map { Row(it) } else {
                 val inBase = base.associateBy { it.id }
-                val hits = runCatching { lib.search(toFtsQuery(q), 300u) }.getOrDefault(emptyList())
+                // searched among this place's papers (the library's best 300, filtered after, missed lower-ranked matches)
+                val hits = runCatching {
+                    if (place == Place.All) lib.search(toFtsQuery(q), 300u) else lib.searchAmong(toFtsQuery(q), 300u, base.map { it.id })
+                }.getOrDefault(emptyList())
                 hits.mapNotNull { h -> inBase[h.paper.id]?.let { Row(it, h.snippet) } }
             }
         }

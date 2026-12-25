@@ -2338,3 +2338,30 @@ fn fulltext_index_repairs_rows_stored_empty_by_older_versions() {
     assert_eq!(mac.search("remyelination".into(), 10).unwrap().len(), 1);
 }
 
+#[test]
+fn search_among_finds_a_collections_matches_below_the_rest_of_the_library() {
+    let root = tmp().join("lib");
+    let mac = open(&root, "mac");
+    // many papers with the word in their titles rank above one that has it only in its text
+    for i in 0..5 {
+        mac.add_paper(PaperMeta { title: format!("Microglia in lesions {i}"), doi: format!("10.1000/m{i}"), ..Default::default() }, None, None, None).unwrap();
+    }
+    let ours = mac
+        .add_paper(PaperMeta { title: "Spatial atlas of the spinal cord".into(), doi: "10.1000/ours".into(), ..Default::default() }, None, None, Some("activated microglia near the lesion".into()))
+        .unwrap();
+    let other = mac.add_paper(PaperMeta { title: "Unrelated".into(), doi: "10.1000/x".into(), ..Default::default() }, None, None, None).unwrap();
+    // what the apps did: the best 3 of the library, then the collection's among them
+    assert!(mac.search("microglia".into(), 3).unwrap().iter().all(|h| h.paper.id != ours.id));
+    let hits = mac.search_among("microglia".into(), 3, vec![ours.id.clone(), other.id.clone()]).unwrap();
+    assert_eq!(hits.iter().map(|h| h.paper.id.clone()).collect::<Vec<_>>(), vec![ours.id.clone()]);
+    assert!(hits[0].snippet.contains("[microglia]"), "{}", hits[0].snippet);
+    // best first, among the allowed
+    let ids: Vec<String> = mac.papers(PaperFilter::default(), SortKey::Added).into_iter().map(|p| p.id).collect();
+    let all = mac.search_among("microglia".into(), 10, ids).unwrap();
+    assert_eq!(all.len(), 6);
+    assert_eq!(all.last().unwrap().paper.id, ours.id);
+    // an identifier and filters stay within the set
+    assert!(mac.search_among("10.1000/m1".into(), 10, vec![ours.id.clone()]).unwrap().iter().all(|h| h.paper.id == ours.id));
+    assert!(mac.search_among("microglia year:1999".into(), 10, vec![ours.id.clone()]).unwrap().is_empty());
+}
+

@@ -249,8 +249,8 @@ final class LibraryModel: ObservableObject {
         if case .smart(let sid) = source, let sf = smartFolder(sid) {
             let all = sf.papers(lib, sort: sort)
             if q.isEmpty { papers = all; snippets = [:]; return }
-            let allowed = Set(all.map(\.id))
-            let hits = ((try? lib.search(query: q, limit: 300)) ?? []).filter { allowed.contains($0.paper.id) }
+            // searched among the folder's papers, not the library's best 300 filtered after
+            let hits = (try? lib.searchAmong(query: q, limit: 300, ids: all.map(\.id))) ?? []
             papers = hits.map(\.paper)
             snippets = Dictionary(hits.map { ($0.paper.id, $0.snippet) }, uniquingKeysWith: { a, _ in a })
             return
@@ -263,9 +263,11 @@ final class LibraryModel: ObservableObject {
         let filtered = !(filter.collection == nil && filter.tag == nil && !filter.starredOnly && !filter.unreadOnly && !filter.mustReadOnly)
         searchTask = Task { [weak self] in
             let result = await Task.detached { () -> ([Paper], [String: String]) in
-                let hits = (try? lib.search(query: q, limit: 300)) ?? []
-                let allowed: Set<String>? = filtered ? Set(lib.papers(filter: filter, sort: sort).map(\.id)) : nil
-                let kept = allowed.map { a in hits.filter { a.contains($0.paper.id) } } ?? hits
+                // a collection, tag or list: searched among its papers (filtering the library's
+                // best 300 after missed matches that ranked lower)
+                let kept = filtered
+                    ? ((try? lib.searchAmong(query: q, limit: 300, ids: lib.papers(filter: filter, sort: sort).map(\.id))) ?? [])
+                    : ((try? lib.search(query: q, limit: 300)) ?? [])
                 return (kept.map(\.paper), Dictionary(kept.map { ($0.paper.id, $0.snippet) }, uniquingKeysWith: { a, _ in a }))
             }.value
             guard !Task.isCancelled, let self, self.query.trimmingCharacters(in: .whitespaces) == q else { return }

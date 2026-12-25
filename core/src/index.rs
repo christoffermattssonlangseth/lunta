@@ -77,6 +77,13 @@ impl Index {
 
     /// Returns (paper id, snippet, score); lower bm25 is better, so the score is negated.
     pub fn search(&self, query: &str, limit: u32) -> Result<Vec<(String, String, f64)>> {
+        self.search_where(query, limit, None)
+    }
+
+    /// `search` among the papers `keep` allows only: the whole ranking is filtered before the
+    /// best `limit` are taken (and given snippets), so a small collection finds its matches
+    /// even when the rest of the library has many better ones.
+    pub fn search_where(&self, query: &str, limit: u32, keep: Option<&dyn Fn(&str) -> bool>) -> Result<Vec<(String, String, f64)>> {
         let q = fts_query(query);
         if q.is_empty() {
             return Ok(vec![]);
@@ -88,9 +95,13 @@ impl Index {
             "SELECT rowid, paper_id, bm25(docs, 0.0, 10.0, 6.0, 3.0, 2.0, 3.0, 1.0)
              FROM docs WHERE docs MATCH ?1 ORDER BY 3 LIMIT ?2",
         )?;
+        // filtered: rank every match (cheap without snippets), keep the allowed, then cut
+        let sql_limit: i64 = if keep.is_some() { -1 } else { limit as i64 };
         let ranked: Vec<(i64, String, f64)> = st
-            .query_map(params![q, limit], |r| Ok((r.get(0)?, r.get(1)?, -r.get::<_, f64>(2)?)))?
+            .query_map(params![q, sql_limit], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, -r.get::<_, f64>(2)?)))?
             .filter_map(|r| r.ok())
+            .filter(|(_, id, _)| keep.map_or(true, |k| k(id.as_str())))
+            .take(limit as usize)
             .collect();
         let top: Vec<String> = ranked.iter().take(SNIPPETS).map(|(rowid, _, _)| rowid.to_string()).collect();
         let mut snippets = std::collections::HashMap::new();
