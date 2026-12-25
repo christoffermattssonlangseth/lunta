@@ -241,7 +241,7 @@ pub async fn ai_summary(app: AppHandle, state: State<'_, AppState>, paper: Strin
             return finish();
         }
         if let (false, Some(s)) = (force, &saved) {
-            say("done", s.text.clone(), llm::ai_summary_note(s.model.clone()));
+            say("done", s.text.clone(), llm::ai_summary_note(s.model.clone(), source.clone()));
             return finish();
         }
         if !prefs(&app2).summaries || llm::download::installed(&model(), &model_dir(&app2).unwrap_or_default()).is_none() {
@@ -279,7 +279,7 @@ pub async fn ai_summary(app: AppHandle, state: State<'_, AppState>, paper: Strin
             Ok(Some(text)) => {
                 let s = PaperSummary { text: text.clone(), model: e.model_id(), created: lunta_core::model::now_ms(), source: hash };
                 let _ = lib.save_summary(paper.clone(), s);
-                say("done", text, llm::ai_summary_note(e.model_id()));
+                say("done", text, llm::ai_summary_note(e.model_id(), source.clone()));
                 eprintln!("Lunta: summary of {paper} in {:.1} s", started.elapsed().as_secs_f64());
             }
             Ok(None) | Err(_) => say("none", String::new(), String::new()),

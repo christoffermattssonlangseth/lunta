@@ -106,22 +106,25 @@ pub fn ai_unsupported_reason() -> Option<String> {
     engine::unsupported_reason()
 }
 
-/// The key a summary is kept under: luntaSummarySource's text, hashed as the Apple apps do.
+/// The key a summary is kept under: luntaSummarySource's text, hashed as the Apple apps do (the
+/// abstract part and the prompt's version, prompt::source_hash).
 #[uniffi::export]
 pub fn ai_source_hash(source: String) -> String {
     prompt::source_hash(&source)
 }
 
-/// Under a summary: who wrote it (summaries can be wrong); as SummaryModel.note in the Apple apps.
+/// Under a summary: who wrote it, from what (the abstract when luntaSummarySource's text has one),
+/// and that it can be wrong; as SummaryModel.note in the Apple apps.
 #[uniffi::export]
-pub fn ai_summary_note(model_id: String) -> String {
+pub fn ai_summary_note(model_id: String, source: String) -> String {
     let who = match model_id.as_str() {
         "apple-on-device" => "Apple Intelligence".to_string(),
         "qwen3-4b" => "the open model (Qwen3 4B)".to_string(),
         "qwen3-1.7b" => "the open model (Qwen3 1.7B)".to_string(),
         other => format!("an open model ({other})"),
     };
-    format!("Made on device by {who}. It can be wrong.")
+    let from = if prompt::summary_from_abstract(&source) { " from the abstract" } else { "" };
+    format!("Made on device by {who}{from}. It can be wrong: check it against the paper.")
 }
 
 /// A loaded model, ready to write. Load it off the main thread (a few seconds); keep it while
@@ -157,10 +160,12 @@ impl AiEngine {
         Ok(out)
     }
 
-    /// Writes a summary of the paper from luntaSummarySource's text; `on_text` gets the summary
-    /// so far, cleaned. None when the answer isn't a summary (a refusal, a fragment).
+    /// Writes a summary of the paper from luntaSummarySource's text (its abstract alone when it has
+    /// one, prompt::summary_source; temperature 0); `on_text` gets the summary so far, cleaned.
+    /// None when the answer isn't a summary (a refusal, a fragment).
     pub fn write_summary(&self, title: &str, source: &str, on_text: &mut dyn FnMut(&str) -> bool) -> Result<Option<String>, AiError> {
-        self.write_summary_with(prompt::SUMMARY_INSTRUCTIONS, &[], title, source, 0.2, prompt::SUMMARY_TOKENS, on_text)
+        let source = prompt::summary_source(source);
+        self.write_summary_with(prompt::SUMMARY_INSTRUCTIONS, &[], title, &source, prompt::SUMMARY_TEMPERATURE, prompt::SUMMARY_TOKENS, on_text)
     }
 
     /// write_summary with other instructions, example turns (a user turn and the assistant's
