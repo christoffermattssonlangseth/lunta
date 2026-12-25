@@ -109,3 +109,26 @@ overstatements (44 → 27) and fewer unsupported claims, as many wrong ones; abo
 instead of 7 (a shorter prompt). Codex was more lenient on this larger set than on the dev split (75 %
 faithful against 54 % for the same prompt), so the rates of the three checks don't compare; within a
 check the two prompts were judged together, blind, and do.
+
+## Adopted in the apps in 1.4.4
+
+Every app's Summary card is now abstract + careful + greedy, word for word as measured here
+(`LUNTA_SUMMARY_VARIANT=abstract,careful,greedy` in core/examples/ai.rs):
+
+- **Source:** the abstract part of `luntaSummarySource`'s text alone (`prompt::summary_source`,
+  `SummaryWriter.source`); a paper without an abstract still gets the whole source.
+- **Instructions:** the 1.4.3 instructions with the careful wording after them
+  (`SUMMARY_INSTRUCTIONS` in core/src/llm/prompt.rs, `SummaryWriter.instructions`; the old ones are
+  `SUMMARY_INSTRUCTIONS_V1`). `apple/summary-tests/summary-prompt.test.js` checks the two are the same words.
+- **Temperature 0:** greedy in llama.cpp (Windows, Linux, Android), `GenerationOptions(temperature: 0)`
+  in the Apple apps (Apple's on-device model and the open model through MLX).
+- **Key:** a saved summary is kept under the SHA-256 of `summary-v2` and the abstract part
+  (`SUMMARY_VERSION`, `SummaryWriter.version`), so summaries made with the old prompt are made again
+  when the paper is next opened. Summaries written by an AI agent into the paper (lunta-mcp
+  `write_summary`, a "paper" explanation) are kept apart from summary.json and are never touched.
+- **Note** under the card: "Made on device by … from the abstract. It can be wrong: check it against
+  the paper." (without "from the abstract" when there was none).
+
+With no `LUNTA_SUMMARY_VARIANT`, `summarize-batch` now runs the apps' new prompt; any variant list
+starts from the 1.4.3 prompt as before (`v1` alone is that prompt), so the runs above can be repeated.
+Apple's on-device model was not part of these runs: its summaries use the same prompt, untested here.
