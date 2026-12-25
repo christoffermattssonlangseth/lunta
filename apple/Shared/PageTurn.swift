@@ -19,6 +19,9 @@ extension ReaderAssets {
       var on = false, top = 24, bottom = 34, native = false, W = 0, Hh = 0, anchor = null, settle = null, busy = false, checks = [], heldPage = -1, target = 0;
       var style = document.createElement('style'); document.documentElement.appendChild(style);
       var label = document.createElement('div'); label.id = 'm-page-no';
+      // the paper's title above the text (iPhone, as Apple Books: luntaSetPaged's `title`)
+      var heading = document.createElement('div'); heading.id = 'm-page-title'; heading.setAttribute('aria-hidden', 'true');
+      var pageTitle = '';
       // the page number opens Go to Page (JumpBack.swift)
       label.title = 'Go to Page';
       label.addEventListener('click', function(e){ e.preventDefault(); e.stopPropagation(); if (window.luntaShowGoTo) window.luntaShowGoTo(); });
@@ -39,7 +42,7 @@ extension ReaderAssets {
       function pages(){ return W ? Math.max(1, Math.round(document.documentElement.scrollWidth / W)) : 1; }
 
       function layout(){
-        if (!on) { style.textContent = ''; document.documentElement.classList.remove('m-paged'); label.remove(); return; }
+        if (!on) { style.textContent = ''; document.documentElement.classList.remove('m-paged'); label.remove(); heading.remove(); return; }
         W = vw(); Hh = vh();
         var H = Hh, n = cols();
         var minPad = n > 1 ? 44 : (W < 500 ? 20 : 36);
@@ -62,9 +65,14 @@ extension ReaderAssets {
           'html.m-paged .titlepage h1, html.m-paged .titlepage + * h1:first-child { break-before: auto; }' +
           '#m-page-no { position: fixed; left: 50%; transform: translateX(-50%); bottom: ' + Math.max(2, bottom / 2 - 12) + 'px; text-align: center;' +
           ' padding: 4px 12px; white-space: nowrap; cursor: pointer; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent;' +
+          ' font: 12px -apple-system, sans-serif; color: rgba(127,127,127,.85); z-index: 10; }' +
+          '#m-page-title { position: fixed; left: 50%; transform: translateX(-50%); top: ' + Math.max(2, top - 30) + 'px; max-width: 70vw; text-align: center;' +
+          ' white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; -webkit-user-select: none; user-select: none;' +
           ' font: 12px -apple-system, sans-serif; color: rgba(127,127,127,.85); z-index: 10; }';
         document.documentElement.classList.add('m-paged');
         if (!label.parentNode) document.documentElement.appendChild(label);
+        heading.textContent = pageTitle;
+        if (pageTitle) { if (!heading.parentNode) document.documentElement.appendChild(heading); } else heading.remove();
         if (window.luntaFixOverflow) window.luntaFixOverflow();
       }
 
@@ -147,7 +155,9 @@ extension ReaderAssets {
         });
       }
 
-      window.luntaSetPaged = function(want, t, b, isNative){
+      window.luntaSetPaged = function(want, t, b, isNative, title){
+        title = title || '';
+        if (title !== pageTitle) { pageTitle = title; heading.textContent = title; if (on && !title) heading.remove(); else if (on && !heading.parentNode) document.documentElement.appendChild(heading); }
         var changed = want !== on || t !== top || b !== bottom;
         if (!changed) { watchSize(); return; }
         // the place is remembered as you turn; only take it fresh when switching modes
@@ -331,7 +341,7 @@ extension ReaderAssets {
       }, { passive: false });
 
       post('hello');
-      if (window.__luntaPagedStart) { var s0 = window.__luntaPagedStart; window.luntaSetPaged(true, s0[0], s0[1], s0[2]); }
+      if (window.__luntaPagedStart) { var s0 = window.__luntaPagedStart; window.luntaSetPaged(true, s0[0], s0[1], s0[2], s0[3]); }
     })();
     """#
 }
@@ -342,9 +352,15 @@ struct PagedState: Equatable {
     var top: Double
     var bottom: Double
     var native: Bool
+    /// Shown small above each page's text (iPhone; empty: none).
+    var title = ""
 
-    var call: String { "luntaSetPaged(\(on), \(Int(top)), \(Int(bottom)), \(native))" }
-    var start: String { on ? "window.__luntaPagedStart = [\(Int(top)), \(Int(bottom)), \(native)];" : "" }
+    var call: String { "luntaSetPaged(\(on), \(Int(top)), \(Int(bottom)), \(native), \(Self.js(title)))" }
+    private static func js(_ s: String) -> String {
+        guard let d = try? JSONSerialization.data(withJSONObject: [s]), let a = String(data: d, encoding: .utf8) else { return "''" }
+        return String(a.dropFirst().dropLast())
+    }
+    var start: String { on ? "window.__luntaPagedStart = [\(Int(top)), \(Int(bottom)), \(native), \(Self.js(title))];" : "" }
 }
 
 /// Receives "page" messages: the page loaded ("hello") or the middle was tapped ("chrome").

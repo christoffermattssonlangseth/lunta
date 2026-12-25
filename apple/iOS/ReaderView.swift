@@ -156,6 +156,7 @@ struct ReaderView: View {
                     HStack(spacing: 0) {
                         EpubWebViewIOS(url: chapters?.url ?? URL(fileURLWithPath: book.combined), readAccess: URL(fileURLWithPath: book.dir),
                                        fontScale: textScale, theme: theme, paged: paged, findBar: find.shown, banner: mode == .reading ? bannerHeight : 0,
+                                       pageTitle: model.paper(paperID)?.meta.title ?? "",
                                        scrollRequest: scrollRequest, controller: controller,
                                        onPinch: { step in fontScale = ReaderTextSize.step(fontScale, by: step) },
                                        onToggleChrome: {
@@ -1275,6 +1276,8 @@ struct EpubWebViewIOS: UIViewRepresentable {
     var findBar = false
     /// The banner above the page (UpdatesBanner), in points: page mode's pages start below it.
     var banner: CGFloat = 0
+    /// The paper's title, small at the top of each page on iPhone (as Apple Books shows the book's).
+    var pageTitle = ""
     let scrollRequest: ScrollRequest
     let controller: ReaderController
     var onPinch: (Double) -> Void = { _ in }
@@ -1347,7 +1350,14 @@ struct EpubWebViewIOS: UIViewRepresentable {
         let inset = v.flatMap(Self.windowInsets) ?? UIEdgeInsets(top: 50, left: 0, bottom: 34, right: 0)
         // pages start below the toolbar (the back button and the tools, ~52 pt under the status bar),
         // which otherwise covered each page's first line while shown; the find bar takes its place
-        // the published-version banner, below the toolbar, likewise
+        // the published-version banner, below the toolbar, likewise.
+        // iPhone, as Apple Books: the text starts just under the status bar, below the paper's title in
+        // small type, and the bars lie over the page's top while shown (the text doesn't move when they
+        // come and go). The find bar and the banner keep their own room.
+        if paged, UIDevice.current.userInterfaceIdiom == .phone, !findBar, banner < 1 {
+            return PagedState(on: true, top: inset.top + 14 + 22, bottom: max(inset.bottom, 12) + 22, native: true,
+                              title: pageTitle)
+        }
         return PagedState(on: paged, top: inset.top + 14 + (paged ? 52 + banner.rounded() : 0), bottom: max(inset.bottom, 12) + 22, native: true)
     }
 
