@@ -633,14 +633,74 @@ impl Library {
         self.op(OpKind::SetStarred { paper: id, starred })
     }
 
-    /// Removes a paper and its files.
+    /// Moves a paper to Recently Deleted, on every device: it leaves every list, count, search,
+    /// folder and smart folder, and citing, but its files stay in its folder and its highlights,
+    /// notes, tags and folders in the logs, so `restore_paper` brings it back as it was. It is
+    /// deleted for good after `TRASH_DAYS` days (`purge_trash`), or now with `delete_paper_now`.
+    /// (Versions before Recently Deleted still show it.) Nothing happens for a paper already
+    /// there or not in the library.
     pub fn delete_paper(&self, id: String) -> Result<()> {
-        self.op(OpKind::DeletePaper { paper: id.clone() })?;
-        let mut g = self.inner.lock().unwrap();
-        let _ = std::fs::remove_dir_all(g.store.paper_dir(&id));
-        let prefix = format!("papers/{id}/");
-        g.store.remote.retain(|p| !p.starts_with(&prefix));
+        if !self.inner.lock().unwrap().state.papers.contains_key(&id) {
+            return Ok(());
+        }
+        self.op(OpKind::SetTrashed { paper: id, trashed: true })?;
+        self.reindex_quick()?;
         Ok(())
+    }
+
+    /// Recently Deleted: the papers moved there and not yet deleted for good, the latest first.
+    pub fn trashed_papers(&self) -> Vec<TrashedPaper> {
+        let g = self.inner.lock().unwrap();
+        let mut v: Vec<TrashedPaper> = g
+            .state
+            .trashed
+            .iter()
+            .map(|(id, t)| {
+                let files = (g.store.has_file(id, FileKind::Pdf), g.store.has_file(id, FileKind::Epub), g.store.has_file(id, FileKind::AudioIndex));
+                TrashedPaper {
+                    paper: paper_from(&g, id, &t.paper, files, t.annotations.len() as u32),
+                    trashed_at: t.at,
+                    purge_at: t.at + TRASH_MS,
+                }
+            })
+            .collect();
+        v.sort_by(|a, b| (b.trashed_at, &b.paper.id).cmp(&(a.trashed_at, &a.paper.id)));
+        v
+    }
+
+    /// Brings a paper back from Recently Deleted on every device, with its files, highlights and
+    /// notes, tags and folders (folders deleted meanwhile aside). If another paper has taken its
+    /// citation key meanwhile, it gets a free one (the other keeps its key). Returns the paper;
+    /// one in the library already is returned as it is. NotFound when it is in neither (deleted
+    /// for good).
+    pub fn restore_paper(&self, id: String) -> Result<Paper> {
+        let (in_trash, new_key) = {
+            let g = self.inner.lock().unwrap();
+            match g.state.trashed.get(&id).map(|t| t.paper.key_claim.as_ref().map(|c| c.0.clone()).unwrap_or_default()) {
+                None => (false, None),
+                // its own key, taken by another paper while it was away
+                Some(k) if !k.is_empty() && g.state.cite_keys.values().any(|o| o.eq_ignore_ascii_case(&k)) => {
+                    let taken: std::collections::HashSet<String> = g.state.cite_keys.values().map(|k| k.to_lowercase()).collect();
+                    (true, Some(export::unique_key(&k, &taken)))
+                }
+                Some(_) => (true, None),
+            }
+        };
+        if !in_trash {
+            return self.paper(id.clone()).ok_or(CoreError::NotFound(id));
+        }
+        if let Some(key) = new_key {
+            self.op(OpKind::SetCiteKey { paper: id.clone(), key })?;
+        }
+        self.op(OpKind::SetTrashed { paper: id.clone(), trashed: false })?;
+        self.reindex()?;
+        self.paper(id.clone()).ok_or(CoreError::NotFound(id))
+    }
+
+    /// Deletes a paper for good on every device, its files too: Recently Deleted's Delete Now
+    /// (any paper: one still in the library as well). Not undoable; the apps ask first.
+    pub fn delete_paper_now(&self, id: String) -> Result<()> {
+        self.delete_for_good(&id)
     }
 
     // ---- tags & collections ----
@@ -1266,9 +1326,21 @@ impl Library {
         for c in old.collections.iter().filter(|c| !o.collections.contains(c)) {
             self.set_membership(c.clone(), other.clone(), true)?;
         }
-        self.delete_paper(old.id.clone())?;
+        // a paper being added, not one the user deletes: gone for good, not to Recently Deleted
+        self.delete_for_good(&old.id)?;
         self.reindex()?;
         Ok(other)
+    }
+
+    /// Writes `DeletePaper` and removes the paper's folder (the old Delete, before Recently
+    /// Deleted).
+    pub(crate) fn delete_for_good(&self, id: &str) -> Result<()> {
+        let mut g = self.inner.lock().unwrap();
+        g.write(OpKind::DeletePaper { paper: id.to_string() })?;
+        g.remove_paper_files(id);
+        drop(g);
+        self.reindex_quick()?;
+        Ok(())
     }
 
     /// Claims a paper's add for this process (`finish_add`): false when it is going on already.
@@ -1300,7 +1372,7 @@ impl Inner {
     /// paper's own, and keys stay as they were. (Papers without an author or year are left to
     /// get a better key once they have one.)
     fn write(&mut self, kind: OpKind) -> Result<()> {
-        let guard = matches!(kind, OpKind::SetMeta { .. } | OpKind::DeletePaper { .. } | OpKind::SetCiteKey { .. });
+        let guard = matches!(kind, OpKind::SetMeta { .. } | OpKind::DeletePaper { .. } | OpKind::SetCiteKey { .. } | OpKind::SetTrashed { .. });
         let before: Vec<(String, String)> = if guard {
             let st = &self.state;
             st.cite_keys
@@ -1323,6 +1395,13 @@ impl Inner {
             apply_local(self, &op);
         }
         Ok(())
+    }
+
+    /// Removes a paper's folder (after its `DeletePaper`), and its files from the cloud-only set.
+    fn remove_paper_files(&mut self, id: &str) {
+        let _ = std::fs::remove_dir_all(self.store.paper_dir(id));
+        let prefix = format!("papers/{id}/");
+        self.store.remote.retain(|p| !p.starts_with(&prefix));
     }
 
     /// Writes the current key of each of these papers whose key isn't fixed yet as its own (when
@@ -1377,21 +1456,27 @@ fn id_label(q: &index::QueryId) -> &'static str {
 }
 
 fn paper_of(g: &Inner, id: &str) -> Paper {
-    let p = &g.state.papers[id];
+    let files = g.files.get(id).copied().unwrap_or((false, false, false));
+    let annotation_count = g.state.annotations.get(id).map(|m| m.len() as u32).unwrap_or(0);
+    paper_from(g, id, &g.state.papers[id], files, annotation_count)
+}
+
+/// A paper from its state; `files`: (has PDF, has reading view, has narration).
+fn paper_from(g: &Inner, id: &str, p: &store::PaperState, files: (bool, bool, bool), annotation_count: u32) -> Paper {
     Paper {
         id: id.to_string(),
         meta: p.meta.clone(),
         added: p.added,
         modified: p.modified,
-        has_pdf: g.files.get(id).map(|f| f.0).unwrap_or(false),
-        has_epub: g.files.get(id).map(|f| f.1).unwrap_or(false),
-        has_audio: g.files.get(id).map(|f| f.2).unwrap_or(false),
+        has_pdf: files.0,
+        has_epub: files.1,
+        has_audio: files.2,
         read: p.read,
         starred: p.starred,
         must_read: p.must_read,
         collections: p.collections.iter().cloned().collect(),
         tags: p.tags.iter().cloned().collect(),
-        annotation_count: g.state.annotations.get(id).map(|m| m.len() as u32).unwrap_or(0),
+        annotation_count,
         cite_key: g.state.cite_keys.get(id).cloned().unwrap_or_default(),
     }
 }
@@ -1408,6 +1493,11 @@ pub struct AddStart {
     /// It was in the library already: open it, nothing to look up.
     pub existing: bool,
 }
+
+/// How long a paper stays in Recently Deleted before `Library::purge_trash` deletes it for good.
+pub const TRASH_DAYS: i64 = 30;
+/// `TRASH_DAYS` in milliseconds.
+pub const TRASH_MS: i64 = TRASH_DAYS * 24 * 60 * 60 * 1000;
 
 /// An add another device started and hasn't touched for this long (10 minutes) is taken up by
 /// the next device that opens the library (`Library::adds_to_resume`).

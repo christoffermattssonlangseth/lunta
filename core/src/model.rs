@@ -105,6 +105,17 @@ pub struct Paper {
     pub cite_key: String,
 }
 
+/// A paper in Recently Deleted (`Library::trashed_papers`): out of the library on every device,
+/// its files, highlights and notes kept until it is deleted for good.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct TrashedPaper {
+    pub paper: Paper,
+    /// When it was moved there, Unix ms.
+    pub trashed_at: i64,
+    /// When it is deleted for good (`Library::purge_trash`), Unix ms: 30 days after.
+    pub purge_at: i64,
+}
+
 #[derive(uniffi::Enum, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnnotationKind {
     Highlight,

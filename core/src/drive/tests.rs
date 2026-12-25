@@ -243,7 +243,7 @@ fn delete_paper_propagates() {
     assert_eq!(p2.titles().len(), 2);
     assert!(p2.root.join(format!("papers/{}/book.epub", a.id)).exists());
 
-    p1.lib.delete_paper(a.id.clone()).unwrap();
+    p1.lib.delete_paper_now(a.id.clone()).unwrap();
     let r = p1.sync();
     assert_eq!(r.deleted_remote, 3, "{r:?}");
     assert!(!w.remote.join(format!("papers/{}", a.id)).exists());
@@ -1170,8 +1170,8 @@ mod real_drive {
         // incremental: nothing to do now
         let r = a.sync();
         assert_eq!((r.uploaded, r.downloaded), (0, 0));
-        // delete propagates (trash)
-        a.lib.delete_paper(p.id.clone()).unwrap();
+        // deleting for good propagates (trash)
+        a.lib.delete_paper_now(p.id.clone()).unwrap();
         a.sync();
         let r = b.sync();
         assert!(r.deleted_local >= 1);
