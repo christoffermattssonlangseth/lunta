@@ -249,7 +249,8 @@ struct ReaderWindow: View {
                             .disabled(book == nil)
                         Button { paged.toggle() } label: { Image(systemName: paged ? "book.fill" : "book") }
                             .help(paged ? "Scroll instead of turning pages" : "Turn pages (arrow keys, space or swipe)")
-                            .keyboardShortcut("p", modifiers: [.command, .option])
+                            // (⌥⌘P is Listen › Play / Pause)
+                            .keyboardShortcut("p", modifiers: [.command, .control])
                             .disabled(book == nil)
                         Menu {
                             Picker("Theme", selection: $themeRaw) {

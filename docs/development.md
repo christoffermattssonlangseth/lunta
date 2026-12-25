@@ -70,7 +70,7 @@ rendered in-app with WebKit). Both apps offer both views:
 - iPhone: reading view by default (text reflows to the screen), PDF one tap away.
 - Mac: PDF by default, reading view one tap away.
 
-The reading view scrolls or turns pages (⋯ › Layout on iPhone, the book button or ⌥⌘P on the Mac).
+The reading view scrolls or turns pages (⋯ › Layout on iPhone, the book button or ⌃⌘P on the Mac).
 Page mode cuts the page into screen-sized CSS columns (`apple/Shared/PageTurn.swift`); on iPhone the
 web view's scroll view pages natively, so a page follows your finger. Contents, narration, highlights
 and the synced reading position all turn to the right page.

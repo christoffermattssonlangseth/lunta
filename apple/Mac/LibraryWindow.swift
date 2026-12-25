@@ -397,6 +397,20 @@ struct PaperTable: View {
     @Binding var selection: Set<String>
     @Environment(\.openWindow) private var openWindow
     @State private var pendingPDF: PendingPDF?
+    /// The column headers sort the list (Title, Authors, Year; none: newest added first). The core
+    /// sorts; a second click on a header turns its order round.
+    @State private var order: [KeyPathComparator<Paper>] = []
+
+    private var rows: [Paper] { order.first?.order == .reverse ? model.papers.reversed() : model.papers }
+
+    private func sortKey(_ o: [KeyPathComparator<Paper>]) -> SortKey {
+        switch o.first?.keyPath {
+        case \Paper.meta.title: return .title
+        case \Paper.meta.authorLine: return .firstAuthor
+        case \Paper.meta.year: return .year
+        default: return .added
+        }
+    }
 
     var body: some View {
         // the search-beyond bar sits under the table, not in a safeAreaInset (which stops dragging rows)
@@ -426,7 +440,7 @@ struct PaperTable: View {
     }
 
     private var table: some View {
-        Table(of: Paper.self, selection: $selection) {
+        Table(of: Paper.self, selection: $selection, sortOrder: $order) {
             TableColumn("") { p in
                 VStack(spacing: 3) {
                     if p.mustRead {
@@ -441,16 +455,16 @@ struct PaperTable: View {
                 .frame(maxWidth: .infinity)
             }
             .width(18)
-            TableColumn("Title") { p in
+            TableColumn("Title", value: \.meta.title) { p in
                 PaperTitleCell(title: p.meta.title.isEmpty ? "Untitled" : p.meta.title, bold: !p.read,
                                searching: !model.query.isEmpty, snippet: model.snippets[p.id] ?? "",
                                // just added: what is being done for it, in the journal's place until it's in
                                journal: model.preparing[p.id] ?? (model.addProblems[p.id] != nil ? "Details not found: select it to retry" : p.meta.journal))
             }
             .width(min: 240, ideal: 380)
-            TableColumn("Authors") { p in Text(p.meta.authorLine).lineLimit(1).foregroundStyle(.secondary) }
+            TableColumn("Authors", value: \.meta.authorLine) { p in Text(p.meta.authorLine).lineLimit(1).foregroundStyle(.secondary) }
                 .width(min: 90, ideal: 140)
-            TableColumn("Year") { p in Text(p.meta.year).monospacedDigit().foregroundStyle(.secondary) }.width(42)
+            TableColumn("Year", value: \.meta.year) { p in Text(p.meta.year).monospacedDigit().foregroundStyle(.secondary) }.width(42)
             TableColumn("") { p in
                 HStack(spacing: 4) {
                     UpdatesPill(updates: model.paperUpdates[p.id])
@@ -469,15 +483,19 @@ struct PaperTable: View {
             }
             .width(min: 100, ideal: 130)
         } rows: {
-            ForEach(model.papers) { p in
+            ForEach(rows) { p in
                 TableRow(p)
             }
+        }
+        .onChange(of: order) { _, o in
+            let k = sortKey(o)
+            if model.sort != k { model.sort = k }
         }
         .tableStyle(.inset(alternatesRowBackgrounds: false))
         // drag papers onto sidebar folders and tags (AppKit; see PaperDrag.swift). Dragging a
         // selected paper drags the whole selection, as the table drags all selected rows.
-        .background(PaperDragSource { [papers = model.papers] row in row < papers.count ? papers[row].id : nil })
-        .background(TableRowHeights(ids: model.papers.map(\.id), content: rowContentKey, searching: !model.query.isEmpty))
+        .background(PaperDragSource { [papers = rows] row in row < papers.count ? papers[row].id : nil })
+        .background(TableRowHeights(ids: rows.map(\.id), content: rowContentKey, searching: !model.query.isEmpty))
         .contextMenu(forSelectionType: String.self) { ids in
             PaperMenu(ids: Array(ids))
         } primaryAction: { ids in
