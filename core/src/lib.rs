@@ -746,9 +746,13 @@ impl Library {
             a.kind = AnnotationKind::FigureMark;
             a.location = figmark::LOCATION.into();
         }
-        // an explanation stays one, whatever an editor made of its kind from its note
-        if !a.id.is_empty() && self.annotation(a.id.clone()).is_some_and(|old| old.kind == AnnotationKind::Explanation) {
-            a.kind = AnnotationKind::Explanation;
+        // an explanation stays one, whatever an editor made of its kind from its note, and keeps its
+        // colour: the model that wrote it (an editor's colour swatches don't change who wrote it)
+        if !a.id.is_empty() {
+            if let Some(old) = self.annotation(a.id.clone()).filter(|old| old.kind == AnnotationKind::Explanation) {
+                a.kind = AnnotationKind::Explanation;
+                a.color = old.color;
+            }
         }
         let now = now_ms();
         if a.id.is_empty() {

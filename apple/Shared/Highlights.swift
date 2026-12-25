@@ -1342,7 +1342,11 @@ struct AnnotationsList: View {
                 continue
             }
             out += "> \(a.quote.trimmingCharacters(in: .whitespacesAndNewlines))\n"
-            if !a.note.isEmpty { out += "\n\(a.note)\n" }
+            if a.isExplanation {
+                // marked as a model's, as Export Comments marks it (core/src/comments.rs)
+                let who = a.color.trimmingCharacters(in: .whitespacesAndNewlines)
+                out += "\nExplanation written by \(who.isEmpty ? "a language model" : who + ", a language model"):\n\n\(a.note.trimmingCharacters(in: .whitespacesAndNewlines))\n"
+            } else if !a.note.isEmpty { out += "\n\(a.note)\n" }
             out += "\n"
         }
         return out

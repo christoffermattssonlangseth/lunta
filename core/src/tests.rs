@@ -2250,8 +2250,12 @@ fn an_explanation_stays_one_and_is_exported_marked_as_a_models() {
     // an editor that sets the kind from the note (a highlight's editor) keeps it an explanation
     let mut edited = saved.clone();
     edited.kind = AnnotationKind::Note;
+    edited.color = "yellow".into();
     edited.note = "Washing removes the old medium.".into();
-    assert_eq!(lib.save_annotation(edited).unwrap().kind, AnnotationKind::Explanation);
+    let resaved = lib.save_annotation(edited).unwrap();
+    assert_eq!(resaved.kind, AnnotationKind::Explanation);
+    // and keeps its model, whatever colour the editor gave it
+    assert_eq!(resaved.color, "Apple Intelligence");
     // exported under its passage, marked as a model's; or left out when the reader chooses
     lib.add_highlight(p.id.clone(), "Escherichia coli grew & divided within 20 min".into(), None, "".into(), "fast".into()).unwrap();
     let mut opts = comments::CommentsOptions { leave_out_title: false, include_bare: true, group_by_colour: false, letter: false, include_explanations: true };

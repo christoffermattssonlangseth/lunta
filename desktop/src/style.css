@@ -209,6 +209,11 @@ label.check { display: flex; gap: 6px; align-items: center; }
 .ref-failed { color: #c96a00; }
 .ref-row button { font-size: 12px; padding: 1px 8px; }
 .ref-in { color: #2e8b57; }
+/* an explanation (Explain on the Mac and iPhone): the reading view's purple, its model named */
+.c-explanation { background: rgba(130,110,230,.7); }
+.hl-item .ex-by { color: rgb(115,95,215); font-size: 12px; font-weight: 600; margin-top: 3px; }
+.modal.explanation .ex-text p { margin: 8px 0; line-height: 1.45; }
+.modal.explanation .ex-quote { border-left: 3px solid rgba(130,110,230,.7); padding-left: 10px; font-size: 13px; }
 .c-yellow { background: var(--yellow); } .c-green { background: var(--green); } .c-blue { background: var(--blue); } .c-pink { background: var(--pink); }
 .swatch { width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent; padding: 0; }
 .swatch.on { border-color: var(--text); }

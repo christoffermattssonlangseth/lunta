@@ -8,7 +8,7 @@
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { ask } from '@tauri-apps/plugin-dialog';
-import { api, type Annotation, type Paper, type PageSelection, type TocItem } from './api';
+import { api, isExplanation, type Annotation, type Paper, type PageSelection, type TocItem } from './api';
 import { fill, h, $, status, copy, menu, authorsShort, type MenuItem } from './ui';
 import { showPdf, closePdf, pdfZoom, pdfFind, pdfFindStep, pdfFindClear, pdfPage, pdfGoToPage, pdfPageCount } from './pdf';
 import { closeFigureOverlay, figMarks, figureList, figureOpen, refreshFigureMarks, shownCaption, showFigureGrid, showFigureViewer, type CaptionHighlights, type Fig } from './figures';
@@ -78,6 +78,8 @@ window.addEventListener('message', (e) => {
     case 'ann':      // the page is ready, or a highlight was clicked
       if (body === '__ready__') pageReady();
       else if (typeof body === 'string' && body.startsWith('__hl__')) selectionDone(body.slice(6).replace(/^:/, ''));
+      else if (typeof body === 'string' && body.startsWith('__ex__:')) editAnnotation(body.slice(7));   // an explained passage (Explain.swift)
+      else if (typeof body === 'string' && body.startsWith('__')) break;   // the page's other messages (__ctx__, …) aren't highlights
       else editAnnotation(String(body));
       break;
     case 'page':     // pagedJS loaded: tell it the mode (PageMessageHandler in Swift)
@@ -680,6 +682,8 @@ async function refreshHighlights() {
   if (mode === 'reading' && frame) {
     const items = list.filter((a) => a.location === 'epub').map((a) => ({
       id: a.id, quote: a.quote, prefix: a.prefix, suffix: a.suffix, color: a.color, note: a.note, start: parseInt(a.position, 10) || 0,
+      // an explanation is marked as one (a faint tint and a ✦), and clicking it shows it (openExplanation)
+      ex: isExplanation(a),
     }));
     await run(`luntaApplyAnnotations(${JSON.stringify(JSON.stringify(items))})`);
     // regions marked on figures: a badge on each figure's card (FigureMarks.swift)
@@ -781,8 +785,33 @@ async function editAnnotation(id: string) {
   if (a) openEditor(a);
 }
 
+/** An explanation (written on the Mac or iPhone by Explain): read-only here, as in ExplanationSheet
+ *  (Explain.swift): the passage, the text, who wrote it, and Remove. Never the highlight editor, whose
+ *  colours would overwrite the model that wrote it. */
+function openExplanation(a: Annotation) {
+  const close = () => back.remove();
+  const paras = a.note.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean)
+    // the model's **bold**, kept as bold
+    .map((p) => h('p', {}, ...p.split(/(\*\*[^*]+\*\*)/).filter(Boolean).map((t) => /^\*\*[^*]+\*\*$/.test(t) ? h('strong', { text: t.slice(2, -2) }) : t)));
+  const back = h('div.modal-back', { onmousedown: (e: MouseEvent) => { if (e.target === back) close(); } },
+    h('div.modal.wide.explanation', {},
+      h('h3', { text: 'Explanation' }),
+      h('blockquote.ex-quote', { text: `“${a.quote.trim()}”` }),
+      h('div.ex-text', {}, ...paras),
+      h('p.hint', { text: `✦ Written by ${a.color.trim() || 'a language model'}: check it against the paper.` }),
+      h('div.buttons', {},
+        h('button.danger', { text: 'Remove', onclick: async () => { close(); await api.deleteAnnotation(a.paper_id, a.id); refreshHighlights(); } }),
+        h('div.spacer'),
+        h('button.primary', { text: 'Done', onclick: close }))));
+  back.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Escape') close(); });
+  if (document.querySelector('#figure')) back.classList.add('over-figure');
+  document.body.append(back);
+  (back.querySelector('button.primary') as HTMLElement | null)?.focus();
+}
+
 function openEditor(a: Annotation) {
   if (isMark(a)) { openMarkEditor(a); return; }
+  if (isExplanation(a)) { openExplanation(a); return; }
   const note = h('textarea', { rows: 5, placeholder: 'Add a note' }) as HTMLTextAreaElement;
   note.value = a.note;
   let color = a.color || 'yellow';
@@ -831,7 +860,10 @@ function renderList(all: Annotation[]) {
   const list = [...all].sort((a, b) => order(a) - order(b));
   const md = () => `## ${paper?.meta.title || 'Highlights'}\n\n` + list.map((a) => isMark(a)
     ? `> **${markTitle(regionOf(a))}**${a.suffix ? ` — ${a.suffix}` : ''}\n${a.note ? `\n${a.note}\n` : ''}\n`
-    : `> ${a.quote.trim()}\n${a.note ? `\n${a.note}\n` : ''}\n`).join('');
+    : isExplanation(a)
+      // marked as a model's, as Export Comments marks it (core/src/comments.rs)
+      ? `> ${a.quote.trim()}\n\nExplanation written by ${a.color.trim() ? `${a.color.trim()}, a language model` : 'a language model'}:\n\n${a.note.trim()}\n\n`
+      : `> ${a.quote.trim()}\n${a.note ? `\n${a.note}\n` : ''}\n`).join('');
   const markRow = (a: Annotation) => {
     const r = regionOf(a), p = placed.get(a.id), src = p ? figures[p.figure]?.srcs[p.image] : undefined;
     return h('div.hl-item.hl-mark', { onclick: () => showMark(a), oncontextmenu: (e: MouseEvent) => { e.preventDefault(); openEditor(a); } },
@@ -853,8 +885,10 @@ function renderList(all: Annotation[]) {
       },
       oncontextmenu: (e: MouseEvent) => { e.preventDefault(); openEditor(a); },
     },
-      h(`span.bar.c-${a.color || 'yellow'}`),
-      h('div', {}, h('div.quote', { text: a.quote.trim() }), a.note ? h('div.note', { text: `✎ ${a.note}` }) : null,
+      isExplanation(a) ? h('span.bar.c-explanation') : h(`span.bar.c-${COLORS.includes(a.color as any) ? a.color : 'yellow'}`),
+      h('div', {}, h('div.quote', { text: a.quote.trim() }),
+        isExplanation(a) ? h('div.ex-by', { text: `✦ Explanation · ${a.color.trim() || 'a language model'}` }) : null,
+        a.note ? h('div.note', { text: isExplanation(a) ? a.note : `✎ ${a.note}` }) : null,
         a.location === 'pdf' ? h('div.where', { text: 'in the PDF' }) : null),
       h('button.icon.edit', { text: '…', title: 'Edit', onclick: (e: Event) => { e.stopPropagation(); openEditor(a); } }))),
     list.length && paper ? h('button', { text: 'Export Comments…', onclick: () => { if (paper) exportComments(paper); } }) : null,

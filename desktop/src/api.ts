@@ -26,11 +26,15 @@ export interface Source { kind: 'all' | 'starred' | 'must_read' | 'unread' | 'fo
 export interface TocItem { title: string; level: number; anchor: string; }
 export interface Book { path: string; toc: TocItem[]; }
 export interface Annotation {
-  id: string; paper_id: string; kind: 'Highlight' | 'Underline' | 'Note' | 'FigureMark'; color: string; location: string;
+  id: string; paper_id: string; kind: 'Highlight' | 'Underline' | 'Note' | 'FigureMark' | 'Explanation'; color: string; location: string;
   position: string; quote: string; prefix: string; suffix: string; note: string; created: number; modified: number;
   /** A PDF highlight's place on its pages (the Apple apps'): kept as it is when the highlight is saved again. */
   spans?: string;
 }
+/** A language model's explanation of a passage (Explain on the Mac and iPhone, Explain.swift): its text is
+ *  the note, and its `color` is the model that wrote it, not a colour. One that quotes nothing is the
+ *  paper's own summary. */
+export const isExplanation = (a: Annotation) => a.kind === 'Explanation' && a.quote.trim() !== '';
 export interface PageSelection { quote: string; prefix: string; suffix: string; start: number; }
 export type CiteStyle = 'apa' | 'harvard' | 'chicago' | 'cell' | 'mla' | 'vancouver' | 'ieee' | 'ama' | 'nature' | 'science' | 'pnas' | 'acs' | 'bibtex' | 'latex' | 'ris';
 
