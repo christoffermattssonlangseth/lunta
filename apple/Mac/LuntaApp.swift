@@ -57,6 +57,8 @@ struct LuntaApp: App {
         .handlesExternalEvents(matching: ["library"])
 
         Window("Connect AI Agents", id: "agents") { AgentConnectView().tint(.luntaTeal) }
+        Window("Set Up with Styrman", id: "styrman") { StyrmanSetupView().tint(.luntaTeal) }
+            .windowResizability(.contentSize)
         Window("Citations in Word & Google Docs", id: "citations") { CitationsView().tint(.luntaTeal) }
         Window("Also Sync with Google Drive", id: "drive") { DriveBridgeView().tint(.luntaTeal) }
             .windowResizability(.contentSize)
@@ -348,6 +350,7 @@ struct LuntaCommands: Commands {
         }
         CommandGroup(after: .appSettings) {
             Button("Connect AI Agents…") { openWindow(id: "agents") }
+            Button("Set Up with Styrman…") { openWindow(id: "styrman") }
             Button("Citations in Word & Google Docs…") { openWindow(id: "citations") }
             Button("Library Storage…") { openWindow(id: "storage") }
             Button("Also Sync with Google Drive…") { openWindow(id: "drive") }
