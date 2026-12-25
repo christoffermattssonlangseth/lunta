@@ -95,6 +95,86 @@ pub fn spoken(text: &str, kind: &str) -> String {
     }
 }
 
+/// Rules for a paper in another language than English: only what doesn't depend on the language
+/// (citation markers, links), then the language's own abbreviations and symbols where there are some.
+fn neutral_rules() -> &'static [(Regex, &'static str)] {
+    static R: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+    R.get_or_init(|| {
+        [
+            (r"\[\s*S?\d+[a-z]?(\s*[-–,]\s*S?\d+[a-z]?)*\s*\]", ""), // [12], [1–3], [S2, 12a]
+            (r"https?://\S+", ""),
+            (r"\bdoi:\s*\S+", ""),
+            (r"\[equation\]", ""),
+            (r"\(\s*\)", ""),
+        ]
+        .into_iter()
+        .map(|(p, r)| (Regex::new(p).unwrap(), r))
+        .collect()
+    })
+}
+
+/// Swedish abbreviations and symbols.
+fn swedish_rules() -> &'static [(Regex, &'static str)] {
+    static R: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+    R.get_or_init(|| {
+        [
+            (r"\bt\.\s?ex\.", "till exempel"),
+            (r"\bbl\.\s?a\.", "bland annat"),
+            (r"\bs\.\s?k\.", "så kallad"),
+            (r"\bd\.?v\.?s\.", "det vill säga"),
+            (r"\bo\.?s\.?v\.", "och så vidare"),
+            (r"\bm\.\s?fl\.", "med flera"),
+            (r"\bjfr\.?", "jämför"),
+            (r"\bca\.?\s*(\d)", "cirka $1"),
+            (r"\bFigs?\.\s*", "Figur "),
+            (r"\bTab\.\s*", "Tabell "),
+            (r"\bet al\.", "et al"),
+            (r"±", " plus minus "),
+            (r"×", " gånger "),
+            (r"≤", " mindre än eller lika med "),
+            (r"≥", " större än eller lika med "),
+            (r"<", " mindre än "),
+            (r">", " större än "),
+            (r"~\s*(\d)", "ungefär $1"),
+            (r"(\d)\s*%", "$1 procent"),
+        ]
+        .into_iter()
+        .map(|(p, r)| (Regex::new(p).unwrap(), r))
+        .collect()
+    })
+}
+
+/// `spoken` for a paper in `language` (a two-letter code from the reading view, "" if unknown):
+/// English (or unknown) as `spoken`; otherwise the English expansions ("for example", "Figure
+/// caption") are left out, since the paper's own voice would read them with its accent, and
+/// Swedish gets its own.
+pub fn spoken_in(text: &str, kind: &str, language: &str) -> String {
+    let lang = language.trim().to_lowercase();
+    let lang = lang.split(['-', '_']).next().unwrap_or("");
+    if lang.is_empty() || lang == "en" {
+        return spoken(text, kind);
+    }
+    static DASH_RANGE: OnceLock<Regex> = OnceLock::new();
+    static DASH: OnceLock<Regex> = OnceLock::new();
+    let mut t = text.to_string();
+    for (re, rep) in neutral_rules() {
+        t = re.replace_all(&t, *rep).into_owned();
+    }
+    if lang == "sv" {
+        for (re, rep) in swedish_rules() {
+            t = re.replace_all(&t, *rep).into_owned();
+        }
+        t = DASH_RANGE.get_or_init(|| Regex::new(r"(\d)\s*–\s*(\d)").unwrap()).replace_all(&t, "$1 till $2").into_owned();
+    }
+    t = DASH.get_or_init(|| Regex::new(r"\s*—\s*").unwrap()).replace_all(&t, ", ").into_owned();
+    let t = tidy(&t);
+    if kind == "caption" && lang == "sv" && !t.is_empty() {
+        format!("Figurtext. {t}")
+    } else {
+        t
+    }
+}
+
 /// Spaces before punctuation and doubled punctuation left behind by removed citations.
 fn tidy(t: &str) -> String {
     static SP: OnceLock<Regex> = OnceLock::new();
@@ -109,6 +189,9 @@ const ABBREVIATIONS: &[&str] = &[
     "al", "approx", "ca", "cf", "co", "corp", "dept", "dr", "e.g", "eq", "eqs", "est", "et", "etc", "fig", "figs",
     "i.e", "inc", "jr", "ltd", "mr", "mrs", "ms", "nos", "p", "pp", "prof", "ref", "refs", "resp", "sr", "st",
     "suppl", "tab", "u.k", "u.s", "viz", "vol", "vs",
+    // Swedish, Danish and Norwegian ("t.ex.", "bl.a.", "s.k.", "dvs.", "f.eks.") and German ("z.B.", "bzw.")
+    "bl.a", "bzw", "d.h", "d.v.s", "dvs", "f.eks", "fr.o.m", "inkl", "jfr", "kap", "m.fl", "m.m", "mv", "nr",
+    "o.s.v", "osv", "s", "s.k", "t.ex", "t.o.m", "ung", "usw", "vgl", "z.b",
 ];
 
 /// Cuts text into sentences. A full stop doesn't end one after an abbreviation, an initial
@@ -267,6 +350,29 @@ mod tests {
         assert_eq!(spoken("Cells in culture.", "caption"), "Figure caption. Cells in culture.");
         assert_eq!(spoken("where [equation] holds", "text"), "where equation holds");
         assert_eq!(spoken("[1]", "caption"), "");
+    }
+
+    #[test]
+    fn swedish_text_is_read_in_swedish() {
+        assert_eq!(
+            spoken_in("Vi mätte t.ex. laktat [12] och bl.a. pyruvat, dvs. 5 ± 2 %.", "text", "sv"),
+            "Vi mätte till exempel laktat och bland annat pyruvat, det vill säga 5 plus minus 2 procent."
+        );
+        assert_eq!(spoken_in("Celler i odling.", "caption", "sv"), "Figurtext. Celler i odling.");
+        assert_eq!(spoken_in("10–20 mg", "text", "sv"), "10 till 20 mg");
+        // English (or unknown) is read as before
+        assert_eq!(spoken_in("e.g. mice", "text", "en"), spoken("e.g. mice", "text"));
+        assert_eq!(spoken_in("e.g. mice", "text", ""), "for example mice");
+        // another language: no English words put in
+        assert_eq!(spoken_in("Zellen [3] in Kultur.", "caption", "de"), "Zellen in Kultur.");
+    }
+
+    #[test]
+    fn swedish_abbreviations_dont_end_a_sentence() {
+        assert_eq!(
+            sentences("Vi mätte t.ex. laktat. Den s.k. kontrollen, dvs. Grupp B, bl.a. Hjärnan. Klart."),
+            vec!["Vi mätte t.ex. laktat.", "Den s.k. kontrollen, dvs. Grupp B, bl.a. Hjärnan.", "Klart."]
+        );
     }
 
     #[test]

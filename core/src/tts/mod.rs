@@ -165,6 +165,13 @@ pub fn tts_spoken(text: String, kind: String) -> String {
     text::spoken(&text, &kind)
 }
 
+/// `tts_spoken` for a paper in `language` (two letters from the reading view's `<html lang>`, "" if
+/// unknown): English as `tts_spoken`, other languages without the English expansions.
+#[uniffi::export]
+pub fn tts_spoken_in(text: String, kind: String, language: String) -> String {
+    text::spoken_in(&text, &kind, &language)
+}
+
 /// Pieces of a (spoken) paragraph for the voice, up to `max` characters each.
 #[uniffi::export]
 pub fn tts_chunks(text: String, max: u32) -> Vec<String> {
