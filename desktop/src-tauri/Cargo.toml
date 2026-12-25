@@ -38,6 +38,8 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-opener = "2"
+# one Lunta at a time: a second launch brings the first one forward (two would sync the same library at once)
+tauri-plugin-single-instance = "2"
 # updates from GitHub Releases (latest.json, src/updates.rs)
 tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }

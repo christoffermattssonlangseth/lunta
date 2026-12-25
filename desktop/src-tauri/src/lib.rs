@@ -903,6 +903,16 @@ fn dev_snapshot(app: AppHandle, path: String) -> R<()> {
 
 pub fn run() {
     tauri::Builder::default()
+        // (first, as the plugin asks): a second Lunta started (from the menu, a file, a second
+        // click) only brings this one's window forward and quits, so two apps never write and
+        // sync the same library at once
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.webview_windows().values().next() {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
