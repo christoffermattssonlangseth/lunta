@@ -214,7 +214,7 @@ private fun EpubReader(model: AppModel, paper: Paper) {
         if (spot != null && spot.offset > 300) {
             delay(350)
             js("luntaScrollToOffset(${spot.offset})")
-            resumeNote = if (spot.mine) "Continuing where you left off" else "Continuing where you left off on your ${spot.device}"
+            resumeNote = spot.from?.let { "Continuing where you left off on $it" } ?: "Continuing where you left off"
             delay(300)
         }
         restored = true

@@ -754,7 +754,17 @@ async fn delete_annotation(state: State<'_, AppState>, paper: String, id: String
 
 #[tauri::command]
 async fn position_latest(state: State<'_, AppState>, id: String) -> R<Option<positions::Latest>> {
-    Ok(positions::latest(&state.root()?, &state.device(), &id))
+    Ok(positions::latest(&state.root()?, &state.device(), settings::device_label(), &id))
+}
+
+#[tauri::command]
+async fn position_page_latest(state: State<'_, AppState>, id: String) -> R<Option<positions::LatestPage>> {
+    Ok(positions::latest_page(&state.root()?, &state.device(), settings::device_label(), &id))
+}
+
+#[tauri::command]
+async fn position_page_save(state: State<'_, AppState>, id: String, page: i64) -> R<()> {
+    positions::save_page(&state.root()?, &state.device(), settings::device_label(), &id, page).map_err(err)
 }
 
 #[tauri::command]
@@ -1093,6 +1103,8 @@ pub fn run() {
             delete_annotation,
             position_latest,
             position_save,
+            position_page_latest,
+            position_page_save,
             updates::update_check,
             updates::update_install,
             updates::update_auto,

@@ -81,8 +81,11 @@ export const api = {
     invoke<Annotation>('add_highlight', { id, selection, color, note }),
   saveAnnotation: (annotation: Annotation) => invoke<Annotation>('save_annotation', { annotation }),
   deleteAnnotation: (paper: string, id: string) => invoke<void>('delete_annotation', { paper, id }),
-  positionLatest: (id: string) => invoke<{ offset: number; device: string; mine: boolean } | null>('position_latest', { id }),
+  positionLatest: (id: string) => invoke<{ offset: number; device: string; mine: boolean; from: string | null } | null>('position_latest', { id }),
   positionSave: (id: string, offset: number) => invoke<void>('position_save', { id, offset }),
+  /** The PDF's page last read on any device (0 is the first); `from`: "your Mac", null if this device's. */
+  positionPageLatest: (id: string) => invoke<{ page: number; mine: boolean; from: string | null } | null>('position_page_latest', { id }),
+  positionPageSave: (id: string, page: number) => invoke<void>('position_page_save', { id, page }),
 };
 
 export interface SmartFolder {

@@ -10,7 +10,7 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import { ask } from '@tauri-apps/plugin-dialog';
 import { api, type Annotation, type Paper, type PageSelection, type TocItem } from './api';
 import { fill, h, $, status, copy, menu, authorsShort, type MenuItem } from './ui';
-import { showPdf, closePdf, pdfZoom, pdfFind, pdfFindStep, pdfFindClear } from './pdf';
+import { showPdf, closePdf, pdfZoom, pdfFind, pdfFindStep, pdfFindClear, pdfPage, pdfGoToPage, pdfPageCount } from './pdf';
 import { closeFigureOverlay, figMarks, figureList, figureOpen, refreshFigureMarks, shownCaption, showFigureGrid, showFigureViewer, type CaptionHighlights, type Fig } from './figures';
 import { cropStyle, fileName, hashBytes, markTitle, placeMarks, regionOf, type FigureRegion, type Mark } from './figure-marks';
 import { openFind, closeFind, findOpen, findStep, findUpdate, type FindResult, type FindTarget } from './find';
@@ -285,6 +285,7 @@ async function show() {
   const p = paper!;
   restored = false;
   clearInterval(saver);
+  pdfStopped();
   closePdf();
   const page = $('#page');
   if (mode === 'pdf' && !p.has_pdf) {
@@ -294,7 +295,7 @@ async function show() {
   }
   if (mode === 'pdf') {
     frame = null;
-    try { await showPdf(page, p.id, (id) => openRef(id)); }
+    try { await showPdf(page, p.id, (id) => openRef(id), { ready: () => pdfReady(p.id), changed: (n) => pdfPageChanged(p.id, n) }); }
     catch (e) { page.replaceChildren(h('div.empty', {}, h('p', { text: `Couldn't open the PDF: ${e}` }))); }
     refreshList();
     return;
@@ -355,16 +356,77 @@ async function pageReady() {
   if (spot && spot.offset > 300) {
     await new Promise((r) => setTimeout(r, 350));     // let figures and tables settle first
     await run(`luntaScrollToOffset(${Math.floor(spot.offset)})`);
-    const myLabel = (await api.info()).device_label;
-    resumeNote(spot.mine || spot.device === myLabel ? 'Continuing where you left off' : `Continuing where you left off on your ${spot.device}`);
+    // (spot.from: "your Mac", "your other Linux PC", "one of your iPhones"; null if this device's)
+    resumeNote(spot.from ? `Continuing where you left off on ${spot.from}` : 'Continuing where you left off');
   }
   saver = window.setInterval(savePosition, 6000);
 }
 
 async function savePosition() {
+  if (paper && mode === 'pdf') { savePdfPage(); return; }
   if (!paper || mode !== 'reading' || !frame || !restored) return;
   const o = await run<number>('luntaReadingOffset()');
   if (typeof o === 'number' && paper) api.positionSave(paper.id, o).catch(() => {});
+}
+
+// ---- the PDF's page, kept with the reading position (positions.rs) ----
+
+/** Pages are saved once the page to open at is settled: the first page the PDF opens at would
+ *  otherwise become the newest, on every device. */
+let pdfSettled = false;
+let pageSaver: number | undefined;
+let pageOffer: number | null = null;
+
+/** The PDF's pages are laid out: the page last read on this device is gone to, the one last read
+ *  on another device offered ("Continue on page 12 (from your Mac)"), as the Apple apps do. */
+async function pdfReady(id: string) {
+  pdfSettled = false;
+  const spot = await api.positionPageLatest(id).catch(() => null);
+  if (!paper || paper.id !== id || mode !== 'pdf') return;
+  pdfSettled = true;
+  if (!spot || spot.page <= 0 || spot.page >= pdfPageCount() || pdfPage() === spot.page) return;
+  if (spot.from) {
+    offerPage(spot.page, spot.from);
+  } else if ((pdfPage() ?? 0) === 0) {
+    pdfGoToPage(spot.page);
+    resumeNote(`Continuing on page ${spot.page + 1}`);
+  }
+}
+
+function pdfPageChanged(id: string, page: number) {
+  if (pageOffer === page) closePageOffer();
+  window.clearTimeout(pageSaver);
+  if (!pdfSettled) return;
+  pageSaver = window.setTimeout(() => { if (paper?.id === id && mode === 'pdf') api.positionPageSave(id, page).catch(() => {}); }, 2000);
+}
+
+/** Saves the page shown now (leaving the PDF, closing the reader). */
+function savePdfPage() {
+  window.clearTimeout(pageSaver);
+  const n = pdfPage();
+  if (paper && pdfSettled && n !== null) api.positionPageSave(paper.id, n).catch(() => {});
+}
+
+/** The PDF is going away (another view or paper): nothing more saved from it. */
+function pdfStopped() {
+  window.clearTimeout(pageSaver);
+  pdfSettled = false;
+  closePageOffer();
+}
+
+function offerPage(page: number, from: string) {
+  closePageOffer();
+  pageOffer = page;
+  const offer = h('div#page-offer.rv-ready.page-offer', {},
+    h('button.primary', { text: `Continue on page ${page + 1} (from ${from})`, onclick: () => { closePageOffer(); pdfGoToPage(page); } }),
+    h('button.icon', { text: '×', title: 'Stay here', onclick: () => closePageOffer() }));
+  $('#reader').append(offer);
+  window.setTimeout(() => { if (pageOffer === page) closePageOffer(); }, 12000);
+}
+
+function closePageOffer() {
+  pageOffer = null;
+  document.querySelector('#page-offer')?.remove();
 }
 
 function resumeNote(text: string) {
