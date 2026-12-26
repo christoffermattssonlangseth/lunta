@@ -2650,6 +2650,7 @@ fn logs_with_recently_deleted_and_newer_ops_replay() {
     std::fs::write(root.join("ops/new.jsonl"), format!("{new}{{\"at\": 9, \"op\": \n{{}}\n")).unwrap();
     lib.refresh().unwrap();
     assert_eq!(lib.log_problems().len(), 2, "{:?}", lib.log_problems());
+}
 
 #[test]
 fn copy_with_citation_quotes_the_passage_cites_it_and_links_the_paper() {

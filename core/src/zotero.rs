@@ -1134,7 +1134,9 @@ impl Library {
         let item_key = format!("{}/{}", it.library_id, it.key);
         let mapped = map.items.get(&item_key).cloned();
         if let Some(id) = &mapped {
-            if self.paper(id.clone()).is_none() && self.inner.lock().unwrap().state.deleted.contains(id) {
+            // deleted for good, or in Recently Deleted (put back from there if wanted, not imported again)
+            let removed = { let g = self.inner.lock().unwrap(); g.state.deleted.contains(id) || g.state.trashed.contains_key(id) };
+            if self.paper(id.clone()).is_none() && removed {
                 rep.skipped_removed_in_lunta += 1;
                 return Ok(());
             }
