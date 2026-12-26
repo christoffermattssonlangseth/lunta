@@ -3,6 +3,13 @@ import SwiftUI
 import AppKit
 #endif
 
+/// Whether Lunta shows the Agent panel at all: only where Styrman is installed, or once this device is paired
+/// with a Mac. Lunta is complete without Styrman (Ask is its own assistant), so without it there is no Agent
+/// item, window or settings row: nothing points at an app the owner doesn't use.
+enum AgentAvailability {
+    @MainActor static var available: Bool { StyrmanClient.shared.pairing != nil || AgentPairingView.hasStyrman() }
+}
+
 /// The paper an Agent panel was opened from: its composer starts with a link to it.
 struct AgentPaper: Equatable {
     var id: String
@@ -550,6 +557,9 @@ struct AgentPairingView: View {
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Text("Lunta can only start and follow sessions in that one folder; Styrman asks you to allow it first, and you can remove it there at any time.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if !styrmanInstalled {
+                    getStyrman
+                } else {
                 switch client.pairingState {
                 case .waitingForStyrman:
                     HStack(spacing: 8) {
@@ -567,6 +577,7 @@ struct AgentPairingView: View {
                 case .idle:
                     connectButton
                 }
+                }
                 #if os(macOS)
                 if needsFolder {
                     Text("First set up the agent folder (\(StyrmanLinks.displayDir(folderPath))) with Set Up with Styrman….")
@@ -574,13 +585,78 @@ struct AgentPairingView: View {
                     Button("Set Up with Styrman…") { openWindow(id: "styrman") }
                 }
                 #endif
-                Text("Needs Styrman on this device, paired with your Mac, and on the Mac the folder made by Lunta's Set Up with Styrman….")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if styrmanInstalled {
+                    Text(Self.needs).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding(20)
+            .onAppear { styrmanInstalled = Self.hasStyrman() }
+            #if os(iOS)
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in styrmanInstalled = Self.hasStyrman() }
+            #else
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in styrmanInstalled = Self.hasStyrman() }
+            #endif
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxHeight: .infinity)
+    }
+
+    @State private var styrmanInstalled = true
+
+    #if os(macOS)
+    static let needs = "Needs Styrman running on this Mac, and the agent folder made by Lunta › Set Up with Styrman…."
+    #else
+    static let needs = "Needs Styrman on this device and on your Mac, paired with each other, and on the Mac the agent folder made in Lunta (Lunta menu › Set Up with Styrman…). Your Mac needs to be awake."
+    #endif
+
+    /// Whether Styrman can take its links here (Lunta asks before offering Connect).
+    static func hasStyrman() -> Bool {
+        guard let url = URL(string: "styrman://pair-app") else { return false }
+        #if os(macOS)
+        return NSWorkspace.shared.urlForApplication(toOpen: url) != nil
+        #else
+        return UIApplication.shared.canOpenURL(url)
+        #endif
+    }
+
+    /// Without Styrman: what it is, the steps, and where to get it; Ask works without it.
+    private var getStyrman: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Styrman isn't on this \(Self.deviceName)").font(.headline)
+            VStack(alignment: .leading, spacing: 6) {
+                #if os(macOS)
+                step(1, "Install Styrman on this Mac.")
+                step(2, "Set up the agent folder: Lunta › Set Up with Styrman….")
+                step(3, "Come back here and choose Connect to Your Mac.")
+                #else
+                step(1, "Install Styrman on your Mac and on this \(Self.deviceName), and pair them.")
+                step(2, "On the Mac, in Lunta: Lunta menu › Set Up with Styrman….")
+                step(3, "Come back here and choose Connect to Your Mac.")
+                #endif
+            }
+            if let site = URL(string: "https://getstyrman.app") {
+                Link(destination: site) { Label("Get Styrman", systemImage: "arrow.up.forward.app") }
+                    .buttonStyle(.borderedProminent).tint(.luntaTealFill)
+            }
+            Text("No Mac, or rather not? Ask about this Paper (in the same menu) answers with Lunta's own model, or Claude or ChatGPT with your API key.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func step(_ n: Int, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("\(n)").font(.callout.monospacedDigit().weight(.semibold)).foregroundStyle(Color.luntaTeal)
+            Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private static var deviceName: String {
+        #if os(macOS)
+        "Mac"
+        #else
+        UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+        #endif
     }
 
     private var connectButton: some View {

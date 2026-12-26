@@ -161,6 +161,8 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: com.cmlangseth.margins.ios
             CFBundleURLSchemes: [lunta]   # lunta://safari from the Safari extension's panel
+        # the Agent panel asks whether Styrman is installed before offering Connect
+        LSApplicationQueriesSchemes: [styrman]
         UILaunchScreen: {}
         # iPad: more than one window (a paper beside the library or another paper: Open in New Window)
         UIApplicationSceneManifest:

@@ -273,9 +273,11 @@ struct ReaderWindow: View {
                 ToolbarItem {
                     Menu {
                         // Claude or Codex in the Lunta agent folder, beside the paper (AgentPanel.swift)
-                        Button(agentShown ? "Hide Agent" : "Agent") { asking = false; agentShown.toggle() }
-                            .keyboardShortcut("j", modifiers: [.command, .option])
-                        Divider()
+                        if AgentAvailability.available {
+                            Button(agentShown ? "Hide Agent" : "Agent") { asking = false; agentShown.toggle() }
+                                .keyboardShortcut("j", modifiers: [.command, .option])
+                            Divider()
+                        }
                         Button(RemakeReadingView.title([paperID], model: model)) { askRemake() }
                             .disabled(remaking != nil)
                         // the PDF with the highlights, notes and ink written in, for another app or person

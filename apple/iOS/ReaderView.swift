@@ -332,7 +332,9 @@ struct ReaderView: View {
                         Button { asking = true } label: { Label("Ask about this Paper", systemImage: "sparkles") }
                     }
                     // Claude or Codex on the Mac, with Lunta's tools (next to Ask)
-                    Button { agentShown = true } label: { Label("Agent", systemImage: "terminal") }
+                    if AgentAvailability.available {
+                        Button { agentShown = true } label: { Label("Agent", systemImage: "terminal") }
+                    }
                     if mode == .reading, book != nil {
                         Button { showContentsTapped() } label: {
                             Label(showsNavigator ? "Hide Contents" : "Contents", systemImage: "list.bullet")

@@ -60,9 +60,10 @@ struct LuntaApp: App {
         Window("Set Up with Styrman", id: "styrman") { StyrmanSetupView().tint(.luntaTeal) }
             .windowResizability(.contentSize)
         // Window › Agent: Claude or Codex in the Lunta agent folder, through Styrman (AgentPanel.swift)
+        // (its Window menu item is ours, below: only with Styrman)
         Window("Agent", id: "agent") { AgentPanel().frame(minWidth: 360, minHeight: 420).tint(.luntaTeal) }
             .defaultSize(width: 440, height: 640)
-            .keyboardShortcut("j", modifiers: [.command, .shift])
+            .commandsRemoved()
         Window("Citations in Word & Google Docs", id: "citations") { CitationsView().tint(.luntaTeal) }
         Window("Also Sync with Google Drive", id: "drive") { DriveBridgeView().tint(.luntaTeal) }
             .windowResizability(.contentSize)
@@ -352,9 +353,16 @@ struct LuntaCommands: Commands {
                 NSWorkspace.shared.open(URL(string: "https://getlunta.app/support.html")!)
             }
         }
+        CommandGroup(before: .windowList) {
+            if AgentAvailability.available {
+                Button("Agent") { openWindow(id: "agent") }.keyboardShortcut("j", modifiers: [.command, .shift])
+            }
+        }
         CommandGroup(after: .appSettings) {
             Button("Connect AI Agents…") { openWindow(id: "agents") }
-            Button("Set Up with Styrman…") { openWindow(id: "styrman") }
+            if AgentPairingView.hasStyrman() {
+                Button("Set Up with Styrman…") { openWindow(id: "styrman") }
+            }
             Button("Citations in Word & Google Docs…") { openWindow(id: "citations") }
             Button("Library Storage…") { openWindow(id: "storage") }
             Button("Also Sync with Google Drive…") { openWindow(id: "drive") }
