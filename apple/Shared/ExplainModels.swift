@@ -37,7 +37,7 @@ enum ExplainProvider: String, CaseIterable, Identifiable {
     var keychainAccount: String {
         switch self {
         case .claude: "anthropic"
-        case .custom: "custom"
+        case .custom: Self.customOrigin.map { "custom " + $0 } ?? "custom"
         default: "openai"
         }
     }
@@ -68,10 +68,25 @@ enum ExplainProvider: String, CaseIterable, Identifiable {
         let v = UserDefaults.standard.string(forKey: key)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return v.isEmpty ? nil : v
     }
+    /// The other service's address: https, or plain http only to this computer or a local network,
+    /// so a key and a paper's text don't cross the internet unencrypted.
     private static var customURL: URL? {
         guard let s = setting(customURLKey), let u = URL(string: s), let scheme = u.scheme?.lowercased(),
-              scheme == "https" || scheme == "http", u.host != nil else { return nil }
-        return u
+              let host = u.host?.lowercased(), !host.isEmpty else { return nil }
+        if scheme == "https" { return u }
+        return scheme == "http" && isLocal(host) ? u : nil
+    }
+    private static func isLocal(_ host: String) -> Bool {
+        if ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host) || host.hasSuffix(".local") { return true }
+        let n = host.split(separator: ".").compactMap { Int($0) }
+        guard n.count == 4 else { return false }
+        return n[0] == 10 || n[0] == 127 || (n[0] == 192 && n[1] == 168) || (n[0] == 172 && (16...31).contains(n[1]))
+    }
+    /// Who the other service is: its scheme, host and port. Its key and the papers you let it read
+    /// belong to that address, so pointing Lunta somewhere else asks again.
+    static var customOrigin: String? {
+        guard let u = customURL, let host = u.host?.lowercased() else { return nil }
+        return "\(u.scheme!.lowercased())://\(host)" + (u.port.map { ":\($0)" } ?? "")
     }
 
     /// Claude, or another service that speaks Anthropic's Messages API.
@@ -119,7 +134,7 @@ enum ExplainProvider: String, CaseIterable, Identifiable {
         case .lunta: return nil
         case .custom:
             if Self.customURL == nil || Self.setting(Self.customModelKey) == nil {
-                return "Set the API address and model of \(name) in Settings › Explanations."
+                return "Set the API address (https://…) and model of \(name) in Settings › Explanations."
             }
             return nil
         default:
@@ -189,14 +204,19 @@ enum ExplainKeychain {
 }
 
 /// Per paper: may its text be sent to Claude or ChatGPT? (asked once; both answers remembered)
+/// For another service the answer belongs to its address: a new address asks again.
 enum ExplainConsent {
     static let key = "explainCloudPapers"
+    private static func entry(_ paper: String) -> String {
+        guard ExplainProvider.chosen == .custom else { return paper }
+        return paper + " " + (ExplainProvider.customOrigin ?? "custom")
+    }
     static func answer(_ paper: String) -> Bool? {
-        (UserDefaults.standard.dictionary(forKey: key) as? [String: Bool])?[paper]
+        (UserDefaults.standard.dictionary(forKey: key) as? [String: Bool])?[entry(paper)]
     }
     static func set(_ paper: String, _ ok: Bool) {
         var d = (UserDefaults.standard.dictionary(forKey: key) as? [String: Bool]) ?? [:]
-        d[paper] = ok
+        d[entry(paper)] = ok
         UserDefaults.standard.set(d, forKey: key)
     }
 }
@@ -291,6 +311,7 @@ struct ExplainModelSetting: View {
             TextField("Name", text: $customName, prompt: Text("Codon"))
             TextField("API address", text: $customURL, prompt: Text("https://…/v1"))
                 .autocorrectionDisabled()
+                .onChange(of: customURL) { _, _ in loadKey() }
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
                 .keyboardType(.URL)
