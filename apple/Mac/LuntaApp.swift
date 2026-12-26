@@ -59,6 +59,10 @@ struct LuntaApp: App {
         Window("Connect AI Agents", id: "agents") { AgentConnectView().tint(.luntaTeal) }
         Window("Set Up with Styrman", id: "styrman") { StyrmanSetupView().tint(.luntaTeal) }
             .windowResizability(.contentSize)
+        // Window › Agent: Claude or Codex in the Lunta agent folder, through Styrman (AgentPanel.swift)
+        Window("Agent", id: "agent") { AgentPanel().frame(minWidth: 360, minHeight: 420).tint(.luntaTeal) }
+            .defaultSize(width: 440, height: 640)
+            .keyboardShortcut("j", modifiers: [.command, .shift])
         Window("Citations in Word & Google Docs", id: "citations") { CitationsView().tint(.luntaTeal) }
         Window("Also Sync with Google Drive", id: "drive") { DriveBridgeView().tint(.luntaTeal) }
             .windowResizability(.contentSize)

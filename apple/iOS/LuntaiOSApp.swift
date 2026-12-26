@@ -107,6 +107,8 @@ struct LuntaWindow<Content: View>: View {
         // Safari sent (also done whenever the app becomes active)
         // lunta://open?id=… (the Home Screen widget): the library screen opens that paper, in this window
         .onOpenURL { url in
+            // lunta://styrman-paired?code=…: Styrman allowed the Agent panel (StyrmanClient.swift)
+            if StyrmanClient.shared.handleCallback(url) { return }
             OpenFromOutside.shared.handle(url, scene: scene)
             if let m = holder.model { Task { await m.importShared() } }
         }

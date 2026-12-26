@@ -355,6 +355,45 @@ daemon does (`crates/styrd/src/forms_config.rs`: strict TOML, no unknown keys, n
 `{{placeholder}}` a declared field), plus the first line's version, Claude's settings, and that every tool the guide
 and forms name is one lunta-mcp has.
 
+### Agent panel
+
+The **Agent** panel (iPhone and iPad: a paper's ⋯ menu; Mac: Window › Agent, ⇧⌘J, or Agent in a reader's ⋯ menu,
+⌥⌘J, which puts it beside the paper where Ask goes) chats with Claude or Codex running on the Mac in the agent folder
+above, through Styrman's app API (the Styrman repo's `docs/apps.md`). Files: `apple/Shared/StyrmanWire.swift` (every
+JSON message, PKCE and the links; Foundation and CryptoKit only), `apple/Shared/StyrmanClient.swift` (pairing, the
+Keychain, the WebSocket) and `apple/Shared/AgentPanel.swift` (the panel, the pairing view and the settings row).
+
+Pairing, once per device: Connect to Your Mac… makes a PKCE verifier (32 random bytes, base64url) and opens
+`styrman://pair-app?app=lunta&dir=<folder>&challenge=<base64url(SHA-256(verifier))>&callback=lunta://styrman-paired`
+(every value percent-encoded; `dir` is the folder's absolute path on the Mac, `~/Lunta Agent` on iPhone and iPad,
+which Styrman's daemon expands on the Mac). Styrman asks the owner to allow it and opens
+`lunta://styrman-paired?code=…&mac=…&pin=…&dir=…`. Lunta takes that link only while it is waiting for one (ten minutes,
+once), POSTs `{code, verifier}` to `<mac>/v1/app/pair` and keeps the token it gets in the Keychain (this device only,
+after first unlock); the Mac's address, the certificate pin and the folder go in UserDefaults (`styrmanMac`,
+`styrmanPin`, `styrmanDir`, `styrmanHost`). The token is never in a URL or a log. Disconnect (in the panel's menu, in
+Set Up with Styrman… on the Mac, in Viewer Options on iPhone and iPad) forgets it; the Mac lists Lunta under Styrman's
+devices until it is revoked there (`styr devices revoke`).
+
+Connection: `GET <mac>/v1/app/ws` with `Authorization: Bearer <token>`, `hello {api: 1}` first, then `list`, `start`,
+`send`, `answer`, `stop`, `subscribe {after_seq}`. It is open while a panel is on screen (and 45 seconds after),
+reconnects with backoff (1 to 30 s) and subscribes the open session again after the last seq it has, so nothing shows
+twice. The Mac's address is plain `http://<mac>.<tailnet>.ts.net:<port>` over Tailscale (hence the ATS exception for
+`ts.net` in project.yml); when Styrman sends a `pin` (SHA-256, hex, of a TLS listener's certificate, as Styrman's own
+app computes it), a self-signed certificate with exactly that fingerprint is trusted on that host, and anything else
+gets the system's checks. A 401 or 403 means the pairing was removed: the panel offers to connect again.
+
+What it can reach: Styrman binds the token to that one folder and to Claude and Codex. Lunta can list, read, start,
+steer, answer and stop sessions there (including ones started from the Styrman app in that folder), and nothing else
+of Styrman (other folders, jobs, settings, files). The agents themselves have only what the folder allows: Lunta's
+tools through lunta-mcp, as in the table above. Tool events arrive as one-line summaries; approvals and questions
+come as cards (they also still go to the Styrman app). In replies, `lunta://open?id=…[&highlight=…]` opens the paper
+(in the reader, at the highlight); web links open in the browser; other links are not followed.
+
+Tests: `node --test apple/styrman-tests/` also compiles `StyrmanWire.swift` with a Swift driver
+(`apple/styrman-tests/swift/StyrmanWireTests.swift`): the PKCE challenge for RFC 7636's verifier, the pairing link's
+encoding, the callback, every client message, sample server messages (unknown types and kinds ignored) and the
+transcript (deltas, a finalising message, tool rows updated in place, events seen before dropped on resume).
+
 ## Citations in Word and Google Docs
 
 **Lunta › Citations in Word & Google Docs…** sets them up (Windows and Linux: **Settings ▾ › Citations in Word &

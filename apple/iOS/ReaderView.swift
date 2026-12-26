@@ -117,6 +117,8 @@ struct ReaderView: View {
     @State private var readPending = false
     @State private var listening = false
     @State private var asking = false
+    /// The Agent panel: Claude or Codex on the owner's Mac, through Styrman (AgentPanel.swift)
+    @State private var agentShown = false
     @StateObject private var ask: AskEngine
     /// Remake Reading View…: waiting for Remake; while it runs, what it is doing; then how it went.
     @State private var remakeRequest: RemakeRequest?
@@ -329,6 +331,8 @@ struct ReaderView: View {
                     if mode == .reading, book != nil, !roomyBar {
                         Button { asking = true } label: { Label("Ask about this Paper", systemImage: "sparkles") }
                     }
+                    // Claude or Codex on the Mac, with Lunta's tools (next to Ask)
+                    Button { agentShown = true } label: { Label("Agent", systemImage: "terminal") }
                     if mode == .reading, book != nil {
                         Button { showContentsTapped() } label: {
                             Label(showsNavigator ? "Hide Contents" : "Contents", systemImage: "list.bullet")
@@ -431,6 +435,19 @@ struct ReaderView: View {
                 Task { try? await Task.sleep(for: .milliseconds(350)); controller.flash(id) }
             })
             .environmentObject(model)
+            .presentationDetents([.medium, .large])
+            .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+        }
+        .sheet(isPresented: $agentShown) {
+            AgentPanel(paper: AgentPaper(id: paperID, title: paper?.meta.title ?? "")) { id, highlight in
+                agentShown = false
+                if id == paperID {
+                    // this paper: the highlight shows here
+                    if let highlight { Task { try? await Task.sleep(for: .milliseconds(350)); HighlightJump.request(paper: id, annotation: highlight) } }
+                } else {
+                    AgentPanel.openPaper(id, highlight: highlight)
+                }
+            }
             .presentationDetents([.medium, .large])
             .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
@@ -792,7 +809,7 @@ struct ReaderView: View {
     /// A sheet is open over the reader (the keys go back to where they were when it closes).
     private var sheetShown: Bool {
         editingAnnotation != nil || noteDraft != nil || showHighlights || organizing || editing || showContents
-            || showReferences || asking || sharing || showAppearance || showInfo || outline != nil || showFigures
+            || showReferences || asking || agentShown || sharing || showAppearance || showInfo || outline != nil || showFigures
     }
 
     /// The next page (1) or the one before (-1): Go › Next Page / Previous Page. The reading view

@@ -165,6 +165,8 @@ struct LibraryWindow: View {
             }
         }
         .onOpenURL { url in
+            // lunta://styrman-paired?code=…: Styrman allowed the Agent panel (StyrmanClient.swift)
+            if StyrmanClient.shared.handleCallback(url) { openWindow(id: "agent"); return }
             // lunta://open?id=<paper id>  (from the browser extension), &highlight=<annotation id> (a summary's citation),
             // &find=<words> (Check Citations: the passage)
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []

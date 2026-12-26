@@ -98,6 +98,14 @@ targets:
         SUEnableAutomaticChecks: true
         SUScheduledCheckInterval: 86400
         SUVerifyUpdateBeforeExtraction: true
+        # the Agent panel (Shared/StyrmanClient.swift): Styrman's app API on the Mac, plain http over Tailscale
+        # (WireGuard-encrypted) at <mac>.<tailnet>.ts.net, or loopback; as Styrman's own app allows it
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSExceptionDomains:
+            ts.net:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
     entitlements:
       path: Mac/Lunta.entitlements
       properties:
@@ -159,6 +167,14 @@ targets:
           UIApplicationSupportsMultipleScenes: true
         ITSAppUsesNonExemptEncryption: false
         UIBackgroundModes: [audio, fetch]
+        # the Agent panel (Shared/StyrmanClient.swift): Styrman's app API on the Mac, plain http over Tailscale
+        # (WireGuard-encrypted) at <mac>.<tailnet>.ts.net, or loopback; as Styrman's own app allows it
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSExceptionDomains:
+            ts.net:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
         BGTaskSchedulerPermittedIdentifiers: [com.cmlangseth.margins.ios.foryou]
         # a paper dragged inside Lunta (to a sidebar folder or tag, another window): PaperDragDrop.swift
         UTExportedTypeDeclarations:

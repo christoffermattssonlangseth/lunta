@@ -74,6 +74,9 @@ struct StyrmanSetupView: View {
             }
 
             if let message { Text(message).font(.callout).foregroundStyle(Color.luntaCopper).fixedSize(horizontal: false, vertical: true) }
+            Divider()
+            // Lunta's own Agent panel (Window › Agent), paired with Styrman for this folder
+            AgentConnectionSettings()
             Text("Styrman runs the agents on this Mac. What they read is sent to the AI service you use, as with anything you share with it.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }

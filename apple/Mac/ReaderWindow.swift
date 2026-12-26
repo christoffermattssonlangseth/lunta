@@ -39,6 +39,8 @@ struct ReaderWindow: View {
     @AppStorage(SummaryMaker.key) private var summariesOn = true
     @State private var listening = false
     @State private var asking = false
+    /// The Agent panel (Claude or Codex on this Mac, through Styrman) in the inspector instead of Ask
+    @State private var agentShown = false
     @State private var editingAnnotation: Annotation?
     /// A new note being written: saved only by the editor's Save (HighlightDraft).
     @State private var noteDraft: HighlightDraft?
@@ -243,7 +245,7 @@ struct ReaderWindow: View {
                                                       : "Figure panel: make the window wider to show it")
                                 .accessibilityLabel("Figure Panel")
                         }
-                        Button { asking.toggle() } label: { Image(systemName: asking ? "sparkles.rectangle.stack.fill" : "sparkles") }
+                        Button { agentShown = false; asking.toggle() } label: { Image(systemName: asking ? "sparkles.rectangle.stack.fill" : "sparkles") }
                             .help("Ask about this paper (Apple Intelligence)")
                             .keyboardShortcut("j", modifiers: .command)
                             .disabled(book == nil)
@@ -270,6 +272,10 @@ struct ReaderWindow: View {
                 // the paper's actions (both views)
                 ToolbarItem {
                     Menu {
+                        // Claude or Codex in the Lunta agent folder, beside the paper (AgentPanel.swift)
+                        Button(agentShown ? "Hide Agent" : "Agent") { asking = false; agentShown.toggle() }
+                            .keyboardShortcut("j", modifiers: [.command, .option])
+                        Divider()
                         Button(RemakeReadingView.title([paperID], model: model)) { askRemake() }
                             .disabled(remaking != nil)
                         // the PDF with the highlights, notes and ink written in, for another app or person
@@ -281,10 +287,16 @@ struct ReaderWindow: View {
                 }
             }
             // on the detail, not the split view: there it kept the toolbar re-laying itself out
-            .inspector(isPresented: $asking) {
-                AssistantPanel(engine: ask, onPassage: { id in mode = .reading; controller.flash(id) },
-                               onPaper: { id in openWindow(value: id) })
-                    .inspectorColumnWidth(min: 300, ideal: 380, max: 560)
+            .inspector(isPresented: Binding(get: { asking || agentShown }, set: { if !$0 { asking = false; agentShown = false } })) {
+                Group {
+                    if agentShown {
+                        AgentPanel(paper: AgentPaper(id: paperID, title: paper?.meta.title ?? ""))
+                    } else {
+                        AssistantPanel(engine: ask, onPassage: { id in mode = .reading; controller.flash(id) },
+                                       onPaper: { id in openWindow(value: id) })
+                    }
+                }
+                .inspectorColumnWidth(min: 300, ideal: 380, max: 560)
             }
         }
         .figureOverlay($figure, controller: controller)
