@@ -456,8 +456,9 @@ pub fn bibtex_with(papers: &[Paper], options: BibtexOptions, own: &std::collecti
                 field("note", &format!("Accessed {}", m.accessed));
             }
         }
-        // the paper's keywords and Lunta's tags, as Zotero and JabRef write tags
-        let keywords = keywords_and_tags(&m.keywords, &p.tags);
+        // the paper's keywords; Lunta's tags stay private (an export is often shared with
+        // co-authors or a journal, and tags like "weak methods" aren't for them)
+        let keywords = keywords_and_tags(&m.keywords, &[]);
         field("keywords", &keywords.iter().map(|k| bib_escape(k)).collect::<Vec<_>>().join(", "));
         // the researcher's own fields win (their keywords are kept, with the tags added)
         for (k, v) in own.get(&p.id).map(|v| v.as_slice()).unwrap_or(&[]) {
@@ -548,7 +549,7 @@ pub fn ris(papers: &[Paper]) -> String {
         // the day a web page was read (Zotero's and EndNote's "Accessed")
         line("Y2", &m.accessed.replace('-', "/"));
         line("AB", &m.abstract_text);
-        for k in keywords_and_tags(&m.keywords, &p.tags) {
+        for k in keywords_and_tags(&m.keywords, &[]) {
             line("KW", &k);
         }
         out += "ER  - \r\n\r\n";

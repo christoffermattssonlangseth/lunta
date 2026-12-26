@@ -360,21 +360,23 @@ fn zotero_keywords_are_imported_as_tags() {
 }
 
 #[test]
-fn exports_write_tags_as_keywords() {
+fn exports_keep_tags_private() {
     let mut p = keyed_paper(PaperMeta { title: "Spatial maps".into(), keywords: vec!["spatial".into(), "brain".into()], ..Default::default() }, "s");
-    p.tags = vec!["to read".into(), "Spatial".into(), "R&D".into()];
+    p.tags = vec!["to read".into(), "weak methods".into()];
     let bib = export::bibtex(&[p.clone()]);
-    assert!(bib.contains("  keywords = {spatial, brain, to read, R\\&D},\n"), "{bib}");
+    assert!(bib.contains("  keywords = {spatial, brain},\n"), "{bib}");
+    assert!(!bib.contains("weak methods") && !bib.contains("to read"), "{bib}");
     let ris = export::ris(&[p.clone()]);
-    assert!(ris.contains("KW  - spatial\r\nKW  - brain\r\nKW  - to read\r\nKW  - R&D\r\nER  - "), "{ris}");
-    assert_eq!(ris.matches("KW  - ").count(), 4);
-    // the keywords of a paper's own .bib are kept, the tags added to them
+    assert_eq!(ris.matches("KW  - ").count(), 2);
+    assert!(!ris.contains("weak methods"), "{ris}");
+    // the keywords of a paper's own .bib are kept
     let own = std::collections::BTreeMap::from([("s".to_string(), vec![("keywords".to_string(), "mine, brain".to_string())])]);
     let bib = export::bibtex_with(&[p.clone()], export::BibtexOptions::default(), &own);
-    assert!(bib.contains("  keywords = {mine, brain, spatial, to read, R\\&D},\n"), "{bib}");
+    assert!(bib.contains("  keywords = {mine, brain, spatial},\n"), "{bib}");
     assert_eq!(bib.matches("keywords = ").count(), 1);
-    // no keywords and no tags: no field
-    let bare = keyed_paper(PaperMeta { title: "Bare".into(), ..Default::default() }, "b");
+    // no keywords: no field, whatever the tags
+    let mut bare = keyed_paper(PaperMeta { title: "Bare".into(), ..Default::default() }, "b");
+    bare.tags = vec!["mine".into()];
     assert!(!export::bibtex(&[bare.clone()]).contains("keywords"));
     assert!(!export::ris(&[bare]).contains("KW  -"));
 }
