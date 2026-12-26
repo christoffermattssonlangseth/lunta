@@ -156,7 +156,7 @@ struct ReaderView: View {
                     HStack(spacing: 0) {
                         EpubWebViewIOS(url: chapters?.url ?? URL(fileURLWithPath: book.combined), readAccess: URL(fileURLWithPath: book.dir),
                                        fontScale: textScale, theme: theme, paged: paged, findBar: find.shown, banner: mode == .reading ? bannerHeight : 0,
-                                       pageTitle: model.paper(paperID)?.meta.title ?? "",
+                                       pageTitle: model.paper(paperID)?.meta.title ?? "", chromeShown: !chromeHidden,
                                        scrollRequest: scrollRequest, controller: controller,
                                        onPinch: { step in fontScale = ReaderTextSize.step(fontScale, by: step) },
                                        onToggleChrome: {
@@ -1278,6 +1278,8 @@ struct EpubWebViewIOS: UIViewRepresentable {
     var banner: CGFloat = 0
     /// The paper's title, small at the top of each page on iPhone (as Apple Books shows the book's).
     var pageTitle = ""
+    /// The bars are over the page: the title hides under them (they show the reader's own buttons).
+    var chromeShown = true
     let scrollRequest: ScrollRequest
     let controller: ReaderController
     var onPinch: (Double) -> Void = { _ in }
@@ -1397,8 +1399,14 @@ struct EpubWebViewIOS: UIViewRepresentable {
             context.coordinator.textScale = fontScale
             v.evaluateJavaScript("luntaSetTextScale(\(fontScale))")
         }
-        context.coordinator.reapply = { [weak coordinator = context.coordinator] v in coordinator?.apply(pagedState(v), to: v) }
+        let chromeJS = "document.documentElement.classList.toggle('m-bars-hidden', \(!chromeShown))"
+        context.coordinator.reapply = { [weak coordinator = context.coordinator] v in
+            coordinator?.apply(pagedState(v), to: v)
+            v.evaluateJavaScript(chromeJS)
+        }
         context.coordinator.apply(pagedState(v), to: v)
+        // every update, not only on a change: a page that has just loaded starts without it
+        if paged { v.evaluateJavaScript(chromeJS) }
         if context.coordinator.loaded != url {
             context.coordinator.loaded = url
             controller.load(url, into: v, readAccess: readAccess)
