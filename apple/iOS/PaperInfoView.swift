@@ -57,6 +57,7 @@ struct PaperInfoView: View {
                     if let busy { HStack { ProgressView(); Text(busy).font(.footnote).foregroundStyle(.secondary) } }
                     if let note { Text(note).font(.footnote).foregroundStyle(.secondary) }
                     FreeToReadNote(paper: p)
+                    LibraryAccessRow(paper: p)   // LibraryAccessViews.swift
                     if !p.meta.abstractText.isEmpty {
                         Card(title: "Abstract") { Text(p.meta.abstractText).font(.callout).lineSpacing(3).textSelection(.enabled) }
                     }
