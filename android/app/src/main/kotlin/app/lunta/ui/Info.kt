@@ -234,7 +234,7 @@ fun InfoScreen(model: AppModel, id: String) {
     if (deleting) AlertDialog(
         onDismissRequest = { deleting = false },
         title = { Text("Move to Recently Deleted?") },
-        text = { Text("“${p.meta.title}” leaves your library on every device that syncs it. You can put it back within 30 days.") },
+        text = { Text("“${p.meta.title}” leaves your library on every device that syncs it. You can put it back later.") },
         confirmButton = { TextButton({ deleting = false; model.pop(); model.deletePaper(p.id) }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete") } },
         dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } },
     )

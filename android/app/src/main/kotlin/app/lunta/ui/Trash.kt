@@ -20,13 +20,16 @@ import androidx.compose.ui.unit.dp
 import app.lunta.*
 import uniffi.lunta_core.TrashedPaper
 
-/** "12 days left", from when the paper is deleted for good. */
-fun daysLeft(t: TrashedPaper, now: Long = System.currentTimeMillis()): String {
-    val days = maxOf(0L, (t.purgeAt - now + 86_400_000L - 1) / 86_400_000L)
-    return when (days) {
-        0L -> "Deleted for good today"
-        1L -> "1 day left"
-        else -> "$days days left"
+/** "Deleted today", "Deleted 12 days ago", from when the paper was deleted. */
+fun deletedWhen(t: TrashedPaper, now: Long = System.currentTimeMillis()): String {
+    val zone = java.time.ZoneId.systemDefault()
+    val then = java.time.Instant.ofEpochMilli(t.trashedAt).atZone(zone).toLocalDate()
+    val days = java.time.temporal.ChronoUnit.DAYS.between(then, java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate())
+    return when {
+        days <= 0L -> "Deleted today"
+        days == 1L -> "Deleted yesterday"
+        days <= 60L -> "Deleted $days days ago"
+        else -> "Deleted " + then.format(java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.MEDIUM))
     }
 }
 
@@ -34,7 +37,7 @@ fun daysLeft(t: TrashedPaper, now: Long = System.currentTimeMillis()): String {
 private data class TrashDeletion(val ids: List<String>, val all: Boolean = false)
 
 /**
- * Recently Deleted: papers deleted in the last 30 days, the latest first, with their files,
+ * Recently Deleted: deleted papers, the latest first, with their files,
  * highlights and notes kept. Tap papers to pick them; Put back or Delete now in the bar below.
  * The menu empties it. Deleting for good is asked first.
  */
@@ -89,7 +92,7 @@ fun TrashScreen(model: AppModel) {
         if (trashed.isEmpty()) {
             Box(Modifier.padding(pad).fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                 Text(
-                    "No recently deleted papers. Papers you delete stay here for 30 days, so you can put them back.",
+                    "No recently deleted papers. Papers you delete stay here, so you can put them back.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
                 )
             }
@@ -103,7 +106,7 @@ fun TrashScreen(model: AppModel) {
             }
             item {
                 Text(
-                    "Deleted papers stay here for 30 days, then they are deleted for good.",
+                    "Deleted papers stay here until you delete them for good.",
                     Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -155,7 +158,7 @@ private fun TrashRow(t: TrashedPaper, picked: Boolean, onToggle: () -> Unit) {
             Text(p.meta.title.ifBlank { "Untitled" }, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
             val sub = listOf(authorsLine(p), p.meta.date.take(4)).filter { it.isNotBlank() }.joinToString(" · ")
             if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(daysLeft(t), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+            Text(deletedWhen(t), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
         }
         Icon(Icons.Outlined.Delete, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.outline)
     }

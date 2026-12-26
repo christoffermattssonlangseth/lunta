@@ -2,9 +2,10 @@ import SwiftUI
 import LuntaCore
 
 // Recently Deleted: a deleted paper leaves the library on every device but keeps its PDF, reading
-// view, highlights and notes for 30 days (the core's trashed_papers), so it can be put back as it
-// was. Delete Now (or Empty Recently Deleted) deletes it for good, asked first; after 30 days the
-// core deletes it (purge_trash, run after a refresh: purgeTrashIfDue).
+// view, highlights and notes (the core's trashed_papers), so it can be put back as it was. It stays
+// until Delete Now (or Empty Recently Deleted) deletes it for good, asked first. Nothing empties it
+// by itself: a device that hadn't synced yet could delete a paper put back on another (the core's
+// purge_trash is there for when that is solved; the apps don't call it).
 //
 // The Mac lists it in the library window's middle column, the actions for the papers selected in
 // the detail column beside it (TrashDetail); the iPhone and iPad list it with checkmarks, the
@@ -35,27 +36,16 @@ extension LibraryModel {
         if let problem { errorMessage = "Couldn't delete it: \(problem)" }
     }
 
-    /// Deletes for good the papers in Recently Deleted for 30 days, off the main thread, at most
-    /// once an hour (it reads every device's log). Called after a refresh.
-    func purgeTrashIfDue() {
-        if let last = lastPurge, Date().timeIntervalSince(last) < 3600 { return }
-        lastPurge = Date()
-        let lib = self.lib
-        let now = Int64(Date().timeIntervalSince1970 * 1000)
-        Task { [weak self] in
-            let gone = await Task.detached { (try? lib.purgeTrash(now: now)) ?? [] }.value
-            if !gone.isEmpty { self?.reload() }
-        }
-    }
-
-    /// "12 days left", from when the paper is deleted for good.
-    nonisolated static func daysLeft(_ t: TrashedPaper) -> String {
-        let now = Int64(Date().timeIntervalSince1970 * 1000)
-        let days = max(0, Int((Double(t.purgeAt - now) / 86_400_000).rounded(.up)))
+    /// "Deleted today", "Deleted 12 days ago", from when the paper was deleted.
+    nonisolated static func deletedWhen(_ t: TrashedPaper) -> String {
+        let deleted = Date(timeIntervalSince1970: Double(t.trashedAt) / 1000)
+        let cal = Calendar.current
+        let days = cal.dateComponents([.day], from: cal.startOfDay(for: deleted), to: cal.startOfDay(for: Date())).day ?? 0
         switch days {
-        case 0: return "Deleted for good today"
-        case 1: return "1 day left"
-        default: return "\(days) days left"
+        case ...0: return "Deleted today"
+        case 1: return "Deleted yesterday"
+        case 2...60: return "Deleted \(days) days ago"
+        default: return "Deleted " + deleted.formatted(date: .abbreviated, time: .omitted)
         }
     }
 }
@@ -105,7 +95,7 @@ struct TrashedRow: View {
             if !line.isEmpty {
                 Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
-            Text(LibraryModel.daysLeft(item)).font(.caption).foregroundStyle(Color.luntaCopper)
+            Text(LibraryModel.deletedWhen(item)).font(.caption).foregroundStyle(Color.luntaCopper)
         }
         .padding(.vertical, 3)
         .accessibilityElement(children: .combine)
@@ -126,7 +116,7 @@ struct RecentlyDeletedList: View {
                         TrashedRow(item: t).tag(t.id)
                     }
                 } footer: {
-                    Text("Deleted papers stay here for 30 days, then they are deleted for good.")
+                    Text("Deleted papers stay here until you delete them for good.")
                 }
             }
         }
@@ -146,7 +136,7 @@ struct RecentlyDeletedList: View {
         .overlay {
             if model.trashed.isEmpty {
                 ContentUnavailableView("No Recently Deleted Papers", systemImage: "trash",
-                                       description: Text("Papers you delete stay here for 30 days, so you can put them back."))
+                                       description: Text("Papers you delete stay here, so you can put them back."))
             }
         }
         .navigationTitle("Recently Deleted")
@@ -212,7 +202,7 @@ struct TrashDetail: View {
                 ContentUnavailableView {
                     Label("Recently Deleted", systemImage: "trash")
                 } description: {
-                    Text(model.trashed.isEmpty ? "Papers you delete stay here for 30 days, so you can put them back."
+                    Text(model.trashed.isEmpty ? "Papers you delete stay here, so you can put them back."
                                                : "Select a paper to put it back or delete it now.")
                 } actions: {
                     if !model.trashed.isEmpty {
@@ -232,7 +222,7 @@ struct TrashDetail: View {
                             }
                             Text([t.paper.meta.journal, t.paper.meta.year].filter { !$0.isEmpty }.joined(separator: " · "))
                                 .font(.callout).foregroundStyle(.secondary)
-                            Text(LibraryModel.daysLeft(t)).font(.callout).foregroundStyle(Color.luntaCopper)
+                            Text(LibraryModel.deletedWhen(t)).font(.callout).foregroundStyle(Color.luntaCopper)
                         } else {
                             Text("\(picked.count) Papers").font(.title2.weight(.semibold))
                         }

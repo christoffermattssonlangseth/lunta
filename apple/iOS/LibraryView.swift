@@ -272,7 +272,7 @@ struct LibraryHome: View {
             // only while it has papers (or is shown)
             if !model.trashed.isEmpty || model.source == .trash {
                 place(.trash, "Recently Deleted", "trash", count: model.trashed.count)
-                    .accessibilityHint("Deleted papers, kept for 30 days")
+                    .accessibilityHint("Deleted papers, kept until you delete them for good")
             }
         }
         Section {

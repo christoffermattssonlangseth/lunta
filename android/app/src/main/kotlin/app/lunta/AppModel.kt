@@ -87,7 +87,7 @@ class AppModel(val app: Application) {
         private set
     var smartFolders by mutableStateOf<List<SmartFolder>>(emptyList())
         private set
-    /** Recently Deleted, the latest first: papers deleted in the last 30 days, to put back. */
+    /** Recently Deleted, the latest first: deleted papers, to put back or delete for good. */
     var trashed by mutableStateOf<List<TrashedPaper>>(emptyList())
         private set
 
@@ -497,25 +497,12 @@ class AppModel(val app: Application) {
     }
     fun renameFolder(id: String, name: String) = launchLib { withContext(Dispatchers.IO) { it.renameCollection(id, name.trim()) } }
     fun deleteFolder(id: String) = launchLib { withContext(Dispatchers.IO) { it.deleteCollection(id) } }
-    /** To Recently Deleted (on every device), its files kept for 30 days. */
+    /** To Recently Deleted (on every device), its files kept until it is deleted for good. */
     fun deletePaper(id: String) = launchLib { withContext(Dispatchers.IO) { it.deletePaper(id) } }
     /** Back from Recently Deleted, as they were. */
     fun putBack(ids: List<String>) = launchLib("Couldn't put it back") { lib -> withContext(Dispatchers.IO) { for (id in ids) lib.restorePaper(id) } }
     /** Deleted for good, their files too, on every device (Recently Deleted's Delete now; asked first). */
     fun deleteNow(ids: List<String>) = launchLib("Couldn't delete it") { lib -> withContext(Dispatchers.IO) { for (id in ids) lib.deletePaperNow(id) } }
-
-    /** When Recently Deleted was last emptied of papers past their 30 days (purgeTrashIfDue). */
-    private var lastPurgeMs = 0L
-
-    /** After a sync: deletes for good the papers 30 days in Recently Deleted, at most once an hour
-     *  (it reads every device's log). Failures are left for the next time. */
-    private suspend fun purgeTrashIfDue(lib: Library) {
-        val now = System.currentTimeMillis()
-        if (now - lastPurgeMs < 60 * 60 * 1000L) return
-        lastPurgeMs = now
-        val gone = runCatching { withContext(Dispatchers.IO) { lib.purgeTrash(now) } }.getOrDefault(emptyList())
-        if (gone.isNotEmpty()) reload()
-    }
 
     fun cite(p: Paper, style: CitationStyle): String? = library?.citation(p.id, style)
     /** \cite{key} for LaTeX (the paper's fixed citation key). */
@@ -799,7 +786,6 @@ class AppModel(val app: Application) {
             driveAdoptionPending = driveAdoptionIncomplete(r.notices)
             driveFullAccess = driveAuth?.hasFullAccess() == true
             reload()
-            lib?.let { purgeTrashIfDue(it) }
             withContext(Dispatchers.IO) { library?.let { while (it.indexFulltext(25u) > 0u) { /* indexed a batch */ } } }
         } catch (e: Exception) {
             syncError = e.message ?: e.toString()
@@ -816,7 +802,6 @@ class AppModel(val app: Application) {
         val lib = library ?: return
         withContext(Dispatchers.IO) { lib.refresh() }
         reload()
-        purgeTrashIfDue(lib)
         withContext(Dispatchers.IO) { while (lib.indexFulltext(25u) > 0u) { /* batch */ } }
     }
 

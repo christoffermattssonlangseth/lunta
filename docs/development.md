@@ -72,12 +72,14 @@ with `trashed_at` and `purge_at`); `restore_paper(id)` puts a paper back as it w
 swapped for a free one); `delete_paper_now(id)` is the old permanent delete (`DeletePaper` and the folder removed).
 `purge_trash(now)` deletes for good the papers 30 days (`TRASH_DAYS`) in Recently Deleted; it reads every device's log
 first, does nothing while a log is an iCloud placeholder or has damaged records, and never deletes a paper put back on
-another device. The apps call it after a refresh or sync, at most once an hour, and reload if it deleted anything.
+another device that has synced here. The apps don't call it: a device that hadn't yet synced a put-back would still
+delete the paper, and deleting is final, so Recently Deleted keeps papers until Delete Now or Empty. Turning it on again
+needs trash generations (an expiry that a later put-back beats in whatever order they arrive).
 
 The apps show Recently Deleted under Unread while it has papers (Mac sidebar, the iPhone's and iPad's places, the
-desktop sidebar, Android's Library screen), each paper with its authors and the days left. Put Back and Delete Now work
+desktop sidebar, Android's Library screen), each paper with its authors and when it was deleted. Put Back and Delete Now work
 on the papers selected (several at once); Empty Recently Deleted deletes them all. Delete Now and Empty ask first ("This
-can't be undone"); deleting from the library asks "Move to Recently Deleted? You can put it back within 30 days." where
+can't be undone"); deleting from the library asks "Move to Recently Deleted? You can put it back later." where
 the app asked before, and on the Mac, iPhone and iPad Undo Delete puts the papers back. Papers removed while being
 added (a page already in the library, a placeholder for details not found) and the duplicates an add replaces are
 deleted for good, not moved there.

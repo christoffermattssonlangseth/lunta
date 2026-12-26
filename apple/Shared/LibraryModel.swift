@@ -15,7 +15,7 @@ enum SidebarItem: Hashable {
     case all, starred, mustRead, unread
     case discover
     case alerts
-    /// Recently Deleted: papers deleted in the last 30 days, to put back (RecentlyDeleted.swift).
+    /// Recently Deleted: deleted papers, to put back or delete for good (RecentlyDeleted.swift).
     case trash
     case collection(String)
     case tag(String)
@@ -62,8 +62,6 @@ final class LibraryModel: ObservableObject {
     @Published var counts = (all: 0, starred: 0, mustRead: 0, unread: 0)
     /// Recently Deleted, the latest first (RecentlyDeleted.swift).
     @Published var trashed: [TrashedPaper] = []
-    /// When Recently Deleted was last emptied of papers past their 30 days (purgeTrashIfDue).
-    var lastPurge: Date?
     // Discover: searching beyond the library (OpenAlex)
     @Published var discoverQuery = ""
     @Published var discoverResults: [DiscoverHit] = []
@@ -333,13 +331,11 @@ final class LibraryModel: ObservableObject {
 
     private func refreshFromDisk() {
         if (try? lib.refresh()) == true { reload() }
-        purgeTrashIfDue()
     }
 
     func refresh() {
         downloadSmallFiles()
         if (try? lib.refresh()) == true { reload() }
-        purgeTrashIfDue()
     }
 
     /// iCloud: fetch change logs and full texts eagerly (small); PDFs and reading views on demand.

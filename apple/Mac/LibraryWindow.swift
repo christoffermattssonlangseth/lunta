@@ -269,7 +269,7 @@ struct Sidebar: View {
                 // only while it has papers (or is shown)
                 if !model.trashed.isEmpty || model.source == .trash {
                     Label("Recently Deleted", systemImage: "trash").badge(model.trashed.count).tag(SidebarItem.trash)
-                        .help("Deleted papers, kept for 30 days")
+                        .help("Deleted papers, kept until you delete them for good")
                 }
             }
             Section("Beyond your library") {

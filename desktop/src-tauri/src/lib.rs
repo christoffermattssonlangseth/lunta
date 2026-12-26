@@ -38,7 +38,6 @@ use lunta_core::Library;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::http::{header, Response, StatusCode};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -245,23 +244,14 @@ async fn choose_library(app: AppHandle, state: State<'_, AppState>, path: String
     Ok(())
 }
 
-/// When `refresh` last deleted for good the papers 30 days in Recently Deleted, Unix ms.
-static LAST_PURGE: AtomicI64 = AtomicI64::new(0);
 
-/// Picks up changes synced from other devices, then (at most once an hour: it reads every
-/// device's log) deletes for good the papers 30 days in Recently Deleted. True if anything changed.
+/// Picks up changes synced from other devices. True if anything changed. (Recently Deleted isn't
+/// emptied by itself: a device that hadn't synced yet could delete a paper put back on another.)
 #[tauri::command]
 async fn refresh(state: State<'_, AppState>) -> R<bool> {
     let lib = state.lib()?;
     tauri::async_runtime::spawn_blocking(move || -> R<bool> {
-        let changed = lib.refresh().map_err(err)?;
-        let now = lunta_core::model::now_ms();
-        let mut purged = false;
-        if now - LAST_PURGE.load(Ordering::SeqCst) >= 60 * 60 * 1000 {
-            LAST_PURGE.store(now, Ordering::SeqCst);
-            purged = lib.purge_trash(now).map(|gone| !gone.is_empty()).unwrap_or(false);
-        }
-        Ok(changed || purged)
+        lib.refresh().map_err(err)
     })
     .await
     .map_err(err)?
@@ -435,7 +425,7 @@ async fn delete_folder(state: State<'_, AppState>, id: String) -> R<()> {
     state.lib()?.delete_collection(id).map_err(err)
 }
 
-/// Moves a paper to Recently Deleted (on every device), its files kept for 30 days.
+/// Moves a paper to Recently Deleted (on every device), its files kept until it is deleted for good.
 #[tauri::command]
 async fn delete_paper(state: State<'_, AppState>, id: String) -> R<()> {
     state.books.lock().unwrap().remove(&id);

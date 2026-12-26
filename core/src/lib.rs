@@ -635,8 +635,8 @@ impl Library {
 
     /// Moves a paper to Recently Deleted, on every device: it leaves every list, count, search,
     /// folder and smart folder, and citing, but its files stay in its folder and its highlights,
-    /// notes, tags and folders in the logs, so `restore_paper` brings it back as it was. It is
-    /// deleted for good after `TRASH_DAYS` days (`purge_trash`), or now with `delete_paper_now`.
+    /// notes, tags and folders in the logs, so `restore_paper` brings it back as it was. It stays
+    /// until `delete_paper_now` deletes it for good (the apps don't call `purge_trash`).
     /// (Versions before Recently Deleted still show it.) Nothing happens for a paper already
     /// there or not in the library.
     pub fn delete_paper(&self, id: String) -> Result<()> {
@@ -709,6 +709,10 @@ impl Library {
     /// back on another device (and synced here) is never deleted. Does nothing while a log is
     /// still an iCloud placeholder or a log has damaged records (either could hide a paper put
     /// back). Returns the ids deleted; calling it again deletes nothing more.
+    ///
+    /// The apps don't call it (1.4.4): a device that hadn't yet synced a paper put back on another
+    /// would still delete it, and deleting is final. It waits for trash generations, so a put-back
+    /// wins whatever order the two arrive in.
     pub fn purge_trash(&self, now: i64) -> Result<Vec<String>> {
         let mut done = vec![];
         {

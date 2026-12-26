@@ -53,7 +53,7 @@ export const api = {
   renameFolder: (id: string, name: string) => invoke<void>('rename_folder', { id, name }),
   moveFolder: (id: string, parent: string | null) => invoke<void>('move_folder', { id, parent }),
   deleteFolder: (id: string) => invoke<void>('delete_folder', { id }),
-  /** To Recently Deleted (its files kept for 30 days). */
+  /** To Recently Deleted (its files kept until it is deleted for good). */
   deletePaper: (id: string) => invoke<void>('delete_paper', { id }),
   /** Recently Deleted, the latest first. */
   trashedPapers: () => invoke<TrashedPaper[]>('trashed_papers'),

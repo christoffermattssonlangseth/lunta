@@ -610,14 +610,14 @@ async function editPaper(p: Paper) {
 }
 
 async function deletePapers(ps: Paper[]) {
-  if (!(await ask(`Move ${ps.length} papers to Recently Deleted? You can put them back within 30 days.`,
+  if (!(await ask(`Move ${ps.length} papers to Recently Deleted? You can put them back later.`,
     { title: 'Delete Papers', kind: 'warning', okLabel: 'Delete', cancelLabel: 'Cancel' }))) return;
   selected = null; picked.clear();
   after(Promise.all(ps.map((p) => api.deletePaper(p.id))).then(() => status(`Moved ${ps.length} papers to Recently Deleted`)));
 }
 
 async function deletePaper(p: Paper) {
-  if (!(await ask(`Move “${p.meta.title}” to Recently Deleted? You can put it back within 30 days.`,
+  if (!(await ask(`Move “${p.meta.title}” to Recently Deleted? You can put it back later.`,
     { title: 'Delete Paper', kind: 'warning', okLabel: 'Delete', cancelLabel: 'Cancel' }))) return;
   if (selected === p.id) selected = null;
   picked.delete(p.id);
@@ -626,10 +626,14 @@ async function deletePaper(p: Paper) {
 
 // ---- Recently Deleted ----
 
-/** "12 days left", from when the paper is deleted for good. */
-function daysLeft(t: TrashedPaper): string {
-  const days = Math.max(0, Math.ceil((t.purge_at - Date.now()) / 86_400_000));
-  return days === 0 ? 'Deleted for good today' : days === 1 ? '1 day left' : `${days} days left`;
+/** "Deleted today", "Deleted 12 days ago", from when the paper was deleted. */
+function deletedWhen(t: TrashedPaper): string {
+  const day = (ms: number) => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
+  const days = Math.round((day(Date.now()) - day(t.trashed_at)) / 86_400_000);
+  if (days <= 0) return 'Deleted today';
+  if (days === 1) return 'Deleted yesterday';
+  if (days <= 60) return `Deleted ${days} days ago`;
+  return 'Deleted ' + new Date(t.trashed_at).toLocaleDateString(undefined, { dateStyle: 'medium' });
 }
 
 function trashedOf(id: string): TrashedPaper | undefined { return trash.find((t) => t.paper.id === id); }
@@ -637,7 +641,7 @@ function trashedOf(id: string): TrashedPaper | undefined { return trash.find((t)
 function renderTrashList(list: HTMLElement) {
   if (!rows.length) {
     list.replaceChildren(h('div.empty', {},
-      h('p', { text: query ? `Nothing in Recently Deleted matches “${query}”.` : 'No recently deleted papers. Papers you delete stay here for 30 days, so you can put them back.' })));
+      h('p', { text: query ? `Nothing in Recently Deleted matches “${query}”.` : 'No recently deleted papers. Papers you delete stay here, so you can put them back.' })));
     return;
   }
   list.replaceChildren(...rows.map(({ paper: p }) => {
@@ -655,7 +659,7 @@ function renderTrashList(list: HTMLElement) {
       h('div.main', {},
         h('div.title', { text: m.title || '(untitled)' }),
         h('div.sub', { text: [authorsShort(m.authors), p.year].filter(Boolean).join(' · ') })),
-      h('div.files', {}, t ? h('span.badge', { text: daysLeft(t), title: 'Deleted for good after 30 days' }) : null));
+      h('div.files', {}, t ? h('span.badge', { text: deletedWhen(t) }) : null));
   }));
 }
 
@@ -673,7 +677,7 @@ function renderTrashDetail(box: HTMLElement) {
   const ps = pickedPapers();
   if (!ps.length) {
     box.replaceChildren(h('div.empty', {},
-      h('p', { text: trash.length ? 'Select a paper to put it back or delete it now.' : 'Papers you delete stay here for 30 days, so you can put them back.' }),
+      h('p', { text: trash.length ? 'Select a paper to put it back or delete it now.' : 'Papers you delete stay here, so you can put them back.' }),
       trash.length ? h('button.danger', { text: 'Empty Recently Deleted…', onclick: () => emptyTrash() }) : null));
     return;
   }
@@ -690,7 +694,7 @@ function renderTrashDetail(box: HTMLElement) {
     h('h2', { text: m.title || '(untitled)' }),
     h('p.authors', { text: m.authors.join(', ') }),
     h('p.venue', { text: [m.journal, m.date || p.year].filter(Boolean).join(' · ') }),
-    t ? h('p.hint', { text: `${daysLeft(t)}. Put Back returns it to your library with its PDF, reading view, highlights and notes, on all your devices.` }) : null));
+    t ? h('p.hint', { text: `${deletedWhen(t)}. Put Back returns it to your library with its PDF, reading view, highlights and notes, on all your devices.` }) : null));
 }
 
 async function putBack(ps: Paper[]) {

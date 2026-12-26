@@ -183,7 +183,7 @@ struct PaperInfoView: View {
 }
 
 /// Asks before deleting a paper: it goes to Recently Deleted on every device, to be put back from
-/// there (or with Undo) within 30 days (RecentlyDeleted.swift).
+/// there (or with Undo) until it is deleted for good (RecentlyDeleted.swift).
 struct DeletePaperConfirm: ViewModifier {
     @EnvironmentObject var model: LibraryModel
     @Environment(\.libraryUndo) private var undo
@@ -199,7 +199,7 @@ struct DeletePaperConfirm: ViewModifier {
             }
             Button("Cancel", role: .cancel) { paper = nil }
         } message: {
-            Text("You can put it back within 30 days.")
+            Text("You can put it back later.")
         }
     }
 }
@@ -223,7 +223,7 @@ struct DeletePapersConfirm: ViewModifier {
             }
             Button("Cancel", role: .cancel) { ids = nil }
         } message: {
-            Text(n == 1 ? "You can put it back within 30 days." : "You can put them back within 30 days.")
+            Text(n == 1 ? "You can put it back later." : "You can put them back later.")
         }
     }
 }
