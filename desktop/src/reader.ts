@@ -535,8 +535,10 @@ async function startListening() {
   let items: NarrationItem[] = [];
   try { items = JSON.parse(json || '[]'); } catch { items = []; }
   const from = (await run<string>('window.luntaFirstVisible ? luntaFirstVisible() : ""')) || '';
+  // the paper's language (<html lang>, in reading views made since 1.4.3)
+  const lang = (await run<string>('document.documentElement.lang || ""')) || '';
   if (!paper) return;
-  await startNarration(paper.id, paper.meta.title, items, from, pageLink, !!paper.has_audio);
+  await startNarration(paper.id, paper.meta.title, items, from, pageLink, !!paper.has_audio, lang);
 }
 
 /** Go to Page: the page's own panel (page number and slider; JumpBack.swift's luntaShowGoTo), with the keyboard. */

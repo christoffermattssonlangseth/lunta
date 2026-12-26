@@ -69,7 +69,9 @@ class ReaderListen(
             val items = pageItems()
             if (items.isEmpty()) { model.info = "Nothing to read aloud in this paper."; return@launch }
             val from = js("window.luntaFirstVisible ? luntaFirstVisible() : ''") ?: ""
-            Narrator.start(id, paper.meta.title, items, from, recordedFiles())
+            // the paper's language (<html lang>, in reading views made since 1.4.3)
+            val lang = js("document.documentElement.lang || ''") ?: ""
+            Narrator.start(id, paper.meta.title, items, from, recordedFiles(), lang)
         }
     }
 
@@ -125,6 +127,7 @@ fun NarrationBar(onClose: () -> Unit, onDownload: () -> Unit) {
                 Spacer(Modifier.weight(1f))
                 IconButton(onClose) { Icon(Icons.Filled.Close, "Stop listening") }
             }
+            n.languageNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             val d = n.download
             when {
                 d != null -> Text("Downloading the natural voice… ${mb(d.first)} of ${mb(d.second)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -165,6 +168,11 @@ private fun SpeedMenu() {
                 HorizontalDivider()
                 for (v in n.voices) DropdownMenuItem({ Text(v.name) }, { open = false; n.changeVoice(v.id) },
                     trailingIcon = { if (v.id == n.voice) Icon(Icons.Filled.Check, null) })
+            } else if (n.mode == Narrator.Mode.System && n.language != "en" && n.systemVoices.isNotEmpty()) {
+                // a paper in another language: the phone's voices for it
+                HorizontalDivider()
+                for (v in n.systemVoices.take(25)) DropdownMenuItem({ Text(v.name) }, { open = false; n.changeSystemVoice(v.name) },
+                    trailingIcon = { if (v.name == n.systemVoice) Icon(Icons.Filled.Check, null) })
             }
         }
     }

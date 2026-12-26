@@ -130,6 +130,12 @@ final class ReaderController: ObservableObject {
         return (try? JSONDecoder().decode([NarrationItem].self, from: data)) ?? []
     }
 
+    /// The reading view's language, as its `<html lang>` says ("sv"; reading views made before
+    /// 1.4.3 say "en" or nothing).
+    func pageLanguage() async -> String? {
+        (try? await webView?.evaluateJavaScript("document.documentElement.lang || ''")) as? String
+    }
+
     func firstVisibleID() async -> String? {
         (try? await webView?.evaluateJavaScript("luntaFirstVisible()")) as? String
     }

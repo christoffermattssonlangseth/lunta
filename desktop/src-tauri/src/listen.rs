@@ -104,14 +104,16 @@ pub struct Item {
     text: String,
 }
 
-/// The reading view's narration items as the voice will say them (the Apple apps' rules).
+/// The reading view's narration items as the voice will say them (the Apple apps' rules), in the
+/// paper's `language` (two letters; English when not given).
 #[tauri::command]
-pub fn listen_prepare_text(items: Vec<Item>, max: Option<u32>) -> Vec<SpokenItem> {
+pub fn listen_prepare_text(items: Vec<Item>, max: Option<u32>, language: Option<String>) -> Vec<SpokenItem> {
     let max = max.unwrap_or(300) as usize;
+    let language = language.unwrap_or_default();
     items
         .into_iter()
         .map(|i| {
-            let said = text::spoken(&i.text, &i.kind);
+            let said = text::spoken_in(&i.text, &i.kind, &language);
             SpokenItem { pieces: if said.is_empty() { vec![] } else { text::chunks(&said, max) }, id: i.id, kind: i.kind }
         })
         .collect()

@@ -45,9 +45,19 @@ final class Narrator: NSObject, ObservableObject {
     private var clipToken = 0
     private var times: [(start: Double, end: Double)] = []
     private var tick: Timer?
+    /// The system voice, remembered per language ("narrationVoice" for English, "narrationVoice.sv" for Swedish…).
     @Published var voiceID: String = UserDefaults.standard.string(forKey: "narrationVoice") ?? Narrator.bestVoice()?.identifier ?? "" {
-        didSet { UserDefaults.standard.set(voiceID, forKey: "narrationVoice"); restartCurrent() }
+        didSet {
+            UserDefaults.standard.set(voiceID, forKey: Self.voiceKey(language))
+            if !switchingLanguage { restartCurrent() }
+        }
     }
+    /// The language the paper is read in (two letters, from the reading view's `<html lang>`). Not
+    /// English: the system voice for it, never the (English) natural voice.
+    @Published private(set) var language = "en"
+    /// A line under the player when this device has no voice for the paper's language (it is read in English).
+    @Published private(set) var languageNote: String?
+    private var switchingLanguage = false
 
     /// Called with the element id of the paragraph being read (to highlight and scroll to it).
     var onHighlight: ((String) -> Void)?
@@ -76,13 +86,68 @@ final class Narrator: NSObject, ObservableObject {
     // MARK: Voices
 
     /// English voices, best quality first (Premium > Enhanced > default).
-    static var voices: [AVSpeechSynthesisVoice] {
-        AVSpeechSynthesisVoice.speechVoices()
-            .filter { $0.language.hasPrefix("en") }
-            .sorted { ($0.quality.rawValue, $0.language == "en-US" ? 1 : 0) > ($1.quality.rawValue, $1.language == "en-US" ? 1 : 0) }
+    static var voices: [AVSpeechSynthesisVoice] { voices(for: "en") }
+
+    /// A language's voices (`lang`: two letters), best quality first (Premium > Enhanced > default),
+    /// the language's home region first among equals (en-US, sv-SE…).
+    static func voices(for lang: String) -> [AVSpeechSynthesisVoice] {
+        let home = homeRegion(lang)
+        return AVSpeechSynthesisVoice.speechVoices()
+            .filter { speaks($0, lang) }
+            .sorted { ($0.quality.rawValue, $0.language == home ? 1 : 0) > ($1.quality.rawValue, $1.language == home ? 1 : 0) }
     }
 
-    static func bestVoice() -> AVSpeechSynthesisVoice? { voices.first }
+    static func bestVoice(for lang: String = "en") -> AVSpeechSynthesisVoice? { voices(for: lang).first }
+
+    /// The voice speaks `lang` (two letters; Norwegian Bokmål voices may say "no").
+    static func speaks(_ v: AVSpeechSynthesisVoice, _ lang: String) -> Bool {
+        let prefixes = lang == "nb" ? ["nb", "no"] : [lang]
+        return prefixes.contains { v.language == $0 || v.language.hasPrefix($0 + "-") }
+    }
+
+    private static func homeRegion(_ lang: String) -> String {
+        switch lang {
+        case "en": return "en-US"
+        case "sv": return "sv-SE"
+        case "da": return "da-DK"
+        case "nb": return "nb-NO"
+        default: return "\(lang)-\(lang.uppercased())"
+        }
+    }
+
+    private static func voiceKey(_ lang: String) -> String { lang == "en" ? "narrationVoice" : "narrationVoice.\(lang)" }
+
+    /// The language a reading view's `<html lang>` names, as two letters ("sv-SE" → "sv"); English when unknown.
+    static func languageCode(_ tag: String?) -> String {
+        let code = (tag ?? "").lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? ""
+        return code.count >= 2 && code.count <= 3 && code.allSatisfy({ $0.isLetter }) ? code : "en"
+    }
+
+    /// Reads the next paper in its language (`tag`: the reading view's `<html lang>`), before
+    /// `load…`. English or unknown reads as always. Another language reads with that language's
+    /// own voice, remembered apart from the English one; if the device has none, the paper is read
+    /// in English as before, with a line under the player saying how to add one.
+    func setLanguage(_ tag: String?) {
+        let wanted = Self.languageCode(tag)
+        var lang = wanted
+        languageNote = nil
+        if wanted != "en" && Self.voices(for: wanted).isEmpty {
+            lang = "en"
+            let name = Locale(identifier: "en_US").localizedString(forLanguageCode: wanted) ?? wanted
+            #if os(macOS)
+            languageNote = "No \(name) voice on this Mac: add one in System Settings › Accessibility › Spoken Content › System Voice › Manage Voices…"
+            #else
+            languageNote = "No \(name) voice on this device: add one in Settings › Accessibility › Spoken Content › Voices."
+            #endif
+        }
+        guard lang != language else { return }
+        switchingLanguage = true
+        language = lang
+        let saved = UserDefaults.standard.string(forKey: Self.voiceKey(lang))
+        voiceID = saved.flatMap { AVSpeechSynthesisVoice(identifier: $0) }.flatMap { Self.speaks($0, lang) ? $0.identifier : nil }
+            ?? Self.bestVoice(for: lang)?.identifier ?? ""
+        switchingLanguage = false
+    }
 
     static func label(_ v: AVSpeechSynthesisVoice) -> String {
         let q: String
@@ -94,7 +159,7 @@ final class Narrator: NSObject, ObservableObject {
         return "\(v.name)\(q) · \(v.language)"
     }
 
-    var hasGoodVoice: Bool { Self.voices.contains { $0.quality != .default } }
+    var hasGoodVoice: Bool { Self.voices(for: language).contains { $0.quality != .default } }
 
     // MARK: Control
 
@@ -325,8 +390,9 @@ final class Narrator: NSObject, ObservableObject {
     private func speakCurrent() {
         guard index < items.count else { playing = false; return }
         let item = items[index]
-        let u = AVSpeechUtterance(string: Self.spoken(item))
-        u.voice = AVSpeechSynthesisVoice(identifier: voiceID) ?? Self.bestVoice()
+        let u = AVSpeechUtterance(string: Self.spoken(item, language: language))
+        // (a voice of the paper's language only: the English one saved for English papers isn't used for it)
+        u.voice = AVSpeechSynthesisVoice(identifier: voiceID).flatMap { Self.speaks($0, language) ? $0 : nil } ?? Self.bestVoice(for: language)
         // AVSpeechUtterance rates are not linear; this maps 0.8×–2× onto a comfortable range
         let base = Double(AVSpeechUtteranceDefaultSpeechRate)
         u.rate = Float(min(Double(AVSpeechUtteranceMaximumSpeechRate), max(Double(AVSpeechUtteranceMinimumSpeechRate), base + (speed - 1) * 0.22)))
@@ -350,7 +416,10 @@ final class Narrator: NSObject, ObservableObject {
     }
 
     /// Makes text read well aloud: drops citation markers, URLs and DOIs, expands abbreviations.
-    static func spoken(_ item: NarrationItem) -> String {
+    /// `language`: the paper's (two letters). Not English: no English words are put in (its own
+    /// voice would read them with its accent), and Swedish gets its own (as core/src/tts/text.rs `spoken_in`).
+    static func spoken(_ item: NarrationItem, language: String = "en") -> String {
+        if language != "en" { return spokenIn(item, language: language) }
         var t = item.text
         let rules: [(String, String)] = [
             (#"\[\s*\d+(\s*[-–,]\s*\d+)*\s*\]"#, ""),                    // [12], [1–3], [4, 7]
@@ -385,6 +454,47 @@ final class Narrator: NSObject, ObservableObject {
             t = t.replacingOccurrences(of: p, with: r, options: .regularExpression)
         }
         if item.kind == "caption" { t = "Figure caption. " + t }
+        return t.trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func spokenIn(_ item: NarrationItem, language: String) -> String {
+        var t = item.text
+        var rules: [(String, String)] = [
+            (#"\[\s*S?\d+[a-z]?(\s*[-–,]\s*S?\d+[a-z]?)*\s*\]"#, ""),   // [12], [1–3], [S2, 12a]
+            (#"https?://\S+"#, ""),
+            (#"\bdoi:\s*\S+"#, ""),
+            (#"\[equation\]"#, ""),
+            (#"\(\s*\)"#, ""),
+        ]
+        if language == "sv" {
+            rules += [
+                (#"\bt\.\s?ex\."#, "till exempel"),
+                (#"\bbl\.\s?a\."#, "bland annat"),
+                (#"\bs\.\s?k\."#, "så kallad"),
+                (#"\bd\.?v\.?s\."#, "det vill säga"),
+                (#"\bo\.?s\.?v\."#, "och så vidare"),
+                (#"\bm\.\s?fl\."#, "med flera"),
+                (#"\bjfr\.?"#, "jämför"),
+                (#"\bca\.?\s*(?=\d)"#, "cirka "),
+                (#"\bFigs?\.\s*"#, "Figur "),
+                (#"\bTab\.\s*"#, "Tabell "),
+                (#"\bet al\."#, "et al"),
+                (#"±"#, " plus minus "),
+                (#"×"#, " gånger "),
+                (#"≤"#, " mindre än eller lika med "),
+                (#"≥"#, " större än eller lika med "),
+                (#"<"#, " mindre än "),
+                (#">"#, " större än "),
+                (#"~\s*(?=\d)"#, "ungefär "),
+                (#"(\d)\s*%"#, "$1 procent"),
+                (#"(\d)\s*–\s*(\d)"#, "$1 till $2"),
+            ]
+        }
+        rules.append((#"\s{2,}"#, " "))
+        for (p, r) in rules {
+            t = t.replacingOccurrences(of: p, with: r, options: .regularExpression)
+        }
+        if item.kind == "caption" && language == "sv" { t = "Figurtext. " + t }
         return t.trimmingCharacters(in: .whitespaces)
     }
 
@@ -471,6 +581,9 @@ struct NarrationBar: View {
                 Button(action: close) { Image(systemName: "xmark") }.help("Stop listening").accessibilityLabel("Stop Listening")
             }
             #endif
+            if let note = narrator.languageNote {
+                Text(note).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+            }
             if let note = narrator.note {
                 Text(note).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             } else if !narrator.neural && !narrator.live && !narrator.hasGoodVoice {
@@ -535,7 +648,7 @@ struct NarrationBar: View {
             }
             if !narrator.neural && !narrator.live {
                 Picker("Voice", selection: $narrator.voiceID) {
-                    ForEach(Narrator.voices.prefix(25), id: \.identifier) { Text(Narrator.label($0)).tag($0.identifier) }
+                    ForEach(Narrator.voices(for: narrator.language).prefix(25), id: \.identifier) { Text(Narrator.label($0)).tag($0.identifier) }
                 }
             }
         } label: {
