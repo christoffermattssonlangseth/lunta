@@ -43,6 +43,7 @@ use crate::model::{now_ms, CoreError, FileKind, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -747,20 +748,22 @@ impl Syncer {
         let _ = fs::remove_file(&tmp);
         let remote_text = remote_text?;
         let abs = self.abs(p);
-        let mut local_text = fs::read_to_string(&abs)?;
+        let local_text = fs::read_to_string(&abs)?;
         let have: BTreeSet<&str> = local_text.lines().collect();
         let missing: Vec<&str> = remote_text.lines().filter(|l| !l.trim().is_empty() && !have.contains(l)).collect();
         if !missing.is_empty() {
             // the remote has lines this install lost (reinstalled with the same device id, restored
-            // backup): add them back, never drop anything
+            // backup): add them back, never drop anything. Appended in one write, as the Library
+            // appends, not by rewriting the file: a line the Library appends meanwhile is kept.
+            let mut add = String::new();
             if !local_text.is_empty() && !local_text.ends_with('\n') {
-                local_text.push('\n');
+                add.push('\n');
             }
             for l in &missing {
-                local_text.push_str(l);
-                local_text.push('\n');
+                add.push_str(l);
+                add.push('\n');
             }
-            write_atomic(&abs, local_text.as_bytes())?;
+            fs::OpenOptions::new().append(true).open(&abs)?.write_all(add.as_bytes())?;
             rep.changed = true;
             if !self.opts.bridge {
                 rep.conflicts.push(format!("{p} (merged)")); // for a bridge, new remote lines are the normal case

@@ -375,6 +375,7 @@ fn reinstalled_device_with_same_id_does_not_lose_its_old_log() {
         assert!(merged.contains(line), "lost {line}");
     }
     assert!(merged.contains("\"zzz\""));
+    assert!(merged.lines().next().unwrap().contains("\"zzz\""), "the lines here keep their place; the remote's are added after them");
     assert_eq!(read(&w.remote.join("ops/phone.jsonl")), read(&root2.join("ops/phone.jsonl")));
 }
 
