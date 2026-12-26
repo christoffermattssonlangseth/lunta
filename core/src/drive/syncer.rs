@@ -660,7 +660,8 @@ impl Syncer {
             Decision::Conflict { remote_wins } => {
                 rep.conflicts.push(p.to_string());
                 if remote_wins {
-                    self.keep_conflict_copy(p);
+                    // no copy kept, no download: this device's version is not replaced
+                    self.keep_conflict_copy(p)?;
                     self.download(st, p, rep)?;
                 } else {
                     self.upload(st, p, rep)?;
@@ -672,12 +673,12 @@ impl Syncer {
         Ok(())
     }
 
-    fn keep_conflict_copy(&self, p: &str) {
+    fn keep_conflict_copy(&self, p: &str) -> Result<()> {
         let dir = self.root.join(".lunta-sync").join("conflicts");
-        if fs::create_dir_all(&dir).is_ok() {
-            let _ = fs::copy(self.abs(p), dir.join(format!("{}-{}", now_ms(), p.replace('/', "_"))));
-        }
+        let res = fs::create_dir_all(&dir).and_then(|_| fs::copy(self.abs(p), dir.join(format!("{}-{}", now_ms(), p.replace('/', "_")))));
+        res.map(|_| ()).map_err(|e| CoreError::Io(format!("couldn't keep this device's version aside, so the newer one from the remote was not put in its place: {e}")))
     }
+
     /// Remembers that local and `r` are the same now.
     fn record(&self, st: &mut SyncState, p: &str, r: RemoteFile, local_present: bool) {
         let (size, mtime) = if local_present { file_sig(&self.abs(p)).unwrap_or((0, 0)) } else { (0, 0) };

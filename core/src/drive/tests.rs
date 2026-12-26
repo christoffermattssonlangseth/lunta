@@ -771,6 +771,28 @@ fn a_file_only_in_icloud_is_not_a_deletion() {
     assert!(!dir.join("paper.pdf").exists());
 }
 
+#[test]
+fn a_conflict_copy_that_cannot_be_kept_keeps_the_local_version() {
+    let w = World::new();
+    let p1 = w.api("p1");
+    let f = p1.root.join("smart-folders.json");
+    fs::write(&f, b"[\"v1\"]").unwrap();
+    p1.sync();
+    let t = util::file_sig(&f).unwrap().1;
+    fs::write(&f, b"[\"p1 edit\"]").unwrap();
+    set_time(&f, t + 1_000);
+    fs::write(w.remote.join("smart-folders.json"), b"[\"remote edit, newer\"]").unwrap();
+    set_time(&w.remote.join("smart-folders.json"), t + 50_000);
+    fs::write(p1.root.join(".lunta-sync"), b"a file where the conflicts folder would go").unwrap();
+    let r = p1.syncer.as_ref().unwrap().sync_now().unwrap();
+    assert!(r.errors.iter().any(|e| e.starts_with("smart-folders.json")), "{r:?}");
+    assert_eq!(read(&f), b"[\"p1 edit\"]");
+    // once the copy can be kept, the newer version wins as usual
+    fs::remove_file(p1.root.join(".lunta-sync")).unwrap();
+    p1.sync();
+    assert_eq!(read(&f), b"[\"remote edit, newer\"]");
+}
+
 // ---- Google Drive client against the in-memory mock ----
 
 mod gdrive_mock {
