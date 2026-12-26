@@ -1949,9 +1949,12 @@ run in the desktop and Android apps on an open-weights model through llama.cpp, 
 - **Summary card:** the Apple apps' own card and source (`luntaSummarySource`, now also extracted to
   `desktop/src/reader/generated/summary.js` and injected on Android), the same prompt and cleaning rules
   as `SummaryWriter.swift` (`llm/prompt.rs`), and the same `summary.json` next to the paper, with the same
-  source hash (SHA-256 of the 1,900-word source): a summary made on any device is shown on the others
-  (it syncs like the paper's other small files, also in the Android app's lazy sync), and one made from a
-  different reading view is made again. The card's note says which model wrote it, and that it can be wrong.
+  source hash (SHA-256 of `summary-v2` and the abstract part of the 1,900-word source): a summary made on
+  any device is shown on the others (it syncs like the paper's other small files, also in the Android
+  app's lazy sync), and one made from a different abstract or an older prompt is made again. Since 1.4.4
+  the model gets the abstract alone (the whole source when there is none), the careful wording and
+  temperature 0, the summary evaluation's best (eval/summaries/README.md). The card's note says which
+  model wrote it, from the abstract, and to check it against the paper.
   While a summary is written, the card never changes under a moving page: `luntaSummaryShow` holds each
   change until the page has been still for 0.7 s (no finger on it, not scrolled or turned), and while the
   card is out of sight (in pages, not on the first page; scrolling, above the screen) only the finished

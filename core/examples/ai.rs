@@ -14,7 +14,9 @@
 //! would show), "seconds", "first_seconds"}. Ids already in <out.jsonl> are skipped, so a run that
 //! was stopped goes on where it was.
 //!
-//! LUNTA_SUMMARY_VARIANT tries other prompts than the apps' (the default): a comma-separated list of
+//! LUNTA_SUMMARY_VARIANT tries other prompts than the apps' (the default, since 1.4.4 the
+//! evaluation's "abstract,careful,greedy"). A variant is 1.4.3's prompt (all the excerpts,
+//! temperature 0.2; "v1" alone) with a comma-separated list of
 //! "positive" (the opening asked for, with examples of one, not only the openings ruled out),
 //! "examples" (two worked examples before the paper: Lunta's own UI-test fixture paper and a
 //! made-up trial, each summary written for it) and "retry" (once more, warmer, when the summary
@@ -221,10 +223,8 @@ const CHECK: &str = "Check the draft summary strictly against the paper excerpt 
 If there are no such errors, reply with exactly: OK \
 Otherwise reply with REVISED: followed by the corrected summary in 3 or 4 plain sentences (60 to 110 words).";
 
-const CAREFUL: &str = "Every claim must be stated exactly as the excerpts state it. \
-For a comparison, keep who was compared with whom and which way the difference goes; \
-say which group, method or measure a number belongs to, and give a number only with what it measures. \
-When unsure about a detail, leave it out rather than guess.";
+/// "careful": now at the end of the apps' instructions (prompt::SUMMARY_CAREFUL).
+const CAREFUL: &str = prompt::SUMMARY_CAREFUL;
 
 const POSITIVE_OPENING: &str = "Begin with the main finding or with what was studied, in the paper's own terms \
 (for example \"Upper-layer neurons switch on…\" or \"Daily text-message reminders raised…\"), \
@@ -240,11 +240,16 @@ const EXAMPLE_2_SUMMARY: &str = "Daily text-message reminders raised adherence t
 impl Variant {
     fn from_env() -> Variant {
         let spec = std::env::var("LUNTA_SUMMARY_VARIANT").unwrap_or_default();
+        if spec.trim().is_empty() {
+            // the apps' (AiEngine::write_summary): abstract + careful + greedy
+            return Variant { name: "default".into(), instructions: prompt::SUMMARY_INSTRUCTIONS.into(), examples: vec![], retry: false,
+                temperature: prompt::SUMMARY_TEMPERATURE, abstract_only: true, max_tokens: prompt::SUMMARY_TOKENS, facts: false, check: false };
+        }
         let has = |w: &str| spec.split(',').any(|x| x.trim() == w);
-        let mut instructions = prompt::SUMMARY_INSTRUCTIONS.to_string();
+        let mut instructions = prompt::SUMMARY_INSTRUCTIONS_V1.to_string();
         if has("positive") {
             let banned = "Start with the substance: never begin with \"This paper\", \"This study\", \"The study\", \"The authors\" or \"In this\".";
-            assert!(instructions.contains(banned), "SUMMARY_INSTRUCTIONS changed: update the positive variant");
+            assert!(instructions.contains(banned), "SUMMARY_INSTRUCTIONS_V1 changed: update the positive variant");
             instructions = instructions.replace(banned, POSITIVE_OPENING);
         }
         let mut examples = vec![];
@@ -261,7 +266,7 @@ impl Variant {
         if has("careful") {
             instructions = format!("{instructions} {CAREFUL}");
         }
-        let name = if spec.trim().is_empty() { "default".to_string() } else { spec.replace(',', "+") };
+        let name = spec.replace(',', "+");
         let temperature = if has("greedy") { 0.0 } else { 0.2 };
         Variant { name, instructions, examples, retry: has("retry"), temperature, abstract_only: has("abstract"),
             max_tokens: if has("facts") { prompt::SUMMARY_TOKENS + 250 } else { prompt::SUMMARY_TOKENS }, facts: has("facts"), check: has("check") }
@@ -272,9 +277,6 @@ impl Variant {
         if !self.abstract_only {
             return source.to_string();
         }
-        let Some(start) = source.find("Abstract:") else { return source.to_string() };
-        let rest = &source[start..];
-        let end = rest.find("\nFrom ").unwrap_or(rest.len());
-        rest[..end].trim().to_string()
+        prompt::summary_source(source)
     }
 }
