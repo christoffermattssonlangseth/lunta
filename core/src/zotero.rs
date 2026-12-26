@@ -497,6 +497,31 @@ fn read_db(db: &Connection, data_dir: &Path, o: &ReadOptions) -> Result<ZoteroLi
     Ok(z)
 }
 
+/// The largest attachment the import copies into the library.
+const MAX_PDF_BYTES: u64 = 512 * 1024 * 1024;
+
+/// An attachment's bytes, only if it is a real PDF: a regular file (not a link to somewhere
+/// else), at most `MAX_PDF_BYTES`, beginning as a PDF does. Zotero's database says where its
+/// files are and what they are; this keeps an odd entry from bringing any other file into the
+/// library (and on to every device it syncs to).
+fn read_pdf_file(p: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::{Error, ErrorKind, Read};
+    let m = fs::symlink_metadata(p)?;
+    if !m.file_type().is_file() {
+        return Err(Error::new(ErrorKind::InvalidInput, "not a plain file"));
+    }
+    if m.len() > MAX_PDF_BYTES {
+        return Err(Error::new(ErrorKind::InvalidInput, "larger than 512 MB"));
+    }
+    let mut d = Vec::with_capacity(m.len() as usize);
+    fs::File::open(p)?.take(MAX_PDF_BYTES + 1).read_to_end(&mut d)?;
+    // "%PDF-" in the first KB, as PDF readers allow
+    if !d.windows(5).take(1024).any(|w| w == b"%PDF-") {
+        return Err(Error::new(ErrorKind::InvalidData, "not a PDF"));
+    }
+    Ok(d)
+}
+
 /// Where an attachment's file is: a stored file ("storage:paper.pdf") in `storage/<key>/`, a
 /// linked file at its path or ("attachments:Papers/x.pdf") under the base folder of linked files.
 fn attachment_path(data_dir: &Path, base: Option<&Path>, key: &str, link_mode: i64, raw: &str) -> Option<PathBuf> {
@@ -506,7 +531,13 @@ fn attachment_path(data_dir: &Path, base: Option<&Path>, key: &str, link_mode: i
     }
     match link_mode {
         0 | 1 => {
+            // a stored file is one name in the item's own folder, storage/<key>/: nothing that
+            // climbs out of it
             let name = raw.strip_prefix("storage:").unwrap_or(raw);
+            let plain = |s: &str| !s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\\', '\0']);
+            if !plain(name) || !plain(key) || !key.chars().all(|c| c.is_ascii_alphanumeric()) {
+                return None;
+            }
             Some(data_dir.join("storage").join(key).join(name))
         }
         2 => match raw.strip_prefix("attachments:") {
@@ -1121,7 +1152,7 @@ impl Library {
         let first = pdfs.iter().find(|a| present(a)).copied();
         let read = |a: &ZoteroAttachment, rep: &mut ZoteroImportReport| -> Option<Vec<u8>> {
             let p = a.path.as_ref()?;
-            match fs::read(p) {
+            match read_pdf_file(p) {
                 Ok(d) => Some(d),
                 Err(e) => {
                     rep.problems.push(format!("{}: couldn't read {}: {e}", it.meta.title, p.display()));
@@ -1255,6 +1286,29 @@ impl Library {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_real_pdfs_inside_their_folder_are_imported() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        // a stored file can't climb out of storage/<key>/
+        assert!(super::attachment_path(dir, None, "ABCD1234", 1, "storage:../../secret.pdf").is_none());
+        assert!(super::attachment_path(dir, None, "../x", 1, "storage:a.pdf").is_none());
+        assert_eq!(super::attachment_path(dir, None, "ABCD1234", 1, "storage:a.pdf"), Some(dir.join("storage/ABCD1234/a.pdf")));
+        // a PDF is read; another file, or a link, isn't
+        let pdf = dir.join("a.pdf");
+        std::fs::write(&pdf, b"%PDF-1.7\n...").unwrap();
+        assert!(super::read_pdf_file(&pdf).is_ok());
+        let other = dir.join("notes.pdf");
+        std::fs::write(&other, b"secret").unwrap();
+        assert!(super::read_pdf_file(&other).is_err());
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.pdf");
+            std::os::unix::fs::symlink(&pdf, &link).unwrap();
+            assert!(super::read_pdf_file(&link).is_err());
+        }
+    }
+
     use super::*;
 
     /// The tables of Zotero's userdata.sql the import reads, as Zotero makes them (trimmed).
