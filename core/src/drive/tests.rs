@@ -791,6 +791,38 @@ mod gdrive_mock {
     }
 
     #[test]
+    fn an_incomplete_listing_deletes_nothing() {
+        // a listing page that arrives cut off (invalid JSON, or the connection dropped midway) once
+        // ended the listing as if the folder were empty, and its files were deleted here
+        for lie in [false, true] {
+            let m = Mock::start();
+            m.put("ops/mac.jsonl", b"{\"at\":1}\n", 1_700_000_000_000);
+            for i in 0..3 {
+                m.put(&format!("papers/p{i}/paper.pdf"), format!("pdf {i}").as_bytes(), 1_700_000_000_000);
+            }
+            let w = World::new();
+            let ph = dev(&w, "phone", &m);
+            assert_eq!(ph.sync().downloaded, 4);
+            {
+                let mut g = m.inner.lock().unwrap();
+                g.expire_changes = true; // the next sync lists the whole tree
+                g.cut_lists = Some(("paper.pdf".into(), lie));
+            }
+            match try_sync(&ph) {
+                Err(_) => {}
+                Ok(r) => panic!("an incomplete listing must fail the sync (lie: {lie}): {r:?}"),
+            }
+            for i in 0..3 {
+                assert_eq!(read(&ph.root.join(format!("papers/p{i}/paper.pdf"))), format!("pdf {i}").as_bytes());
+            }
+            // whole again: nothing to do, nothing deleted
+            m.inner.lock().unwrap().cut_lists = None;
+            let r = ph.sync();
+            assert_eq!((r.deleted_local, r.deleted_remote, r.downloaded), (0, 0, 0), "{r:?}");
+        }
+    }
+
+    #[test]
     fn large_file_uses_resumable_upload_and_survives_a_failed_chunk() {
         let m = Mock::start();
         m.put("ops/mac.jsonl", b"x\n", 1);

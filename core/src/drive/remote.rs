@@ -81,7 +81,12 @@ impl LocalDirRemote {
     }
 
     fn walk(&self, dir: &Path, prefix: &str, out: &mut Vec<RemoteFile>) -> Result<()> {
-        let Ok(rd) = fs::read_dir(dir) else { return Ok(()) };
+        // a folder that can't be read must fail the listing: its files would look deleted
+        let rd = match fs::read_dir(dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(CoreError::Io(format!("{}: {e}", dir.display()))),
+        };
         for e in rd {
             let e = e?;
             let name = e.file_name().to_string_lossy().to_string();
