@@ -29,7 +29,7 @@ use crate::model::*;
 use crate::store::OpKind;
 use crate::{Library, ProgressListener};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -199,6 +199,36 @@ fn wants_doi(m: &PaperMeta) -> bool {
     matches!(crate::worktype::kind(m), Kind::Article | Kind::Conference | Kind::Chapter | Kind::Preprint | Kind::Other) && !m.title.trim().is_empty()
 }
 
+/// The two files have the same bytes.
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(x), Ok(y)) if x.len() == y.len() => match (std::fs::read(a), std::fs::read(b)) {
+            (Ok(d), Ok(e)) => d == e,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Copies a folder in a paper's folder (hidden files and iCloud placeholders left out).
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let name = e.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let p = e.path();
+        if p.is_dir() {
+            copy_dir(&p, &to.join(&name))?;
+        } else {
+            std::fs::copy(&p, to.join(&name))?;
+        }
+    }
+    Ok(())
+}
+
 fn dismissed_file(cache: &std::path::Path) -> PathBuf {
     cache.join("tidy").join("dismissed.json")
 }
@@ -271,6 +301,95 @@ impl Library {
         m
     }
 
+    /// The files `merge_papers` copies into `keep`'s folder: (the other paper, file name), or why
+    /// the merge can't be done. Each other copy in turn: a file (or folder) the kept paper
+    /// lacks, also one given by an earlier copy, is copied, except narration made from a reading
+    /// view other than the one kept, and Pencil drawings (`ink-page-N.drawing`, made on a page of
+    /// the PDF) unless the PDFs are the same file; a drawing for a page the kept paper has one
+    /// for too is refused unless the two are the same (they can't be merged here: PencilKit's).
+    fn merge_files_plan(&self, keep: &str, others: &[String]) -> Result<Vec<(String, String)>> {
+        const PDF: &str = "paper.pdf";
+        const EPUB: &str = "book.epub";
+        let is_ink = |n: &str| n.starts_with("ink-page-") && n.ends_with(".drawing");
+        let is_narration = |n: &str| n == FileKind::Audio.file_name() || n == FileKind::AudioIndex.file_name();
+        let g = self.inner.lock().unwrap();
+        let title = |id: &str| g.state.papers.get(id).map(|p| p.meta.title.clone()).unwrap_or_default();
+        let not_here = |id: &str, name: &str| {
+            CoreError::Invalid(format!(
+                "“{}” has a file that isn't on this device yet ({name}). Open the paper so it is downloaded, then merge again.",
+                title(id)
+            ))
+        };
+        // file name -> (the paper whose folder it is in now, on this device)
+        let mut have: BTreeMap<String, (String, bool)> =
+            g.store.paper_files(keep).into_iter().map(|(n, local)| (n, (keep.to_string(), local))).collect();
+        let mut copies: Vec<(String, String)> = vec![];
+        for o in others {
+            let theirs = g.store.paper_files(o);
+            let pdf_taken = theirs.contains_key(PDF) && !have.contains_key(PDF);
+            let epub_taken = theirs.contains_key(EPUB) && !have.contains_key(EPUB);
+            let mut take: Vec<String> = vec![];
+            for name in theirs.keys() {
+                let ink_page = is_ink(name);
+                if ink_page && have.contains_key(name) {
+                    // the same page drawn on in both: fine only if it is the same drawing
+                    let (from, mine_local) = &have[name];
+                    if !*mine_local {
+                        return Err(not_here(from, name));
+                    }
+                    if !theirs[name] {
+                        return Err(not_here(o, name));
+                    }
+                    if !same_file(&g.store.paper_dir(from).join(name), &g.store.paper_dir(o).join(name)) {
+                        return Err(CoreError::Invalid(format!(
+                            "“{}” and the paper kept both have Pencil drawings on page {}. Merging can't combine them yet: keep that copy instead, or remove one of the drawings, then merge again.",
+                            title(o),
+                            name.trim_start_matches("ink-page-").trim_end_matches(".drawing")
+                        )));
+                    }
+                    continue;
+                }
+                let wanted = if is_narration(name) { epub_taken && !have.contains_key(name) } else { !have.contains_key(name) };
+                if wanted {
+                    take.push(name.clone());
+                }
+            }
+            if take.iter().any(|n| is_ink(n)) {
+                // drawings are made on a page of the PDF: they belong on the same PDF only
+                let same_pdf = pdf_taken
+                    || match (have.get(PDF), theirs.get(PDF)) {
+                        (None, None) => true,
+                        (Some((from, mine_local)), Some(their_local)) => {
+                            if !*their_local {
+                                return Err(not_here(o, PDF));
+                            }
+                            if !*mine_local {
+                                return Err(not_here(from, PDF));
+                            }
+                            same_file(&g.store.paper_dir(from).join(PDF), &g.store.paper_dir(o).join(PDF))
+                        }
+                        _ => false,
+                    };
+                if !same_pdf {
+                    return Err(CoreError::Invalid(format!(
+                        "“{}” has Pencil drawings made on another PDF than the paper kept, and they would land on the wrong pages. Keep that copy instead, then merge again.",
+                        title(o)
+                    )));
+                }
+            }
+            for n in &take {
+                if !theirs[n] {
+                    return Err(not_here(o, n));
+                }
+            }
+            for n in take {
+                have.insert(n.clone(), (o.clone(), true));
+                copies.push((o.clone(), n));
+            }
+        }
+        Ok(copies)
+    }
+
     /// Writes ops without replaying the log after each (tags, memberships, folders: they don't
     /// touch citation keys), then replays once.
     fn write_batch(&self, ops: Vec<OpKind>) -> Result<()> {
@@ -339,17 +458,36 @@ impl Library {
     }
 
     /// Merges papers into `keep`: its details' empty fields filled from the others', their tags,
-    /// folders, star, read and Must Read state, highlights and notes, and a PDF, reading view or
-    /// full text it lacks (when on this device); a fixed citation key of another paper is kept
-    /// when `keep`'s isn't fixed (a manuscript may cite it). Then the others are deleted. Not
-    /// undoable: the apps ask first.
+    /// folders, star, read and Must Read state, highlights and notes (those it has already
+    /// aside: merging a copy put back from Recently Deleted again doesn't double them), and every
+    /// file in their folders it lacks (a PDF, reading view, full text, narration with the
+    /// reading view it was made from, Pencil drawings made on the same PDF, anything else); a
+    /// fixed citation key of another paper is kept when `keep`'s isn't fixed (a manuscript may
+    /// cite it). Then the others go to Recently Deleted, as they were (`restore_paper`).
+    ///
+    /// Nothing is changed, and an error says why, when a file to copy is not on this device yet
+    /// (iCloud, or a Google Drive library synced on demand: open the paper to download it), when
+    /// another has Pencil drawings made on a PDF other than the one kept, or when both have
+    /// different drawings on the same page.
     pub fn merge_papers(&self, keep: String, others: Vec<String>) -> Result<Paper> {
         let keeper = self.paper(keep.clone()).ok_or_else(|| CoreError::NotFound(keep.clone()))?;
+        let mut list: Vec<String> = vec![];
+        for o in others {
+            if o != keep && !list.contains(&o) && self.paper(o.clone()).is_some() {
+                list.push(o);
+            }
+        }
+        let others = list;
+        // before anything is written: what to copy, or why the merge can't be done
+        let copies = self.merge_files_plan(&keep, &others)?;
         let mut meta = keeper.meta.clone();
         let mut ops: Vec<OpKind> = vec![];
         let mut key_to_keep: Option<String> = None;
         let (mut starred, mut read, mut must_read) = (keeper.starred, keeper.read, keeper.must_read);
-        for o in others.iter().filter(|o| **o != keep) {
+        // the highlights and notes the kept paper has (and is given), as compared
+        let same = |a: &Annotation| (format!("{:?}", a.kind), a.location.clone(), a.position.clone(), a.quote.clone(), a.note.clone());
+        let mut have: BTreeSet<(String, String, String, String, String)> = self.annotations(keep.clone()).iter().map(same).collect();
+        for o in &others {
             let Some(p) = self.paper(o.clone()) else { continue };
             crate::merge_meta(&mut meta, &p.meta);
             for t in p.tags.iter().filter(|t| !keeper.tags.contains(t)) {
@@ -372,24 +510,28 @@ impl Library {
             }
             let now = now_ms();
             for mut a in self.annotations(p.id.clone()) {
+                if !have.insert(same(&a)) {
+                    continue;
+                }
                 a.id = uuid::Uuid::new_v4().to_string();
                 a.paper_id = keep.clone();
                 a.modified = now;
                 ops.push(OpKind::AnnotationUpsert { annotation: a });
             }
-            {
-                let g = self.inner.lock().unwrap();
-                for kind in [FileKind::Pdf, FileKind::Epub, FileKind::Fulltext] {
-                    let mine = g.store.file_path(&keep, kind);
-                    let theirs = g.store.file_path(&p.id, kind);
-                    if !mine.exists() && !g.store.has_file(&keep, kind) && theirs.exists() {
-                        if let Ok(data) = std::fs::read(&theirs) {
-                            g.store.write_file(&keep, kind, &data)?;
-                        }
-                    }
-                }
-                if key_to_keep.is_none() && !g.state.fixed_keys.contains(&keep) && g.state.fixed_keys.contains(&p.id) {
-                    key_to_keep = g.state.cite_keys.get(&p.id).cloned();
+            let g = self.inner.lock().unwrap();
+            if key_to_keep.is_none() && !g.state.fixed_keys.contains(&keep) && g.state.fixed_keys.contains(&p.id) {
+                key_to_keep = g.state.cite_keys.get(&p.id).cloned();
+            }
+        }
+        {
+            let g = self.inner.lock().unwrap();
+            for (from, name) in &copies {
+                let src = g.store.paper_dir(from).join(name);
+                if src.is_dir() {
+                    copy_dir(&src, &g.store.paper_dir(&keep).join(name))?;
+                } else {
+                    let data = std::fs::read(&src)?;
+                    g.store.write_named(&keep, name, &data)?;
                 }
             }
         }
@@ -399,9 +541,10 @@ impl Library {
             if meta != keeper.meta {
                 g.write(OpKind::SetMeta { paper: keep.clone(), meta })?;
             }
-            for o in others.iter().filter(|o| **o != keep) {
+            // to Recently Deleted (first, so a key of theirs is free for the kept paper)
+            for o in &others {
                 if g.state.papers.contains_key(o) {
-                    g.write(OpKind::DeletePaper { paper: o.clone() })?;
+                    g.write(OpKind::SetTrashed { paper: o.clone(), trashed: true })?;
                 }
             }
         }

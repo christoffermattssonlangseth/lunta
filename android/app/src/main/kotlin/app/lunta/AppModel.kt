@@ -43,6 +43,8 @@ sealed interface Place {
 sealed interface Screen {
     data object Home : Screen
     data class Papers(val place: Place) : Screen
+    /** Recently Deleted (ui/Trash.kt). */
+    data object Trash : Screen
     data class Info(val id: String) : Screen
     data class Reader(val id: String, val pdf: Boolean = false) : Screen
     /** The paper's page on the journal's site, in the app (JournalScreen). */
@@ -84,6 +86,9 @@ class AppModel(val app: Application) {
     var tags by mutableStateOf<List<String>>(emptyList())
         private set
     var smartFolders by mutableStateOf<List<SmartFolder>>(emptyList())
+        private set
+    /** Recently Deleted, the latest first: deleted papers, to put back or delete for good. */
+    var trashed by mutableStateOf<List<TrashedPaper>>(emptyList())
         private set
 
     var sort by mutableStateOf(runCatching { SortKey.valueOf(settings.sort) }.getOrDefault(SortKey.ADDED))
@@ -371,6 +376,7 @@ class AppModel(val app: Application) {
             )
         }
         papers = ps; collections = cols; tags = tg; smartFolders = sf
+        trashed = withContext(Dispatchers.IO) { lib.trashedPapers() }
         // papers whose details weren't found (kept in the library: from before a relaunch, or another
         // device), and those of adds going on here as they are
         val problems = withContext(Dispatchers.IO) { lib.addProblems() }.toMutableMap()
@@ -491,7 +497,12 @@ class AppModel(val app: Application) {
     }
     fun renameFolder(id: String, name: String) = launchLib { withContext(Dispatchers.IO) { it.renameCollection(id, name.trim()) } }
     fun deleteFolder(id: String) = launchLib { withContext(Dispatchers.IO) { it.deleteCollection(id) } }
+    /** To Recently Deleted (on every device), its files kept until it is deleted for good. */
     fun deletePaper(id: String) = launchLib { withContext(Dispatchers.IO) { it.deletePaper(id) } }
+    /** Back from Recently Deleted, as they were. */
+    fun putBack(ids: List<String>) = launchLib("Couldn't put it back") { lib -> withContext(Dispatchers.IO) { for (id in ids) lib.restorePaper(id) } }
+    /** Deleted for good, their files too, on every device (Recently Deleted's Delete now; asked first). */
+    fun deleteNow(ids: List<String>) = launchLib("Couldn't delete it") { lib -> withContext(Dispatchers.IO) { for (id in ids) lib.deletePaperNow(id) } }
 
     fun cite(p: Paper, style: CitationStyle): String? = library?.citation(p.id, style)
     /** \cite{key} for LaTeX (the paper's fixed citation key). */

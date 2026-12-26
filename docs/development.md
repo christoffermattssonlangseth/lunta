@@ -62,6 +62,28 @@ notes) is an entry in the writing device's own log, so devices never write the s
 never sees a conflict. Each device replays all logs (newest change wins) and keeps its own search
 index in its cache folder.
 
+### Recently Deleted
+
+Deleting a paper (`Library::delete_paper`) moves it to **Recently Deleted** on every device: one `SetTrashed` op,
+nothing else. Its folder (PDF, reading view, Pencil drawings, narration) stays, and its highlights, notes, tags and
+folders stay in the logs; it leaves every list, count, search, folder, smart folder, export and lookup. Versions before
+Recently Deleted skip the op and still show the paper. `trashed_papers()` lists Recently Deleted (latest first, each
+with `trashed_at` and `purge_at`); `restore_paper(id)` puts a paper back as it was (a citation key taken meanwhile is
+swapped for a free one); `delete_paper_now(id)` is the old permanent delete (`DeletePaper` and the folder removed).
+`purge_trash(now)` deletes for good the papers 30 days (`TRASH_DAYS`) in Recently Deleted; it reads every device's log
+first, does nothing while a log is an iCloud placeholder or has damaged records, and never deletes a paper put back on
+another device that has synced here. The apps don't call it: a device that hadn't yet synced a put-back would still
+delete the paper, and deleting is final, so Recently Deleted keeps papers until Delete Now or Empty. Turning it on again
+needs trash generations (an expiry that a later put-back beats in whatever order they arrive).
+
+The apps show Recently Deleted under Unread while it has papers (Mac sidebar, the iPhone's and iPad's places, the
+desktop sidebar, Android's Library screen), each paper with its authors and when it was deleted. Put Back and Delete Now work
+on the papers selected (several at once); Empty Recently Deleted deletes them all. Delete Now and Empty ask first ("This
+can't be undone"); deleting from the library asks "Move to Recently Deleted? You can put it back later." where
+the app asked before, and on the Mac, iPhone and iPad Undo Delete puts the papers back. Papers removed while being
+added (a page already in the library, a placeholder for details not found) and the duplicates an add replaces are
+deleted for good, not moved there.
+
 ### Reading: one paper, two views
 
 Each paper keeps its **original PDF** and gains a **reflowable reading view** (the converted EPUB,
@@ -906,7 +928,7 @@ whole reference list.
 
 Both follow the checks' rule: **Lunta proposes, the researcher decides.** Suggestions are listed to approve one by one
 or all at once; nothing changes until then, and what is applied goes through the change log (synced). Tags, folders and
-DOIs that were applied can be undone (`TidyChange` → `undo_tidy_change`); a merge deletes papers, so the apps ask first.
+DOIs that were applied can be undone (`TidyChange` → `undo_tidy_change`); a merge moves papers to Recently Deleted, so the apps ask first.
 The prompts and heuristics live in the core so every app proposes the same.
 
 **Tidy** (`core/src/tidy/`; Clean Up Library on the Mac, iPhone and iPad, Tidy Library on Windows, Linux and Android):
@@ -916,8 +938,11 @@ The prompts and heuristics live in the core so every app proposes the same.
   different DOIs; a preprint and its published version (title Dice ≥ 0.7, same first author, not earlier, or the
   published DOI the checks found). Pairs come from shared rare title words, not every pair. Each group names the paper to
   keep (the published version, else the most complete). `merge_papers(keep, others)` fills empty details, moves tags,
-  folders, star, read and Must Read state, highlights and notes, a PDF, reading view or full text the kept paper lacks,
-  and a fixed citation key, then deletes the others. A preprint whose published version is *not* in the library is
+  folders, star, read and Must Read state, highlights and notes not there already, every file in the others' folders
+  the kept paper lacks (narration with the reading view it was made from, Pencil drawings only onto the same PDF), and a
+  fixed citation key, then moves the others to Recently Deleted. It is refused, with nothing changed, when a file to
+  copy is only in iCloud or Google Drive or Pencil drawings would be lost or misplaced; the apps say why under the group
+  (Mac, iPhone, iPad), in the status line (Windows, Linux) or in Tidy's snackbar (Android). A preprint whose published version is *not* in the library is
   listed with the checks' Switch to the Published Version (`use_published_version`), not handled here.
 - *Missing details*: no DOI (articles, conference papers, chapters, preprints), no PDF (the apps' Find PDF), no reading
   view (Make Reading Views). `find_missing_dois` (`doi.rs`) gives an arXiv paper its arXiv DOI without asking anyone,
@@ -1847,7 +1872,8 @@ bindings. It follows the iPhone app's Mail-style layout.
   smart folders written by the Apple apps, tags) each opening a paper list with full-text search and
   sort; swipe from the right edge for star, read/unread and Folders & Tags. The paper page has the
   abstract, folders and tags, APA / Vancouver / Nature citations (copied), **Read**, Add PDF from Files
-  (the system picker), Find PDF, Make reading view and delete (with confirmation).
+  (the system picker), Find PDF, Make reading view and delete (with confirmation: to Recently Deleted, listed
+  on the Library screen while it has papers, with Put back and Delete now).
 - **Adding:** by DOI or link (core lookup and the Rust converter, PDFs through PDFium), a PDF from
   Files, or the share sheet of other apps (links, DOIs and PDFs).
 - **Reader:** a WebView with the Apple apps' reader CSS and scripts (extracted from the Swift by

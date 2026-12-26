@@ -275,8 +275,10 @@ group what everyone reads and how far. So these go into the **personal** library
 
 ### Deletion
 
-`DeletePaper` is permanent (the id goes into `State.deleted`; a later `AddPaper` of the same id is ignored) and
-`Library::delete_paper` removes `papers/<id>/` at once, which the sync client passes on to everyone. In a group:
+`Library::delete_paper` moves a paper to Recently Deleted (`SetTrashed`, its folder kept; see development.md),
+and `purge_trash` deletes it for good after 30 days. `DeletePaper` (Delete Now, or the purge) is permanent (the id goes
+into `State.deleted`; a later `AddPaper` of the same id is ignored) and removes `papers/<id>/` at once, which the sync
+client passes on to everyone. In a group:
 
 - The apps offer **Remove from Group** only to the person who added the paper and to the owner, with a
   confirmation that says what goes ("12 highlights by 4 people"). Others can remove it from a folder.

@@ -1379,7 +1379,8 @@ fn legacy_keys_stay_through_edits_and_deletes() {
     let root = tmp().join("lib");
     let (old, new) = legacy_library(&root);
     let mac = open(&root, "mac");
-    mac.delete_paper(old).unwrap();
+    // (deleted for good: the same as moving it to Recently Deleted, for the keys)
+    mac.delete_paper_now(old).unwrap();
     assert_eq!(mac.paper(new.clone()).unwrap().cite_key, "Kukanja2024cellulara");
     assert_eq!(open(&root, "phone").paper(new).unwrap().cite_key, "Kukanja2024cellulara");
 }
@@ -2385,4 +2386,205 @@ fn damaged_log_records_are_reported_and_kept() {
     std::fs::write(&log, format!("{good}{{\"at\":1")).unwrap();
     assert!(phone.refresh().unwrap());
     assert!(phone.log_problems().is_empty());
+}
+
+fn note_on(paper: &str, quote: &str) -> Annotation {
+    Annotation {
+        id: String::new(),
+        paper_id: paper.into(),
+        kind: AnnotationKind::Highlight,
+        color: "yellow".into(),
+        location: "epub:ch01.xhtml".into(),
+        position: "{}".into(),
+        quote: quote.into(),
+        prefix: String::new(),
+        suffix: String::new(),
+        note: "remember".into(),
+        created: 0,
+        modified: 0,
+        spans: String::new(),
+    }
+}
+
+#[test]
+fn recently_deleted_hides_a_paper_and_restore_brings_it_back() {
+    let root = tmp().join("lib");
+    let mac = open(&root, "mac");
+    let p = mac.add_paper(sample(), Some(b"%PDF-1.7 fake".to_vec()), None, Some("in situ sequencing of oligodendrocytes".into())).unwrap();
+    let other = mac.add_paper(sample_doi("10.1/other"), None, None, None).unwrap();
+    mac.index_fulltext(50).unwrap();
+    mac.save_annotation(note_on(&p.id, "centrifugal manner")).unwrap();
+    mac.set_tag(p.id.clone(), "MS".into(), true).unwrap();
+    let col = mac.create_collection("Thesis".into(), None).unwrap();
+    mac.set_membership(col.id.clone(), p.id.clone(), true).unwrap();
+    let key = mac.paper(p.id.clone()).unwrap().cite_key;
+    assert_eq!(mac.search("oligodendrocytes".into(), 10).unwrap().len(), 1);
+
+    mac.delete_paper(p.id.clone()).unwrap();
+    let phone = open(&root, "phone");
+    for lib in [&mac, &phone] {
+        assert!(lib.paper(p.id.clone()).is_none());
+        assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).iter().map(|x| x.id.clone()).collect::<Vec<_>>(), vec![other.id.clone()]);
+        assert!(lib.search("oligodendrocytes".into(), 10).unwrap().is_empty());
+        assert!(lib.search("Cellular architecture".into(), 10).unwrap().iter().all(|h| h.paper.id != p.id));
+        assert!(lib.search("doi:10.1016/j.cell.2024.02.030".into(), 10).unwrap().iter().all(|h| h.paper.id != p.id));
+        assert!(lib.find_by_doi(sample().doi).is_none());
+        assert!(lib.tags().is_empty());
+        assert_eq!(lib.collections()[0].paper_count, 0);
+        assert!(lib.annotations(p.id.clone()).is_empty());
+        assert!(lib.find_annotations(highlight::AnnotationFilter::default()).is_empty());
+        assert_eq!(lib.export_bibtex(vec![p.id.clone()]), lib.export_bibtex(vec![]));
+        let t = lib.trashed_papers();
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].paper.id, p.id);
+        assert_eq!(t[0].paper.annotation_count, 1);
+        assert!(t[0].paper.has_pdf);
+        assert_eq!(t[0].purge_at - t[0].trashed_at, TRASH_MS);
+    }
+    // the files stay where they are
+    assert!(root.join(format!("papers/{}/paper.pdf", p.id)).exists());
+    assert!(root.join(format!("papers/{}/fulltext.txt", p.id)).exists());
+    // moving it there again changes nothing
+    mac.delete_paper(p.id.clone()).unwrap();
+    assert_eq!(mac.trashed_papers().len(), 1);
+
+    // put back on the phone: everything comes back, on the Mac too
+    let back = phone.restore_paper(p.id.clone()).unwrap();
+    assert_eq!(back.cite_key, key);
+    assert!(mac.refresh().unwrap());
+    for lib in [&mac, &phone] {
+        let q = lib.paper(p.id.clone()).unwrap();
+        assert!(q.has_pdf);
+        assert_eq!(q.tags, vec!["MS".to_string()]);
+        assert_eq!(q.collections, vec![col.id.clone()]);
+        assert_eq!(q.annotation_count, 1);
+        assert_eq!(lib.annotations(p.id.clone())[0].quote, "centrifugal manner");
+        assert!(lib.trashed_papers().is_empty());
+        lib.index_fulltext(50).unwrap();
+        assert_eq!(lib.search("oligodendrocytes".into(), 10).unwrap().len(), 1);
+    }
+    // a paper in neither: not found
+    assert!(mac.restore_paper("nope".into()).is_err());
+}
+
+#[test]
+fn a_restored_paper_whose_key_was_taken_gets_a_free_one() {
+    let root = tmp().join("lib");
+    let mac = open(&root, "mac");
+    let a = mac.add_paper(sample_doi("10.1/a"), None, None, None).unwrap();
+    mac.set_cite_key(a.id.clone(), "kukanja-ms".into()).unwrap();
+    mac.delete_paper(a.id.clone()).unwrap();
+    // its key is free while it is away
+    let b = mac.add_paper(sample_doi("10.1/b"), None, None, None).unwrap();
+    assert_eq!(mac.set_cite_key(b.id.clone(), "kukanja-ms".into()).unwrap(), "kukanja-ms");
+    let back = mac.restore_paper(a.id.clone()).unwrap();
+    assert_eq!(back.cite_key, "kukanja-msa");
+    assert_eq!(mac.paper(b.id.clone()).unwrap().cite_key, "kukanja-ms");
+    assert_eq!(open(&root, "phone").paper(a.id.clone()).unwrap().cite_key, "kukanja-msa");
+}
+
+#[test]
+fn recently_deleted_is_emptied_after_thirty_days_and_never_of_a_restored_paper() {
+    let root = tmp().join("lib");
+    let mac = open(&root, "mac");
+    let gone = mac.add_paper(sample_doi("10.1/gone"), Some(b"%PDF-1.7 a".to_vec()), None, None).unwrap();
+    let back = mac.add_paper(sample_doi("10.1/back"), Some(b"%PDF-1.7 b".to_vec()), None, None).unwrap();
+    let kept = mac.add_paper(sample_doi("10.1/kept"), None, None, None).unwrap();
+    mac.delete_paper(gone.id.clone()).unwrap();
+    mac.delete_paper(back.id.clone()).unwrap();
+    let at = mac.trashed_papers().iter().find(|t| t.paper.id == gone.id).unwrap().trashed_at;
+    // put back on another device
+    let phone = open(&root, "phone");
+    phone.restore_paper(back.id.clone()).unwrap();
+
+    // before 30 days: nothing
+    assert!(mac.purge_trash(at + TRASH_MS - 1).unwrap().is_empty());
+    assert_eq!(mac.trashed_papers().len(), 1, "the Mac read the phone's log first");
+    assert!(root.join(format!("papers/{}/paper.pdf", gone.id)).exists());
+    // after: deleted for good, files and all, on every device
+    let far = at + TRASH_MS;
+    assert_eq!(mac.purge_trash(far).unwrap(), vec![gone.id.clone()]);
+    assert!(mac.trashed_papers().is_empty());
+    assert!(!root.join(format!("papers/{}", gone.id)).exists());
+    assert!(mac.restore_paper(gone.id.clone()).is_err());
+    // the restored one, and the one never deleted, stay
+    assert!(mac.paper(back.id.clone()).unwrap().has_pdf);
+    assert!(mac.paper(kept.id.clone()).is_some());
+    assert!(root.join(format!("papers/{}/paper.pdf", back.id)).exists());
+    // again: nothing more
+    assert!(mac.purge_trash(far).unwrap().is_empty());
+    assert!(phone.refresh().unwrap());
+    assert!(phone.trashed_papers().is_empty());
+    assert!(phone.paper(gone.id.clone()).is_none());
+    assert!(phone.purge_trash(far * 2).unwrap().is_empty());
+    assert_eq!(phone.papers(PaperFilter::default(), SortKey::Added).len(), 2);
+
+    // a paper deleted again later counts from then
+    phone.delete_paper(back.id.clone()).unwrap();
+    let again = phone.trashed_papers()[0].trashed_at;
+    assert!(again > at);
+    assert!(phone.purge_trash(again + TRASH_MS - 1).unwrap().is_empty());
+    assert_eq!(phone.purge_trash(again + TRASH_MS).unwrap(), vec![back.id.clone()]);
+}
+
+#[test]
+fn recently_deleted_waits_for_unread_logs() {
+    let root = tmp().join("lib");
+    let mac = open(&root, "mac");
+    let p = mac.add_paper(sample(), None, None, None).unwrap();
+    mac.delete_paper(p.id.clone()).unwrap();
+    let at = mac.trashed_papers()[0].trashed_at;
+    // another device's log iCloud hasn't downloaded yet may have it put back
+    std::fs::write(root.join("ops").join(".ipad.jsonl.icloud"), b"").unwrap();
+    assert!(mac.purge_trash(at + 2 * TRASH_MS).unwrap().is_empty());
+    assert_eq!(mac.trashed_papers().len(), 1);
+    std::fs::remove_file(root.join("ops").join(".ipad.jsonl.icloud")).unwrap();
+    assert_eq!(mac.purge_trash(at + 2 * TRASH_MS).unwrap(), vec![p.id]);
+}
+
+#[test]
+fn logs_with_recently_deleted_and_newer_ops_replay() {
+    // a log as an older version writes it (no set_trashed), and a newer device's
+    let root = tmp().join("lib");
+    std::fs::create_dir_all(root.join("ops")).unwrap();
+    let old = concat!(
+        r#"{"at":1000,"device":"old","op":"add_paper","paper":"p1","meta":{"title":"Old paper","authors":["Ada Lovelace"],"date":"1843"}}"#, "\n",
+        r#"{"at":1001,"device":"old","op":"add_paper","paper":"p2","meta":{"title":"Other paper"}}"#, "\n",
+        // the older device tags it after it was deleted on the newer one: it stays deleted
+        r#"{"at":3000,"device":"old","op":"tag","paper":"p1","tag":"history","present":true}"#, "\n",
+    );
+    let new = concat!(
+        r#"{"at":2000,"device":"new","op":"set_trashed","paper":"p1","trashed":true}"#, "\n",
+        r#"{"at":2001,"device":"new","op":"set_trashed","paper":"p2","trashed":true}"#, "\n",
+        r#"{"at":2002,"device":"new","op":"set_trashed","paper":"p2","trashed":false}"#, "\n",
+        // an op of a version after this one: skipped quietly, as older versions skip set_trashed
+        r#"{"at":2003,"device":"new","op":"set_something_new","paper":"p2","value":7}"#, "\n",
+    );
+    std::fs::write(root.join("ops/old.jsonl"), old).unwrap();
+    std::fs::write(root.join("ops/new.jsonl"), new).unwrap();
+    let lib = open(&root, "mac");
+    assert!(lib.log_problems().is_empty(), "{:?}", lib.log_problems());
+    assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).iter().map(|p| p.id.clone()).collect::<Vec<_>>(), vec!["p2".to_string()]);
+    let t = lib.trashed_papers();
+    assert_eq!(t.len(), 1);
+    assert_eq!((t[0].paper.id.as_str(), t[0].trashed_at), ("p1", 2000));
+    assert_eq!(t[0].paper.tags, vec!["history".to_string()]);
+    // what this version writes is what the log above has
+    lib.restore_paper("p1".into()).unwrap();
+    let mine = std::fs::read_to_string(root.join("ops/mac.jsonl")).unwrap();
+    assert!(mine.contains(r#""op":"set_trashed","paper":"p1","trashed":false"#), "{mine}");
+    // an older version reads that line as one it doesn't know (and skipped it)
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "op", rename_all = "snake_case")]
+    #[allow(dead_code)]
+    enum OlderOp {
+        AddPaper { paper: String },
+        DeletePaper { paper: String },
+    }
+    let line = mine.lines().find(|l| l.contains("set_trashed")).unwrap();
+    assert!(serde_json::from_str::<OlderOp>(line).is_err());
+    // a damaged record is still reported
+    std::fs::write(root.join("ops/new.jsonl"), format!("{new}{{\"at\": 9, \"op\": \n{{}}\n")).unwrap();
+    lib.refresh().unwrap();
+    assert_eq!(lib.log_problems().len(), 2, "{:?}", lib.log_problems());
 }

@@ -172,10 +172,11 @@ export async function openTidy() {
   async function merge(g: DuplicateGroup) {
     const k = keep.get(g.key) || g.keep;
     const others = g.paper_ids.filter((id) => id !== k);
-    const ok = await ask(`Merge ${plural(others.length, 'paper', 'papers')} into “${title(k)}”? Their missing details, tags, folders, highlights and notes, and a PDF or reading view it lacks go to the paper you keep; then ${others.length === 1 ? 'the other is' : 'the others are'} deleted on every device. This can’t be undone.`,
+    const ok = await ask(`Merge ${plural(others.length, 'paper', 'papers')} into “${title(k)}”? Their missing details, tags, folders, highlights and notes, and the files it lacks go to the paper you keep; then ${others.length === 1 ? 'the other goes' : 'the others go'} to Recently Deleted, on every device.`,
       { title: 'Merge Duplicates', kind: 'warning', okLabel: 'Merge', cancelLabel: 'Cancel' });
     if (!ok) return;
-    const r = await act('Merging…', () => invoke('tidy_merge', { keep: k, others }));
+    // refused (a file only in the cloud, Pencil drawings that would be lost): said why, nothing changed
+    const r = await act('Merging…', () => invoke('tidy_merge', { keep: k, others }).catch((e) => { throw `Couldn’t merge: ${e}`; }));
     if (r === undefined) return;
     status(`Merged into “${title(k).slice(0, 60)}”.`);
     await refresh(true);

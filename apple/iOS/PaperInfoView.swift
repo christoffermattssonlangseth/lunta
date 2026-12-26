@@ -182,46 +182,48 @@ struct PaperInfoView: View {
     }
 }
 
-/// Asks before deleting a paper (its files, highlights and notes go with it, on every device).
+/// Asks before deleting a paper: it goes to Recently Deleted on every device, to be put back from
+/// there (or with Undo) until it is deleted for good (RecentlyDeleted.swift).
 struct DeletePaperConfirm: ViewModifier {
     @EnvironmentObject var model: LibraryModel
+    @Environment(\.libraryUndo) private var undo
     @Binding var paper: Paper?
     var after: () -> Void = {}
 
     func body(content: Content) -> some View {
-        content.confirmationDialog("Delete “\(paper?.meta.title ?? "")”?",
+        content.confirmationDialog("Move “\(paper?.meta.title ?? "")” to Recently Deleted?",
                                    isPresented: Binding(get: { paper != nil }, set: { if !$0 { paper = nil } }),
                                    titleVisibility: .visible) {
             Button("Delete Paper", role: .destructive) {
-                if let p = paper { model.delete([p.id]); paper = nil; after() }
+                if let p = paper { model.delete([p.id], undo: undo); paper = nil; after() }
             }
             Button("Cancel", role: .cancel) { paper = nil }
         } message: {
-            Text("Its PDF, reading view, highlights and notes are removed from all your devices. This can’t be undone.")
+            Text("You can put it back later.")
         }
     }
 }
 
 /// Deleting the papers selected (iPad: a selection, Select's Delete, the Paper menu): asked first,
-/// with how many, since it can't be undone (LibraryUndo.swift).
+/// with how many. They go to Recently Deleted; Undo puts them back (LibraryUndo.swift).
 struct DeletePapersConfirm: ViewModifier {
     @EnvironmentObject var model: LibraryModel
+    @Environment(\.libraryUndo) private var undo
     @Binding var ids: [String]?
     var after: ([String]) -> Void = { _ in }
 
     func body(content: Content) -> some View {
         let n = ids?.count ?? 0
         let one = n == 1 ? ids.flatMap { $0.first }.flatMap(model.paper) : nil
-        content.confirmationDialog(one.map { "Delete “\($0.meta.title)”?" } ?? "Delete \(n) Papers?",
+        content.confirmationDialog(one.map { "Move “\($0.meta.title)” to Recently Deleted?" } ?? "Move \(n) Papers to Recently Deleted?",
                                    isPresented: Binding(get: { ids?.isEmpty == false }, set: { if !$0 { ids = nil } }),
                                    titleVisibility: .visible) {
             Button(n == 1 ? "Delete Paper" : "Delete \(n) Papers", role: .destructive) {
-                if let d = ids { model.delete(d); ids = nil; after(d) }
+                if let d = ids { model.delete(d, undo: undo); ids = nil; after(d) }
             }
             Button("Cancel", role: .cancel) { ids = nil }
         } message: {
-            Text(n == 1 ? "Its PDF, reading view, highlights and notes are removed from all your devices. This can’t be undone."
-                        : "Their PDFs, reading views, highlights and notes are removed from all your devices. This can’t be undone.")
+            Text(n == 1 ? "You can put it back later." : "You can put them back later.")
         }
     }
 }

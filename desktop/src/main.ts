@@ -4,7 +4,7 @@ import { open as openDialog, save as saveDialog, ask } from '@tauri-apps/plugin-
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { api, smartApi, type Paper, type Row, type Sidebar, type Source, type CiteStyle, type Folder } from './api';
+import { api, smartApi, type Paper, type Row, type Sidebar, type Source, type CiteStyle, type Folder, type TrashedPaper } from './api';
 import { editDetails, editSmart, blankSmart } from './editors';
 import { setupDrag, type Payload } from './drag';
 import { fill, h, $, status, prompt, menu, menuBelow, copy, authorsShort, type MenuItem } from './ui';
@@ -33,6 +33,8 @@ let picked = new Set<string>();               // all selected papers (⌘/Ctrl-c
 let anchor: string | null = null;
 let side: Sidebar | null = null;
 let busy = 0;
+/** Recently Deleted (shown when source is 'trash'): rows holds its papers too, for the selection. */
+let trash: TrashedPaper[] = [];
 
 // ---- first run ----
 
@@ -127,7 +129,16 @@ async function reloadList() {
   const serial = ++listSerial;
   if (source.kind === 'foryou') { rows = []; picked.clear(); selected = null; showForYou(); return; }
   hideForYou();
-  const r = await api.list(source, query, sort).catch((e) => { status(String(e), 'error'); return [] as Row[]; });
+  let r: Row[];
+  if (source.kind === 'trash') {
+    trash = await api.trashedPapers().catch((e) => { status(String(e), 'error'); return [] as TrashedPaper[]; });
+    // the search field narrows it by title or author
+    const q = query.trim().toLowerCase();
+    r = trash.filter((t) => !q || t.paper.meta.title.toLowerCase().includes(q) || t.paper.meta.authors.some((a) => a.toLowerCase().includes(q)))
+      .map((t) => ({ paper: t.paper, snippet: '' }));
+  } else {
+    r = await api.list(source, query, sort).catch((e) => { status(String(e), 'error'); return [] as Row[]; });
+  }
   if (serial !== listSerial) return;
   rows = r;
   if (selected && !rows.some((x) => x.paper.id === selected)) selected = null;
@@ -178,6 +189,10 @@ function renderSidebar() {
     place('Starred', { kind: 'starred' }, s.starred, '★'),
     place('Must Read', { kind: 'must_read' }, s.must_read, '🔖'),
     place('Unread', { kind: 'unread' }, s.unread, '●'),
+    // only while it has papers (or is shown)
+    s.trashed || source.kind === 'trash' ? place('Recently Deleted', { kind: 'trash' }, s.trashed, '🗑', { onmenu: (e) => menu(e.clientX, e.clientY, [
+      { label: 'Empty Recently Deleted…', danger: true, disabled: !s.trashed, action: () => emptyTrash() },
+    ]) }) : null,
     place('New for You', { kind: 'foryou' }, forYouCount() || undefined, '✦'),
     h('h4', { 'data-drop': 'folders-root' }, 'Folders', h('button.mini', { title: 'New folder', text: '＋', onclick: () => newFolder(null) })),
     ...tree(null, 0),
@@ -257,6 +272,7 @@ function snippet(s: string) {
 
 function renderList() {
   const list = $('#list');
+  if (source.kind === 'trash') return renderTrashList(list);
   if (!rows.length) {
     list.replaceChildren(h('div.empty', {},
       h('p', { text: query ? `Nothing in this place matches “${query}”.` : 'No papers here yet.' }),
@@ -399,6 +415,7 @@ function citeKeyField(p: Paper): HTMLElement {
 function renderDetail() {
   if (source.kind === 'foryou') return;
   const box = $('#detail');
+  if (source.kind === 'trash') return renderTrashDetail(box);
   const p = rows.find((r) => r.paper.id === selected)?.paper;
   if (p && picked.size > 1) {
     box.replaceChildren(h('div.multi', {}, h('h3', { text: `${picked.size} papers selected` }),
@@ -593,16 +610,118 @@ async function editPaper(p: Paper) {
 }
 
 async function deletePapers(ps: Paper[]) {
-  if (!(await ask(`Delete ${ps.length} papers? Their files, highlights and notes go too, on every device.`, { title: 'Delete Papers', kind: 'warning' }))) return;
+  if (!(await ask(`Move ${ps.length} papers to Recently Deleted? You can put them back later.`,
+    { title: 'Delete Papers', kind: 'warning', okLabel: 'Delete', cancelLabel: 'Cancel' }))) return;
   selected = null; picked.clear();
-  after(Promise.all(ps.map((p) => api.deletePaper(p.id))));
+  after(Promise.all(ps.map((p) => api.deletePaper(p.id))).then(() => status(`Moved ${ps.length} papers to Recently Deleted`)));
 }
 
 async function deletePaper(p: Paper) {
-  if (!(await ask(`Delete “${p.meta.title}”? Its files, highlights and notes go too, on every device.`, { title: 'Delete Paper', kind: 'warning' }))) return;
+  if (!(await ask(`Move “${p.meta.title}” to Recently Deleted? You can put it back later.`,
+    { title: 'Delete Paper', kind: 'warning', okLabel: 'Delete', cancelLabel: 'Cancel' }))) return;
   if (selected === p.id) selected = null;
   picked.delete(p.id);
-  after(api.deletePaper(p.id));
+  after(api.deletePaper(p.id).then(() => status('Moved to Recently Deleted')));
+}
+
+// ---- Recently Deleted ----
+
+/** "Deleted today", "Deleted 12 days ago", from when the paper was deleted. */
+function deletedWhen(t: TrashedPaper): string {
+  const day = (ms: number) => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
+  const days = Math.round((day(Date.now()) - day(t.trashed_at)) / 86_400_000);
+  if (days <= 0) return 'Deleted today';
+  if (days === 1) return 'Deleted yesterday';
+  if (days <= 60) return `Deleted ${days} days ago`;
+  return 'Deleted ' + new Date(t.trashed_at).toLocaleDateString(undefined, { dateStyle: 'medium' });
+}
+
+function trashedOf(id: string): TrashedPaper | undefined { return trash.find((t) => t.paper.id === id); }
+
+function renderTrashList(list: HTMLElement) {
+  if (!rows.length) {
+    list.replaceChildren(h('div.empty', {},
+      h('p', { text: query ? `Nothing in Recently Deleted matches “${query}”.` : 'No recently deleted papers. Papers you delete stay here, so you can put them back.' })));
+    return;
+  }
+  list.replaceChildren(...rows.map(({ paper: p }) => {
+    const m = p.meta, t = trashedOf(p.id);
+    return h('div.row' + (picked.has(p.id) ? '.on' : ''), {
+      'data-id': p.id,
+      onclick: (e: MouseEvent) => click(e, p.id),
+      oncontextmenu: (e: MouseEvent) => {
+        e.preventDefault();
+        if (!picked.has(p.id)) select(p.id);
+        trashMenu(e);
+      },
+    },
+      h('div.marks', {}),
+      h('div.main', {},
+        h('div.title', { text: m.title || '(untitled)' }),
+        h('div.sub', { text: [authorsShort(m.authors), p.year].filter(Boolean).join(' · ') })),
+      h('div.files', {}, t ? h('span.badge', { text: deletedWhen(t) }) : null));
+  }));
+}
+
+function trashMenu(e: MouseEvent) {
+  const ps = pickedPapers();
+  const n = ps.length;
+  menu(e.clientX, e.clientY, [
+    { label: n > 1 ? `Put Back ${n} Papers` : 'Put Back', action: () => putBack(ps) },
+    '-',
+    { label: n > 1 ? `Delete ${n} Papers Now…` : 'Delete Now…', danger: true, action: () => deleteNow(ps) },
+  ]);
+}
+
+function renderTrashDetail(box: HTMLElement) {
+  const ps = pickedPapers();
+  if (!ps.length) {
+    box.replaceChildren(h('div.empty', {},
+      h('p', { text: trash.length ? 'Select a paper to put it back or delete it now.' : 'Papers you delete stay here, so you can put them back.' }),
+      trash.length ? h('button.danger', { text: 'Empty Recently Deleted…', onclick: () => emptyTrash() }) : null));
+    return;
+  }
+  const actions = h('div.actions', {},
+    h('button.primary', { text: ps.length > 1 ? `Put Back ${ps.length} Papers` : 'Put Back', onclick: () => putBack(ps) }),
+    h('button.danger', { text: ps.length > 1 ? `Delete ${ps.length} Papers Now…` : 'Delete Now…', onclick: () => deleteNow(ps) }));
+  if (ps.length > 1) {
+    box.replaceChildren(h('div.multi', {}, h('h3', { text: `${ps.length} papers selected` }), actions));
+    return;
+  }
+  const p = ps[0], m = p.meta, t = trashedOf(p.id);
+  box.replaceChildren(h('div.detail', {},
+    actions,
+    h('h2', { text: m.title || '(untitled)' }),
+    h('p.authors', { text: m.authors.join(', ') }),
+    h('p.venue', { text: [m.journal, m.date || p.year].filter(Boolean).join(' · ') }),
+    t ? h('p.hint', { text: `${deletedWhen(t)}. Put Back returns it to your library with its PDF, reading view, highlights and notes, on all your devices.` }) : null));
+}
+
+async function putBack(ps: Paper[]) {
+  selected = null; picked.clear();
+  after(Promise.all(ps.map((p) => api.restorePaper(p.id)))
+    .then(() => status(ps.length > 1 ? `Put back ${ps.length} papers` : `Put back “${ps[0].meta.title}”`)));
+}
+
+const foreverText = (n: number) => n === 1
+  ? 'Its PDF, reading view, highlights and notes are removed from all your devices. This can’t be undone.'
+  : 'Their PDFs, reading views, highlights and notes are removed from all your devices. This can’t be undone.';
+
+async function deleteNow(ps: Paper[]) {
+  const n = ps.length;
+  if (!(await ask(`${n === 1 ? `Delete “${ps[0].meta.title}” permanently?` : `Delete ${n} papers permanently?`} ${foreverText(n)}`,
+    { title: 'Delete Permanently', kind: 'warning', okLabel: 'Delete', cancelLabel: 'Cancel' }))) return;
+  selected = null; picked.clear();
+  after(Promise.all(ps.map((p) => api.deletePaperNow(p.id))));
+}
+
+async function emptyTrash() {
+  const all = await api.trashedPapers().catch(() => trash);
+  if (!all.length) return;
+  if (!(await ask(`Empty Recently Deleted? ${foreverText(all.length)}`,
+    { title: 'Empty Recently Deleted', kind: 'warning', okLabel: `Delete ${all.length === 1 ? '1 Paper' : `${all.length} Papers`}`, cancelLabel: 'Cancel' }))) return;
+  selected = null; picked.clear();
+  after(Promise.all(all.map((t) => api.deletePaperNow(t.paper.id))));
 }
 
 async function read(p: Paper, mode: 'reading' | 'pdf') {
@@ -645,7 +764,7 @@ const importItems = (): MenuItem[] => [
   '-',
   { label: 'Make Missing Reading Views', action: makeMissingReadingViews },
   { label: 'Tidy Library…', action: openTidy },
-  ...(query.trim() && rows.length ? [{ label: `Outline from Highlights of the ${rows.length} Search Results…`, action: () => outlineDialog(rows.map((r) => r.paper.id), `the search results for “${query.trim()}”`) }] : []),
+  ...(query.trim() && rows.length && source.kind !== 'trash' ? [{ label: `Outline from Highlights of the ${rows.length} Search Results…`, action: () => outlineDialog(rows.map((r) => r.paper.id), `the search results for “${query.trim()}”`) }] : []),
 ];
 $('#add-more').onclick = () => menuBelow($('#add-more'), importItems());
 setImportReload(() => { reload(); });
@@ -733,7 +852,7 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     picked = new Set(rows.map((r) => r.paper.id));
     paintSelection();
-  } else if (e.key === 'Enter' && selected) {
+  } else if (e.key === 'Enter' && selected && source.kind !== 'trash') {
     const p = rows.find((r) => r.paper.id === selected)?.paper;
     if (p) read(p, p.has_epub ? 'reading' : 'pdf');
   }

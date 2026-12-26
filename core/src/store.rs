@@ -56,6 +56,12 @@ pub enum OpKind {
     /// and time say who adds it and since when); None: done. The latest wins; older versions
     /// skip this op.
     SetAdding { paper: String, adding: Option<crate::model::PendingAdd> },
+    /// Moves a paper to Recently Deleted (`trashed`) or back from it. Nothing else changes: its
+    /// files stay in its folder and its highlights, notes, tags and folders in the logs, so
+    /// putting it back is this op again. When it was moved there is the op's time; the latest
+    /// wins. Older versions skip this op (they show the paper as before); deleting it for good
+    /// is `DeletePaper`, which they know.
+    SetTrashed { paper: String, trashed: bool },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -80,6 +86,19 @@ pub struct PaperState {
     pub key_claim: Option<(String, i64, String)>,
     /// Being added, or its details not found (`SetAdding`).
     pub adding: Option<crate::model::PendingAdd>,
+    /// In Recently Deleted since then (Unix ms): the time of its latest `SetTrashed`, if that
+    /// one moved it there.
+    pub trashed: Option<i64>,
+}
+
+/// A paper in Recently Deleted (`State::trashed`), with what it had.
+#[derive(Clone, Debug, Default)]
+pub struct TrashedState {
+    pub paper: PaperState,
+    /// When it was moved there (Unix ms).
+    pub at: i64,
+    /// Its highlights and notes (id -> annotation).
+    pub annotations: BTreeMap<String, Annotation>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -101,6 +120,10 @@ pub struct State {
     pub bib_fields: BTreeMap<String, Vec<(String, String)>>,
     /// The latest `SetBibtexOptions`, if any.
     pub bibtex_options: Option<crate::export::BibtexOptions>,
+    /// Papers in Recently Deleted (`SetTrashed`), id -> what they had. They are not in `papers`
+    /// (nor their annotations in `annotations`, nor their checks, BibTeX fields or citation
+    /// keys), so every list, count, search, folder, export and lookup leaves them out.
+    pub trashed: BTreeMap<String, TrashedState>,
 }
 
 impl State {
@@ -226,14 +249,31 @@ impl State {
             OpKind::SetBibtexOptions { max_authors, shown_authors } => {
                 self.bibtex_options = Some(crate::export::BibtexOptions { max_authors: *max_authors, shown_authors: *shown_authors });
             }
+            OpKind::SetTrashed { paper, trashed } => {
+                if let Some(p) = self.papers.get_mut(paper) {
+                    p.trashed = if *trashed { Some(op.at) } else { None };
+                }
+            }
         }
     }
 
-    /// Drops memberships pointing at collections that no longer exist.
+    /// Drops memberships pointing at collections that no longer exist, and moves the papers in
+    /// Recently Deleted out of `papers` into `trashed` (before the citation keys are worked
+    /// out: theirs are free while they are there; `Library::restore_paper` sees to a key taken
+    /// meanwhile).
     fn finish(&mut self) {
         let ids: BTreeSet<String> = self.collections.keys().cloned().collect();
         for p in self.papers.values_mut() {
             p.collections.retain(|c| ids.contains(c));
+        }
+        let gone: Vec<String> = self.papers.iter().filter(|(_, p)| p.trashed.is_some()).map(|(id, _)| id.clone()).collect();
+        for id in gone {
+            let Some(paper) = self.papers.remove(&id) else { continue };
+            let at = paper.trashed.unwrap_or(0);
+            let annotations = self.annotations.remove(&id).unwrap_or_default();
+            self.updates.remove(&id);
+            self.bib_fields.remove(&id);
+            self.trashed.insert(id, TrashedState { paper, at, annotations });
         }
         self.assign_cite_keys();
     }
@@ -326,12 +366,50 @@ impl Store {
 
     /// Writes a blob atomically (temp file + rename) so a half-written file never syncs.
     pub fn write_file(&self, id: &str, kind: FileKind, data: &[u8]) -> Result<()> {
+        self.write_named(id, kind.file_name(), data)
+    }
+
+    /// `write_file` for any file in the paper's folder ("ink-page-3.drawing").
+    pub fn write_named(&self, id: &str, name: &str, data: &[u8]) -> Result<()> {
+        if name.is_empty() || name.contains('/') || name.contains('\\') || name.starts_with('.') {
+            return Err(CoreError::Invalid(format!("not a paper file's name: {name}")));
+        }
         let dir = self.paper_dir(id);
         fs::create_dir_all(&dir)?;
-        let tmp = dir.join(format!(".{}.tmp-{}", kind.file_name(), self.device));
+        let tmp = dir.join(format!(".{name}.tmp-{}", self.device));
         fs::write(&tmp, data)?;
-        fs::rename(&tmp, dir.join(kind.file_name()))?;
+        fs::rename(&tmp, dir.join(name))?;
         Ok(())
+    }
+
+    /// Everything in a paper's folder, wherever it is: file (or folder) name -> on this device.
+    /// An iCloud placeholder (".paper.pdf.icloud") and a file only in the Google Drive folder of
+    /// a library synced on demand (`remote`) count under the file's own name, as not on this
+    /// device. Hidden and temporary files (".name.tmp-…") are left out.
+    pub fn paper_files(&self, id: &str) -> BTreeMap<String, bool> {
+        let mut out = BTreeMap::new();
+        if let Ok(rd) = fs::read_dir(self.paper_dir(id)) {
+            for e in rd.filter_map(|e| e.ok()) {
+                let n = e.file_name().to_string_lossy().to_string();
+                if let Some(name) = n.strip_prefix('.').and_then(|s| s.strip_suffix(".icloud")) {
+                    if !name.is_empty() {
+                        out.entry(name.to_string()).or_insert(false);
+                    }
+                } else if !n.starts_with('.') {
+                    out.insert(n.clone(), true);
+                }
+            }
+        }
+        let prefix = format!("papers/{id}/");
+        for r in &self.remote {
+            if let Some(rest) = r.strip_prefix(&prefix) {
+                let top = rest.split('/').next().unwrap_or(rest);
+                if !top.is_empty() && !top.starts_with('.') {
+                    out.entry(top.to_string()).or_insert(false);
+                }
+            }
+        }
+        out
     }
 
     pub fn append(&mut self, kind: OpKind) -> Result<Op> {
@@ -396,7 +474,7 @@ impl Store {
                     Ok(op) => ops.push(op),
                     // a partially synced or written last line is skipped and picked up on the next refresh
                     Err(_) if i + 1 == lines.len() && !text.ends_with('\n') => {}
-                    // an op a newer version wrote (one this version doesn't know) isn't damage: skipped
+                    // written by a newer version (an op or a kind this one doesn't know): skipped
                     // quietly, as every version skips what was added after it
                     Err(e) if written_by_newer(&e) => {}
                     Err(_) => {

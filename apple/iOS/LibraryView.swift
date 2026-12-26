@@ -125,15 +125,16 @@ struct LibraryView: View {
             Group {
                 if model.source == .discover { DiscoverListIOS() }
                 else if model.source == .alerts { WatchInbox(selection: .constant(nil)).listStyle(.insetGrouped) }
+                else if model.source == .trash { RecentlyDeletedScreen() }
                 else { libraryList }
             }
             .navigationTitle(model.sourceTitle)
             // from the destination, not model.source: toggling .searchable after the push left an empty
             // search capsule at the bottom of New for You
-            .modifier(LibrarySearch(enabled: item != .alerts))
+            .modifier(LibrarySearch(enabled: item != .alerts && item != .trash))
             .onSubmit(of: .search) { if model.source == .discover { Task { await model.discover(model.query) } } }
             .toolbar {
-                if model.source != .alerts && model.source != .discover {
+                if model.source != .alerts && model.source != .discover && model.source != .trash {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Picker("Sort", selection: $model.sort) {
@@ -268,6 +269,11 @@ struct LibraryHome: View {
             place(.starred, "Starred", "star", count: model.counts.starred)
             place(.mustRead, "Must Read", "bookmark", count: model.counts.mustRead)
             place(.unread, "Unread", "smallcircle.filled.circle", count: model.counts.unread)
+            // only while it has papers (or is shown)
+            if !model.trashed.isEmpty || model.source == .trash {
+                place(.trash, "Recently Deleted", "trash", count: model.trashed.count)
+                    .accessibilityHint("Deleted papers, kept until you delete them for good")
+            }
         }
         Section {
             place(.alerts, "New for You", "bell.badge", count: center.newCount, badge: true)
