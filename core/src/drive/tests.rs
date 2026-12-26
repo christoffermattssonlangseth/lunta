@@ -701,6 +701,38 @@ fn ignores_dot_files_and_unknown_folders() {
     assert!(!ph.root.join("papers/abc/.paper.pdf.tmp-mac").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn an_unreadable_folder_here_is_not_a_deletion() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new();
+    let ph = w.api("phone");
+    let a = ph.lib.add_paper(meta("Alpha", ""), Some(b"pdf".to_vec()), None, None).unwrap();
+    ph.sync();
+    let dir = ph.root.join("papers").join(&a.id);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+    let r = ph.syncer.as_ref().unwrap().sync_now();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(read(&w.remote.join("papers").join(&a.id).join("paper.pdf")), b"pdf");
+    assert_eq!(ph.sync().deleted_remote, 0);
+}
+
+#[test]
+fn a_file_only_in_icloud_is_not_a_deletion() {
+    let w = World::new();
+    let ph = w.api("phone");
+    let a = ph.lib.add_paper(meta("Alpha", ""), Some(b"pdf".to_vec()), None, None).unwrap();
+    ph.sync();
+    // iCloud evicted the PDF from this Mac and left its placeholder
+    let dir = ph.root.join("papers").join(&a.id);
+    fs::rename(dir.join("paper.pdf"), dir.join(".paper.pdf.icloud")).unwrap();
+    let r = ph.sync();
+    assert_eq!((r.deleted_remote, r.downloaded), (0, 0), "{r:?}");
+    assert_eq!(read(&w.remote.join("papers").join(&a.id).join("paper.pdf")), b"pdf");
+    assert!(!dir.join("paper.pdf").exists());
+}
+
 // ---- Google Drive client against the in-memory mock ----
 
 mod gdrive_mock {

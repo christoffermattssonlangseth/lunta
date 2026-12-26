@@ -30,12 +30,22 @@ pub fn hex(b: &[u8]) -> String {
 
 /// (size, modified time in ms since the epoch) of a file.
 pub fn file_sig(p: &Path) -> Option<(u64, i64)> {
-    let m = fs::metadata(p).ok()?;
+    file_sig_checked(p).ok().flatten()
+}
+
+/// As `file_sig`, telling "not a file here" (`Ok(None)`: gone, or a folder) from "can't tell"
+/// (`Err`: no permission, I/O error). A time before 1970 counts as 0.
+pub fn file_sig_checked(p: &Path) -> std::io::Result<Option<(u64, i64)>> {
+    let m = match fs::metadata(p) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
     if !m.is_file() {
-        return None;
+        return Ok(None);
     }
-    let mt = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64;
-    Some((m.len(), mt))
+    let mt = m.modified()?.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    Ok(Some((m.len(), mt)))
 }
 
 pub fn set_mtime(p: &Path, ms: i64) {

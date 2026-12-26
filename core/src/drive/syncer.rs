@@ -184,6 +184,14 @@ fn first_sync_heading(plan: &[(String, Decision)], papers: usize) -> Option<Stri
     Some(if up > down { format!("Uploading your library{n}…") } else { format!("Getting your library{n}…") })
 }
 
+#[derive(Default)]
+struct LocalScan {
+    /// path -> (size, mtime)
+    files: BTreeMap<String, (u64, i64)>,
+    /// Paths that are here only as iCloud placeholders: present, contents unknown.
+    placeholders: BTreeSet<String>,
+}
+
 enum Decision {
     Nothing,
     Upload,
@@ -269,39 +277,63 @@ impl Syncer {
         write_atomic(&self.opts.state_path, &json)
     }
 
-    fn scan_local(&self) -> BTreeMap<String, (u64, i64)> {
-        let mut out = BTreeMap::new();
-        let mut visit = |dir: PathBuf, prefix: String| {
-            if let Ok(rd) = fs::read_dir(&dir) {
-                for e in rd.flatten() {
-                    let name = e.file_name().to_string_lossy().to_string();
-                    let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
-                    if self.classify(&rel).is_some() {
-                        if let Some(sig) = file_sig(&e.path()) {
-                            out.insert(rel, sig);
-                        }
+    /// The library's files here. Any folder, entry or file that can't be read (other than one
+    /// that is gone) is an error: a file left out would be taken for one deleted here.
+    fn scan_local(&self) -> Result<LocalScan> {
+        let mut out = LocalScan::default();
+        let fail = |p: &Path, e: std::io::Error| CoreError::Io(format!("can't read {}: {e}", p.display()));
+        let read_dir = |dir: &Path| match fs::read_dir(dir) {
+            Ok(rd) => Ok(Some(rd)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(fail(dir, e)),
+        };
+        let mut visit = |dir: PathBuf, prefix: String| -> Result<()> {
+            let Some(rd) = read_dir(&dir)? else { return Ok(()) };
+            for e in rd {
+                let e = e.map_err(|e| fail(&dir, e))?;
+                let name = e.file_name().to_string_lossy().to_string();
+                let rel = |n: &str| if prefix.is_empty() { n.to_string() } else { format!("{prefix}/{n}") };
+                // iCloud's stand-in for a file not downloaded to this Mac (".paper.pdf.icloud")
+                if let Some(real) = name.strip_prefix('.').and_then(|n| n.strip_suffix(".icloud")) {
+                    if self.classify(&rel(real)).is_some() {
+                        out.placeholders.insert(rel(real));
+                    }
+                    continue;
+                }
+                let rel = rel(&name);
+                if self.classify(&rel).is_some() {
+                    if let Some(sig) = file_sig_checked(&e.path()).map_err(|err| fail(&e.path(), err))? {
+                        out.files.insert(rel, sig);
                     }
                 }
             }
+            Ok(())
         };
-        visit(self.root.clone(), String::new());
-        visit(self.root.join("ops"), "ops".into());
-        visit(self.root.join("positions"), "positions".into());
-        if let Ok(rd) = fs::read_dir(self.root.join("papers")) {
-            for e in rd.flatten() {
-                if e.path().is_dir() {
+        visit(self.root.clone(), String::new())?;
+        visit(self.root.join("ops"), "ops".into())?;
+        visit(self.root.join("positions"), "positions".into())?;
+        let papers = self.root.join("papers");
+        if let Some(rd) = read_dir(&papers)? {
+            for e in rd {
+                let e = e.map_err(|e| fail(&papers, e))?;
+                let is_dir = match fs::metadata(e.path()) {
+                    Ok(m) => m.is_dir(),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+                    Err(err) => return Err(fail(&e.path(), err)),
+                };
+                if is_dir {
                     let id = e.file_name().to_string_lossy().to_string();
-                    visit(e.path(), format!("papers/{id}"));
+                    visit(e.path(), format!("papers/{id}"))?;
                 }
             }
         }
-        out
+        Ok(out)
     }
 
     /// Offline summary (no network): what the next sync would transfer.
     pub fn status(&self) -> SyncStatus {
         let st = self.state.lock().unwrap();
-        let local = self.scan_local();
+        let local = self.scan_local().map(|l| l.files).unwrap_or_default();
         let mut s = SyncStatus { remote: self.remote.describe(), last_sync_ms: st.last_sync_ms, tracked_files: st.synced.len() as u32, ..Default::default() };
         for (p, sig) in &local {
             let k = self.classify(p).unwrap();
@@ -329,6 +361,9 @@ impl Syncer {
     pub fn sync_now(&self) -> Result<SyncReport> {
         let mut st = self.state.lock().unwrap();
         let mut rep = SyncReport { started_ms: now_ms(), ..Default::default() };
+
+        // 0. what is here (an unreadable folder fails the sync: its files would look deleted)
+        let LocalScan { files: local, placeholders } = self.scan_local()?;
 
         // 1. what is on the remote now
         let listing = self.remote.list(st.cursor.as_deref())?;
@@ -365,7 +400,6 @@ impl Syncer {
 
         // 2. decide per path
         let first = st.synced.is_empty();
-        let local = self.scan_local();
         let mut paths: BTreeSet<String> = local.keys().cloned().collect();
         paths.extend(st.remote.keys().cloned());
         paths.extend(st.synced.keys().filter(|p| self.classify(p).is_some()).cloned());
@@ -384,6 +418,9 @@ impl Syncer {
 
         let mut plan: Vec<(String, Decision)> = Vec::new();
         for (_, p) in order {
+            if !local.contains_key(&p) && placeholders.contains(&p) {
+                continue; // in iCloud but not downloaded to this Mac: neither deleted nor to be replaced
+            }
             match self.decide(&mut st, &p, local.get(&p).copied(), &mut rep) {
                 Ok(Decision::Nothing) => {}
                 Ok(d) => plan.push((p, d)),
@@ -619,7 +656,6 @@ impl Syncer {
             let _ = fs::copy(self.abs(p), dir.join(format!("{}-{}", now_ms(), p.replace('/', "_"))));
         }
     }
-
     /// Remembers that local and `r` are the same now.
     fn record(&self, st: &mut SyncState, p: &str, r: RemoteFile, local_present: bool) {
         let (size, mtime) = if local_present { file_sig(&self.abs(p)).unwrap_or((0, 0)) } else { (0, 0) };
