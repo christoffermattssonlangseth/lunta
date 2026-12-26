@@ -737,8 +737,35 @@ fn merge(s: &mut FeedsState, add: Vec<SiteItem>, now: i64) -> u32 {
 
 /// Follows the feed at an address (found as [`find`] finds it); its posts are in the list at
 /// once. What was followed (`followed` true: it was already).
+/// Whether an address carries a login: a user name or password before the host, or a query
+/// parameter named like a key or token (Substack's and Patreon's private feeds, ?token=…). Followed
+/// sites are kept in the library folder, which syncs to every device, so such an address isn't
+/// followed.
+pub fn has_credentials(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return true;
+    }
+    let Some((_, query)) = rest.split_once('?') else { return false };
+    let query = query.split('#').next().unwrap_or("");
+    const NAMES: [&str; 12] = ["token", "key", "apikey", "api_key", "auth", "secret", "password", "pass", "access", "sig", "signature", "session"];
+    query.split('&').any(|kv| {
+        let name = kv.split('=').next().unwrap_or("").to_ascii_lowercase();
+        NAMES.iter().any(|n| name == *n || name.ends_with(&format!("_{n}")) || name.ends_with(&format!("-{n}")) || name.starts_with(&format!("{n}_")))
+    })
+}
+
+const PRIVATE_FEED: &str = "This address has a private key or login in it. Followed sites sync to all your devices, so Lunta doesn't follow private feeds.";
+
 pub fn follow(lib: Option<&Library>, files: &Files, fetcher: &dyn Fetcher, address: &str, now: i64) -> std::result::Result<FeedPreview, String> {
+    if has_credentials(address) {
+        return Err(PRIVATE_FEED.into());
+    }
     let f = find(fetcher, address)?;
+    if has_credentials(&f.feed_url) {
+        return Err(PRIVATE_FEED.into());
+    }
     let key = webmeta::url_key(&f.feed_url);
     if read(files).sites.iter().any(|x| webmeta::url_key(&x.feed_url) == key) {
         return Ok(preview(&f, true));
@@ -1147,6 +1174,17 @@ mod tests {
     //! pages, and follows and looks on recorded answers (no network).
 
     use super::*;
+
+    #[test]
+    fn private_feeds_are_not_followed() {
+        for private in ["https://example.substack.com/feed?token=abc123", "https://user:pw@blog.example.org/rss",
+                        "https://www.patreon.com/rss/lab?auth=xyz", "https://a.org/feed.xml?x=1&api_key=k", "https://a.org/f?access_token=t"] {
+            assert!(super::has_credentials(private), "{private}");
+        }
+        for public in ["https://www.nature.com/nature.rss", "https://a.org/feed?page=2&format=rss", "https://a.org/@lab/feed", "https://keyword.org/rss"] {
+            assert!(!super::has_credentials(public), "{public}");
+        }
+    }
 
     const RSS2: &str = include_str!("testdata/feeds/rss2.xml");
     const RDF: &str = include_str!("testdata/feeds/rdf.xml");
