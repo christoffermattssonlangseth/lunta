@@ -456,8 +456,22 @@ pub fn bibtex_with(papers: &[Paper], options: BibtexOptions, own: &std::collecti
                 field("note", &format!("Accessed {}", m.accessed));
             }
         }
-        // the researcher's own fields win
+        // the paper's keywords; Lunta's tags stay private (an export is often shared with
+        // co-authors or a journal, and tags like "weak methods" aren't for them)
+        let keywords = keywords_and_tags(&m.keywords, &[]);
+        field("keywords", &keywords.iter().map(|k| bib_escape(k)).collect::<Vec<_>>().join(", "));
+        // the researcher's own fields win (their keywords are kept, with the tags added)
         for (k, v) in own.get(&p.id).map(|v| v.as_slice()).unwrap_or(&[]) {
+            if k.eq_ignore_ascii_case("keywords") {
+                let theirs: Vec<String> = v.split([',', ';']).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+                let ours: Vec<String> = keywords.iter().map(|k| bib_escape(k)).collect();
+                let merged = keywords_and_tags(&theirs, &ours).join(", ");
+                match fields.iter_mut().find(|(n, _)| n == "keywords") {
+                    Some(f) => f.1 = merged,
+                    None => fields.push(("keywords".into(), merged)),
+                }
+                continue;
+            }
             match fields.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(k)) {
                 Some(f) => f.1 = v.clone(),
                 None => fields.push((k.clone(), v.clone())),
@@ -535,10 +549,24 @@ pub fn ris(papers: &[Paper]) -> String {
         // the day a web page was read (Zotero's and EndNote's "Accessed")
         line("Y2", &m.accessed.replace('-', "/"));
         line("AB", &m.abstract_text);
-        for k in &m.keywords {
-            line("KW", k);
+        for k in keywords_and_tags(&m.keywords, &[]) {
+            line("KW", &k);
         }
         out += "ER  - \r\n\r\n";
+    }
+    out
+}
+
+/// A paper's keywords, then its tags that aren't among them already (in any case): what an
+/// export writes as its keywords (BibTeX `keywords`, RIS `KW`), where Zotero and other reference
+/// managers read their tags.
+pub fn keywords_and_tags(keywords: &[String], tags: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for k in keywords.iter().chain(tags) {
+        let k = k.trim();
+        if !k.is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(k)) {
+            out.push(k.to_string());
+        }
     }
     out
 }
@@ -564,6 +592,38 @@ pub fn citation(p: &Paper, style: CitationStyle) -> String {
     // titles and names in capitals in proper case (the library keeps them as they are)
     let fixed = Paper { meta: crate::worktype::for_export(&p.meta), ..p.clone() };
     no_stop_after_question(&styled(&fixed, style))
+}
+
+/// "(Smith, 2021)", "(Smith & Lee, 2021)", "(Smith et al., 2021)": an APA in-text citation; a short
+/// title without authors, "n.d." without a year.
+pub fn in_text_citation(m: &PaperMeta) -> String {
+    let fam = |a: &String| split_name(a).0;
+    let who = match m.authors.len() {
+        0 => {
+            let t: Vec<&str> = m.title.split_whitespace().take(4).collect();
+            if t.is_empty() { "Anonymous".to_string() } else { format!("“{}”", t.join(" ")) }
+        }
+        1 => fam(&m.authors[0]),
+        2 => format!("{} & {}", fam(&m.authors[0]), fam(&m.authors[1])),
+        _ => format!("{} et al.", fam(&m.authors[0])),
+    };
+    let y = m.year();
+    format!("({who}, {})", if y.trim().is_empty() { "n.d.".to_string() } else { y.trim().to_string() })
+}
+
+/// Copy with Citation (`Library::quote_with_citation`): “quote” (Smith et al., 2021), then the
+/// paper's link in the apps on a line of its own (with the highlight, when there is one).
+pub fn quote_with_citation(p: &Paper, quote: &str, annotation: &str) -> String {
+    // one line; quotation marks the passage itself starts and ends with are left to the ones put round it
+    let one = quote.split_whitespace().collect::<Vec<_>>().join(" ");
+    let q = one.trim_matches(|c: char| matches!(c, '"' | '“' | '”' | '„' | '«' | '»'));
+    let mut link = crate::outline::paper_link(&p.id);
+    let a: String = annotation.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    if !a.is_empty() {
+        link.push_str("&highlight=");
+        link.push_str(&a);
+    }
+    format!("“{q}” {}\n{link}", in_text_citation(&p.meta))
 }
 
 /// A title that ends with a question or exclamation mark takes no full stop after it: "Is it a

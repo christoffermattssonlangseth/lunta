@@ -23,8 +23,12 @@ async function lib() {
   return { pdfjs, v };
 }
 
-/** Shows the paper's PDF in `host`; `open` opens another paper (a citation card's Open in Lunta). */
-export async function showPdf(host: HTMLElement, id: string, open: (id: string) => void = () => {}) {
+/** Told when the pages are laid out (`ready`) and when the page shown changes (0 is the first). */
+export interface PdfPages { ready: () => void; changed: (page: number) => void }
+
+/** Shows the paper's PDF in `host`; `open` opens another paper (a citation card's Open in Lunta);
+ *  `pages` follows its pages (the reading position, reader.ts). */
+export async function showPdf(host: HTMLElement, id: string, open: (id: string) => void = () => {}, pages?: PdfPages) {
   const { pdfjs, v } = await lib();
   const data = new Uint8Array(await api.pdfBytes(id));
   const container = document.createElement('div');
@@ -51,11 +55,27 @@ export async function showPdf(host: HTMLElement, id: string, open: (id: string) 
   linkService.setViewer(viewer);
   // a clicked citation: its reference in a card instead of the jump (pdfcite.ts)
   attachCitations({ container, linkService, doc: () => doc, id, open });
-  eventBus.on('pagesinit', () => { viewer.currentScaleValue = 'page-width'; });
+  eventBus.on('pagesinit', () => { viewer.currentScaleValue = 'page-width'; pages?.ready(); });
+  eventBus.on('pagechanging', (e: any) => { if (typeof e.pageNumber === 'number') pages?.changed(e.pageNumber - 1); });
   doc = await pdfjs.getDocument({ data, isEvalSupported: false }).promise;
   viewer.setDocument(doc);
   linkService.setDocument(doc, null);
   if (import.meta.env.DEV) (window as any).__pdf = { viewer, doc };
+}
+
+/** The page shown (0 is the first), or null with no PDF. */
+export function pdfPage(): number | null {
+  return viewer && doc ? Math.max(0, (viewer.currentPageNumber || 1) - 1) : null;
+}
+
+/** Goes to a page (0 is the first), kept within the document. */
+export function pdfGoToPage(page: number) {
+  if (viewer && doc) viewer.currentPageNumber = Math.min(doc.numPages, Math.max(1, Math.floor(page) + 1));
+}
+
+/** The number of pages, 0 with no PDF. */
+export function pdfPageCount(): number {
+  return doc?.numPages || 0;
 }
 
 export function pdfZoom(f: number) {

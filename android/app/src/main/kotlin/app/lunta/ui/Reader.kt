@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
@@ -183,7 +184,9 @@ private fun EpubReader(model: AppModel, paper: Paper) {
         val items = org.json.JSONArray()
         for (a in list.filter { it.location == "epub" }) {
             items.put(JSONObject().put("id", a.id).put("quote", a.quote).put("prefix", a.prefix).put("suffix", a.suffix)
-                .put("color", a.color).put("note", a.note).put("start", a.position.toIntOrNull() ?: 0))
+                .put("color", a.color).put("note", a.note).put("start", a.position.toIntOrNull() ?: 0)
+                // an explanation is marked as one (a faint tint and a ✦); tapping it shows it (ExplanationDialog)
+                .put("ex", a.isExplanation()))
         }
         js("luntaApplyAnnotations(${JSONObject.quote(items.toString())})")
         // a badge on each figure's card for the regions marked on it
@@ -214,7 +217,7 @@ private fun EpubReader(model: AppModel, paper: Paper) {
         if (spot != null && spot.offset > 300) {
             delay(350)
             js("luntaScrollToOffset(${spot.offset})")
-            resumeNote = if (spot.mine) "Continuing where you left off" else "Continuing where you left off on your ${spot.device}"
+            resumeNote = spot.from?.let { "Continuing where you left off on $it" } ?: "Continuing where you left off"
             delay(300)
         }
         restored = true
@@ -237,6 +240,16 @@ private fun EpubReader(model: AppModel, paper: Paper) {
             o.optString("quote"), o.optString("prefix"), o.optString("suffix"), "", 0, 0,
         )
         return withContext(Dispatchers.IO) { lib.saveAnnotation(a) }
+    }
+
+    /** Copy with Citation: the selected passage in curly quotes, cited author–year, with the paper's lunta://
+     *  link on the next line (core quote_with_citation). */
+    suspend fun copySelectionWithCitation() {
+        val quote = jsString("luntaSelection()")()?.let { runCatching { JSONObject(it).optString("quote") }.getOrNull() }?.takeIf { it.isNotBlank() }
+            ?: jsString("String(window.getSelection() || '')")()?.takeIf { it.isNotBlank() }
+            ?: run { model.info = "Select some text first."; return }
+        val text = withContext(Dispatchers.IO) { lib.quoteWithCitation(id, quote, "") } ?: return
+        copyText(ctx, "quote with its citation", text)
     }
 
     suspend fun addHighlight(color: String, thenEdit: Boolean = false) {
@@ -368,6 +381,12 @@ private fun EpubReader(model: AppModel, paper: Paper) {
                     val s = v as? String ?: return@launch
                     if (s == "__ready__") pageReady()
                     else if (s.startsWith("__hl__")) autoHighlight(s.removePrefix("__hl__").removePrefix(":"))
+                    else if (s.startsWith("__ex__:")) {
+                        // an explained passage tapped (Explain.swift)
+                        val ex = s.removePrefix("__ex__:")
+                        withContext(Dispatchers.IO) { lib.annotations(id) }.firstOrNull { it.id == ex }?.let { editing = it }
+                    }
+                    else if (s.startsWith("__")) Unit   // the page's other messages (__ctx__, …) aren't highlights
                     else withContext(Dispatchers.IO) { lib.annotations(id) }.firstOrNull { it.id == s }?.let { editing = it }
                 }
                 "page" -> if (v == "hello") scope.launch { js("luntaSetPaged(${model.settings.readerPaged}, 30, 40, false)") }
@@ -565,6 +584,7 @@ private fun EpubReader(model: AppModel, paper: Paper) {
                         Box(Modifier.size(34.dp).clip(CircleShape).background(HighlightColors.getValue(c)).clickable { scope.launch { addHighlight(c) } }.semantics { contentDescription = "Highlight $c" })
                     }
                     TextButton({ scope.launch { addHighlight("yellow", thenEdit = true) } }) { Icon(Icons.Outlined.EditNote, null); Spacer(Modifier.width(4.dp)); Text("Note") }
+                    IconButton({ scope.launch { copySelectionWithCitation() } }) { Icon(Icons.Filled.FormatQuote, "Copy with citation") }
                 }
             }
         }
@@ -639,11 +659,16 @@ private fun EpubReader(model: AppModel, paper: Paper) {
                     }.padding(horizontal = 24.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
-                    Box(Modifier.padding(top = 2.dp).width(4.dp).height(40.dp).clip(CircleShape).background(HighlightColors[a.color] ?: HighlightColors.getValue("yellow")))
+                    val ex = a.isExplanation()
+                    Box(Modifier.padding(top = 2.dp).width(4.dp).height(40.dp).clip(CircleShape).background(if (ex) ExplanationColor else HighlightColors[a.color] ?: HighlightColors.getValue("yellow")))
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(a.quote.trim(), style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
-                        if (a.note.isNotBlank()) Text("✎ ${a.note.trim()}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        if (ex) {
+                            Text("✦ Explanation · ${a.explainedBy()}", style = MaterialTheme.typography.labelMedium, color = ExplanationColor)
+                            Text(a.note.trim(), style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        else if (a.note.isNotBlank()) Text("✎ ${a.note.trim()}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                         if (a.location != "epub") Text("in the PDF", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
                     }
                     IconButton({ editing = a }) { Icon(Icons.Outlined.Edit, "Edit") }
@@ -654,7 +679,9 @@ private fun EpubReader(model: AppModel, paper: Paper) {
                 TextButton({
                     val md = "## ${paper.meta.title}\n\n" + sorted.joinToString("") {
                         val head = if (it.isFigureMark()) "**${figureMarkTitle(it)}**" + (if (it.suffix.isNotBlank()) " — ${it.suffix}" else "") else it.quote.trim()
-                        "> $head\n${if (it.note.isNotBlank()) "\n${it.note.trim()}\n" else ""}\n"
+                        // an explanation marked as a model's, as Export Comments marks it (core/src/comments.rs)
+                        if (it.isExplanation()) "> $head\n\nExplanation written by ${it.color.trim().ifBlank { null }?.let { m -> "$m, a language model" } ?: "a language model"}:\n\n${it.note.trim()}\n\n"
+                        else "> $head\n${if (it.note.isNotBlank()) "\n${it.note.trim()}\n" else ""}\n"
                     }
                     copyText(ctx, "highlights as Markdown", md)
                 }, Modifier.padding(horizontal = 16.dp)) { Text("Copy all as Markdown") }
@@ -786,7 +813,13 @@ private fun EpubReader(model: AppModel, paper: Paper) {
             }
         })
     }
-    editing?.takeIf { !it.isFigureMark() }?.let { a ->
+    // an explanation: read-only (its colour is the model that wrote it; the highlight editor would overwrite it)
+    editing?.takeIf { it.isExplanation() }?.let { a ->
+        ExplanationDialog(a, { editing = null }, onRemove = {
+            scope.launch { withContext(Dispatchers.IO) { lib.deleteAnnotation(a.paperId, a.id) }; editing = null; model.reload(); refreshHighlights() }
+        })
+    }
+    editing?.takeIf { !it.isFigureMark() && !it.isExplanation() }?.let { a ->
         AnnotationDialog(a, ctx, { editing = null }, onDelete = {
             scope.launch { withContext(Dispatchers.IO) { lib.deleteAnnotation(a.paperId, a.id) }; editing = null; model.reload(); refreshHighlights() }
         }, onSave = { color, note ->
@@ -796,6 +829,9 @@ private fun EpubReader(model: AppModel, paper: Paper) {
                 }
                 editing = null; model.reload(); refreshHighlights()
             }
+        }, onCopyCited = {
+            // the link opens the paper at this highlight on the Mac
+            scope.launch { withContext(Dispatchers.IO) { lib.quoteWithCitation(a.paperId, a.quote, a.id) }?.let { copyText(ctx, "quote with its citation", it) } }
         })
     }
 
@@ -844,7 +880,7 @@ private fun FindBar(query: String, onQuery: (String) -> Unit, result: FindResult
 }
 
 @Composable
-private fun AnnotationDialog(a: Annotation, ctx: android.content.Context, onDismiss: () -> Unit, onDelete: () -> Unit, onSave: (String, String) -> Unit) {
+private fun AnnotationDialog(a: Annotation, ctx: android.content.Context, onDismiss: () -> Unit, onDelete: () -> Unit, onSave: (String, String) -> Unit, onCopyCited: () -> Unit = {}) {
     var color by remember { mutableStateOf(a.color.ifBlank { "yellow" }) }
     var note by remember { mutableStateOf(a.note.trim()) }
     AlertDialog(
@@ -866,6 +902,7 @@ private fun AnnotationDialog(a: Annotation, ctx: android.content.Context, onDism
                 OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), label = { Text("Note") }, minLines = 3)
                 Row {
                     TextButton({ copyText(ctx, "quote", a.quote.trim()) }) { Text("Copy quote") }
+                    TextButton({ onCopyCited() }) { Text("With citation") }
                     TextButton(onDelete, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete") }
                 }
             }
@@ -873,6 +910,63 @@ private fun AnnotationDialog(a: Annotation, ctx: android.content.Context, onDism
         confirmButton = { TextButton({ onSave(color, note) }) { Text("Save") } },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
     )
+}
+
+/** A language model's explanation of a passage (Explain on the Mac and iPhone, Explain.swift): its text is the
+ *  note and its colour the model that wrote it. One that quotes nothing is the paper's own summary. */
+fun Annotation.isExplanation() = kind == AnnotationKind.EXPLANATION && quote.isNotBlank()
+
+/** Who wrote an explanation ("a language model" if it doesn't say). */
+fun Annotation.explainedBy() = color.trim().ifBlank { "a language model" }
+
+/** The reading view's purple for explanations (Highlights.swift's m-ex). */
+val ExplanationColor = Color(0xFF7360D8)
+
+/** An explanation, read-only (ExplanationSheet in Explain.swift): the passage, the text, who wrote it, Remove. */
+@Composable
+private fun ExplanationDialog(a: Annotation, onDismiss: () -> Unit, onRemove: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Explanation") },
+        text = {
+            Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                Text("“${a.quote.trim()}”", style = MaterialTheme.typography.bodySmall, maxLines = 6, overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                for (p in a.note.split(Regex("\\n\\s*\\n")).map { it.trim() }.filter { it.isNotEmpty() }) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(boldMarkdown(p), style = MaterialTheme.typography.bodyMedium)
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("✦ Written by ${a.explainedBy()}: check it against the paper.", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = { TextButton(onDismiss) { Text("Done") } },
+        dismissButton = { TextButton(onRemove, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Remove") } },
+    )
+}
+
+/** A paragraph with the model's **bold** kept as bold. */
+private fun boldMarkdown(p: String) = androidx.compose.ui.text.buildAnnotatedString {
+    for (part in splitBold(p)) {
+        if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+            pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
+            append(part.substring(2, part.length - 2)); pop()
+        } else append(part)
+    }
+}
+
+/** `p` cut into plain runs and **bold** runs, in order. */
+private fun splitBold(p: String): List<String> {
+    val out = mutableListOf<String>()
+    var at = 0
+    for (m in Regex("\\*\\*[^*]+\\*\\*").findAll(p)) {
+        if (m.range.first > at) out += p.substring(at, m.range.first)
+        out += m.value
+        at = m.range.last + 1
+    }
+    if (at < p.length) out += p.substring(at)
+    return out
 }
 
 /** A region marked on a figure (core figmark.rs: location "figure"). */

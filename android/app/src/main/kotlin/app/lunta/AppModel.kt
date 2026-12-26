@@ -101,6 +101,8 @@ class AppModel(val app: Application) {
         private set
     /** Something the last sync wants the user to know (files adopted for the narrower Drive access). */
     var syncNotice by mutableStateOf<String?>(null)
+    /** Damaged records in the library's change logs (core log_problems), as of the last reload: Settings says so. */
+    var logProblems by mutableStateOf<List<uniffi.lunta_core.LogProblem>>(emptyList())
     /** The last sync failed in a way only signing in again fixes (expired or removed grant, Drive unticked). */
     var driveNeedsSignIn by mutableStateOf(false)
         private set
@@ -377,6 +379,8 @@ class AppModel(val app: Application) {
         }
         papers = ps; collections = cols; tags = tg; smartFolders = sf
         trashed = withContext(Dispatchers.IO) { lib.trashedPapers() }
+        val damaged = withContext(Dispatchers.IO) { lib.logProblems() }
+        if (damaged != logProblems) logProblems = damaged
         // papers whose details weren't found (kept in the library: from before a relaunch, or another
         // device), and those of adds going on here as they are
         val problems = withContext(Dispatchers.IO) { lib.addProblems() }.toMutableMap()

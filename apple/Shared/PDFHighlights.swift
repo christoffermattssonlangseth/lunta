@@ -473,6 +473,8 @@ struct PDFReader: View {
     /// Two pages side by side (iPad, a wide reader): the reader's choice, kept by its window.
     var spread = false
     @StateObject private var citations = PDFCitations()
+    /// The page read, kept and offered on the other devices (ReadingPosition.swift).
+    @StateObject private var place = PDFPlaceKeeper()
     #if os(macOS)
     /// The current highlight colour while highlight mode is on.
     let highlightModeColor: HighlightColor?
@@ -518,6 +520,11 @@ struct PDFReader: View {
                 }
             }
             .animation(.easeOut(duration: 0.15), value: showsHighlightBar)
+            // "Continue on page 12 (from your Mac)"
+            .overlay(alignment: .top) { PDFPlaceNote(place: place) }
+            .onChange(of: highlighter.document, initial: true) { _, d in
+                if d != nil, let v = highlighter.view { place.attach(v, paper: paperID, root: model.libraryURL) }
+            }
             .onAppear {
                 highlighter.onTap = { id in if let a = model.annotations(paperID).first(where: { $0.id == id }) { onEdit(a) } }
                 highlighter.currentColor = { id in model.annotations(paperID).first { $0.id == id }.flatMap { HighlightColor(rawValue: $0.color) } }
@@ -529,6 +536,8 @@ struct PDFReader: View {
                 // after the document has loaded its pages
                 DispatchQueue.main.async {
                     highlighter.apply(model.annotations(paperID))
+                    // (shown again after onDisappear, the same document: onChange doesn't come)
+                    if highlighter.document != nil, let v = highlighter.view { place.attach(v, paper: paperID, root: model.libraryURL) }
                     #if DEBUG
                     highlighter.selectAcrossPagesForTest()
                     #endif
@@ -537,7 +546,7 @@ struct PDFReader: View {
             .onReceive(model.objectWillChange.debounce(for: .milliseconds(250), scheduler: RunLoop.main)) { _ in
                 highlighter.apply(model.annotations(paperID))
             }
-            .onDisappear { highlighter.ink.detach() }
+            .onDisappear { highlighter.ink.detach(); place.stop() }
             #if DEBUG
             .modifier(PDFMarksProbe(highlighter: highlighter))
             #endif

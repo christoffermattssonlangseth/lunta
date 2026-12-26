@@ -28,11 +28,15 @@ export interface Source { kind: 'all' | 'starred' | 'must_read' | 'unread' | 'fo
 export interface TocItem { title: string; level: number; anchor: string; }
 export interface Book { path: string; toc: TocItem[]; }
 export interface Annotation {
-  id: string; paper_id: string; kind: 'Highlight' | 'Underline' | 'Note' | 'FigureMark'; color: string; location: string;
+  id: string; paper_id: string; kind: 'Highlight' | 'Underline' | 'Note' | 'FigureMark' | 'Explanation'; color: string; location: string;
   position: string; quote: string; prefix: string; suffix: string; note: string; created: number; modified: number;
   /** A PDF highlight's place on its pages (the Apple apps'): kept as it is when the highlight is saved again. */
   spans?: string;
 }
+/** A language model's explanation of a passage (Explain on the Mac and iPhone, Explain.swift): its text is
+ *  the note, and its `color` is the model that wrote it, not a colour. One that quotes nothing is the
+ *  paper's own summary. */
+export const isExplanation = (a: Annotation) => a.kind === 'Explanation' && a.quote.trim() !== '';
 export interface PageSelection { quote: string; prefix: string; suffix: string; start: number; }
 export type CiteStyle = 'apa' | 'harvard' | 'chicago' | 'cell' | 'mla' | 'vancouver' | 'ieee' | 'ama' | 'nature' | 'science' | 'pnas' | 'acs' | 'bibtex' | 'latex' | 'ris';
 
@@ -41,6 +45,8 @@ export const api = {
   chooseLibrary: (path: string) => invoke<void>('choose_library', { path }),
   refresh: () => invoke<boolean>('refresh'),
   sidebar: () => invoke<Sidebar>('sidebar'),
+  /** Damaged records in the library's change logs (the file in ops/, its line from 1), as of the last refresh. */
+  logProblems: () => invoke<{ log: string; line: number }[]>('log_problems'),
   list: (source: Source, query: string, sort: string) => invoke<Row[]>('list', { source, query, sort }),
   paper: (id: string) => invoke<Paper | null>('paper', { id }),
   setRead: (id: string, read: boolean) => invoke<void>('set_read', { id, read }),
@@ -61,6 +67,8 @@ export const api = {
   /** Deletes for good, its files too, on every device. */
   deletePaperNow: (id: string) => invoke<void>('delete_paper_now', { id }),
   cite: (ids: string[], style: CiteStyle) => invoke<string>('cite', { ids, style }),
+  /** Copy with Citation: “quote” (Smith et al., 2021) and the paper's lunta:// link (`annotation`: a highlight's id, or ''). */
+  quoteWithCitation: (id: string, quote: string, annotation = '') => invoke<string>('quote_with_citation', { id, quote, annotation }),
   setCiteKey: (id: string, key: string) => invoke<string>('set_cite_key', { id, key }),
   /** .bib files kept up to date on this device: '*' (all papers) or folder id -> path. */
   bibFiles: () => invoke<Record<string, string>>('bib_files'),
@@ -89,8 +97,11 @@ export const api = {
     invoke<Annotation>('add_highlight', { id, selection, color, note }),
   saveAnnotation: (annotation: Annotation) => invoke<Annotation>('save_annotation', { annotation }),
   deleteAnnotation: (paper: string, id: string) => invoke<void>('delete_annotation', { paper, id }),
-  positionLatest: (id: string) => invoke<{ offset: number; device: string; mine: boolean } | null>('position_latest', { id }),
+  positionLatest: (id: string) => invoke<{ offset: number; device: string; mine: boolean; from: string | null } | null>('position_latest', { id }),
   positionSave: (id: string, offset: number) => invoke<void>('position_save', { id, offset }),
+  /** The PDF's page last read on any device (0 is the first); `from`: "your Mac", null if this device's. */
+  positionPageLatest: (id: string) => invoke<{ page: number; mine: boolean; from: string | null } | null>('position_page_latest', { id }),
+  positionPageSave: (id: string, page: number) => invoke<void>('position_page_save', { id, page }),
 };
 
 export interface SmartFolder {

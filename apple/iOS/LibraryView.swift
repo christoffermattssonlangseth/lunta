@@ -547,6 +547,8 @@ struct PaperMenuItems: View {
             }
             Button("Share…", systemImage: "square.and.arrow.up") { share(ids) }
             Button("Copy \\cite", systemImage: "doc.on.doc") { model.copyLatexCite(ids) }
+            // the paper's link in the apps (lunta://open?id=…), to paste into notes or a message
+            if let one { Button("Copy Link", systemImage: "link") { copyText("lunta://open?id=\(one.id)") } }
             DownloadMenuItems(ids: ids)
             if let one { Menu("Watch", systemImage: "bell") { WatchMenu(paper: one) } }
             Menu("Check", systemImage: "checkmark.seal") {

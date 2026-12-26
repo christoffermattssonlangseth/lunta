@@ -10,6 +10,10 @@ input[type=search] { width: 100%; box-sizing: border-box; padding: 7px 9px; bord
 .hit.on { border-color: var(--teal); background: #2a7a8c18; }
 .hit .t { font-weight: 600; line-height: 1.3; }
 .hit .m { color: #888; font-size: 12px; margin-top: 2px; }
+/* before citing a retracted paper (common.js togglePick) */
+.cite-warn { margin-top: 6px; padding: 7px 8px; border-radius: 7px; border: 1px solid #c0392b66; background: #c0392b12; cursor: default; }
+.cite-warn-t { font-weight: 600; color: #c0392b; font-size: 12px; }
+.cite-warn-n { font-size: 11.5px; opacity: .75; margin-top: 2px; }
 .picked { margin: 8px 0; color: #888; font-size: 12px; min-height: 1em; }
 .buttons { display: flex; gap: 6px; margin-top: 6px; }
 button { flex: 1; padding: 7px; border-radius: 7px; border: 1px solid #9996; background: transparent; cursor: pointer; }

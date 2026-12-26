@@ -1,15 +1,22 @@
 import Foundation
 import WebKit
+import PDFKit
 
 // Where you stopped reading, synced between devices. Kept out of the op log (it changes all the
 // time): each device writes its own small file, positions/<device>.json, in the library folder,
 // and a reader opens at the newest position from any device. A position is a character offset
-// into the page's text, which is the same on every device whatever the screen size.
+// into the page's text, which is the same on every device whatever the screen size. The PDF's
+// page is kept beside it (`page`, `pageAt`), for "Continue on page 12 (from your Mac)".
+//
+// The fields added in 1.4.4 are optional: older apps (and the Windows and Linux app's
+// positions.rs) read a newer file as before, ignoring them, and a file without them reads here.
 
-struct ReadingSpot: Codable, Equatable {
-    var offset: Int
-    var at: Date
-    var device: String       // "Mac" or "iPhone", for the "continued from" note
+// ReadingSpot, FoundSpot and DeviceModel are in ReadingSpot.swift (Foundation only, tested on
+// their own: apple/position-tests).
+
+extension FoundSpot {
+    /// "your Mac", "your other iPad"…, nil when saved on this device (`whereSaved(here:model:)`).
+    @MainActor var savedOn: String? { whereSaved(here: ReadingPositions.deviceLabel, model: ReadingPositions.deviceModel) }
 }
 
 @MainActor
@@ -26,8 +33,10 @@ final class ReadingPositions {
     #if os(macOS)
     static let deviceLabel = "Mac"
     #else
-    static let deviceLabel = "iPhone"
+    static let deviceLabel = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
     #endif
+    /// This device's model, for telling two of a kind apart (`ReadingSpot.model`).
+    static let deviceModel: String? = DeviceModel.name
 
     private func folder(_ root: URL) -> URL { root.appendingPathComponent("positions", isDirectory: true) }
 
@@ -44,7 +53,33 @@ final class ReadingPositions {
         if !force, let old = all[paper], abs(old.offset - offset) < 40, old.at >= (restoredAt[paper] ?? .distantPast) { return }
         if let old = all[paper], old.offset == offset, old.at >= (restoredAt[paper] ?? .distantPast), Date().timeIntervalSince(old.at) < 2 { return }
         posLog("save \(offset)\(force ? " (forced)" : "")")
-        all[paper] = ReadingSpot(offset: offset, at: Date(), device: Self.deviceLabel)
+        // (the PDF's page kept)
+        var spot = all[paper] ?? ReadingSpot(offset: offset, at: Date(), device: Self.deviceLabel)
+        spot.offset = offset
+        spot.at = Date()
+        spot.device = Self.deviceLabel
+        spot.model = Self.deviceModel
+        all[paper] = spot
+        store(all, root: root, wait: wait)
+    }
+
+    /// Saves the PDF's page (0 is the first), the reading view's place kept. The same page again
+    /// is skipped unless `force` (closing the PDF: the page becomes the newest again).
+    func savePage(_ paper: String, page: Int, root: URL, force: Bool = false, wait: Bool = false) {
+        var all = own(root)
+        if !force, let old = all[paper], old.page == page { return }
+        posLog("save page \(page)\(force ? " (forced)" : "")")
+        // only the page read so far: a place that older apps (and the reading view) pass over
+        var spot = all[paper] ?? ReadingSpot(offset: 0, at: .distantPast, device: Self.deviceLabel)
+        spot.page = page
+        spot.pageAt = Date()
+        spot.device = Self.deviceLabel
+        spot.model = Self.deviceModel
+        all[paper] = spot
+        store(all, root: root, wait: wait)
+    }
+
+    private func store(_ all: [String: ReadingSpot], root: URL, wait: Bool) {
         mine = all
         let dir = folder(root)
         let data = try? JSONEncoder().encode(all)
@@ -66,11 +101,38 @@ final class ReadingPositions {
 
     /// The most recent position from any device.
     func latest(_ paper: String, root: URL) async -> ReadingSpot? {
+        await find(paper, root: root)?.spot
+    }
+
+    /// The most recent reading-view place from any device, and where it was saved.
+    func find(_ paper: String, root: URL) async -> FoundSpot? {
+        await newest(paper, root: root, reading: true)
+    }
+
+    /// The PDF's most recent page from any device, and where it was read.
+    func findPage(_ paper: String, root: URL) async -> FoundSpot? {
+        await newest(paper, root: root, reading: false)
+    }
+
+    /// When a spot was saved: its reading view's place (`reading`) or its PDF's page.
+    nonisolated private static func time(_ s: ReadingSpot, reading: Bool) -> Date? {
+        if reading { return s.at > .distantPast ? s.at : nil }
+        return s.page == nil ? nil : s.pageAt
+    }
+
+    private struct Newest: Sendable {
+        var spot: ReadingSpot?
+        var mine = false
+        /// Devices per kind, from their files (this one's not counted).
+        var kinds: [String: Int] = [:]
+    }
+
+    private func newest(_ paper: String, root: URL, reading: Bool) async -> FoundSpot? {
         let dir = folder(root)
         let ownName = "\(LibraryModel.deviceID).json"
-        let fromFiles = await Task.detached(priority: .userInitiated) { () -> ReadingSpot? in
+        let fromFiles = await Task.detached(priority: .userInitiated) { () -> Newest in
             let fm = FileManager.default
-            guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return nil }
+            guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return Newest() }
             // other devices' files: placeholders not downloaded yet, or local copies that iCloud
             // knows are out of date (the other device read further). Ask for all of them at once
             // and wait for them together, briefly.
@@ -84,15 +146,29 @@ final class ReadingPositions {
             while Date() < deadline, others.contains(where: { !Self.isCurrent($0) }) {
                 try? await Task.sleep(for: .milliseconds(150))
             }
-            var best: ReadingSpot?
+            var found = Newest()
+            var bestAt = Date.distantPast
             for u in urls where CloudLibrary.isDownloaded(u) {     // (a dataless file would block the read)
-                if let s = Self.read(u)[paper], s.at > (best?.at ?? .distantPast) { best = s }
+                let all = Self.read(u)
+                let mine = u.lastPathComponent == ownName
+                // the device's kind: as its newest spot says (an iPad's older ones say "iPhone")
+                if !mine, let kind = all.values.max(by: { max($0.at, $0.pageAt ?? .distantPast) < max($1.at, $1.pageAt ?? .distantPast) })?.device {
+                    found.kinds[kind, default: 0] += 1
+                }
+                if let s = all[paper], let t = Self.time(s, reading: reading), t > bestAt {
+                    (found.spot, found.mine, bestAt) = (s, mine, t)
+                }
             }
-            return best
+            return found
         }.value
+        let kinds = fromFiles.kinds.merging([Self.deviceLabel: 1]) { $0 + $1 }
+        let filesAt = fromFiles.spot.flatMap { Self.time($0, reading: reading) } ?? .distantPast
         // this device's own place, which may still be on its way to the file
-        if let m = own(root)[paper], m.at > (fromFiles?.at ?? .distantPast) { return m }
-        return fromFiles
+        if let m = own(root)[paper], let t = Self.time(m, reading: reading), t > filesAt {
+            return FoundSpot(spot: m, mine: true, ofKind: kinds[m.device] ?? 1)
+        }
+        guard let s = fromFiles.spot else { return nil }
+        return FoundSpot(spot: s, mine: fromFiles.mine, ofKind: kinds[s.device] ?? 1)
     }
 
     /// True when the file is here and is iCloud's newest version (or isn't in iCloud).
@@ -302,7 +378,8 @@ final class PositionKeeper: ObservableObject {
                 try? await Task.sleep(for: .milliseconds(350))
                 guard !Task.isCancelled else { return }
                 controller?.scroll(toOffset: o)
-            } else if let spot = await ReadingPositions.shared.latest(paper, root: model.libraryURL) {
+            } else if let found = await ReadingPositions.shared.find(paper, root: model.libraryURL) {
+                let spot = found.spot
                 guard !Task.isCancelled else { return }
                 ReadingPositions.shared.restored(paper, spot)
                 if spot.offset > 300 {
@@ -310,9 +387,7 @@ final class PositionKeeper: ObservableObject {
                     guard !Task.isCancelled else { return }
                     posLog("restore \(spot.offset) from \(spot.device)")
                     controller?.scroll(toOffset: spot.offset)
-                    self?.show(spot.device == ReadingPositions.deviceLabel
-                               ? "Continuing where you left off"
-                               : "Continuing where you left off on your \(spot.device)")
+                    self?.show(found.savedOn.map { "Continuing where you left off on \($0)" } ?? "Continuing where you left off")
                 }
                 self?.last = spot.offset
             }
@@ -406,6 +481,139 @@ struct ResumeNote: View {
                 .padding(.top, 10)
                 .motionTransition(.move(edge: .top).combined(with: .opacity))
         }
+    }
+}
+
+/// The PDF's page for one paper (ReadingSpot.page): saved as it changes, and the page last read
+/// on another device offered when the PDF opens ("Continue on page 12 (from your Mac)"), as the
+/// reading view continues at its place. The page last read on this device is gone to when the
+/// PDF opens at its first page (an iPad window that shows a page of its own keeps it).
+@MainActor
+final class PDFPlaceKeeper: ObservableObject {
+    struct Offer: Equatable {
+        /// 0 is the first.
+        var page: Int
+        /// "your Mac" (FoundSpot.savedOn).
+        var from: String
+    }
+    @Published var offer: Offer?
+    @Published var note: String?
+    private weak var view: PDFView?
+    private var paper: String?
+    private var root: URL?
+    private var observer: NSObjectProtocol?
+    private var pending: Task<Void, Never>?
+    /// Pages are saved once the page to open at is settled: the first page the PDF opens at would
+    /// otherwise become the newest, on every device.
+    private var ready = false
+    private var looked = false
+
+    private var currentPage: Int? { view.flatMap { v in v.currentPage.flatMap { v.document?.index(for: $0) } } }
+
+    /// The PDF view is showing the paper's PDF (again: a new view keeps what was looked up).
+    func attach(_ v: PDFView, paper: String, root: URL) {
+        guard view !== v || self.paper != paper else { return }
+        view = v
+        self.paper = paper
+        self.root = root
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = NotificationCenter.default.addObserver(forName: .PDFViewPageChanged, object: v, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pageChanged() }
+        }
+        guard !looked else { return }
+        looked = true
+        Task { [weak self] in
+            let found = await ReadingPositions.shared.findPage(paper, root: root)
+            guard let self, self.paper == paper else { return }
+            defer { self.ready = true }
+            guard let found, let page = found.spot.page, page > 0,
+                  let count = self.view?.document?.pageCount, page < count, self.currentPage != page else { return }
+            if let from = found.savedOn {
+                withAnimation { self.offer = Offer(page: page, from: from) }
+                let shown = self.offer
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(12))
+                    if let self, self.offer == shown { withAnimation { self.offer = nil } }
+                }
+            } else if (self.currentPage ?? 0) == 0 {
+                posLog("restore page \(page)")
+                self.go(page)
+                self.show("Continuing on page \(page + 1)")
+            }
+        }
+    }
+
+    /// Goes to a page (0 is the first), and takes the offer away.
+    func go(_ page: Int) {
+        withAnimation { offer = nil }
+        guard let v = view, let d = v.document, d.pageCount > 0, let pg = d.page(at: min(max(0, page), d.pageCount - 1)) else { return }
+        v.go(to: pg)
+    }
+
+    func dismissOffer() { withAnimation { offer = nil } }
+
+    private func pageChanged() {
+        guard let p = currentPage else { return }
+        if offer?.page == p { withAnimation { offer = nil } }
+        pending?.cancel()
+        pending = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.save(force: false)
+        }
+    }
+
+    private func save(force: Bool) {
+        guard ready, let paper, let root, let p = currentPage else { return }
+        ReadingPositions.shared.savePage(paper, page: p, root: root, force: force)
+    }
+
+    /// The PDF is closed (or the reader is): its page saved as the newest.
+    func stop() {
+        pending?.cancel()
+        pending = nil
+        save(force: true)
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+        view = nil
+    }
+
+    private func show(_ text: String) {
+        note = text
+        Task { try? await Task.sleep(for: .seconds(3)); withAnimation { note = nil } }
+    }
+
+    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+}
+
+/// Over the top of the PDF: "Continue on page 12 (from your Mac)", or "Continuing on page 12".
+struct PDFPlaceNote: View {
+    @ObservedObject var place: PDFPlaceKeeper
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let o = place.offer {
+                HStack(spacing: 10) {
+                    Button { place.go(o.page) } label: {
+                        Label("Continue on page \(o.page + 1) (from \(o.from))", systemImage: "bookmark.fill")
+                            .font(.footnote.weight(.medium))
+                    }
+                    .buttonStyle(.plain)
+                    Button { place.dismissOffer() } label: {
+                        Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss")
+                }
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(.regularMaterial, in: Capsule())
+                .padding(.top, 10)
+                .motionTransition(.move(edge: .top).combined(with: .opacity))
+            } else {
+                ResumeNote(text: place.note)
+            }
+        }
+        .animation(.easeOut, value: place.note)
     }
 }
 

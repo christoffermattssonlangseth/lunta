@@ -45,6 +45,9 @@
       .hit.on { background: #e3f0f4; border-color: #9cc6d4; }
       .hit .t { font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
       .hit .m { color: #6e6e73; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cite-warn { margin-top: 6px; padding: 7px 8px; border-radius: 7px; border: 1px solid #c0392b66; background: #c0392b12; cursor: default; }
+      .cite-warn-t { font-weight: 600; color: #c0392b; font-size: 12px; }
+      .cite-warn-n { font-size: 11.5px; opacity: .75; margin-top: 2px; }
       .picked { color: #2a6478; font-size: 12px; margin: 6px 0; }
       .picked:empty { display: none; }
       .buttons { display: flex; gap: 6px; margin-top: 6px; }
@@ -285,11 +288,8 @@
       el.innerHTML = '<div class="t"></div><div class="m"></div>';
       el.querySelector(".t").textContent = h.title || "Untitled";
       el.querySelector(".m").textContent = LuntaCite.hitMeta(h);
-      el.onclick = () => {
-        const i = picked.findIndex((p) => p.id === h.id);
-        if (i >= 0) picked.splice(i, 1); else picked.push(h);
-        renderPicked();
-      };
+      // a retracted paper (or one with an expression of concern) is picked only once the writer says so
+      el.onclick = () => LuntaCite.togglePick(document, el, h, () => picked, renderPicked);
       box.appendChild(el);
     });
     renderPicked();

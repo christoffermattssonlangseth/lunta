@@ -222,6 +222,25 @@ private fun PlaceRow(
     }
 }
 
+/** Damaged records in the library's change logs (core log_problems, read again with each sync): a line
+ *  saying so, and each one's file and line under Show details. Nothing when all is well. */
+@Composable
+private fun LogProblemsNote(problems: List<uniffi.lunta_core.LogProblem>) {
+    if (problems.isEmpty()) return
+    var open by remember { mutableStateOf(false) }
+    val n = problems.size
+    Text(
+        (if (n == 1) "1 damaged record" else "$n damaged records") +
+            " in the library’s change log. Nothing was lost on this device, but changes in them weren’t applied.",
+        Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    TextButton({ open = !open }, contentPadding = PaddingValues(0.dp)) { Text(if (open) "Hide details" else "Show details") }
+    if (open) for (p in problems) {
+        Text("ops/${p.log}, line ${p.line}", style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsSheet(model: AppModel, onChooseDevices: () -> Unit, onDismiss: () -> Unit) {
@@ -236,6 +255,7 @@ private fun SettingsSheet(model: AppModel, onChooseDevices: () -> Unit, onDismis
             }
             Text(where, style = MaterialTheme.typography.bodyLarge)
             Text("${model.papers.size} papers", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            LogProblemsNote(model.logProblems)
             if (model.librarySync != null) {
                 val last = if (model.lastSyncMs == 0L) "never" else DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(model.lastSyncMs))
                 Text("Last sync: $last", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

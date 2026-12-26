@@ -104,11 +104,8 @@ function search(q) {
       el.innerHTML = '<div class="t"></div><div class="m"></div>';
       el.querySelector('.t').textContent = h.title || 'Untitled';
       el.querySelector('.m').textContent = LuntaCite.hitMeta(h);
-      el.onclick = function () {
-        var i = picked.findIndex(function (p) { return p.id === h.id; });
-        if (i >= 0) picked.splice(i, 1); else picked.push(h);
-        renderPicked();
-      };
+      // a retracted paper (or one with an expression of concern) is picked only once the writer says so
+      el.onclick = function () { LuntaCite.togglePick(document, el, h, function () { return picked; }, renderPicked); };
       $('results').appendChild(el);
     });
     renderPicked();

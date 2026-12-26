@@ -7,11 +7,14 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.lunta_core.NoticeLevel
+import uniffi.lunta_core.Paper
 import uniffi.lunta_core.PaperUpdates
 import uniffi.lunta_core.ProgressListener
 import uniffi.lunta_core.RefCheckReport
 import uniffi.lunta_core.UpdatesSummary
 import uniffi.lunta_core.checkReferences
+import uniffi.lunta_core.updatesLevel
 import java.io.File
 
 /**
@@ -63,6 +66,18 @@ class ReferenceChecks(private val model: AppModel) {
         val text = runCatching { app.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull()
         if (text.isNullOrBlank()) { model.error = "Couldn't read that file."; return }
         checkText(text, uri.lastPathSegment?.substringAfterLast('/') ?: "the file")
+    }
+
+    /** "This paper was retracted (Nature, 2020). Cite it anyway?" for a paper the checks found retracted or
+     *  with an expression of concern, asked before its citation is copied (as the add-ins ask before citing
+     *  it, apple/citations/common.js citeWarning); null for any other. */
+    fun citeWarning(p: Paper): String? {
+        val u = runCatching { model.library?.paperUpdates(p.id) }.getOrNull() ?: return null
+        val level = updatesLevel(u)
+        if (level != NoticeLevel.RETRACTED && level != NoticeLevel.CONCERN) return null
+        val where = listOf(p.meta.journal, p.meta.date.take(4)).filter { it.isNotBlank() }.joinToString(", ")
+        return "This paper " + (if (level == NoticeLevel.RETRACTED) "was retracted" else "has an expression of concern") +
+            (if (where.isNotEmpty()) " ($where)" else "") + ". Cite it anyway?"
     }
 
     fun loadUpdates() {

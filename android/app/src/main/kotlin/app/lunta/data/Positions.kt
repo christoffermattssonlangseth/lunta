@@ -8,35 +8,115 @@ import java.io.File
  * desktop/src-tauri/src/positions.rs): each device writes only its own
  * `<library>/positions/<device>.json`, `{paper: {offset, at (seconds since 2001), device}}`, and a
  * reader opens at the newest position from any device. The Syncer carries these files.
+ *
+ * Since 1.4.4 a spot can also have the PDF's page last read on the device (`page`, 0 is the first,
+ * and `pageAt`, when) and the device's model (`model`). They are optional and kept when the
+ * reading view's place is saved, so older apps read the file as before. A spot with only a page has
+ * Swift's `Date.distantPast` as its `at`, which is never the newest reading-view place.
  */
 class Positions(private val root: File, private val deviceId: String, private val label: String) {
-    data class Latest(val offset: Int, val device: String, val mine: Boolean)
+    /** `from`: where it was saved, "your Mac", "your other Pixel 8 (Android)"…; null if on this device. */
+    data class Latest(val offset: Int, val device: String, val mine: Boolean, val from: String? = null)
+
+    /** The PDF's page (0 is the first) last read on any device. */
+    data class LatestPage(val page: Int, val mine: Boolean, val from: String?)
 
     private val swiftEpoch = 978_307_200.0
     private fun dir() = File(root, "positions")
+    private fun now() = System.currentTimeMillis() / 1000.0 - swiftEpoch
 
     private fun read(f: File): JSONObject = runCatching { JSONObject(f.readText()) }.getOrDefault(JSONObject())
 
-    @Synchronized
-    fun save(paper: String, offset: Int) {
-        val f = File(dir(), "$deviceId.json")
-        val mine = read(f)
-        mine.optJSONObject(paper)?.let { if (kotlin.math.abs(it.optInt("offset") - offset) < 40) return }
-        mine.put(paper, JSONObject().put("offset", offset).put("at", System.currentTimeMillis() / 1000.0 - swiftEpoch).put("device", label))
+    private fun write(mine: JSONObject) {
         dir().mkdirs()
         val tmp = File(dir(), ".$deviceId.json.tmp")
         tmp.writeText(mine.toString())
-        tmp.renameTo(f)
+        tmp.renameTo(File(dir(), "$deviceId.json"))
+    }
+
+    @Synchronized
+    fun save(paper: String, offset: Int) {
+        val mine = read(File(dir(), "$deviceId.json"))
+        val old = mine.optJSONObject(paper)
+        if (old != null && kotlin.math.abs(old.optInt("offset") - offset) < 40) return
+        // (the PDF's page kept)
+        mine.put(paper, (old ?: JSONObject()).put("offset", offset).put("at", now()).put("device", label))
+        write(mine)
+    }
+
+    /** Saves the PDF's page this device is at (0 is the first), the reading view's place kept. */
+    @Synchronized
+    fun savePage(paper: String, page: Int) {
+        val mine = read(File(dir(), "$deviceId.json"))
+        // only the page read so far: a place no reader takes for the newest reading-view place
+        val spot = mine.optJSONObject(paper) ?: JSONObject().put("offset", 0).put("at", DISTANT_PAST)
+        mine.put(paper, spot.put("page", page.coerceAtLeast(0)).put("pageAt", now()).put("device", label))
+        write(mine)
     }
 
     fun latest(paper: String): Latest? {
-        var best: Triple<Int, Double, Pair<String, Boolean>>? = null
+        val n = newest(paper, reading = true) ?: return null
+        val device = n.spot.optString("device")
+        return Latest(n.spot.optInt("offset"), device, n.mine, savedOn(device, n.spot.optString("model"), n.mine, n.kinds, label))
+    }
+
+    fun latestPage(paper: String): LatestPage? {
+        val n = newest(paper, reading = false) ?: return null
+        return LatestPage(n.spot.optInt("page"), n.mine, savedOn(n.spot.optString("device"), n.spot.optString("model"), n.mine, n.kinds, label))
+    }
+
+    private class Newest(val spot: JSONObject, val mine: Boolean, val kinds: Map<String, Int>)
+
+    /** The newest spot for a paper (its reading view's place, or its PDF's page), and how many
+     *  devices of each kind keep positions in the library (this one included). */
+    private fun newest(paper: String, reading: Boolean): Newest? {
+        var best: Triple<JSONObject, Double, Boolean>? = null
+        val kinds = mutableMapOf(label to 1)
         for (f in dir().listFiles().orEmpty()) {
             if (f.name.startsWith(".") || f.extension != "json") continue
-            val s = read(f).optJSONObject(paper) ?: continue
-            val at = s.optDouble("at", 0.0)
-            if (best == null || at > best.second) best = Triple(s.optInt("offset"), at, s.optString("device") to (f.name == "$deviceId.json"))
+            val all = read(f)
+            val mine = f.name == "$deviceId.json"
+            if (!mine) {
+                // the device's kind, as its newest spot says (an iPad's older spots say "iPhone")
+                var kind: String? = null
+                var at = Double.NEGATIVE_INFINITY
+                for (k in all.keys()) {
+                    val s = all.optJSONObject(k) ?: continue
+                    val t = maxOf(s.optDouble("at", DISTANT_PAST), s.optDouble("pageAt", DISTANT_PAST))
+                    if (t > at) { at = t; kind = s.optString("device") }
+                }
+                kind?.let { kinds[it] = (kinds[it] ?: 0) + 1 }
+            }
+            val s = all.optJSONObject(paper) ?: continue
+            val t = time(s, reading) ?: continue
+            val b = best
+            if (b == null || t > b.second) best = Triple(s, t, mine)
         }
-        return best?.let { Latest(it.first, it.third.first, it.third.second) }
+        return best?.let { Newest(it.first, it.third, kinds) }
+    }
+
+    companion object {
+        /** Swift's `Date.distantPast` as JSONEncoder writes it (seconds since 2001). */
+        const val DISTANT_PAST = -63_114_076_800.0
+
+        /** When a spot was saved: its reading view's place (`reading`) or its PDF's page. */
+        fun time(s: JSONObject, reading: Boolean): Double? =
+            if (reading) s.optDouble("at", DISTANT_PAST).takeIf { it > DISTANT_PAST }
+            else if (s.has("page")) s.optDouble("pageAt", DISTANT_PAST).takeIf { it > DISTANT_PAST }
+            else null
+
+        /**
+         * Where a spot was saved, as the Apple apps say it (apple/Shared/ReadingSpot.swift): "your
+         * Mac"; with several devices of its kind, its model ("your MacBook Pro") where it has one,
+         * else "your other …" (this device's kind) or "one of your iPhones". Null when it is this
+         * device's. Never a device's own name.
+         */
+        fun savedOn(device: String, model: String, mine: Boolean, kinds: Map<String, Int>, here: String): String? {
+            if (mine) return null
+            val same = device == here
+            if ((kinds[device] ?: 1) <= 1 && !same) return "your $device"
+            if (model.isNotEmpty()) return "your $model"
+            return if (same) "your other $device" else "one of your ${device}s"
+        }
     }
 }

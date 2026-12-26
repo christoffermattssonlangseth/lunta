@@ -399,3 +399,49 @@ test('plainDone: what the panels say after Convert Citations to Plain Text', () 
   assert.equal(C.plainDone(12, 1), 'Converted 12 citations and the bibliography to plain text. The document has no Lunta citations now.');
   assert.equal(C.plainDone(0, 0), 'This document has no Lunta citations or bibliography.');
 });
+
+test('a retracted paper (or one with an expression of concern) is picked only after Cite Anyway', () => {
+  assert.equal(C.citeWarning({ id: 'a', journal: 'Nature', year: '2020' }), '');
+  assert.equal(C.citeWarning({ id: 'a', journal: 'Nature', year: '2020', retracted: true }), 'This paper was retracted (Nature, 2020). Cite it anyway?');
+  assert.equal(C.citeWarning({ id: 'a', year: '2020', concern: true }), 'This paper has an expression of concern (2020). Cite it anyway?');
+  assert.equal(C.hitMeta({ authors: ['A. Smith'], year: '2020', journal: 'Nature', retracted: true }), 'Retracted · A. Smith · 2020 · Nature');
+  // a tiny DOM: elements with children, classes and remove()
+  const make = (tag) => {
+    const e = { tag, children: [], className: '', textContent: '', parent: null,
+      appendChild(c) { c.parent = e; e.children.push(c); return c; },
+      remove() { if (e.parent) e.parent.children = e.parent.children.filter((x) => x !== e); },
+      querySelector(sel) {
+        const cls = sel.replace(/^\./, '');
+        const walk = (n) => { for (const c of n.children) { if (c.className.split(' ').includes(cls)) return c; const f = walk(c); if (f) return f; } return null; };
+        return walk(e);
+      } };
+    return e;
+  };
+  const doc = { createElement: make };
+  let picked = [], changes = 0;
+  const hit = make('div'), h = { id: 'r', journal: 'Cell', year: '2019', retracted: true, notice: 'This paper was retracted on 6 February 2020.' };
+  const done = () => { changes++; };
+  C.togglePick(doc, hit, { id: 'ok' }, () => picked, done);
+  assert.deepEqual(picked.map((p) => p.id), ['ok']);
+  C.togglePick(doc, hit, h, () => picked, done);
+  const box = hit.querySelector('.cite-warn');
+  assert.ok(box, 'the warning shows');
+  assert.equal(box.children[0].textContent, 'This paper was retracted (Cell, 2019). Cite it anyway?');
+  assert.equal(box.children[1].textContent, 'This paper was retracted on 6 February 2020.');
+  assert.deepEqual(picked.map((p) => p.id), ['ok'], 'not picked yet');
+  C.togglePick(doc, hit, h, () => picked, done);   // clicked again while asking: still one warning
+  assert.equal(hit.children.length, 1);
+  // Cancel: not picked
+  hit.querySelector('.cite-warn-no').onclick({ stopPropagation() {} });
+  assert.equal(hit.querySelector('.cite-warn'), null);
+  assert.deepEqual(picked.map((p) => p.id), ['ok']);
+  // Cite Anyway: picked, into the panel's list as it is by then
+  C.togglePick(doc, hit, h, () => picked, done);
+  picked = [];
+  hit.querySelector('.cite-warn-go').onclick({ stopPropagation() {} });
+  assert.deepEqual(picked.map((p) => p.id), ['r']);
+  // clicked again: unpicked, without asking
+  C.togglePick(doc, hit, h, () => picked, done);
+  assert.deepEqual(picked, []);
+  assert.equal(changes, 3);
+});

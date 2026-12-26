@@ -16,7 +16,7 @@ import { showForYou, hideForYou, forYouCount, setForYouHooks, startForYou, watch
 import { importLibrary, importPdfFolder, importZotero, makeMissingReadingViews, setImportReload } from './importer';
 import { resolveTexCitations } from './texresolve';
 import { checkTexCitations } from './claims';
-import { loadUpdates, updatesBadge, updatesBanner, checkMenuItems, paperCheckItems, folderCheckItem, setChecksReload } from './checks';
+import { loadUpdates, updatesBadge, updatesBanner, checkMenuItems, paperCheckItems, folderCheckItem, setChecksReload, citeWarning } from './checks';
 import { openTidy, setTidyReload } from './tidy';
 import { outlineDialog, setOutlineOpener } from './outline';
 import { citationsDialog } from './citations';
@@ -70,8 +70,12 @@ async function showLibrary() {
 
 // ---- loading ----
 
+/** Damaged records in the library's change logs (core log_problems), read again with each reload. */
+let logProblems: { log: string; line: number }[] = [];
+
 async function reload() {
   await loadUpdates();   // what the checks found: badges, the details' banner (checks.ts)
+  logProblems = await api.logProblems().catch(() => []);
   side = await api.sidebar();
   bibFiles = await api.bibFiles().catch(() => ({}));
   renderSidebar();
@@ -202,7 +206,22 @@ function renderSidebar() {
     s.tags.length ? h('h4', { text: 'Tags' }) : null,
     ...s.tags.map((t) => place(t, { kind: 'tag', id: t }, undefined, '#', { onmenu: (e) => menu(e.clientX, e.clientY, [outlineItem({ kind: 'tag', id: t }, `the papers tagged “${t}”`)]) })),
     syncLine(),
+    logProblemsLine(),
   );
+}
+
+/** The sidebar's foot, when the library's change logs have damaged records: what that means, and
+ *  Show Details with each one's file and line. Nothing when all is well. */
+function logProblemsLine(): HTMLElement | null {
+  const n = logProblems.length;
+  if (!n) return null;
+  const text = `${n === 1 ? '1 damaged record' : `${n} damaged records`} in the library’s change log. Nothing was lost on this device, but changes in them weren’t applied.`;
+  const list = h('ul.log-problems-list', { hidden: true }, logProblems.map((p) => h('li', { text: `ops/${p.log}, line ${p.line}` })));
+  const toggle = h('button.link', { text: 'Show Details', onclick: () => {
+    list.hidden = !list.hidden;
+    toggle.textContent = list.hidden ? 'Show Details' : 'Hide Details';
+  } });
+  return h('div.log-problems', {}, h('p', { text: `⚠︎ ${text}` }), toggle, list);
 }
 
 async function newSmart() {
@@ -387,12 +406,26 @@ function paperMenu(e: MouseEvent, p: Paper) {
   ]);
 }
 
+/** Before copying a citation of a paper the checks found retracted (or with an expression of concern): asked
+ *  first, as the add-ins ask before citing it. */
+async function citeAnyway(ids: string[]): Promise<boolean> {
+  const warn = ids.map((id) => {
+    const p = rows.find((r) => r.paper.id === id)?.paper;
+    return citeWarning(id, p?.meta.journal || '', p?.year || '');
+  }).filter(Boolean);
+  if (!warn.length) return true;
+  const text = warn.length === 1 ? warn[0] : `${warn.length} of these papers were retracted or have an expression of concern. Cite them anyway?`;
+  return ask(text, { title: warn.length === 1 ? 'Cite a retracted paper?' : 'Cite retracted papers?', kind: 'warning', okLabel: 'Cite Anyway', cancelLabel: 'Cancel' });
+}
+
 function citeItems(ids: string[]): MenuItem[] {
-  const c = (style: CiteStyle, label: string) => ({ label: `Copy ${label}`, action: async () => copy(await api.cite(ids, style), `${label} citation`) });
+  const c = (style: CiteStyle, label: string) => ({ label: `Copy ${label}`, action: async () => { if (await citeAnyway(ids)) copy(await api.cite(ids, style), `${label} citation`); } });
   return [c('apa', 'APA'), c('harvard', 'Harvard'), c('chicago', 'Chicago'), c('cell', 'Cell'), c('mla', 'MLA'),
     c('vancouver', 'Vancouver'), c('ieee', 'IEEE'), c('ama', 'AMA'), c('nature', 'Nature'), c('science', 'Science'),
     c('pnas', 'PNAS'), c('acs', 'ACS'), c('bibtex', 'BibTeX'), c('ris', 'RIS'),
-    { label: 'Copy \\cite{…}', action: async () => copy(await api.cite(ids, 'latex'), '\\cite') }];
+    { label: 'Copy \\cite{…}', action: async () => { if (await citeAnyway(ids)) copy(await api.cite(ids, 'latex'), '\\cite'); } },
+    // the paper's link in the apps (lunta://open?id=…, as the Mac and the agents give it), to paste into notes
+    ...(ids.length === 1 ? ['-' as const, { label: 'Copy Link', action: () => copy(`lunta://open?id=${ids[0]}`, 'link') }] : [])];
 }
 
 /** The paper's citation key, editable (Enter or leaving the field saves it). */
@@ -407,7 +440,7 @@ function citeKeyField(p: Paper): HTMLElement {
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') input.blur(); if (e.key === 'Escape') { input.value = p.cite_key; input.blur(); } });
   input.addEventListener('blur', save);
   return h('p.ids', {}, 'Cite key ', input, ' ',
-    h('button', { text: 'Copy \\cite', title: `Copy \\cite{${p.cite_key}}`, onclick: async () => copy(await api.cite([p.id], 'latex'), '\\cite') }));
+    h('button', { text: 'Copy \\cite', title: `Copy \\cite{${p.cite_key}}`, onclick: async () => { if (await citeAnyway([p.id])) copy(await api.cite([p.id], 'latex'), '\\cite'); } }));
 }
 
 // ---- details ----

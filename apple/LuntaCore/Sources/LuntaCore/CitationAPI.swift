@@ -5,7 +5,8 @@ import Foundation
 // with a scratch library). Not generated: kept next to the bindings so the package's tests reach it.
 //
 //   GET  /api/status                         → {ok, papers, api}
-//   GET  /api/search?q=…[&limit=n]           → [item]   (item: id, title, authors, families, year, journal, doi, meta)
+//   GET  /api/search?q=…[&limit=n]           → [item]   (item: id, title, authors, families, year, journal, doi, meta;
+//                                                         retracted, concern, notice when the checks found one)
 //   POST /api/bibliography {style, ids, papers?}
 //        → {entries: [item + entry]}; an id the library lacks is formatted from `papers[id]` (the
 //          details the document keeps) as {fromDocument: true}, or found again by DOI or title
@@ -258,7 +259,7 @@ public final class CitationAPI: @unchecked Sendable {
             for h in (try? lib.search(query: q, limit: UInt32(limit))) ?? [] where !papers.contains(where: { $0.id == h.paper.id }) {
                 papers.append(h.paper)
             }
-            return .json(200, papers.prefix(limit).map { Self.item($0) })
+            return .json(200, papers.prefix(limit).map { Self.withNotice(Self.item($0), id: $0.id, lib) })
         case ("POST", "/api/bibliography"):
             guard let j = Self.object(r.body), let ids = j["ids"] as? [String], ids.count <= 10_000 else {
                 return .error(400, "Expected {style, ids}.")
@@ -362,7 +363,8 @@ public final class CitationAPI: @unchecked Sendable {
             } else {
                 return .error(400, "Expected {cite} or {query}.")
             }
-            return .json(200, ["candidates": found.candidates.map(Self.candidateJSON), "exact": found.exact, "note": found.note])
+            return .json(200, ["candidates": found.candidates.map { Self.withNotice(Self.candidateJSON($0), id: $0.paperId, lib) },
+                               "exact": found.exact, "note": found.note])
         case ("POST", "/api/add"):
             guard let m = (Self.object(r.body)?["meta"] as? [String: Any]).flatMap(Self.meta) else {
                 return .error(400, "Expected {meta}.")
@@ -440,6 +442,21 @@ public final class CitationAPI: @unchecked Sendable {
         let list = { (k: String) in ((c[k] as? [Any]) ?? []).compactMap { $0 as? String }.prefix(20).map { String($0.prefix(200)) } }
         return PlaceholderCite(text: st("text"), surnames: Array(list("surnames")), etAl: c["etAl"] as? Bool ?? false, year: st("year"),
                                hints: Array(list("hints")), key: st("key"))
+    }
+
+    /// A paper the writer may pick to cite, with what the checks found that they should know first
+    /// (Checks.swift): `retracted` (retracted, withdrawn or removed) or `concern` (an expression of
+    /// concern), and `notice`, the sentence ("This paper was retracted on 6 February 2010."). The
+    /// add-ins ask before citing it. Nothing is added for any other paper (older add-ins ignore it).
+    static func withNotice(_ item: [String: Any], id: String, _ lib: Library) -> [String: Any] {
+        guard !id.isEmpty, let u = lib.paperUpdates(id: id) else { return item }
+        let level = updatesLevel(updates: u)
+        guard level == .retracted || level == .concern else { return item }
+        var d = item
+        d["retracted"] = level == .retracted
+        d["concern"] = level == .concern
+        d["notice"] = updatesHeadline(updates: u)
+        return d
     }
 
     static func candidateJSON(_ c: CitationCandidate) -> [String: Any] {

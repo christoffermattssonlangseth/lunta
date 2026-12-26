@@ -323,6 +323,65 @@ fn parses_ris_exports() {
 }
 
 #[test]
+fn zotero_keywords_are_imported_as_tags() {
+    // Zotero's own BibTeX: a tab before each field, its tags in keywords
+    let zotero = "@article{smith_spatial_2020,\n\ttitle = {Spatial maps},\n\tdoi = {10.1000/z1},\n\tkeywords = {to read, Methods; spatial},\n}\n";
+    assert!(import::zotero_bibtex(zotero));
+    let e = &import::parse_bibtex(zotero)[0];
+    assert_eq!(e.tags, vec!["to read", "Methods", "spatial"]);
+    assert_eq!(e.meta.keywords, vec!["to read", "Methods", "spatial"]);
+    // Better BibTeX's layout, known by its attachment in Zotero's storage
+    let bbt = "@article{smithSpatial2020,\n  title = {Spatial maps},\n  keywords = {thesis},\n  file = {/Users/me/Zotero/storage/AB12CD/x.pdf}\n}\n";
+    assert_eq!(import::parse_bibtex(bbt)[0].tags, vec!["thesis"]);
+    // a journal's .bib: keywords are the authors', not tags
+    let journal = "@article{Smith2020,\n  title = {Spatial maps},\n  keywords = {spatial transcriptomics, brain},\n}\n";
+    assert!(!import::zotero_bibtex(journal));
+    let e = &import::parse_bibtex(journal)[0];
+    assert!(e.tags.is_empty());
+    assert_eq!(e.meta.keywords.len(), 2);
+    // Mendeley's keywords are the authors' too: its tags are in mendeley-tags (BIB has a Zotero
+    // style file field as well)
+    assert_eq!(import::parse_bibtex(BIB)[0].tags, vec!["MS", "ISS"]);
+    // a tag already there in another case isn't added twice
+    let both = "@article{a,\n\ttitle = {T},\n\ttags = {Methods},\n\tkeywords = {methods, x},\n}\n";
+    assert_eq!(import::parse_bibtex(both)[0].tags, vec!["Methods", "x"]);
+
+    // Zotero's RIS: KW lines are its tags; known by its attachments or access dates with the time
+    let ris = "TY  - JOUR\r\nTI  - Spatial maps\r\nKW  - to read\r\nKW  - Methods\r\nL1  - files/12/Smith 2020.pdf\r\nER  - \r\n";
+    assert!(import::zotero_ris(ris));
+    let e = &import::parse_any(ris)[0];
+    assert_eq!(e.tags, vec!["to read", "Methods"]);
+    assert_eq!(e.meta.keywords, vec!["to read", "Methods"]);
+    let accessed = "TY  - ELEC\nTI  - A page\nY2  - 2024/05/12/14:22:01\nKW  - web\nER  - \n";
+    assert_eq!(import::parse_any(accessed)[0].tags, vec!["web"]);
+    // PubMed's or a journal's RIS: keywords only
+    assert!(import::parse_any(RIS)[0].tags.is_empty());
+    assert_eq!(import::parse_any(RIS)[0].meta.keywords, vec!["scVI"]);
+}
+
+#[test]
+fn exports_keep_tags_private() {
+    let mut p = keyed_paper(PaperMeta { title: "Spatial maps".into(), keywords: vec!["spatial".into(), "brain".into()], ..Default::default() }, "s");
+    p.tags = vec!["to read".into(), "weak methods".into()];
+    let bib = export::bibtex(&[p.clone()]);
+    assert!(bib.contains("  keywords = {spatial, brain},\n"), "{bib}");
+    assert!(!bib.contains("weak methods") && !bib.contains("to read"), "{bib}");
+    let ris = export::ris(&[p.clone()]);
+    assert_eq!(ris.matches("KW  - ").count(), 2);
+    assert!(!ris.contains("weak methods"), "{ris}");
+    // the keywords of a paper's own .bib are kept
+    let own = std::collections::BTreeMap::from([("s".to_string(), vec![("keywords".to_string(), "mine, brain".to_string())])]);
+    let bib = export::bibtex_with(&[p.clone()], export::BibtexOptions::default(), &own);
+    assert!(bib.contains("  keywords = {mine, brain, spatial},\n"), "{bib}");
+    assert_eq!(bib.matches("keywords = ").count(), 1);
+    // no keywords: no field, whatever the tags
+    let mut bare = keyed_paper(PaperMeta { title: "Bare".into(), ..Default::default() }, "b");
+    bare.tags = vec!["mine".into()];
+    assert!(!export::bibtex(&[bare.clone()]).contains("keywords"));
+    assert!(!export::ris(&[bare]).contains("KW  -"));
+}
+
+#[test]
 fn the_same_paper_by_another_id_is_not_added_twice() {
     let lib = open(&tmp().join("lib"), "mac");
     let add = |m: PaperMeta| lib.add_paper(m, None, None, None).unwrap().id;
@@ -2194,8 +2253,12 @@ fn an_explanation_stays_one_and_is_exported_marked_as_a_models() {
     // an editor that sets the kind from the note (a highlight's editor) keeps it an explanation
     let mut edited = saved.clone();
     edited.kind = AnnotationKind::Note;
+    edited.color = "yellow".into();
     edited.note = "Washing removes the old medium.".into();
-    assert_eq!(lib.save_annotation(edited).unwrap().kind, AnnotationKind::Explanation);
+    let resaved = lib.save_annotation(edited).unwrap();
+    assert_eq!(resaved.kind, AnnotationKind::Explanation);
+    // and keeps its model, whatever colour the editor gave it
+    assert_eq!(resaved.color, "Apple Intelligence");
     // exported under its passage, marked as a model's; or left out when the reader chooses
     lib.add_highlight(p.id.clone(), "Escherichia coli grew & divided within 20 min".into(), None, "".into(), "fast".into()).unwrap();
     let mut opts = comments::CommentsOptions { leave_out_title: false, include_bare: true, group_by_colour: false, letter: false, include_explanations: true };
@@ -2587,4 +2650,20 @@ fn logs_with_recently_deleted_and_newer_ops_replay() {
     std::fs::write(root.join("ops/new.jsonl"), format!("{new}{{\"at\": 9, \"op\": \n{{}}\n")).unwrap();
     lib.refresh().unwrap();
     assert_eq!(lib.log_problems().len(), 2, "{:?}", lib.log_problems());
+
+#[test]
+fn copy_with_citation_quotes_the_passage_cites_it_and_links_the_paper() {
+    let root = tmp().join("lib");
+    let lib = open(&root, "mac");
+    let p = lib.add_paper(sample(), None, None, None).unwrap();
+    // one line, in curly quotes (the passage's own quotation marks left to them), cited author–year
+    let t = lib.quote_with_citation(p.id.clone(), "  “Cells were\n washed twice.” ".into(), "".into()).unwrap();
+    assert_eq!(t, format!("“Cells were washed twice.” (Kukanja et al., 2024)\nlunta://open?id={}", p.id));
+    // a saved highlight: the link opens the paper at it
+    let t = lib.quote_with_citation(p.id.clone(), "x".into(), "ab-12".into()).unwrap();
+    assert!(t.ends_with(&format!("lunta://open?id={}&highlight=ab-12", p.id)), "{t}");
+    assert!(lib.quote_with_citation("nope".into(), "x".into(), "".into()).is_none());
+    let two = PaperMeta { authors: vec!["A. Smith".into(), "B. Lee".into()], date: "2019".into(), ..Default::default() };
+    assert_eq!(export::in_text_citation(&two), "(Smith & Lee, 2019)");
+    assert_eq!(export::in_text_citation(&PaperMeta { title: "Atlas".into(), ..Default::default() }), "(“Atlas”, n.d.)");
 }

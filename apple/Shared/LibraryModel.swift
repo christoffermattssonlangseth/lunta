@@ -58,6 +58,9 @@ final class LibraryModel: ObservableObject {
     @Published var refCheck: RefCheckResult?
     @Published var updatesReport: UpdatesResult?
     @Published var paperUpdates: [String: PaperUpdates] = [:]
+    /// Damaged records in the library's change logs (core log_problems), as of the last reload:
+    /// Library Storage says so (LogProblemsNote).
+    @Published var logProblems: [LogProblem] = []
     var updateChecksScheduled = false
     @Published var counts = (all: 0, starred: 0, mustRead: 0, unread: 0)
     /// Recently Deleted, the latest first (RecentlyDeleted.swift).
@@ -198,6 +201,8 @@ final class LibraryModel: ObservableObject {
         tags = lib.tags()
         loadSmartFolders()
         paperUpdates = lib.allPaperUpdates()
+        let damaged = lib.logProblems()
+        if damaged != logProblems { logProblems = damaged }
         // papers whose details weren't found (kept in the library: also from before a relaunch, or
         // another device), and those of adds going on here as they are
         var problems = lib.addProblems()
