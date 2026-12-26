@@ -246,6 +246,8 @@ function render() {
         hlBtn,
         h('button.icon#ask-btn', { text: '✨', title: 'Ask about this paper (on-device AI)', 'aria-label': 'Ask about this paper', onclick: () => openAsk(p.id, p.meta.title) }),
         reading ? h('button.icon#refs-btn' + (showingRefs ? '.on' : ''), { text: '❝', title: 'References', 'aria-label': 'References', onclick: () => toggleRefs() }) : null,
+        // the abbreviations the paper defines (Glossary.swift); clicking one in the text shows it too
+        reading ? h('button.icon#abbr-btn', { text: 'ABC', title: 'Abbreviations', 'aria-label': 'Abbreviations', onclick: () => { run('window.luntaShowGlossary && luntaShowGlossary()'); frame?.contentWindow?.focus(); } }) : null,
         reading ? h('button.icon#appearance-btn', { text: 'Aa', title: 'Text size, theme and layout', 'aria-label': 'Text and theme', onclick: (e: MouseEvent) => toggleAppearance(e.currentTarget as HTMLElement) }) : null,
         reading ? null : h('button.icon', { text: '−', title: 'Zoom out (Ctrl+−)', onclick: () => pdfZoom(1 / 1.15) }),
         reading ? null : h('button.icon', { text: '+', title: 'Zoom in (Ctrl+=)', onclick: () => pdfZoom(1.15) }))),

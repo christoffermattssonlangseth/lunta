@@ -509,6 +509,11 @@ private fun EpubReader(model: AppModel, paper: Paper) {
                                     refsState.refresh()
                                 }
                             }, leadingIcon = { Icon(Icons.Outlined.FormatQuote, null) })
+                            // the abbreviations the paper defines (Glossary.swift); tapping one in the text shows it too
+                            DropdownMenuItem({ Text("Abbreviations") }, {
+                                overflow = false; chrome = false
+                                scope.launch { js("window.luntaShowGlossary && luntaShowGlossary()") }
+                            }, leadingIcon = { Icon(Icons.Outlined.Abc, null) })
                             DropdownMenuItem({ Text("Ask") }, { overflow = false; showAsk = true },
                                 leadingIcon = { Icon(Icons.Outlined.AutoAwesome, null) })
                             DropdownMenuItem({ Text("Go to page…") }, { overflow = false; chrome = false; scope.launch { js("window.luntaShowGoTo && luntaShowGoTo()") } },
