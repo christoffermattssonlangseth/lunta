@@ -97,6 +97,8 @@ struct Cache {
     hint: Option<String>,
     /// folder id -> path relative to the library root ("" = the root)
     folders: BTreeMap<String, String>,
+    /// The library folder adoption replaced with an app-created one (same contents).
+    replaced: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -508,6 +510,7 @@ impl GoogleDrive {
                     }
                     a.folders += 1;
                     let mut c = self.cache.lock().unwrap();
+                    c.replaced = Some(root.clone());
                     c.root_id = Some(new.clone());
                     c.hint = Some(new.clone());
                     c.folders.clear();
@@ -669,9 +672,13 @@ impl GoogleDrive {
                 }
             }
         }
-        self.cache.lock().unwrap().folders = folders.clone();
-        let cursor = serde_json::to_string(&Cursor { token, root, folders, adopted }).unwrap();
-        Ok(Listing { files, removed_ids: vec![], full: true, cursor: Some(cursor), notices })
+        let replaces_root = {
+            let mut c = self.cache.lock().unwrap();
+            c.folders = folders.clone();
+            c.replaced.clone()
+        };
+        let cursor = serde_json::to_string(&Cursor { token, root: root.clone(), folders, adopted }).unwrap();
+        Ok(Listing { files, removed_ids: vec![], full: true, cursor: Some(cursor), notices, root: Some(root), replaces_root })
     }
 
     /// Path of folder `id` if it lies inside the library tree (fetching unknown ancestors).
@@ -775,8 +782,9 @@ impl GoogleDrive {
             }
         };
         self.cache.lock().unwrap().folders = folders.clone();
-        let cursor = serde_json::to_string(&Cursor { token: new_token, root: cur.root, folders, adopted: cur.adopted }).unwrap();
-        Ok(Some(Listing { files: upserts.into_values().collect(), removed_ids: removed, full: false, cursor: Some(cursor), notices: vec![] }))
+        let root = cur.root;
+        let cursor = serde_json::to_string(&Cursor { token: new_token, root: root.clone(), folders, adopted: cur.adopted }).unwrap();
+        Ok(Some(Listing { files: upserts.into_values().collect(), removed_ids: removed, full: false, cursor: Some(cursor), notices: vec![], root: Some(root), replaces_root: None }))
     }
 
     // ---- uploads ----

@@ -701,6 +701,44 @@ fn ignores_dot_files_and_unknown_folders() {
     assert!(!ph.root.join("papers/abc/.paper.pdf.tmp-mac").exists());
 }
 
+#[test]
+fn another_remote_folder_is_a_first_sync_not_a_deletion() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, b, root, state) = (tmp.path().join("a"), tmp.path().join("b"), tmp.path().join("lib"), tmp.path().join("state.json"));
+    for i in 0..3 {
+        fs::create_dir_all(a.join(format!("papers/p{i}"))).unwrap();
+        fs::write(a.join(format!("papers/p{i}/paper.pdf")), format!("pdf {i}")).unwrap();
+    }
+    fs::write(a.join("smart-folders.json"), b"[]").unwrap();
+    let syncer = |remote: &Path| Syncer::new(&root, "phone", Box::new(LocalDirRemote::new(remote)), SyncOptions::new(&state)).unwrap();
+    assert_eq!(syncer(&a).sync_now().unwrap().downloaded, 4);
+
+    // a state file from before the folder was recorded: its next folder is taken as the one it synced with
+    let mut st: serde_json::Value = serde_json::from_slice(&read(&state)).unwrap();
+    assert!(st.as_object_mut().unwrap().remove("remote_root").is_some());
+    fs::write(&state, serde_json::to_vec(&st).unwrap()).unwrap();
+    let r = syncer(&a).sync_now().unwrap();
+    assert_eq!((r.uploaded, r.downloaded, r.deleted_local, r.deleted_remote, r.conflicts.len()), (0, 0, 0, 0, 0), "{r:?}");
+
+    // pointed at another folder that has only some of the files: nothing is deleted on either side
+    fs::create_dir_all(b.join("papers/p0")).unwrap();
+    fs::write(b.join("papers/p0/paper.pdf"), b"pdf 0").unwrap();
+    fs::write(b.join("smart-folders.json"), b"[\"b\"]").unwrap();
+    set_time(&b.join("smart-folders.json"), now_ms() + 60_000);
+    let r = syncer(&b).sync_now().unwrap();
+    assert_eq!((r.deleted_local, r.deleted_remote), (0, 0), "{r:?}");
+    for i in 0..3 {
+        assert_eq!(read(&root.join(format!("papers/p{i}/paper.pdf"))), format!("pdf {i}").as_bytes());
+        assert_eq!(read(&b.join(format!("papers/p{i}/paper.pdf"))), format!("pdf {i}").as_bytes());
+    }
+    assert_eq!(r.conflicts, vec!["smart-folders.json"]); // both differ: the newer wins, the other is kept aside
+    assert_eq!(read(&root.join("smart-folders.json")), b"[\"b\"]");
+    // and from then on it is that folder's library: a file deleted there is deleted here
+    fs::remove_file(b.join("papers/p2/paper.pdf")).unwrap();
+    let r = syncer(&b).sync_now().unwrap();
+    assert_eq!(r.deleted_local, 1, "{r:?}");
+}
+
 #[cfg(unix)]
 #[test]
 fn an_unreadable_folder_here_is_not_a_deletion() {

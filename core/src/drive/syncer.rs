@@ -119,6 +119,10 @@ struct SyncState {
     last_sync_ms: i64,
     remote: BTreeMap<String, RemoteFile>,
     synced: BTreeMap<String, Synced>,
+    /// The remote folder `synced` describes (`Listing::root`). Missing in state files from older
+    /// versions: the folder of their next sync is taken as the one they synced with.
+    #[serde(default)]
+    remote_root: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -366,7 +370,25 @@ impl Syncer {
         let LocalScan { files: local, placeholders } = self.scan_local()?;
 
         // 1. what is on the remote now
-        let listing = self.remote.list(st.cursor.as_deref())?;
+        let mut listing = self.remote.list(st.cursor.as_deref())?;
+        let other_folder = match (st.remote_root.as_deref(), listing.root.as_deref()) {
+            (Some(old), Some(new)) => old != new && listing.replaces_root.as_deref() != Some(old),
+            _ => false,
+        };
+        if other_folder {
+            // another folder (picked in Drive, another account): what was synced with the old one
+            // says nothing about this one, so this run is a first sync (nothing deleted either way,
+            // files changed on both sides kept as conflict copies)
+            st.synced.clear();
+            st.remote.clear();
+            st.cursor = None;
+            if !listing.full {
+                listing = self.remote.list(None)?;
+            }
+        }
+        if listing.root.is_some() {
+            st.remote_root = listing.root.clone();
+        }
         let mut dup_notes = Vec::new();
         if listing.full {
             if listing.files.is_empty() && !st.synced.is_empty() {
