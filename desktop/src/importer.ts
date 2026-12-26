@@ -4,7 +4,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open as openDialog, message } from '@tauri-apps/plugin-dialog';
-import { h, status } from './ui';
+import { h, fill, status } from './ui';
 
 interface Source { export: string; root: string | null; temporary: string | null; suggested_folder: string; }
 interface Summary { added: number; merged: number; pdfs: number; paper_ids: string[]; text: string; }
@@ -12,12 +12,17 @@ interface Progress { message: string; done: number; total: number; }
 interface ViewsEvent { message: string; done: number; total: number; finished: boolean; }
 
 let importing = false;
+/** The Zotero dialog's progress line, while it is open (the status bar has it otherwise). */
+let zoteroLine: HTMLElement | null = null;
 let onChange: () => void = () => {};
 
 /** Called after papers came in (the library list reloads). */
 export function setImportReload(f: () => void) { onChange = f; }
 
-listen<Progress>('import-progress', (e) => { if (importing) status(e.payload.message, 'busy'); });
+listen<Progress>('import-progress', (e) => {
+  if (zoteroLine?.isConnected) { zoteroLine.textContent = e.payload.message; return; }
+  if (importing) status(e.payload.message, 'busy');
+});
 let viewsReload = 0;
 listen<ViewsEvent>('reading-views', (e) => {
   const v = e.payload;
@@ -114,4 +119,118 @@ export async function importPdfFolder() {
 export async function makeMissingReadingViews() {
   const started = await invoke<boolean>('make_reading_views', { ids: null }).catch((e) => { status(String(e), 'error'); return true; });
   if (!started) status('Reading views are already being made.');
+}
+
+// ---- Import › From Zotero…: Zotero's own library, read from its data folder (importer.rs's
+// import_zotero → core/src/zotero.rs), like the Mac's File › Import from Zotero… (ZoteroImport.swift)
+
+interface ZoteroFolder { data_dir: string | null; base_attachment_dir: string | null; }
+interface ZoteroSummary {
+  added: number; matched: number; skipped_deleted: number; skipped_not_papers: number; skipped_removed_in_lunta: number;
+  group_items_skipped: number; collections: number; notes: number; highlights: number; page_notes: number;
+  annotations_skipped: number; files_attached: number; files_missing: number;
+  other_pdfs: string[]; problems: string[]; paper_ids: string[];
+}
+
+/** From Zotero…: the folder found (or chosen), two options, Import; progress; then the report. */
+export async function importZotero() {
+  if (importing) { status('An import is already running.', 'error'); return; }
+  const found = await invoke<ZoteroFolder>('zotero_locate').catch(() => ({ data_dir: null, base_attachment_dir: null } as ZoteroFolder));
+  let dataDir = found.data_dir;
+  const close = () => { back.remove(); zoteroLine = null; };
+  const folderText = h('span.zotero-path', { text: dataDir ?? 'None found' });
+  const folderNote = h('p.hint', { text: dataDir ? '' : 'No Zotero library was found in its usual place. Choose the folder with zotero.sqlite in it (Zotero shows it under Settings › Advanced › Files and Folders).' });
+  const groups = h('input', { type: 'checkbox' }) as HTMLInputElement;
+  const autoTags = h('input', { type: 'checkbox' }) as HTMLInputElement;
+  const importButton = h('button.primary', { type: 'button', text: 'Import', disabled: !dataDir, onclick: () => run() }) as HTMLButtonElement;
+  const choose = async () => {
+    const dir = await openDialog({ directory: true, title: 'Your Zotero folder (the one with zotero.sqlite)', defaultPath: dataDir ?? undefined });
+    if (typeof dir !== 'string') return;
+    if (await invoke<boolean>('zotero_is_data_dir', { path: dir }).catch(() => false)) {
+      dataDir = dir;
+      folderText.textContent = dir;
+      folderNote.textContent = '';
+      importButton.disabled = false;
+    } else {
+      folderNote.textContent = `“${dir.split(/[\\/]/).pop()}” isn’t a Zotero folder: it has no zotero.sqlite. Zotero shows its folder under Settings › Advanced › Files and Folders (Data Directory Location).`;
+    }
+  };
+  const windows = /windows/i.test(navigator.userAgent);
+  const body = h('div.zotero-body', {},
+    h('p', { text: 'Papers, collections, tags, notes, PDFs and the highlights you made in Zotero’s reader.' }),
+    h('div', {}, h('strong', { text: 'Zotero folder: ' }), folderText, ' ',
+      h('button', { type: 'button', text: 'Choose Another Folder…', onclick: choose })),
+    folderNote,
+    h('label.check', {}, groups, 'Include group libraries'),
+    h('p.hint', { text: 'Each group’s papers go into a folder named after the group.' }),
+    h('label.check', {}, autoTags, 'Include automatic tags'),
+    h('p.hint', { text: 'The keywords Zotero took from the publisher; otherwise only your own tags.' }),
+    h('p.hint', { text: 'Lunta reads a copy of your Zotero database. Nothing in Zotero is changed.' }),
+    windows ? h('p.hint', { text: 'If Zotero is open, close it first.' }) : null);
+  const buttons = h('div.buttons', {}, h('button', { type: 'button', text: 'Cancel', onclick: close }), importButton);
+  const back = h('div.modal-back', { onmousedown: (e: MouseEvent) => { if (e.target === back && !importing) close(); } },
+    h('div.modal.wide', {}, h('h3', { text: 'Import your Zotero library' }), body, buttons));
+  back.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Escape' && !importing) close(); });
+  document.body.append(back);
+  importButton.focus();
+
+  async function run() {
+    if (!dataDir || importing) return;
+    importing = true;
+    zoteroLine = h('p', { text: 'Reading Zotero’s database…' });
+    // the import goes on with the dialog hidden; its progress is then in the status bar
+    fill(body, h('div.zotero-progress', {}, h('div.spinner'), zoteroLine),
+      h('p.hint', { text: 'You can hide this and go on working; the report appears when the import is done.' }));
+    fill(buttons, h('button', { type: 'button', text: 'Hide', onclick: () => { back.remove(); zoteroLine = null; status('Importing from Zotero…', 'busy'); } }));
+    let r: ZoteroSummary;
+    try {
+      r = await invoke<ZoteroSummary>('import_zotero', { dataDir, includeGroups: groups.checked, automaticTags: autoTags.checked });
+    } catch (e) {
+      importing = false;
+      zoteroLine = null;
+      onChange();
+      if (back.isConnected) {
+        fill(body, h('p', { text: `Couldn’t import from Zotero: ${e}` }));
+        fill(buttons, h('button.primary', { type: 'button', text: 'Done', onclick: close }));
+      } else status(`Couldn’t import from Zotero: ${e}`, 'error');
+      return;
+    }
+    importing = false;
+    zoteroLine = null;
+    status(`Imported from Zotero: ${r.added} papers added, ${r.matched} already in your library.`, 'info', true);
+    onChange();
+    // shown again if it was hidden
+    const hidden = !back.isConnected;
+    fill(body, zoteroReport(r));
+    fill(buttons, h('button.primary', { type: 'button', text: 'Done', onclick: close }));
+    back.querySelector('h3')!.textContent = 'Imported from Zotero';
+    if (hidden) document.body.append(back);
+    (buttons.querySelector('button') as HTMLElement | null)?.focus();
+    // reading views for the papers that came across, in the background (as after Import Library…)
+    if (r.paper_ids.length) invoke('make_reading_views', { ids: r.paper_ids }).catch((e) => status(String(e), 'error'));
+  }
+}
+
+/** The report: the main counts, then what was skipped or missing, and the problems (expandable). */
+function zoteroReport(r: ZoteroSummary): HTMLElement {
+  const n = (count: number, one: string, many: string) =>
+    h('div.zotero-count', {}, h('strong', { text: String(count) }), ' ', count === 1 ? one : many);
+  const small = (count: number, text: string) => count > 0 ? h('p.hint', { text: `${count} ${text}` }) : null;
+  const list = (items: string[]) => h('ul.zotero-list', {}, items.map((s) => h('li', { text: s })));
+  return h('div.zotero-report', {},
+    n(r.added, 'paper added', 'papers added'),
+    n(r.matched, 'already in your library', 'already in your library'),
+    n(r.collections, 'collection', 'collections'),
+    n(r.notes + r.page_notes, 'note', 'notes'),
+    n(r.highlights, 'highlight', 'highlights'),
+    n(r.files_attached, 'PDF attached', 'PDFs attached'),
+    small(r.files_missing, 'PDFs Zotero lists aren’t on this computer (not synced from Zotero, or moved)'),
+    small(r.annotations_skipped, 'drawings, image annotations and annotations in EPUBs or web snapshots skipped'),
+    small(r.skipped_deleted, 'items in Zotero’s trash skipped'),
+    small(r.skipped_not_papers, 'standalone notes and files, or items without a title, skipped'),
+    small(r.skipped_removed_in_lunta, 'imported before and since deleted in Lunta: not added again'),
+    small(r.group_items_skipped, 'items in group libraries skipped (Include group libraries to bring them)'),
+    r.other_pdfs.length ? h('details', {}, h('summary', { text: `${r.other_pdfs.length} further PDFs not attached (the paper has one)` }), list(r.other_pdfs)) : null,
+    r.problems.length ? h('details', {}, h('summary', { text: `${r.problems.length} problems` }), list(r.problems)) : null,
+    r.paper_ids.length ? h('p.hint', { text: 'Reading views are made now in the background; the status bar shows how far it has got. Importing again later adds only what is new.' }) : null);
 }

@@ -80,6 +80,8 @@ pub mod webarticle;
 /// Web pages and blog posts: their details (title, authors, date, site) from the page.
 pub mod webmeta;
 pub mod worktype;
+/// Import from Zotero: its database (collections, notes, tags, PDFs and highlights), read from a copy.
+pub mod zotero;
 
 use model::*;
 use std::collections::BTreeSet;
