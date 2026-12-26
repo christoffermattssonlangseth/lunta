@@ -328,6 +328,8 @@ struct LibraryHome: View {
                 ImportMenuItems()
             } label: { Label("Import Library…", systemImage: "square.and.arrow.down.on.square") }
             AppearancePicker().pickerStyle(.menu)
+            // the app's own settings live here, beside Appearance (SpotlightIndex.swift)
+            SpotlightSettingToggle()
             Button { storage = true } label: {
                 Label {
                     VStack(alignment: .leading, spacing: 2) {

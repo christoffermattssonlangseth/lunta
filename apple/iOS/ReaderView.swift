@@ -461,6 +461,8 @@ struct ReaderView: View {
         // the paper is touched, clicked or written on: it is being read
         .onReceive(commands?.readerTouched.eraseToAnyPublisher() ?? Empty<Void, Never>().eraseToAnyPublisher()) { touchedToRead() }
         .task { await setUp() }
+        // Handoff: the Mac or another iPhone or iPad can open this paper (PaperActivity.swift)
+        .advertisesReading(paperID, title: paper?.meta.title ?? "")
         .onAppear {
             shown.on = true
             OpenReader.set(paperID); model.readerOpened(paperID, reader: readerID); position.resume(); NowPlaying.shared.readerAppeared()

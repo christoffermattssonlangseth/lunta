@@ -217,6 +217,7 @@ final class LibraryModel: ObservableObject {
         #else
         BibFiles.shared.libraryChanged(self)   // .bib files kept updated (BibFiles.swift)
         #endif
+        publishSpotlight()   // the papers' titles, authors, journals and years in Spotlight (SpotlightIndex.swift)
     }
 
     /// A highlight or note was saved, changed or deleted here: only what shows annotations is

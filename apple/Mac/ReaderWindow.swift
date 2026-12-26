@@ -299,6 +299,8 @@ struct ReaderWindow: View {
         .onChange(of: showsFigurePanel, initial: true) { _, on in controller.setFigurePanel(on) }
         .onChange(of: highlightModeColor) { controller.setHighlightMode(highlightMode, color: hlColor) }
         .onAppear { model.readerOpened(paperID, reader: readerID); undoButtons.watch(undo) }
+        // Handoff: the iPhone or iPad can open this paper (PaperActivity.swift)
+        .advertisesReading(paperID, title: paper?.meta.title ?? "")
         .showsPendingHighlight(paperID) { pdfOnly, delay in if !pdfOnly || mode == .pdf { showPendingHighlight(after: delay) } }
         .onDisappear { model.readerClosed(paperID, reader: readerID); position.stop(paperID, model: model, controller: controller); summary.stop() }
         .onChange(of: summariesOn) { _, on in summary.setEnabled(on) }

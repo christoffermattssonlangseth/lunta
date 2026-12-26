@@ -2,9 +2,10 @@ import Foundation
 import SwiftUI
 
 /// A paper asked for from outside the app: `lunta://open?id=<paper id>`, which is what tapping the
-/// Home Screen widget sends. The ask can arrive before there is a library to honour it in — a tap
-/// on the widget may be what launched the app — so it is kept here until the library screen is up,
-/// and the screen is handed it the moment it subscribes.
+/// Home Screen widget sends, or a Spotlight result, a Handoff or Shortcuts' Open Paper (`open`).
+/// The ask can arrive before there is a library to honour it in — a tap on the widget may be what
+/// launched the app — so it is kept here until the library screen is up, and the screen is handed
+/// it the moment it subscribes.
 @MainActor
 final class OpenFromOutside: ObservableObject {
     static let shared = OpenFromOutside()
@@ -21,9 +22,15 @@ final class OpenFromOutside: ObservableObject {
               let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                   .queryItems?.first(where: { $0.name == "id" })?.value, !id.isEmpty
         else { return false }
+        open(id, scene: scene)
+        return true
+    }
+
+    /// Asks for a paper by its id: a Spotlight result, Handoff from another device, Shortcuts'
+    /// Open Paper (PaperActivity.swift, LuntaIntents.swift). `scene` nil: any library window.
+    func open(_ id: String, scene: UUID?) {
         self.scene = scene
         paperID = id
-        return true
     }
 
     /// Takes the ask, once the paper is in the library. A library still opening or syncing may not
