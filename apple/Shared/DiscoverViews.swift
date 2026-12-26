@@ -31,6 +31,7 @@ extension LibraryModel {
         if let id = addedHits[key] { return id }   // added from any list (an author's papers, too)
         return WatchCenter.shared.finds.first { $0.hit.inLibrary != nil && Self.hitKey($0.hit) == key }?.hit.inLibrary
             ?? HighlightsCenter.shared.paper(key)?.inLibrary
+            ?? SiteFeedsCenter.shared.item(key)?.inLibrary
             ?? AcrossCenter.shared.paper(key)?.inLibrary
             ?? FromLibraryCenter.shared.paper(key)?.inLibrary
     }
@@ -210,6 +211,7 @@ struct DiscoverDetail: View {
             if let id = await model.addDiscovered(hit) {
                 if mustRead { model.setMustRead([id], true) }
                 HighlightsCenter.shared.added(key: LibraryModel.hitKey(hit), id: id)
+                SiteFeedsCenter.shared.added(key: LibraryModel.hitKey(hit), id: id)
                 AcrossCenter.shared.added(key: LibraryModel.hitKey(hit), id: id)
                 FromLibraryCenter.shared.added(key: LibraryModel.hitKey(hit), id: id)
             }

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An Atom feed (a Hugo or WordPress blog's atom.xml): relative links, a post with only an updated date, HTML escaped in the summary. -->
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title type="text">The Glia Blog — Atom Feed</title>
+  <link rel="self" href="https://glia.example.com/atom.xml"/>
+  <link rel="alternate" type="text/html" href="https://glia.example.com/"/>
+  <updated>2026-12-24T09:30:00Z</updated>
+  <id>tag:glia.example.com,2026:/</id>
+  <entry>
+    <title type="html">Astrocytes &amp;amp; sleep</title>
+    <link rel="alternate" type="text/html" href="/posts/astrocytes-sleep/"/>
+    <id>tag:glia.example.com,2026:/posts/astrocytes-sleep</id>
+    <published>2026-12-23T09:30:00+01:00</published>
+    <updated>2026-12-24T09:30:00Z</updated>
+    <author><name>Ana Ruiz</name><email>ana@example.com</email></author>
+    <summary type="html">&lt;p&gt;Why astrocytes might keep the &lt;em&gt;score&lt;/em&gt; of how long we have been awake.&lt;/p&gt;</summary>
+  </entry>
+  <entry>
+    <title>Reading list for the holidays</title>
+    <link href="https://glia.example.com/posts/reading-list/"/>
+    <id>tag:glia.example.com,2026:/posts/reading-list</id>
+    <updated>2026-12-24T08:00:00Z</updated>
+    <author><name>Ana Ruiz</name></author>
+    <content type="html">&lt;p&gt;Ten papers on glia, see &lt;a href="https://doi.org/10.1038/s41586-026-01234-5"&gt;the first&lt;/a&gt;.&lt;/p&gt;</content>
+  </entry>
+</feed>

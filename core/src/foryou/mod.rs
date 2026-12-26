@@ -15,6 +15,7 @@
 //! `NewForYou` on Android, see `ffi.rs`).
 
 pub mod across;
+pub mod feeds;
 pub mod fromlib;
 pub mod gather;
 pub mod impact;

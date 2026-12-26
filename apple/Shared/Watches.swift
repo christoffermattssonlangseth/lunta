@@ -314,6 +314,7 @@ final class WatchCenter: ObservableObject {
         self.model = model
         load()
         HighlightsCenter.shared.start(model)
+        SiteFeedsCenter.shared.start(model)
         AcrossCenter.shared.start(model)
         FromLibraryCenter.shared.start(model)
         #if DEBUG
@@ -1440,6 +1441,7 @@ struct WatchInbox: View {
             if !center.interests.isEmpty || !center.watches.isEmpty || center.state.orcid != nil {
                 FromLibrarySection(selection: $selection, push: { pushed = FeedKey(id: $0.id) })
                 JournalHighlightsSection(selection: $selection, push: { pushed = FeedKey(id: $0.id) }, openSettings: { settings = true })
+                SiteFeedsSection(selection: $selection, openSettings: { settings = true })
                 AcrossScienceSection(selection: $selection, push: { pushed = FeedKey(id: $0.id) })
             }
             if !center.earlierFinds.isEmpty {
@@ -1470,11 +1472,11 @@ struct WatchInbox: View {
             else if k.id.hasPrefix("fl:"), let p = FromLibraryCenter.shared.paper(String(k.id.dropFirst(3))) { DiscoverDetail(hit: p.hit) }
         }
         #endif
-        .onAppear { center.load(); center.markOpened(); HighlightsCenter.shared.reload(); AcrossCenter.shared.reload(); FromLibraryCenter.shared.reload() }
+        .onAppear { center.load(); center.markOpened(); HighlightsCenter.shared.reload(); SiteFeedsCenter.shared.reload(); AcrossCenter.shared.reload(); FromLibraryCenter.shared.reload() }
         #if os(macOS)
         // the detail pane always shows a paper: the first one, or the next after one is turned down
         .onChange(of: center.finds.map(\.id), initial: true) { _, ids in
-            if selection == nil || (!ids.contains(selection!) && !selection!.hasPrefix("hl:") && !selection!.hasPrefix("as:")) { selection = center.latestFinds.first?.id }
+            if selection == nil || (!ids.contains(selection!) && !selection!.hasPrefix("hl:") && !selection!.hasPrefix("as:") && !selection!.hasPrefix("sf:")) { selection = center.latestFinds.first?.id }
         }
         #endif
         .onDisappear { center.markOpened() }
@@ -1868,6 +1870,7 @@ struct ForYouSettings: View {
                 }
                 FromLibrarySettings()
                 JournalHighlightsSettings()
+                SiteFeedsSettings()
                 AcrossScienceSettings()
                 Section {
                     TextField("API key (optional)", text: $openalexKey)
