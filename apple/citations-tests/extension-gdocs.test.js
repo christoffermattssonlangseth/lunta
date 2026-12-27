@@ -698,3 +698,29 @@ test('the panel: a document not given yet is a calm note, a lost one red; the br
     assert.doesNotMatch(d, /Box"/, f);
   }
 });
+
+test('the panel: Disconnect asks first, then signs out and forgets Check Citations’ decisions', async () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', '..', 'extension', 'gdocs', 'panel.js'), 'utf8');
+  // in both places the account is named, with a confirmation that says what goes
+  assert.equal(src.match(/<button class="link disconnect">Disconnect<\/button>/g).length, 2);
+  const box = src.match(/<div class="dbox box" hidden>([\s\S]*?)\n {8}<\/div>/)[1];
+  assert.match(box, /asks Google to take back its permission/);
+  assert.match(box, /Looks right or Dismissed/);
+  assert.match(box, /class="btn primary dgo">Disconnect<\/button><button class="btn dcancel">Cancel<\/button>/);
+  const fn = src.match(/ {2}async function disconnect\(\) \{[\s\S]*?\n {2}\}\n/)[0];
+  const els = { '.dbox': { hidden: false } };
+  const sent = [], said = [], shown = [];
+  let forgot = 0;
+  const run = (answer) => new Function('$', 'send', 'LuntaCite', 'show', 'status', 'let claimItems = [1], ready = true;\n' + fn + '; return disconnect;')(
+    (s) => els[s], async (m) => { sent.push(m); return answer; }, { forgetClaims: () => forgot++ }, (w) => shown.push(w), (m, err) => said.push([m, !!err]));
+  await run({ connected: false })();
+  assert.deepEqual(sent, [{ op: 'disconnect' }]);
+  assert.equal(els['.dbox'].hidden, true);
+  assert.equal(forgot, 1);
+  assert.deepEqual(shown, ['connect']);
+  assert.match(said[said.length - 1][0], /^Disconnected from Google/);
+  // the background (or Lunta for Mac) couldn't: said, nothing forgotten
+  await run({ error: 'The extension didn’t answer. Reload the page.' })();
+  assert.equal(forgot, 1);
+  assert.deepEqual(said[said.length - 1], ['The extension didn’t answer. Reload the page.', true]);
+});

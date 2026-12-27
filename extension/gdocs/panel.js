@@ -159,7 +159,7 @@
           <p class="note grantText">Google lets Lunta open only the documents you give it. Click below, then click Select in Google’s window: the document is chosen already. Once per document.</p>
           <div class="buttons"><button class="btn primary grantBtn">Give Lunta access to this document</button></div>
           <p class="note grantHint" hidden>A brand-new document appears in Google’s window once it has some text: type something, wait a few seconds, then try again.</p>
-          <p class="note"><button class="link grantAccount">Switch Google account</button></p>
+          <p class="note"><button class="link grantAccount">Switch Google account</button> · <button class="link disconnect">Disconnect</button></p>
         </div>
         <div class="main" hidden>
           <div class="journal box" hidden>
@@ -213,7 +213,11 @@
             <div class="buttons cadd-row"><button class="btn primary cadd" disabled>Add Selected Papers</button></div>
             <p class="note chint"></p>
           </div>
-          <p class="note">Click in the document where the citation goes first. <button class="link account">Switch Google account</button></p>
+          <p class="note">Click in the document where the citation goes first. <button class="link account">Switch Google account</button> · <button class="link disconnect">Disconnect</button></p>
+        </div>
+        <div class="dbox box" hidden>
+          <p class="note">Disconnect your Google account? Lunta deletes its sign-in here, asks Google to take back its permission, and forgets which citations you marked Looks right or Dismissed. Your documents stay as they are.</p>
+          <div class="buttons"><button class="btn primary dgo">Disconnect</button><button class="btn dcancel">Cancel</button></div>
         </div>
         <p class="status"></p>
       </div>
@@ -845,6 +849,22 @@
     status("");
     load();
   }
+  // Disconnect: the sign-in deleted and revoked (the background; Safari: Lunta for Mac), and Check
+  // Citations' decisions and their key forgotten here (they are this extension's, in every browser)
+  async function disconnect() {
+    $(".dbox").hidden = true;
+    status("Disconnecting…");
+    const r = await send({ op: "disconnect" });
+    if (r.error) { status(r.error, true); return; }
+    LuntaCite.forgetClaims();
+    claimItems = [];
+    ready = false;
+    show("connect");
+    status("Disconnected from Google. Connect again to cite in this document.");
+  }
+  root.querySelectorAll(".disconnect").forEach((b) => { b.onclick = () => { $(".dbox").hidden = false; status(""); }; });
+  $(".dcancel").onclick = () => { $(".dbox").hidden = true; };
+  $(".dgo").onclick = () => disconnect();
   $(".connectBtn").onclick = () => connect(false);
   $(".account").onclick = () => connect(true);
   $(".grantAccount").onclick = () => connect(true);
