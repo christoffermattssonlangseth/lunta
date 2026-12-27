@@ -81,6 +81,7 @@ pub mod summary;
 /// Check Statistics: reported p-values recomputed from their test statistics (as statcheck).
 pub mod statcheck;
 /// Tidy the Library: duplicates, missing details, tags and folders to suggest.
+pub mod software;
 pub mod tidy;
 #[cfg(feature = "tts")]
 pub mod tts;
@@ -297,9 +298,14 @@ impl Library {
         v
     }
 
+    /// A paper by its id; also a software version kept with a paper, by its own id
+    /// (`<paper>~sw-<entry>`, see `software`), as a citable work.
     pub fn paper(&self, id: String) -> Option<Paper> {
         let g = self.inner.lock().unwrap();
-        g.state.papers.contains_key(&id).then(|| paper_of(&g, &id))
+        if g.state.papers.contains_key(&id) {
+            return Some(paper_of(&g, &id));
+        }
+        software::citable(&g, &id)
     }
 
     pub fn find_by_doi(&self, doi: String) -> Option<Paper> {
@@ -1046,8 +1052,13 @@ impl Library {
     }
 
     /// BibTeX for the papers, with their citation keys (which this fixes, if they weren't yet).
+    /// A paper's software versions come right after it (see `software`).
     pub fn export_bibtex(&self, ids: Vec<String>) -> String {
-        let _ = self.inner.lock().unwrap().fix_keys(&ids);
+        let ids = {
+            let mut g = self.inner.lock().unwrap();
+            let _ = g.fix_keys(&software::paper_ids(&ids));
+            software::with_software(&g, ids)
+        };
         let papers = self.collect(ids);
         let (options, own) = {
             let g = self.inner.lock().unwrap();
@@ -1094,8 +1105,9 @@ impl Library {
     /// about to be used.
     pub fn cite_keys(&self, ids: Vec<String>) -> Vec<String> {
         let mut g = self.inner.lock().unwrap();
-        let _ = g.fix_keys(&ids);
-        ids.iter().filter_map(|id| g.state.cite_keys.get(id).cloned()).collect()
+        let _ = g.fix_keys(&software::paper_ids(&ids));
+        let entries = if ids.iter().any(|id| software::split_id(id).is_some()) { software::keys(&g.state) } else { Default::default() };
+        ids.iter().filter_map(|id| g.state.cite_keys.get(id).or_else(|| entries.get(id)).cloned()).collect()
     }
 
     /// `\cite{key1,key2}` for the papers, to paste into a LaTeX document ("" if none is known).
@@ -1124,6 +1136,7 @@ impl Library {
     }
 
     pub fn export_ris(&self, ids: Vec<String>) -> String {
+        let ids = software::with_software(&self.inner.lock().unwrap(), ids);
         export::ris(&self.collect(ids))
     }
 

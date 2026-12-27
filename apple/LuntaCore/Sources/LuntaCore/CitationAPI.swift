@@ -254,12 +254,9 @@ public final class CitationAPI: @unchecked Sendable {
             let q = (r.query["q"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let limit = min(max(Int(r.query["limit"] ?? "") ?? 30, 1), 50)
             if q.isEmpty { return .json(200, [Any]()) }
-            var papers: [Paper] = []
-            if let p = lib.findByDoi(doi: q) { papers.append(p) }   // a pasted DOI
-            for h in (try? lib.search(query: q, limit: UInt32(limit))) ?? [] where !papers.contains(where: { $0.id == h.paper.id }) {
-                papers.append(h.paper)
-            }
-            return .json(200, papers.prefix(limit).map { Self.withNotice(Self.item($0), id: $0.id, lib) })
+            // a pasted DOI, the search's hits, and the software versions kept with them (core's search_citable)
+            let papers = lib.searchCitable(query: q, limit: UInt32(limit))
+            return .json(200, papers.prefix(limit + 10).map { Self.withNotice(Self.item($0), id: $0.id, lib) })
         case ("POST", "/api/bibliography"):
             guard let j = Self.object(r.body), let ids = j["ids"] as? [String], ids.count <= 10_000 else {
                 return .error(400, "Expected {style, ids}.")
@@ -488,8 +485,11 @@ public final class CitationAPI: @unchecked Sendable {
 
     static func item(id: String, meta m: PaperMeta) -> [String: Any] {
         let authors = shortList(m.authors)
+        // a software version shows as such in the add-ins' lists (it has no journal)
+        let software = m.workType == "software"
+        let journal = software ? (m.volume.isEmpty ? "Software" : "Software, version \(m.volume)") : m.journal
         return ["id": id, "title": m.title, "authors": authors, "families": authors.map { familyName(name: $0) },
-                "year": String(m.date.prefix(4)), "journal": m.journal, "doi": m.doi, "meta": metaJSON(m)]
+                "year": String(m.date.prefix(4)), "journal": journal, "doi": m.doi, "meta": metaJSON(m)]
     }
 
     /// The first 20 authors and the last: all any style shows (a consortium paper has thousands).
@@ -501,7 +501,8 @@ public final class CitationAPI: @unchecked Sendable {
         let cap = { (s: String) in String(s.prefix(2000)) }
         var d: [String: Any] = ["title": cap(m.title), "authors": shortList(m.authors).map(cap)]
         for (k, v) in [("date", m.date), ("journal", m.journal), ("volume", m.volume), ("issue", m.issue), ("pages", m.pages),
-                       ("publisher", m.publisher), ("doi", m.doi), ("pmid", m.pmid), ("pmcid", m.pmcid), ("arxiv", m.arxiv), ("url", m.url)]
+                       ("publisher", m.publisher), ("doi", m.doi), ("pmid", m.pmid), ("pmcid", m.pmcid), ("arxiv", m.arxiv), ("url", m.url),
+                       ("work_type", m.workType), ("accessed", m.accessed)]
         where !v.isEmpty {
             d[k] = cap(v)
         }
@@ -519,7 +520,8 @@ public final class CitationAPI: @unchecked Sendable {
         let authors = ((d["authors"] as? [Any]) ?? []).compactMap { $0 as? String }.prefix(200).map { String($0.prefix(500)) }
         let m = PaperMeta(title: s("title"), authors: Array(authors), date: s("date").isEmpty ? s("year") : s("date"), journal: s("journal"),
                           volume: s("volume"), issue: s("issue"), pages: s("pages"), publisher: s("publisher"), doi: s("doi"),
-                          pmid: s("pmid"), pmcid: s("pmcid"), arxiv: s("arxiv"), url: s("url"), abstractText: "", keywords: [], license: "")
+                          pmid: s("pmid"), pmcid: s("pmcid"), arxiv: s("arxiv"), url: s("url"), abstractText: "", keywords: [], license: "",
+                          workType: s("work_type"), series: "", accessed: s("accessed"))
         return m.title.isEmpty && m.authors.isEmpty && m.doi.isEmpty && m.pmid.isEmpty ? nil : m
     }
 

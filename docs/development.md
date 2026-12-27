@@ -872,10 +872,33 @@ otherwise a journal makes an article. From the kind:
 | report, standard | `@techreport` (institution) | RPRT / STAND | report / standard |
 | thesis | `@phdthesis` (school) | THES | thesis |
 | book | `@book` (series, publisher) | BOOK | book |
+| software (a version kept with its paper, a Zenodo/DataCite software DOI) | `@software` (version, publisher, date, urldate) | COMP (ET version, Y2 used) | software (version, accessed) |
 
 The built-in styles cite conference papers and chapters "In *Proceedings…*" with pages and publisher.
 BibTeX is written with accented letters as LaTeX (`Pawe{\l}`, `Pregui{\c{c}}a`), which every engine and
 font prints; organizations ("World Wide Web Consortium") are braced whole.
+
+**Software versions** (`core/src/software.rs`). A paper that describes a tool (its methods paper) can keep
+the exact releases used: name, version, DOI (Zenodo) and/or link, the day it was used, the release date,
+the publisher, and authors (empty: the paper's). Mac: **Add Software Version…** in the paper's Identifiers
+card, then a Software card with Copy Citation, Copy `\cite{…}`, Copy BibTeX, Edit… and Delete; iPhone and
+iPad: the same in the paper's Cite card (`apple/Shared/SoftwareVersions.swift`). Kept in the log (op
+`set_software`, the paper's whole list, the latest wins; older versions skip it; gone with the paper when it
+is deleted, back when it is restored). Each entry is citable on its own: its id is `<paper id>~sw-<entry id>`
+(8 hex digits, stable), which `Library::paper` resolves to a citable `Paper` with work type `software`,
+the version in `meta.volume` and the day used in `meta.accessed` (`worktype::Kind::Software`, which a
+Zenodo DOI added as a paper also gets); its key is the paper's key, "-", the name and the version
+(`Wolf2018scanpy-scanpy-1.9.3`, a letter after it if taken), worked out from the logs, so the same on every
+device (setting entries fixes the paper's key). BibTeX and RIS exports of a paper (Copy BibTeX, kept .bib
+files, share panel) put its software right after it; `cite_keys` / `latex_cite` take entry ids. The
+built-in styles cite it as they cite a data set, with the version and "software" ("Wolf, F. A., … (2023).
+*Scanpy* (Version 1.9.3) [Computer software]. Zenodo. https://doi.org/…"); CSL styles get type `software`
+with `version` and `accessed`. In Word and Google Docs the add-ins' search (`Library::search_citable`, used by
+the Mac's and the desktop's citation endpoints) lists a paper's software versions right after it, and
+finds them by name, version or DOI; the item shows "Software, version 1.9.3" where a paper shows its
+journal. A document keeps `work_type` and `accessed` in its papers' details (the add-ins' `cslMeta`
+already sent `work_type`; the endpoints now read it), so a library without the entry still cites it as
+software. Tests: `cargo test software` in `core`.
 
 **Titles in BibTeX** (`export::bib_title`). Only what must stay as written is braced, each word on its
 own, so the bibliography style decides the case of the rest (most styles that change case, such as

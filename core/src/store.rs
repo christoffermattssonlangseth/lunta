@@ -76,6 +76,10 @@ pub enum OpKind {
     /// an agent's log that the ops written just before this one put back. Changes nothing itself;
     /// it is how every device lists those changes as undone. Older versions skip this op.
     AgentUndone { changes: Vec<String> },
+    /// The software versions kept with a paper (`software::SoftwareVersion`: name, version, DOI,
+    /// the day it was used…), each citable next to it. Empty: none. The latest wins; older
+    /// versions skip this op.
+    SetSoftware { paper: String, entries: Vec<crate::software::SoftwareVersion> },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -143,6 +147,8 @@ pub struct State {
     /// Links between highlights (`LinkUpsert`), id -> link; shown only while both highlights are
     /// in `annotations` (see `links`).
     pub links: BTreeMap<String, crate::links::FindingLink>,
+    /// Paper id -> its software versions (`SetSoftware`).
+    pub software: BTreeMap<String, Vec<crate::software::SoftwareVersion>>,
 }
 
 impl State {
@@ -170,6 +176,7 @@ impl State {
                 self.annotations.remove(paper);
                 self.updates.remove(paper);
                 self.bib_fields.remove(paper);
+                self.software.remove(paper);
                 self.deleted.insert(paper.clone());
             }
             OpKind::SetRead { paper, read } => {
@@ -268,6 +275,16 @@ impl State {
             OpKind::SetBibtexOptions { max_authors, shown_authors } => {
                 self.bibtex_options = Some(crate::export::BibtexOptions { max_authors: *max_authors, shown_authors: *shown_authors });
             }
+            OpKind::SetSoftware { paper, entries } => {
+                if !self.papers.contains_key(paper) {
+                    return;
+                }
+                if entries.is_empty() {
+                    self.software.remove(paper);
+                } else {
+                    self.software.insert(paper.clone(), entries.clone());
+                }
+            }
             OpKind::SetTrashed { paper, trashed } => {
                 if let Some(p) = self.papers.get_mut(paper) {
                     p.trashed = if *trashed { Some(op.at) } else { None };
@@ -306,6 +323,7 @@ impl State {
             let annotations = self.annotations.remove(&id).unwrap_or_default();
             self.updates.remove(&id);
             self.bib_fields.remove(&id);
+            self.software.remove(&id);
             self.trashed.insert(id, TrashedState { paper, at, annotations });
         }
         self.assign_cite_keys();

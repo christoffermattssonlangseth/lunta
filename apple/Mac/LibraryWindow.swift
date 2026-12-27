@@ -723,7 +723,10 @@ struct PaperDetail: View {
                 Card(title: "Identifiers") {
                     LinksRow(meta: paper.meta)
                     CiteKeyRow(paper: paper)
+                    // a paper that describes software: the version used, cited next to it (SoftwareVersions.swift)
+                    if model.lib.softwareVersions(paper: paper.id).isEmpty { AddSoftwareVersionButton(paper: paper) }
                 }
+                SoftwareVersionsCard(paper: paper)
             }
             .padding(22)
             .frame(maxWidth: .infinity, alignment: .leading)
