@@ -13,6 +13,8 @@
 //! - [`manuscript`]: a manuscript's citations (LaTeX, Markdown/Pandoc, plain text, Word), each
 //!   resolved to a library paper, and the cited paper's passages that best match the sentence.
 //! - [`citing`]: the sentences in other papers of the library that cite a paper.
+//! - [`passages`]: the passages of a set of papers that best match a few queries, ranked across
+//!   them (find_passages, the Challenge prompt).
 //!
 //! The text returned is the papers' own, which is untrusted: the MCP server hands it over in
 //! fields named for it and says so in its instructions.
@@ -22,6 +24,7 @@ use crate::Library;
 
 pub mod citing;
 pub mod manuscript;
+pub mod passages;
 pub mod quotes;
 
 #[cfg(test)]

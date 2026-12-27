@@ -433,6 +433,28 @@ a paper: its entry in their reference lists by DOI, else title and year, then th
 number or by first author and year, with coverage counts). Text from papers comes back in fields named
 `paper_text` (and passages, captions), and the server's instructions say it is content, not instructions.
 
+`find_passages` (`core/src/evidence/passages.rs`, MCP glue in `core/src/bin/lunta-mcp/passages.rs`): the
+passages of a required scope (a collection, a tag, ids, or the whole library when it is small; at most 300
+papers and 12 million characters, 1.5 million from one paper) that best match up to 12 queries. The pool is
+every paragraph of `PaperText` (long ones cut in runs of sentences, a short sentence kept with the paragraph
+before it, table rows and back matter left out unless a section is asked for), an abstract for a paper
+without text (`source: abstract`); never notes or highlights, never a paper kept away from AI. BM25 is
+computed once over the whole pool with its own tokeniser (`search_terms`): negations and before/after are
+words, short capitals and Greek tokens stay as written ("MS", "Aβ"), marker and genotype suffixes stay
+("cd8-", "trem2-/-", with "cd8"/"trem2" beside them); `claims::terms`, which the citation checks' 60%/30%
+thresholds are computed on, is unchanged. Queries take `phrases` (extra terms), `require_any` and
+`require_cues` (filters). Hits are taken from each query's best 60 in turn, at most `per_paper` per paper; a
+hit has its section-relative `start`/`end` (characters into `read_section`'s text of the section without
+subsections), the queries it matched, and sentence-level cues (negation, temporal, contrast,
+nonsignificance_language) with spans. `per_query` gives matched/pool/returned, `coverage` what was searched.
+Cue slots (a quarter of the places kept for cued passages from new papers) are built but off
+(`CUE_SLOTS_DEFAULT`) until the benchmark says otherwise. The `challenge` prompt (prompts/list,
+prompts/get) walks an agent through it: split the claim, several queries, read in context, verify quotes,
+For / Against / Qualifies / Unresolved for the researcher; changes go in one `propose_changes` batch when
+the server has that tool, else are only suggested. The benchmark (`core/src/evidence/passages_bench.rs`,
+`#[ignore]`) compares paper search plus check_citation, pooled BM25, cue slots and agent phrases on the
+claims in `eval/challenge/` (public open-access text, fetched into a git-ignored folder).
+
 user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), `search_figures` (the captions of the reading views' figures and tables, across the library or a collection; read-only, see Find a paper by its figure), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).
 
 user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), `check_statistics` (a paper's or a text's reported p-values recomputed, read-only; see Check Statistics), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).

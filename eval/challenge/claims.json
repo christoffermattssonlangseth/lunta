@@ -1,0 +1,18 @@
+{
+  "about": "Claims for the Challenge retrieval benchmark (core/src/evidence/passages_bench.rs). Each claim is a public scientific claim; its queries are the ones an agent following the challenge prompt would send; its supporting, contrary and qualifying passages are quoted word for word from open-access papers (CC BY or CC0, by PMCID) and chosen by someone other than the person tuning the ranking. fetch.py downloads the papers into data/ (git-ignored) and checks every quote. Aim for 30 claims, with contrary passages for most and some contrary passages that carry no cue word (cue_free: true). Papers in 'papers' that no claim labels are distractors: add some on the same topics.",
+  "schema": {
+    "papers": [{"key": "PMC… (the PMCID)", "why": "what it is in the set for (optional)"}],
+    "claims": [{
+      "id": "c01",
+      "claim": "The sentence, as a draft would state it",
+      "queries": [{"id": "broad", "text": "the claim in its topic words"}, {"id": "reversed", "text": "…"}, {"id": "null", "text": "…"}],
+      "agent_filters": [{"query": "reversed", "phrases": ["…"], "require_any": ["…"], "require_cues": ["negation"]}],
+      "exclude": ["PMC… of the paper the claim is taken from, if it is in the set"],
+      "supporting": [{"paper": "PMC…", "quote": "word for word"}],
+      "contrary": [{"paper": "PMC…", "quote": "word for word", "cue_free": false}],
+      "qualifying": [{"paper": "PMC…", "quote": "word for word"}]
+    }]
+  },
+  "papers": [],
+  "claims": []
+}
