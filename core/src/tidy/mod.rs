@@ -210,23 +210,55 @@ fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
     }
 }
 
-/// Copies a folder in a paper's folder (hidden files and iCloud placeholders left out).
-fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for e in std::fs::read_dir(from)? {
-        let e = e?;
-        let name = e.file_name();
-        if name.to_string_lossy().starts_with('.') {
-            continue;
+/// Why a file to copy into the paper kept can't be: its path (from the paper's folder) in each.
+enum CopyProblem {
+    /// iCloud hasn't downloaded it, or it is only in the Google Drive folder (synced on demand).
+    NotHere(String),
+    /// A symbolic link: what it points to may be anywhere, so it isn't followed.
+    Link(String),
+    /// It can't be read or written, or the copy read back isn't the same.
+    Failed(String, String),
+}
+
+/// Copies `from` (a file or a folder in a paper's folder, `rel` its path there) to `to`, which
+/// doesn't exist yet, and reads every copied file back to compare it. Hidden files in folders
+/// are left out, as before, but an iCloud placeholder (".name.icloud") stops the copy: that
+/// file isn't on this device. Links are never followed.
+fn copy_checked(from: &std::path::Path, to: &std::path::Path, rel: &str) -> std::result::Result<(), CopyProblem> {
+    let failed = |e: std::io::Error| CopyProblem::Failed(rel.to_string(), e.to_string());
+    let m = std::fs::symlink_metadata(from).map_err(failed)?;
+    if m.file_type().is_symlink() {
+        return Err(CopyProblem::Link(rel.to_string()));
+    }
+    if m.is_dir() {
+        std::fs::create_dir(to).map_err(failed)?;
+        let mut entries: Vec<std::fs::DirEntry> = std::fs::read_dir(from).map_err(failed)?.collect::<std::io::Result<_>>().map_err(failed)?;
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let name = e.file_name().to_string_lossy().to_string();
+            if let Some(real) = name.strip_prefix('.').and_then(|n| n.strip_suffix(".icloud")) {
+                return Err(CopyProblem::NotHere(format!("{rel}/{real}")));
+            }
+            if name.starts_with('.') {
+                continue;
+            }
+            copy_checked(&e.path(), &to.join(&name), &format!("{rel}/{name}"))?;
         }
-        let p = e.path();
-        if p.is_dir() {
-            copy_dir(&p, &to.join(&name))?;
-        } else {
-            std::fs::copy(&p, to.join(&name))?;
-        }
+        return Ok(());
+    }
+    if !m.is_file() {
+        return Err(CopyProblem::Failed(rel.to_string(), "not a file".into()));
+    }
+    std::fs::copy(from, to).map_err(failed)?;
+    if !same_file(from, to) {
+        return Err(CopyProblem::Failed(rel.to_string(), "the copy isn't the same as the file".into()));
     }
     Ok(())
+}
+
+/// True if `p` is a symbolic link.
+fn is_link(p: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
 }
 
 fn dismissed_file(cache: &std::path::Path) -> PathBuf {
@@ -390,6 +422,83 @@ impl Library {
         Ok(copies)
     }
 
+    /// Copies the files `merge_files_plan` chose into `keep`'s folder, all of them or none: each
+    /// into a hidden staging folder there first (".merge-<uuid>", which no sync or file list
+    /// takes), read back and compared, then moved to its name by renaming it (in the same folder:
+    /// it is there whole or not at all). Nothing is copied, and an error says why, if any file is
+    /// not on this device, can't be read or copied, or is a link (to anywhere: links aren't
+    /// followed), or a paper's folder is. Staging left by a merge that was cut short goes first,
+    /// and a file already moved to its name is one `merge_files_plan` no longer chooses, so
+    /// merging again finishes the job.
+    fn copy_merged_files(&self, keep: &str, copies: &[(String, String)]) -> Result<()> {
+        let g = self.inner.lock().unwrap();
+        let title = |id: &str| g.state.papers.get(id).map(|p| p.meta.title.clone()).unwrap_or_default();
+        let dir = g.store.paper_dir(keep);
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for e in rd.filter_map(|e| e.ok()) {
+                if e.file_name().to_string_lossy().starts_with(".merge-") {
+                    let p = e.path();
+                    let _ = if is_link(&p) || !p.is_dir() { std::fs::remove_file(&p) } else { std::fs::remove_dir_all(&p) };
+                }
+            }
+        }
+        if copies.is_empty() {
+            return Ok(());
+        }
+        for id in std::iter::once(keep).chain(copies.iter().map(|(from, _)| from.as_str())) {
+            if is_link(&g.store.paper_dir(id)) {
+                return Err(CoreError::Invalid(format!(
+                    "The folder of “{}” is a link to another place, so Lunta doesn't copy files into or out of it. Nothing was merged.",
+                    title(id)
+                )));
+            }
+        }
+        // a folder with a file only in the Google Drive folder (synced on demand)
+        for (from, name) in copies {
+            let prefix = format!("papers/{from}/{name}/");
+            let base = g.store.paper_dir(from);
+            if let Some(r) = g.store.remote.iter().find(|r| r.starts_with(&prefix) && !base.join(&r[format!("papers/{from}/").len()..]).exists()) {
+                return Err(CoreError::Invalid(format!(
+                    "“{}” has a file that isn't on this device yet ({}). Open the paper so it is downloaded, then merge again.",
+                    title(from),
+                    &r[format!("papers/{from}/").len()..]
+                )));
+            }
+        }
+        std::fs::create_dir_all(&dir)?;
+        let stage = dir.join(format!(".merge-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&stage)?;
+        let staged = (|| {
+            for (from, name) in copies {
+                copy_checked(&g.store.paper_dir(from).join(name), &stage.join(name), name).map_err(|p| (from.clone(), p))?;
+            }
+            Ok::<(), (String, CopyProblem)>(())
+        })();
+        if let Err((from, problem)) = staged {
+            let _ = std::fs::remove_dir_all(&stage);
+            let t = title(&from);
+            return Err(CoreError::Invalid(match problem {
+                CopyProblem::NotHere(n) => format!("“{t}” has a file that isn't on this device yet ({n}). Open the paper so it is downloaded, then merge again."),
+                CopyProblem::Link(n) => format!("“{t}” has a link to a file or folder elsewhere ({n}). Lunta doesn't copy links: move what it points to into the paper's folder, or remove the link, then merge again. Nothing was merged."),
+                CopyProblem::Failed(n, why) => format!("Lunta couldn't copy a file of “{t}” ({n}: {why}). Nothing was merged."),
+            }));
+        }
+        let mut result = Ok(());
+        for (_, name) in copies {
+            let to = dir.join(name);
+            if std::fs::symlink_metadata(&to).is_ok() {
+                // appeared meanwhile (synced from another device): kept, and this copy dropped
+                continue;
+            }
+            if let Err(e) = std::fs::rename(stage.join(name), &to) {
+                result = Err(CoreError::from(e));
+                break;
+            }
+        }
+        let _ = std::fs::remove_dir_all(&stage);
+        result
+    }
+
     /// Writes ops without replaying the log after each (tags, memberships, folders: they don't
     /// touch citation keys), then replays once.
     fn write_batch(&self, ops: Vec<OpKind>) -> Result<()> {
@@ -466,9 +575,12 @@ impl Library {
     /// cite it). Then the others go to Recently Deleted, as they were (`restore_paper`).
     ///
     /// Nothing is changed, and an error says why, when a file to copy is not on this device yet
-    /// (iCloud, or a Google Drive library synced on demand: open the paper to download it), when
-    /// another has Pencil drawings made on a PDF other than the one kept, or when both have
-    /// different drawings on the same page.
+    /// (iCloud, or a Google Drive library synced on demand: open the paper to download it), can't
+    /// be read or copied, or is a link (`copy_merged_files`: the files are copied whole or not at
+    /// all, before the logs are written, and the others stay in the library until then, so
+    /// merging again after a failure or a quit finishes it), when another has Pencil drawings
+    /// made on a PDF other than the one kept, or when both have different drawings on the same
+    /// page.
     pub fn merge_papers(&self, keep: String, others: Vec<String>) -> Result<Paper> {
         let keeper = self.paper(keep.clone()).ok_or_else(|| CoreError::NotFound(keep.clone()))?;
         let mut list: Vec<String> = vec![];
@@ -557,18 +669,8 @@ impl Library {
                 }
             }
         }
-        {
-            let g = self.inner.lock().unwrap();
-            for (from, name) in &copies {
-                let src = g.store.paper_dir(from).join(name);
-                if src.is_dir() {
-                    copy_dir(&src, &g.store.paper_dir(&keep).join(name))?;
-                } else {
-                    let data = std::fs::read(&src)?;
-                    g.store.write_named(&keep, name, &data)?;
-                }
-            }
-        }
+        // every file, whole, in the kept paper's folder before anything is written in the logs
+        self.copy_merged_files(&keep, &copies)?;
         self.write_batch(ops)?;
         {
             let mut g = self.inner.lock().unwrap();
