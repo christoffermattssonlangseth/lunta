@@ -74,6 +74,10 @@ fun InfoScreen(model: AppModel, id: String) {
                         DropdownMenu(menu, { menu = false }) {
                             DropdownMenuItem({ Text(if (p.read) "Mark as unread" else "Mark as read") }, { menu = false; model.toggleRead(p) })
                             DropdownMenuItem({ Text("Folders & tags…") }, { menu = false; organizing = true })
+                            // a confidential paper (a manuscript under review): AI agents don't see it
+                            DropdownMenuItem({ Text("Keep away from AI") }, { menu = false; model.toggleKeepFromAi(p) },
+                                leadingIcon = { Icon(Icons.Outlined.Lock, null) },
+                                trailingIcon = { if (p.keepFromAi) Icon(Icons.Filled.Check, "On") })
                             DropdownMenuItem({ Text("Share as BibTeX") }, { menu = false; LibraryImport.share(model, ctx, listOf(p.id), ris = false, name = p.citeKey.ifBlank { p.meta.title }) })
                             DropdownMenuItem({ Text("Share as RIS") }, { menu = false; LibraryImport.share(model, ctx, listOf(p.id), ris = true, name = p.citeKey.ifBlank { p.meta.title }) })
                             // the paper's link in the apps (lunta://open?id=…, as the Mac and the agents give it)

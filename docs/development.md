@@ -444,6 +444,33 @@ newer system, `plainAnswer` returns nil (New for You ranks without screening or 
 Outline keep their model-free grouping), there is no Summary card and "Read Title and Authors from the
 PDF" is off. SwiftUI modifiers new in 26 go through `Shared/Compat.swift`.
 
+### Keep Away from AI
+
+For confidential papers, such as a manuscript under review: **Keep Away from AI** in a paper's menu (Mac: the library's
+context menu and the reader's ⋯ menu; iPhone and iPad: the paper's menu, the reader's More menu and the iPad's Paper menu;
+Windows and Linux: the paper's menu and the 🔒 button on its page; Android: the paper's ⋮ menu). A lock marks it in the
+lists. It is one op, `SetKeepFromAi { paper, keep }` (`Library::set_keep_from_ai`, `Paper.keep_from_ai`), so it syncs to
+every device; older versions skip the op and show the paper as before.
+
+- **Agents** (`lunta-mcp`, its command line and the agent server) open the library with `Library::open_for_agent`, whose
+  replays leave these papers out of the state altogether (`State::hide_kept_from_ai`, after the citation keys are worked
+  out, so no other paper's key changes): not listed, searched, counted, read, cited, checked or changed, nor their
+  highlights, notes, links, reviews or figures, nor in Recently Deleted. Leaving them out rather than listing a
+  "Private paper" stub: the title of a manuscript under review is itself confidential, and a stub would only invite the
+  agent to go looking. The server's instructions say such papers exist, and not to look for them in the library's folder.
+  It is enforced in the server, not the apps, because an older app ignores the op.
+- **Cloud models** (Claude, ChatGPT, another service, Apple's Private Cloud Compute) get none of it on the Mac, iPhone and
+  iPad: Explain and Summarise refuse with a plain message when one is chosen; Ask about the paper says so instead of
+  answering, and Ask about the library (and Compare, Summarise a folder, What's Missing) leaves these papers out of every
+  tool and digest while its model isn't on the device. **On-device models may still read it** (Apple's on-device model, the
+  downloaded Qwen3 on Apple devices, Windows, Linux and Android): nothing leaves the device, and that is the model Ask's
+  consent already recommends for confidential reviews. The Windows, Linux and Android apps have no cloud models.
+- **Spotlight, Siri, Shortcuts, Handoff and the widget** (Mac, iPhone, iPad) leave these papers out too: Spotlight and
+  the widget don't list them (one locked is taken out of Spotlight), Shortcuts' paper search and actions don't find them,
+  and the reader advertises no Handoff for them.
+
+What it can't do: an agent with access to the files themselves (a shell in the library's folder) can still open them.
+
 ### Linked findings
 
 Two highlights, in one paper or two, can be linked as findings that **disagree**, **agree**, or where one **extends** the

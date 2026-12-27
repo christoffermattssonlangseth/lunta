@@ -221,6 +221,14 @@ enum ExplainConsent {
     }
 }
 
+extension ExplainProvider {
+    /// Why this cloud model won't be given a paper kept away from AI (`Paper.keepFromAi`):
+    /// `doing` is what was asked ("explain it", "summarise it", "answer about it").
+    func keptFromAIRefusal(_ doing: String) -> String {
+        "Keep Away from AI is on for this paper, so none of it goes to \(name). To \(doing) on this device, choose Lunta's model in Settings › Explanations, or turn Keep Away from AI off in the paper's menu."
+    }
+}
+
 /// What a cloud model said, or why it didn't.
 enum CloudExplainer {
     struct Failure: LocalizedError {

@@ -104,7 +104,10 @@ extension LibraryModel {
         SpotlightIndex.pending = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled, let self, SpotlightIndex.enabled else { return }
+            // papers kept away from AI stay out (Spotlight feeds Siri and Apple Intelligence); one
+            // turned on is taken out as a deleted one is
             let entries = self.lib.papers(filter: PaperFilter(collection: nil, tag: nil, starredOnly: false, unreadOnly: false), sort: .added)
+                .filter { !$0.keepFromAi }
                 .map(SpotlightIndex.Entry.init)
             await SpotlightIndexer.shared.update(entries)
         }

@@ -138,14 +138,7 @@ impl Library {
     /// folder for the search index. `device_id`: stable, unique per device.
     #[uniffi::constructor]
     pub fn open(root: String, cache_dir: String, device_id: String) -> Result<Arc<Self>> {
-        let mut store = Store::open(&PathBuf::from(&root), &device_id)?;
-        let state = store.replay()?;
-        let index = index::Index::open(&PathBuf::from(&cache_dir).join("index.sqlite"))?;
-        // what names and DOIs are on OpenAlex, kept on this device (New for You asks once)
-        foryou::gather::use_cache_dir(&PathBuf::from(&cache_dir));
-        let lib = Library { inner: Mutex::new(Inner { store, state, index, cache: PathBuf::from(&cache_dir), files: Default::default(), ft_failed: Default::default() }), finishing: Default::default() };
-        lib.reindex_quick()?;
-        Ok(Arc::new(lib))
+        Self::open_with(root, cache_dir, device_id, false)
     }
 
     /// Picks up changes synced from other devices. Returns true if anything changed.
@@ -654,6 +647,23 @@ impl Library {
 
     pub fn set_starred(&self, id: String, starred: bool) -> Result<()> {
         self.op(OpKind::SetStarred { paper: id, starred })
+    }
+
+    /// Keep Away from AI, on every device: agents (lunta-mcp) no longer see the paper at all, and
+    /// the apps send none of it to a cloud model (models on the device may still read it). For
+    /// confidential papers, such as manuscripts under review. Nothing happens for a paper not in
+    /// the library or already so.
+    pub fn set_keep_from_ai(&self, id: String, keep: bool) -> Result<()> {
+        match self.paper(id.clone()) {
+            Some(p) if p.keep_from_ai != keep => self.op(OpKind::SetKeepFromAi { paper: id, keep }),
+            _ => Ok(()),
+        }
+    }
+
+    /// The ids of the papers kept away from AI (for leaving them out of Spotlight, widgets and the like).
+    pub fn kept_from_ai(&self) -> Vec<String> {
+        let g = self.inner.lock().unwrap();
+        g.state.papers.iter().filter(|(_, p)| p.keep_from_ai).map(|(id, _)| id.clone()).collect()
     }
 
     /// Moves a paper to Recently Deleted, on every device: it leaves every list, count, search,
@@ -1588,6 +1598,7 @@ fn paper_from(g: &Inner, id: &str, p: &store::PaperState, files: (bool, bool, bo
         tags: p.tags.iter().cloned().collect(),
         annotation_count,
         cite_key: g.state.cite_keys.get(id).cloned().unwrap_or_default(),
+        keep_from_ai: p.keep_from_ai,
     }
 }
 
@@ -1664,6 +1675,26 @@ pub fn family_name(name: String) -> String {
     export::split_name(&clean).0
 }
 
+impl Library {
+    /// The library as an agent sees it (lunta-mcp and its command line): the papers kept away from
+    /// AI are left out of everything, as if they weren't there (`State::hide_kept_from_ai`).
+    pub fn open_for_agent(root: String, cache_dir: String, device_id: String) -> Result<Arc<Self>> {
+        Self::open_with(root, cache_dir, device_id, true)
+    }
+
+    fn open_with(root: String, cache_dir: String, device_id: String, hide_from_ai: bool) -> Result<Arc<Self>> {
+        let mut store = Store::open(&PathBuf::from(&root), &device_id)?;
+        store.hide_from_ai = hide_from_ai;
+        let state = store.replay()?;
+        let index = index::Index::open(&PathBuf::from(&cache_dir).join("index.sqlite"))?;
+        // what names and DOIs are on OpenAlex, kept on this device (New for You asks once)
+        foryou::gather::use_cache_dir(&PathBuf::from(&cache_dir));
+        let lib = Library { inner: Mutex::new(Inner { store, state, index, cache: PathBuf::from(&cache_dir), files: Default::default(), ft_failed: Default::default() }), finishing: Default::default() };
+        lib.reindex_quick()?;
+        Ok(Arc::new(lib))
+    }
+}
+
 /// A paper that exists only as details (cited in a document, not in the library).
 fn cited_paper(id: &str, meta: PaperMeta) -> Paper {
     Paper {
@@ -1681,6 +1712,7 @@ fn cited_paper(id: &str, meta: PaperMeta) -> Paper {
         tags: vec![],
         annotation_count: 0,
         cite_key: String::new(),
+        keep_from_ai: false,
     }
 }
 

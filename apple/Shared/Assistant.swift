@@ -76,6 +76,13 @@ final class AskContext: @unchecked Sendable {
     var budget = 4200
     private var spent = 0
     let fulltext: @Sendable (String) async -> String?
+    /// Papers kept away from AI (`Paper.keepFromAi`) that this conversation's model may not see,
+    /// because it isn't on the device (Claude, ChatGPT, Private Cloud Compute): every tool leaves
+    /// them out. Empty for a model on the device.
+    var hidden: Set<String> = []
+    func shows(_ id: String) -> Bool { !hidden.contains(id) }
+    /// The library's paper, unless it is hidden from this model.
+    func paper(_ id: String) -> Paper? { shows(id) ? lib.paper(id: id) : nil }
 
     init(lib: Library, passages: [NarrationItem], earlier: [AskSource] = [], emit: @escaping @Sendable (AskEvent) -> Void,
          fulltext: @escaping @Sendable (String) async -> String?) {
@@ -398,11 +405,11 @@ struct FindHighlightsTool: Tool {
         let q = arguments.query.trimmingCharacters(in: .whitespacesAndNewlines)
         ctx.emit(.activity(q.isEmpty ? "Looking at your highlights" : "Looking for “\(q)” in your highlights"))
         let filter = AnnotationFilter(paper: nil, color: nil, tag: nil, collection: nil, query: q.isEmpty ? nil : q)
-        let list = ctx.lib.findAnnotations(filter: filter).prefix(max(1, min(12, arguments.limit)))
+        let list = ctx.lib.findAnnotations(filter: filter).filter { ctx.shows($0.paperId) }.prefix(max(1, min(12, arguments.limit)))
         guard !list.isEmpty else { return q.isEmpty ? "The user has no highlights yet." : "No highlight or note mentions “\(q)”." }
         var titles: [String: Paper] = [:]
         return list.compactMap { a -> String? in
-            guard let p = titles[a.paperId] ?? ctx.lib.paper(id: a.paperId) else { return nil }
+            guard let p = titles[a.paperId] ?? ctx.paper(a.paperId) else { return nil }
             titles[a.paperId] = p
             let n = ctx.register(.paper(p.id), p.meta.title)
             let quote = a.quote.split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -432,12 +439,12 @@ struct SearchLibraryTool: Tool {
     private func run(_ arguments: Arguments) async -> String {
         ctx.emit(.activity("Searching your library for “\(arguments.query)”"))
         let limit = UInt32(max(1, min(8, arguments.limit)))
-        var hits = (try? ctx.lib.search(query: arguments.query, limit: limit)) ?? []
+        var hits = ((try? ctx.lib.search(query: arguments.query, limit: limit)) ?? []).filter { ctx.shows($0.paper.id) }
         if hits.count < Int(limit) {
             // the index ANDs every word; widen to papers matching most of the words
             var count: [String: (Int, SearchHit)] = [:]
             for w in Retriever.terms(arguments.query) {
-                for h in (try? ctx.lib.search(query: w, limit: 40)) ?? [] {
+                for h in (try? ctx.lib.search(query: w, limit: 40)) ?? [] where ctx.shows(h.paper.id) {
                     let c = count[h.paper.id]?.0 ?? 0
                     count[h.paper.id] = (c + 1, h)
                 }
@@ -482,7 +489,7 @@ struct ListPapersTool: Tool {
         default: break
         }
         ctx.emit(.activity("Listing \(arguments.which == "tag" ? "#\(arguments.tag ?? "")" : arguments.which) papers"))
-        let papers = ctx.lib.papers(filter: f, sort: .added).prefix(max(1, min(15, arguments.limit)))
+        let papers = ctx.lib.papers(filter: f, sort: .added).filter { ctx.shows($0.id) }.prefix(max(1, min(15, arguments.limit)))
         guard !papers.isEmpty else { return "No papers." }
         return papers.map { p in "[\(ctx.register(.paper(p.id), p.meta.title))] \(paperLine(p))" }.joined(separator: "\n")
     }
@@ -507,7 +514,7 @@ struct PaperDetailsTool: Tool {
         if case .external = s.kind, let hit = ctx.hit(arguments.number) {
             return "[\(s.id)] (beyond the library) \(hit.meta.title) — \(hit.meta.authors.prefix(3).joined(separator: ", ")) \(hit.meta.date.prefix(4))\nAbstract: \(clip(hit.meta.abstractText, 1400))"
         }
-        guard case .paper(let id) = s.kind, let p = ctx.lib.paper(id: id) else { return "[\(arguments.number)] is not a paper." }
+        guard case .paper(let id) = s.kind, let p = ctx.paper(id) else { return "[\(arguments.number)] is not a paper." }
         ctx.emit(.activity("Reading the abstract of “\(clip(p.meta.title, 60))”"))
         return """
         [\(s.id)] \(paperLine(p))
@@ -535,7 +542,7 @@ struct SearchInsidePaperTool: Tool {
     func call(arguments: Arguments) async throws -> String { ctx.take(await run(arguments)) }
 
     private func run(_ arguments: Arguments) async -> String {
-        guard case .paper(let id)? = ctx.source(arguments.number)?.kind, let p = ctx.lib.paper(id: id) else {
+        guard case .paper(let id)? = ctx.source(arguments.number)?.kind, let p = ctx.paper(id) else {
             return "[\(arguments.number)] is not a paper in the library."
         }
         ctx.emit(.activity("Reading “\(clip(p.meta.title, 50))” for “\(arguments.query)”"))
@@ -770,7 +777,7 @@ final class AskEngine: ObservableObject {
     }
 
     private var cloudAvailable: Bool {
-        guard Self.cloudEntitled, choice != .onDevice, !Self.cloudRefused else { return false }
+        guard Self.cloudEntitled, choice != .onDevice, !Self.cloudRefused, !paperKeptFromAI else { return false }
         if #available(macOS 27.0, iOS 27.0, *) { return PrivateCloudComputeLanguageModel().isAvailable }
         return false
     }
@@ -786,8 +793,14 @@ final class AskEngine: ObservableObject {
     /// refused for this paper or the library.
     var cloudProvider: ExplainProvider? {
         let p = ExplainProvider.chosen
-        guard p != .lunta, p.apiKey != nil, ExplainConsent.answer(consentID) != false else { return nil }
+        guard p != .lunta, p.apiKey != nil, !paperKeptFromAI, ExplainConsent.answer(consentID) != false else { return nil }
         return p
+    }
+
+    /// The panel is about a paper kept away from AI: only a model on the device answers.
+    var paperKeptFromAI: Bool {
+        guard case .paper(let id) = scope else { return false }
+        return model?.keptFromAI(id) == true
     }
 
     static let keyMissing = "api-key"
@@ -796,6 +809,7 @@ final class AskEngine: ObservableObject {
     var chatUnavailableReason: String? {
         if cloudProvider != nil { return nil }
         let p = ExplainProvider.chosen
+        if p != .lunta, paperKeptFromAI { return p.keptFromAIRefusal("ask about it") }
         if p != .lunta, p.apiKey == nil { return Self.keyMissing }
         return unavailableReason
     }
@@ -829,7 +843,7 @@ final class AskEngine: ObservableObject {
     var consentMessage: String {
         let who = consentAsk?.company ?? ""
         switch scope {
-        case .paper: return "Your questions, and the passages of this paper the model reads (with its title and abstract), are sent to \(who). Lunta remembers your answer for this paper. For a manuscript under confidential review, use Lunta's model, which runs on this device."
+        case .paper: return "Your questions, and the passages of this paper the model reads (with its title and abstract), are sent to \(who). Lunta remembers your answer for this paper. For a manuscript under confidential review, use Lunta's model, which runs on this device, and turn on Keep Away from AI in the paper's menu."
         case .library: return "Your questions, and the titles, abstracts, notes and passages of the papers the model looks at, are sent to \(who). Lunta remembers your answer. Lunta's model runs on this device instead."
         }
     }
@@ -899,6 +913,10 @@ final class AskEngine: ObservableObject {
         defer { busy = false; save() }
         // Claude or ChatGPT: once the reader has said this paper's (or the library's) text may go there
         let chosen = ExplainProvider.chosen
+        if chosen != .lunta, paperKeptFromAI {
+            messages.append(AskMessage(role: .notice, text: chosen.keptFromAIRefusal("ask about it")))
+            return
+        }
         if chosen != .lunta, chosen.apiKey != nil, ExplainConsent.answer(consentID) == nil {
             guard let ok = await askConsent(chosen) else {
                 messages.removeLast()   // (the question, unasked)
@@ -1046,6 +1064,8 @@ final class AskEngine: ObservableObject {
         let c = await Task.detached { AskContext(lib: lib, passages: items, earlier: earlier, emit: emit, fulltext: fulltext) }.value
         ctx = c
         c.budget = budget + 1600
+        // a model off the device never sees the papers kept away from AI
+        if cloudProvider != nil || cloudAvailable { c.hidden = Set(lib.keptFromAi()) }
         let tools: [any Tool]
         var instructions: String
         switch scope {
@@ -1247,7 +1267,7 @@ final class AskEngine: ObservableObject {
     private func paperDigests(_ ids: [String], perPaper: Int? = nil) async -> String? {
         if sessionBox == nil, #available(macOS 26.0, iOS 26.0, *) { try? await start() }
         guard let ctx, let model else { return nil }
-        let papers = ids.compactMap { model.paper($0) }
+        let papers = ids.compactMap { model.paper($0) }.filter { ctx.shows($0.id) }
         guard !papers.isEmpty else { return nil }
         let room = budget + 1200
         let each = perPaper ?? max(90, room / papers.count)

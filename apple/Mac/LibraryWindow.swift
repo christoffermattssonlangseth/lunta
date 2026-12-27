@@ -477,6 +477,9 @@ struct PaperTable: View {
                     if p.mustRead {
                         Image(systemName: "bookmark.fill").font(.caption).foregroundStyle(Color.luntaTeal).help("Must Read")
                     }
+                    if p.keepFromAi {
+                        Image(systemName: "lock.fill").font(.caption).foregroundStyle(.secondary).help("Kept Away from AI")
+                    }
                     if p.starred {
                         Image(systemName: "star.fill").font(.caption).foregroundStyle(Color.luntaCopper)
                     } else if !p.read && !p.mustRead {
@@ -619,6 +622,12 @@ struct PaperMenu: View {
         Divider()
         let allMustRead = ids.allSatisfy { model.paper($0)?.mustRead == true }
         Button(allMustRead ? "Remove from Must Read" : "Add to Must Read") { model.setMustRead(ids, !allMustRead) }
+        // confidential papers (a manuscript under review): no agent, cloud model or Spotlight sees them
+        let allKept = ids.allSatisfy { model.keptFromAI($0) }
+        Toggle(isOn: Binding(get: { allKept }, set: { model.setKeepFromAI(ids, $0, undo: undoManager) })) {
+            Label("Keep Away from AI", systemImage: "lock")
+        }
+        .help("AI agents and cloud models (Claude, ChatGPT) don't see it, nor Spotlight, Siri or Handoff; Lunta's model on this Mac may still read it. On every device.")
         FolderMenu(ids: ids) { NotificationCenter.default.post(name: .luntaNewFolder, object: ids) }
         if case .collection(let cid) = model.source {
             Button("Remove from “\(model.collections.first { $0.id == cid }?.name ?? "Folder")”") { model.setMembership(ids, collection: cid, false) }

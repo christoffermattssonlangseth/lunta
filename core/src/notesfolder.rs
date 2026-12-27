@@ -551,6 +551,7 @@ mod tests {
             tags: vec![],
             annotation_count: 0,
             cite_key: "a/b:c".into(),
+            keep_from_ai: false,
         };
         assert_eq!(notes_file_name(&p), "a-b-c.md");
         assert_eq!(notes_file_name(&Paper { cite_key: String::new(), ..p.clone() }), "abc.md");

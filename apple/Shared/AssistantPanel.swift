@@ -33,7 +33,9 @@ struct AssistantPanel: View {
             } else if engine.chatUnavailableReason == AskEngine.openModelPending {
                 if #available(iOS 27.0, macOS 27.0, *) { OpenModelDownload(engine: engine) }
             } else if let why = engine.chatUnavailableReason {
-                ContentUnavailableView("Assistant unavailable", systemImage: why == AskEngine.needsNewerSystem ? "sparkles" : "apple.intelligence", description: Text(why))
+                ContentUnavailableView(engine.paperKeptFromAI ? "Kept Away from AI" : "Assistant unavailable",
+                                       systemImage: engine.paperKeptFromAI ? "lock" : why == AskEngine.needsNewerSystem ? "sparkles" : "apple.intelligence",
+                                       description: Text(why))
                     .frame(maxHeight: .infinity)
                     .task {
                         // check again every few seconds; the panel switches on when the model is ready

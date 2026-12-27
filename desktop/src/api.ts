@@ -12,7 +12,7 @@ export interface PaperMeta {
 }
 export interface Paper {
   id: string; meta: PaperMeta; year: string; added: number; has_pdf: boolean; has_epub: boolean;
-  read: boolean; starred: boolean; must_read: boolean; collections: string[]; tags: string[]; annotation_count: number;
+  read: boolean; starred: boolean; must_read: boolean; keep_from_ai: boolean; collections: string[]; tags: string[]; annotation_count: number;
   /** Citation key for LaTeX: fixed, unique, the same on every device. */
   cite_key: string;
   /** A natural-voice narration made on the Mac (narration.m4a + narration.json) is here. */
@@ -52,6 +52,7 @@ export const api = {
   setRead: (id: string, read: boolean) => invoke<void>('set_read', { id, read }),
   setStarred: (id: string, starred: boolean) => invoke<void>('set_starred', { id, starred }),
   setMustRead: (id: string, mustRead: boolean) => invoke<void>('set_must_read', { id, mustRead }),
+  setKeepFromAi: (id: string, keep: boolean) => invoke<void>('set_keep_from_ai', { id, keep }),
   markOpened: (id: string) => invoke<void>('mark_opened', { id }),
   setTag: (id: string, tag: string, present: boolean) => invoke<void>('set_tag', { id, tag, present }),
   setMembership: (folder: string, id: string, present: boolean) => invoke<void>('set_membership', { folder, id, present }),

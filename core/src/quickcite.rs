@@ -111,6 +111,7 @@ mod tests {
             tags: vec!["weak methods".into()],
             annotation_count: 0,
             cite_key: String::new(),
+            keep_from_ai: false,
         }
     }
 

@@ -11,7 +11,9 @@ extension LibraryModel {
     /// from `reload()`, so it runs whenever the library does anything.
     func publishWidgetLibrary() {
         let summaries = lib.paperSummaries()
+        // papers kept away from AI aren't offered to widgets (nor shown on the Lock Screen)
         let entries = lib.papers(filter: PaperFilter(collection: nil, tag: nil, starredOnly: false, unreadOnly: false), sort: .added)
+            .filter { !$0.keepFromAi }
             .map { p -> WidgetLibrary.Entry in
                 let summary = summaries[p.id]
                 return WidgetLibrary.Entry(
