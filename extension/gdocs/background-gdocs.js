@@ -102,9 +102,10 @@ async function forgetGoogle() {
   const t = await savedToken();
   await saveToken(null);
   await forgetGrants();
-  // Check Citations' decisions go too (the panel keeps them in this extension's storage)
+  // Check Citations' decisions and Resolve Citations' "search outside the library" choices go too
+  // (the panel keeps them in this extension's storage)
   const s = localStore();
-  if (s) await s.remove(["luntaClaims", "luntaClaimsKey"]).catch(() => {});
+  if (s) await s.remove(["luntaClaims", "luntaClaimsKey", "luntaOutside"]).catch(() => {});
   if (t) revokeToken(t.token).catch(() => {});
 }
 
@@ -263,7 +264,8 @@ async function handleGDocs(msg) {
         return { hits: await luntaCite("/styles?q=" + encodeURIComponent(msg.q || ""), null, 60000) };
       // Resolve Citations: Lunta's candidates for a placeholder, and adding one the writer confirmed
       case "suggest":
-        return await luntaCite("/suggest", msg.query ? { query: String(msg.query) } : { cite: msg.cite || {} }, 60000);
+        // external: the writer allowed Crossref and OpenAlex (it sends the citation text); else the library only
+        return await luntaCite("/suggest", Object.assign(msg.query ? { query: String(msg.query) } : { cite: msg.cite || {} }, { external: msg.external === true }), 60000);
       case "addPaper":
         return await luntaCite("/add", { meta: msg.meta || {} }, 60000);
       // converting Zotero's citations: the library's papers for their works

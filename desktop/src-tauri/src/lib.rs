@@ -1338,6 +1338,8 @@ pub fn run() {
             checks::paper_updates_all,
             checks::updates_headline,
             checks::check_updates,
+            checks::update_checks_setting,
+            checks::set_update_checks,
             checks::use_published_version,
             checks::undo_published_version,
             checks::link_published_version,

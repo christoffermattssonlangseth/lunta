@@ -20,7 +20,7 @@ import Foundation
 //   POST /api/placeholders {texts: [text], latex?}
 //        → {placeholders: [[{start, end, text, kind, cites: [cite]}]]} (UTF-16 offsets; cite: text,
 //          surnames, etAl, year, hints, key)
-//   POST /api/suggest {cite} | {query}, external? (default true)
+//   POST /api/suggest {cite} | {query}, external? (default false: the library only; true sends the cite to Crossref/OpenAlex)
 //        → {candidates: [item + {source, confidence, exact, inLibrary, citeKey}], exact, note}; a
 //          candidate from outside the library has id "" and its details in meta
 //   POST /api/add {meta} → item + {added}: a paper the writer confirmed, added (or the library's)
@@ -351,7 +351,7 @@ public final class CitationAPI: @unchecked Sendable {
             return .json(200, ["placeholders": all])
         case ("POST", "/api/suggest"):
             guard let j = Self.object(r.body) else { return .error(400, "Expected {cite} or {query}.") }
-            let external = j["external"] as? Bool ?? true
+            let external = j["external"] as? Bool ?? false   // the library only, unless the writer allowed more (sends the citation text)
             let found: CitationSuggestions
             if let c = j["cite"] as? [String: Any] {
                 found = lib.suggestCitation(cite: Self.cite(c), external: external)

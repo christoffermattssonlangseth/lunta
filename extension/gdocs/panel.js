@@ -705,9 +705,21 @@
       $(".rbox").hidden = false;
       resolver = resolver || LuntaResolve.create({
         box: $(".rlist"), doc: document, status,
+        // "Also search Crossref and OpenAlex…": the writer's choice for this document, in the
+        // extension's storage (document ids only; forgotten at Disconnect)
+        outside: {
+          get: async () => { const r = await chrome.storage.local.get("luntaOutside"); return !!(r && r.luntaOutside && r.luntaOutside[docId()]); },
+          set: (on) => {
+            chrome.storage.local.get("luntaOutside").then((r) => {
+              const m = Object.assign({}, (r && r.luntaOutside) || {});
+              if (on) m[docId()] = 1; else delete m[docId()];
+              return Object.keys(m).length ? chrome.storage.local.set({ luntaOutside: m }) : chrome.storage.local.remove("luntaOutside");
+            }).catch(() => {});
+          },
+        },
         api: {
-          suggest: async (cite) => check(await send({ op: "suggest", cite })),
-          search: async (query) => check(await send({ op: "suggest", query })),
+          suggest: async (cite, external) => check(await send({ op: "suggest", cite, external: !!external })),
+          search: async (query, external) => check(await send({ op: "suggest", query, external: !!external })),
           add: async (cand) => check(await send({ op: "addPaper", meta: cand.meta || cand })),
           // one change to the document at a time, as the other buttons
           apply: async (placeholder, ids, leftover) => {
