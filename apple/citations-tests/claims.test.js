@@ -88,7 +88,8 @@ test('verdicts, counts and the summary line', () => {
   const c = C.claimCounts(items, { [C.claimKey(['a'], 'One.')]: 'right' });
   assert.deepEqual([c.checked, c.papers, c.judged, c.right, c.failed], [3, 4, true, 1, 1]);
   assert.equal(C.claimSummary(c), '3 citations checked (4 papers): 1 supported, 1 partly supported, 1 contradicted, 1 no matching passage · 1 marked Looks right, 1 couldn’t be checked');
-  assert.equal(C.claimKey(['b', 'a', 'b'], ' Two  words. '), 'b,a|Two words.');
+  // the same papers and sentence, however spaced, are the same decision
+  assert.equal(C.claimKey(['b', 'a', 'b'], ' Two  words. '), C.claimKey(['b', 'a'], 'Two words.'));
 });
 
 test('the lunta:// link to a passage', () => {
@@ -145,6 +146,47 @@ test('the results list: badges, quotes and passages open the paper, Looks right 
   byClass(box, 'cl-undo')[0].onclick();
   assert.equal(Object.keys(C.claimDecisions()).length, 1);
   C.useStorage(null);
+});
+
+test('decisions are kept by a keyed digest, not the manuscript’s sentence, and forgotten at disconnect', () => {
+  const sentence = 'Rims of iron-laden microglia mark chronic active lesions in our unpublished cohort.';
+  const m = memory();
+  C.useStorage(m);
+  const key = C.claimKey(['p1'], sentence);
+  assert.match(key, /^h1:[0-9a-f]{32}$/);
+  C.rememberClaim(key, 'right');
+  assert.equal(C.claimDecisions()[key], 'right');
+  const kept = m.getItem('luntaClaims');
+  assert.doesNotMatch(kept, /Rims|microglia|cohort|p1/);
+  // keyed: another browser's (another key's) digest of the same sentence differs
+  const other = memory();
+  C.useStorage(other);
+  assert.notEqual(C.claimKey(['p1'], sentence), key);
+
+  // what an earlier version kept (the papers and the sentence): read as before, then only digests
+  const old = memory();
+  old.setItem('luntaClaims', JSON.stringify({ 'p2|Old lesions never remyelinate.': 'dismissed', 'a,b|Two words.': 'right' }));
+  C.useStorage(old);
+  const d = C.claimDecisions();
+  assert.equal(d[C.claimKey(['p2'], 'Old lesions never remyelinate.')], 'dismissed');
+  assert.equal(d[C.claimKey(['a', 'b', 'a'], 'Two  words.')], 'right');
+  assert.equal(Object.keys(d).length, 2);
+  assert.doesNotMatch(old.getItem('luntaClaims'), /lesions|words/);
+
+  // disconnecting forgets them, and the key
+  C.forgetClaims();
+  assert.deepEqual(C.claimDecisions(), {});
+  assert.ok(!old.getItem('luntaClaims'));
+  assert.ok(!old.getItem('luntaClaimsKey'));
+  C.useStorage(null);
+});
+
+test('the digest is HMAC-SHA-256', () => {
+  // RFC 4231 test case 2
+  assert.equal(C.hmacSha256Hex('Jefe', 'what do ya want for nothing?'), '5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843');
+  assert.equal(C.hmacSha256Hex('k', 'å ü ✓'), require('crypto').createHmac('sha256', 'k').update('å ü ✓').digest('hex'));
+  const long = 'x'.repeat(200);
+  assert.equal(C.hmacSha256Hex(long, long), require('crypto').createHmac('sha256', long).update(long).digest('hex'));
 });
 
 test('without a model the passages are open and it is said', () => {

@@ -11,10 +11,26 @@
   if (!docId()) return;
   const FIREFOX = /Firefox\//.test(navigator.userAgent);
 
-  // journal styles used before: in the extension's storage, not Google's localStorage
+  // journal styles used before and Check Citations' decisions (under keyed digests, not the
+  // sentences): in the extension's storage, not Google's localStorage
   const journals = { data: {} };
-  LuntaCite.useStorage({ getItem: (k) => journals.data[k] || null, setItem: (k, v) => { journals.data[k] = v; chrome.storage.local.set({ [k]: v }).catch(() => {}); } });
-  chrome.storage.local.get("luntaJournals").then((r) => { if (r && r.luntaJournals) journals.data.luntaJournals = r.luntaJournals; }).catch(() => {});
+  const KEPT = ["luntaJournals", "luntaClaims", "luntaClaimsKey"];
+  LuntaCite.useStorage({
+    getItem: (k) => journals.data[k] || null,
+    setItem: (k, v) => { journals.data[k] = v; chrome.storage.local.set({ [k]: v }).catch(() => {}); },
+    removeItem: (k) => { delete journals.data[k]; chrome.storage.local.remove(k).catch(() => {}); },
+  });
+  chrome.storage.local.get(KEPT).then((r) => {
+    KEPT.forEach((k) => { if (r && r[k] && !(k in journals.data)) journals.data[k] = r[k]; });
+    // what an earlier version kept (the sentences themselves) becomes digests now
+    LuntaCite.claimDecisions();
+  }).catch(() => {});
+  // forgotten in the background at Disconnect: forgotten here too
+  try {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === "local" && changes.luntaClaimsKey && !changes.luntaClaimsKey.newValue) { delete journals.data.luntaClaims; delete journals.data.luntaClaimsKey; }
+    });
+  } catch (e) { /* this page only */ }
 
   const host = document.createElement("div");
   host.id = "lunta-gdocs-root";
