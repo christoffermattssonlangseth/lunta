@@ -79,9 +79,45 @@ async function reload() {
   logProblems = await api.logProblems().catch(() => []);
   side = await api.sidebar();
   bibFiles = await api.bibFiles().catch(() => ({}));
+  notesFolder = await api.notesFolder().catch(() => null);
   renderSidebar();
   await reloadList();
   scheduleBibUpdate();
+  scheduleNotesUpdate();
+}
+
+// ---- the notes folder kept up to date (Keep Notes Folder Updated…: a Markdown file per paper) ----
+
+let notesFolder: string | null = null;
+let notesProblem = '';
+let notesTimer = 0;
+
+/** Rewrites the notes folder's files a moment after the library changed (only those whose text changed). */
+function scheduleNotesUpdate() {
+  if (!notesFolder) return;
+  clearTimeout(notesTimer);
+  notesTimer = window.setTimeout(async () => {
+    notesProblem = await api.updateNotesFolder().catch((e) => String(e));
+    if (notesProblem) status(`Notes folder: ${notesProblem}`, 'error');
+  }, 1500);
+}
+
+// a highlight or note saved, changed or deleted in the reader
+window.addEventListener('lunta-annotations', () => scheduleNotesUpdate());
+
+function notesItems(): MenuItem[] {
+  const choose = async () => {
+    const p = await openDialog({ directory: true, title: 'Keep Notes Folder Updated (a Markdown file for each paper, for Obsidian; what you write below “## My notes” is kept)', defaultPath: notesFolder || undefined });
+    if (!p || Array.isArray(p)) return;
+    try { await api.setNotesFolder(p); status(`Lunta keeps the notes in ${p} updated`); } catch (e) { status(String(e), 'error'); }
+    await reload();
+  };
+  if (!notesFolder) return [{ label: 'Keep Notes Folder Updated…', action: choose }];
+  return [
+    { label: `Notes folder: ${notesFolder.split(/[\\/]/).pop()}${notesProblem ? ' ⚠' : ''}`, disabled: true, action: () => {} },
+    { label: 'Choose Another Notes Folder…', action: choose },
+    { label: 'Stop Updating Notes Folder', action: () => after(api.setNotesFolder(null)) },
+  ];
 }
 
 // ---- .bib files kept up to date (Keep BibTeX File Updated…) ----
@@ -209,7 +245,7 @@ function renderSidebar() {
     ]);
   fill($('#sidebar'),
     h('h4', { text: 'Library' }),
-    place(bibLabel('All Papers', '*'), { kind: 'all' }, s.all, '📚', { onmenu: (e) => menu(e.clientX, e.clientY, [...bibItems('*', 'All Papers'), folderCheckItem(null, 'All Papers'), outlineItem({ kind: 'all' }, 'all papers')]) }),
+    place(bibLabel('All Papers', '*'), { kind: 'all' }, s.all, '📚', { onmenu: (e) => menu(e.clientX, e.clientY, [...bibItems('*', 'All Papers'), ...notesItems(), folderCheckItem(null, 'All Papers'), outlineItem({ kind: 'all' }, 'all papers')]) }),
     place('Starred', { kind: 'starred' }, s.starred, '★'),
     place('Must Read', { kind: 'must_read' }, s.must_read, '🔖'),
     place('Unread', { kind: 'unread' }, s.unread, '●'),

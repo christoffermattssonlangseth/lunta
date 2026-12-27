@@ -1236,6 +1236,39 @@ Crossref answers recorded in `testdata/tidy/` — `cargo test tidy -- --ignored 
 guard, topics and tag suggestions without a model, the model's answers, the outline's Markdown, citations, sections and
 the no-invented-text check).
 
+### Notes folder kept up to date (Obsidian)
+
+**Keep Notes Folder Updated…** (Mac: Settings; iPhone and iPad: Notes Folder… in the library's list;
+Windows and Linux: All Papers' menu) links a folder, an Obsidian vault or a Git repository, to the
+library. Lunta writes one Markdown file per paper there and rewrites it a moment after the paper
+changes, here or on another device (`core/src/notesfolder.rs`, `Library::update_notes_folder`;
+`apple/Shared/NotesFolder.swift`; desktop `notes_folder` commands in `src-tauri/src/lib.rs`). Off
+until a folder is chosen; the folder is the device's own (Mac, iPhone, iPad: a bookmark in user
+defaults, which also keeps a folder picked in Files open to the app; desktop: `notes_folder` in
+`settings.json`), never in the synced library. Nothing leaves the device.
+
+A file: YAML front matter (`title`, `authors`, `year`, `doi`, `citekey`, `tags`, `lunta` with the
+paper's `lunta://open?id=…` link, `lunta-id`), a heading and the APA citation, the newest whole-paper
+summary (marked as the model's), the highlights in reading order under their section or page with the
+reader's notes and an Open link (`&highlight=…`) each, the notes, and last a `## My notes` line.
+`Library::paper_notes_markdown` gives one paper's text. Model explanations of passages are left out;
+figure marks come as their figure and caption.
+
+What the reader writes is never touched:
+- Only files with a `lunta-id:` line in their front matter are Lunta's. Any other Markdown file is left
+  as it is, even one with the name the paper would get (the paper's file is then `key-2.md`).
+- Everything after the `## My notes` line is kept byte for byte (`notesfolder::merge_notes`); only
+  what comes before it is rewritten. A file of Lunta's whose `## My notes` line was taken out is left
+  alone and named in the problem the setting shows.
+- A file is named after the citation key when it is made (`notes_file_name`) and keeps its name after
+  that (found again by its `lunta-id`), so `[[links]]` in the vault keep working; a paper deleted
+  from the library leaves its file.
+
+Files are written atomically (a hidden temporary file, then a rename) and only when the text changed;
+a paper whose details and annotations are as at the last update is not looked at again (no reading
+views are opened), so an update after one highlight is quick in a large library. Tests:
+`cargo test notes` in `core`.
+
 ## Releases
 
 Push a version tag: `git tag v0.2.0 && git push origin v0.2.0`. GitHub makes the release and attaches the

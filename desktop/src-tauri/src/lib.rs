@@ -609,6 +609,46 @@ async fn update_bib_files(state: State<'_, AppState>) -> R<std::collections::BTr
     Ok(bibfiles::update_all(&lib, &links))
 }
 
+/// The notes folder kept up to date on this device (Keep Notes Folder Updated…), if any.
+#[tauri::command]
+async fn notes_folder(state: State<'_, AppState>) -> R<Option<String>> {
+    Ok(state.settings.lock().unwrap().notes_folder.clone())
+}
+
+/// Keeps a notes folder (one Markdown file per paper, core notesfolder.rs) at `path`, or stops
+/// (no path); with a path, writes it now.
+#[tauri::command]
+async fn set_notes_folder(state: State<'_, AppState>, path: Option<String>) -> R<()> {
+    {
+        let mut s = state.settings.lock().unwrap();
+        s.notes_folder = path.clone();
+        settings::save(&state.config_dir, &s).map_err(err)?;
+    }
+    if path.is_some() {
+        let r = update_notes_folder(state).await?;
+        if !r.is_empty() {
+            return Err(r);
+        }
+    }
+    Ok(())
+}
+
+/// Rewrites the notes folder's files that changed (none when no folder is kept); returns the
+/// problem, or "" when all went well.
+#[tauri::command]
+async fn update_notes_folder(state: State<'_, AppState>) -> R<String> {
+    let Some(dir) = state.settings.lock().unwrap().notes_folder.clone() else { return Ok(String::new()) };
+    let lib = state.lib()?;
+    let r = tauri::async_runtime::spawn_blocking(move || lib.update_notes_folder(dir, None)).await.map_err(err)?;
+    Ok(if !r.problem.is_empty() {
+        r.problem
+    } else if !r.skipped.is_empty() {
+        format!("Not updated, because the “## My notes” line was taken out: {}", r.skipped.join(", "))
+    } else {
+        String::new()
+    })
+}
+
 /// Changes a paper's citation key (checked: BibTeX-safe characters, unique); returns it as stored.
 #[tauri::command]
 async fn set_cite_key(state: State<'_, AppState>, id: String, key: String) -> R<String> {
@@ -1148,6 +1188,9 @@ pub fn run() {
             bib_files,
             set_bib_file,
             update_bib_files,
+            notes_folder,
+            set_notes_folder,
+            update_notes_folder,
             app_info,
             choose_library,
             drivesync::drive_status,
