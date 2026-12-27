@@ -217,6 +217,7 @@ final class LibraryModel: ObservableObject {
         #else
         BibFiles.shared.libraryChanged(self)   // .bib files kept updated (BibFiles.swift)
         #endif
+        NotesFolder.shared.libraryChanged(self)   // the notes folder, if one is kept (NotesFolder.swift)
     }
 
     /// A highlight or note was saved, changed or deleted here: only what shows annotations is
@@ -236,6 +237,7 @@ final class LibraryModel: ObservableObject {
         #else
         BibFiles.shared.libraryChanged(self)
         #endif
+        NotesFolder.shared.libraryChanged(self)
     }
 
     /// Typing in the search field: wait for a short pause, then search off the main thread.

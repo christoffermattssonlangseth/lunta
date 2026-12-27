@@ -695,6 +695,7 @@ async function noteOnSelection() {
 /** Draws the paper's highlights into the page (ReaderController.showAnnotations). */
 async function refreshHighlights() {
   if (!paper) return;
+  window.dispatchEvent(new Event('lunta-annotations'));   // the notes folder follows (main.ts)
   const list = await api.annotations(paper.id).catch(() => [] as Annotation[]);
   if (mode === 'reading' && frame) {
     const items = list.filter((a) => a.location === 'epub').map((a) => ({

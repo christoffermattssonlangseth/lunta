@@ -59,6 +59,7 @@ pub mod librarycopy;
 #[cfg(feature = "llm")]
 pub mod llm;
 pub mod metadata;
+pub mod notesfolder;
 pub mod model;
 /// Outline from Highlights: a folder's (tag's, search's, selection's) highlights and notes as a
 /// Markdown outline with citations.

@@ -70,6 +70,10 @@ struct AppSettingsView: View {
             Text(BibtexAuthorsSetting.explanation)
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider().padding(.vertical, 6)
+            NotesFolderSetting()   // NotesFolder.swift
+            Text(NotesFolderSetting.explanation)
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider().padding(.vertical, 6)
             UpdateSettings()   // Mac/Updates.swift
         }
         .padding(24)

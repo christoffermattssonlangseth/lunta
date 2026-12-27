@@ -74,6 +74,9 @@ export const api = {
   bibFiles: () => invoke<Record<string, string>>('bib_files'),
   setBibFile: (source: string, path: string | null) => invoke<void>('set_bib_file', { source, path }),
   updateBibFiles: () => invoke<Record<string, string>>('update_bib_files'),
+  notesFolder: () => invoke<string | null>('notes_folder'),
+  setNotesFolder: (path: string | null) => invoke<void>('set_notes_folder', { path }),
+  updateNotesFolder: () => invoke<string>('update_notes_folder'),
   /** In the library at once (`adding`: its details, PDF and reading view come as "adding" events), or the one there (`existing`). */
   addPaper: (input: string) => invoke<{ paper: Paper; note: string | null; existing: boolean; adding: boolean }>('add_paper', { input }),
   retryAdd: (id: string, input: string) => invoke<void>('retry_add', { id, input }),

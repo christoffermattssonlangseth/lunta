@@ -15,6 +15,9 @@ pub struct Settings {
     /// .bib files kept up to date: "*" (all papers) or a folder id -> file path (bibfiles.rs).
     #[serde(default)]
     pub bib_files: std::collections::BTreeMap<String, String>,
+    /// The notes folder kept up to date (one Markdown file per paper, core notesfolder.rs); unset: off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes_folder: Option<String>,
     /// "Check for Updates Automatically" (updates.rs); unset means on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_update: Option<bool>,

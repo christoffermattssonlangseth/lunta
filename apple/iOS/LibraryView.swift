@@ -240,6 +240,7 @@ struct LibraryHome: View {
     @State private var editingSmart: SmartFolder?
     @State private var prompt: NameRequest?
     @State private var storage = false
+    @State private var notesFolder = false
 
     var body: some View {
         Group {
@@ -253,6 +254,7 @@ struct LibraryHome: View {
         .namePrompt($prompt)
         .sheet(isPresented: $managing) { ManageFoldersView().environmentObject(model) }
         .sheet(isPresented: $storage) { LibraryStorageSheet().environmentObject(model) }
+        .sheet(isPresented: $notesFolder) { NotesFolderSheet().environmentObject(model) }
         .sheet(isPresented: $newSmart) { SmartFolderEditor(folder: SmartFolder(), isNew: true).environmentObject(model) }
         .sheet(item: $editingSmart) { f in SmartFolderEditor(folder: f).environmentObject(model) }
         .sheet(isPresented: $cleaning) {
@@ -327,6 +329,7 @@ struct LibraryHome: View {
             Menu {
                 ImportMenuItems()
             } label: { Label("Import Library…", systemImage: "square.and.arrow.down.on.square") }
+            Button { notesFolder = true } label: { Label("Notes Folder…", systemImage: "note.text") }
             AppearancePicker().pickerStyle(.menu)
             Button { storage = true } label: {
                 Label {
