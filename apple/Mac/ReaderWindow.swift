@@ -275,6 +275,9 @@ struct ReaderWindow: View {
                         // the PDF with the highlights, notes and ink written in, for another app or person
                         Button("Export Annotated PDF…") { Task { await model.saveAnnotatedPDF(paperID) } }
                             .disabled(paper?.hasPdf != true)
+                        // the abbreviations the paper defines (Glossary.swift); tapping one in the text shows it too
+                        Button("Abbreviations") { controller.webView?.evaluateJavaScript("window.luntaShowGlossary && luntaShowGlossary()") }
+                            .disabled(mode != .reading || book == nil)
                     } label: { Image(systemName: "ellipsis.circle") }
                     .menuIndicator(.hidden)
                     .help("More")

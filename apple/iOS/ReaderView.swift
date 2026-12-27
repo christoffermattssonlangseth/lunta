@@ -336,6 +336,10 @@ struct ReaderView: View {
                         Button { sidePanelTapped(.references) } label: {
                             Label(shownSidePanel == .references ? "Hide References" : "References", systemImage: "text.book.closed")
                         }
+                        // the abbreviations the paper defines (Glossary.swift); tapping one in the text shows it too
+                        Button { controller.webView?.evaluateJavaScript("window.luntaShowGlossary && luntaShowGlossary()") } label: {
+                            Label("Abbreviations", systemImage: "character.book.closed")
+                        }
                         Button { showAppearance = true } label: { Label("Viewer Options…", systemImage: "textformat.size") }
                         if figurePanelFits {
                             Button { figurePanel.toggle() } label: {
