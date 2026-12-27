@@ -13,6 +13,10 @@
 //! - [`manuscript`]: a manuscript's citations (LaTeX, Markdown/Pandoc, plain text, Word), each
 //!   resolved to a library paper, and the cited paper's passages that best match the sentence.
 //! - [`citing`]: the sentences in other papers of the library that cite a paper.
+//! - [`tables`]: a paper's tables as cells, with headers, merged cells, caption and footnotes.
+//! - [`corpus`]: chosen sections of every paper in a folder searched for terms, with coverage;
+//!   a review's corpus as a portable manifest, and what changed since an earlier one.
+//! - [`extractions`]: two evidence tables of the same studies compared value by value.
 //!
 //! The text returned is the papers' own, which is untrusted: the MCP server hands it over in
 //! fields named for it and says so in its instructions.
@@ -23,6 +27,11 @@ use crate::Library;
 pub mod citing;
 pub mod manuscript;
 pub mod quotes;
+// literature reviews and evidence tables: tables as cells, scanning a corpus's sections, a
+// review's manifest, reconciling two extractions
+pub mod corpus;
+pub mod extractions;
+pub mod tables;
 
 #[cfg(test)]
 mod tests;

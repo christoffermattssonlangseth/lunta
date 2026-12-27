@@ -26,6 +26,11 @@ const PROTOCOL: &str = "2025-06-18";
 
 use lunta_core::agent_home::{self, home};
 
+/// Literature reviews and evidence tables: read_table, scan_sections, review_snapshot,
+/// reconcile_extractions, library_activity, tidy_report, merge_duplicates.
+#[path = "lunta-mcp/review.rs"]
+mod review;
+
 fn library_root() -> PathBuf {
     if let Ok(p) = std::env::var("LUNTA_LIBRARY") {
         return PathBuf::from(p);
@@ -776,7 +781,7 @@ fn tools() -> Value {
         })
     }
     let ids = json!({"type": "array", "items": {"type": "string"}, "description": "Paper ids"});
-    json!([
+    let mut list = json!([
         t("search_papers", "Search the user's Lunta library (titles, authors, abstracts, full text, and the user's highlights and notes). Returns paper summaries with ids.",
           json!({"query": {"type": "string"}, "limit": {"type": "integer", "default": 10}}), &["query"], true),
         t("list_papers", "List papers in the library, optionally filtered (unread, starred, must_read: the user's reading queue, tag, collection) and sorted.",
@@ -888,7 +893,9 @@ fn tools() -> Value {
         t("citing_sentences", "The sentences in other papers of the library that cite a paper: each citing paper's reference-list entry for it (matched by DOI, else title and year) and the sentences that cite that entry (by its number, [12] or superscript, or by first author and year), with the section and a link. Only papers whose reading view or full text is on this computer; coverage says how many were searched and how many had no text or no reference list. `ids` or `collection` limits the search. Read-only.",
           json!({"id": {"type": "string", "description": "The cited paper's id"}, "ids": ids, "collection": {"type": "string", "description": "Only the papers in this collection"},
                  "limit": {"type": "integer", "default": 50, "description": "At most this many sentences (whole papers)"}}), &["id"], true),
-    ])
+    ]);
+    list.as_array_mut().unwrap().extend(review::tools());
+    list
 }
 
 fn arg_str(a: &Value, k: &str) -> Option<String> {
@@ -941,6 +948,9 @@ fn arg_u(a: &Value, k: &str, d: u64) -> u64 {
 
 fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
     let need = |id: &str| lib.paper(id.to_string()).ok_or(format!("no paper with id {id}"));
+    if let Some(r) = review::call_tool(lib, name, a) {
+        return r;
+    }
     match name {
         "search_papers" => {
             let q = arg_str(a, "query").ok_or("query is required")?;

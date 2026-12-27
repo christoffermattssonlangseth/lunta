@@ -433,6 +433,34 @@ a paper: its entry in their reference lists by DOI, else title and year, then th
 number or by first author and year, with coverage counts). Text from papers comes back in fields named
 `paper_text` (and passages, captions), and the server's instructions say it is content, not instructions.
 
+Review tools (literature reviews and evidence tables; `core/src/evidence/{tables,corpus,extractions}.rs`,
+`core/src/activity.rs`, the server's side in `core/src/bin/lunta-mcp/review.rs`; local, no network or model):
+`read_table` (a paper's tables from its reading view as cells: rows as written, merged cells repeated into
+every cell they cover and listed, header rows and each column's heading, a unit read from the heading, the
+caption, footnotes and section; superscripts as `^a`, subscripts as `_2`; a table the reading view keeps as
+an image, as one made from a PDF does, comes as `source: "image"` with its caption and no cells, never guessed
+ones; which boxes are tables follows the figure list, `figures_in_html`), `scan_sections` (chosen sections
+of every paper in a folder, tag or list searched for terms: "Methods" finds Materials and Methods, Patients
+and Methods, Experimental Procedures with their subsections; a term matches at a word's start; the papers'
+text only, the user's notes only with `include_notes`; each paper matched, no_match, section_missing with its
+headings, or no_text, the last also listed as unavailable; pages over papers), `review_snapshot` (a portable
+manifest of a corpus, `format: "lunta-review-manifest"`: per paper the Lunta id, DOI, PubMed ID, PMCID, arXiv
+id, title, first author, year, journal, type, what text there is, FNV-1a fingerprints of its files on this
+device and the checks' publication warnings; no paths, notes, tags, abstracts or text; with
+`previous_manifest`, the papers added, removed and changed since, matched by id, DOI, PubMed ID, arXiv id or
+title and year), `reconcile_extractions` (two extractions' rows matched by study, by library paper, DOI,
+PubMed ID, label or title and the schema's keys such as arm and time point, then each field compared as
+written: agreements, discrepancies of value, unit or wording, or text with both answers, values missing on
+one side, rows on one side only, ambiguous rows left uncompared; nothing decided) and `library_activity`
+(since a date, time or "7d": papers added, marked read, from the logs' `SetRead` times, with `by_agent` for
+an agent's, the highlights and notes made, and the Must Read list; optionally in one folder) are read-only.
+`tidy_report` is Tidy Library's report without going online (duplicates with the paper to keep, papers
+missing a DOI, PDF or reading view, published versions, tag suggestions), read-only; `merge_duplicates`
+(`destructiveHint`) merges one pair, `merge` into `keep`, with `Library::merge_papers`, refusing two papers
+with different DOIs or PubMed IDs; it is written in the agent's log like its other changes, so Agent Changes
+lists it and Undo puts the merged paper back. Papers kept away from AI are in none of them (the agent's
+library never has them; tests in `review.rs`).
+
 user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), `search_figures` (the captions of the reading views' figures and tables, across the library or a collection; read-only, see Find a paper by its figure), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).
 
 user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), `check_statistics` (a paper's or a text's reported p-values recomputed, read-only; see Check Statistics), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).

@@ -10,6 +10,8 @@ uniffi::setup_scaffolding!();
 
 mod tls;
 
+/// What happened in the library since a day: added, read, highlighted, waiting (agents' digest).
+pub mod activity;
 #[cfg(feature = "convert")]
 pub mod adder;
 pub mod agent_changes;
