@@ -273,6 +273,31 @@ paper after all and is added by that DOI.
   web pages as its extra entries, as before. In Word and Google Docs, Zotero's "Web Page" and "Blog
   Post" items keep their type and access date when converted (`cslMeta` in apple/citations/common.js).
 
+### Find a paper by its figure
+
+The figures and tables of every reading view, with their labels and captions, are in each device's search index
+(`core/src/figures.rs`; tables `figures` and `figures_indexed` of `index.sqlite` in the cache folder). They are derived, so
+nothing goes through the change log: `index_figures(ids?)` reads the reading views that are new or changed (the EPUB's size
+and date) straight from the EPUB without unpacking it, leaves those only in iCloud or Google Drive until they are here, and
+forgets papers no longer in the library (Recently Deleted too). A figure is what the reader's figure script takes as one (the
+outermost `<figure>` or `.fig`, its `<figcaption>` or `.caption`, a legend `.caption` just after it); one with a table and no
+image, an `ltx_table` or a caption starting "Table" is a table, as are the converter's `.table-wrap` and a `<table>` with a
+`<caption>`. Each has its label ("Figure 3", "Extended Data Fig. 2", "Table 1"; "Figure" or "Graphical abstract" without one),
+its caption after the label (linked reference numbers left out), its place among the paper's figures and tables, and its
+first image's path in the EPUB. `search_figures(query, limit, ids?)` searches label and caption (FTS5, the label weighing more,
+a snippet of the caption with the words matched in brackets) across the library or among some papers (a folder's);
+`paper_figures(ids)` lists them paper by paper in reading order; `figure_image_path(paper, image)` finds an image in the
+reading view unpacked on this device (as the reader unpacks it).
+
+Mac, iPhone and iPad (`Shared/FigureSearch.swift`): **Figures…** in a folder's and a tag's menu and the papers' menu (the
+selection), **Find by Figure…** in the File menu and the list's ⋯ menu (the papers listed: the library, a folder, a search's).
+The sheet shows the figures as a grid of thumbnails (the reading view's images, made small with ImageIO; at most 600, a
+search narrows them) with their labels, captions and papers, a Search Captions field and a Show Tables switch. Tapping one
+opens its paper in the reading view at that figure (`HighlightJump.request(paper:figure:)`): the figure viewer opens on it
+(found among the page's figures by its image's file name, else its label), a table is scrolled to. Not yet: a figure in a
+part of a book read chapter by chapter other than the one shown; Windows, Linux and Android (the core and the MCP tool are
+there for them).
+
 ## AI agents (MCP)
 
 Lunta ships an [MCP](https://modelcontextprotocol.io) server, `lunta-mcp`, with the Mac app and with Lunta for Windows and
@@ -305,7 +330,7 @@ and its editor extensions alike; the apps edit that table and leave the rest of 
 Tools: `search_papers`, `list_papers`, `get_paper`, `read_paper` (full text, or the passages matching a query; with `source: "pdf"` the PDF's own text layer page by page, under the printed page number and the PDF's, a page or range with `pages`, for checking a suspected typo or garbled passage against the PDF rather than Lunta's conversion; PDFKit through `osascript` on the Mac, PDFium elsewhere), `cite`
 (APA, Vancouver, Nature, …, BibTeX with the fixed keys, `latex` for `\cite{…}`, RIS), `library_overview`, `find_new_papers` (OpenAlex), `add_paper` (also a web page or blog post by its link), `find_pdf`,
 `tag_papers`, `add_to_collection`, `set_status`, `add_note`, `update_paper`, `resolve_citations` (the placeholders in a text the
-user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).
+user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), `search_figures` (the captions of the reading views' figures and tables, across the library or a collection; read-only, see Find a paper by its figure), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).
 
 The agent writes through its own change log (`ops/agent-….jsonl`), exactly like another device, so it can work while the
 apps are open and its changes sync to the Mac and iPhone. The same binary is a command-line tool:

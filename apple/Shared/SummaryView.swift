@@ -20,7 +20,7 @@ enum HighlightJump {
         NotificationCenter.default.post(name: .luntaShowHighlight, object: paper)
     }
 
-    static func has(_ paper: String) -> Bool { pending[paper] != nil || finds[paper] != nil }
+    static func has(_ paper: String) -> Bool { pending[paper] != nil || finds[paper] != nil || hasFigure(paper) }
     static func take(_ paper: String) -> String? { pending.removeValue(forKey: paper) }
 
     private static var finds: [String: String] = [:]

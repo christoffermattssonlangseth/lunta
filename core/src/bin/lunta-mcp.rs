@@ -595,6 +595,10 @@ fn tools() -> Value {
         t("check_citation", "Check Citations: the passages of each cited paper (in the library) that best match a sentence citing it, to judge whether the paper plausibly supports the claim. Per paper: which text was searched (full_text, or abstract only: then say the paper may say more), and the top 3 passages word for word with their section and word_overlap (the share of the claim's content words in the passage, 0–1; BM25 ranked). No model here and no verdict: you judge. Report Supported / Partly supported / Not found in this paper / Contradicted only with a passage quoted exactly as evidence, and never as certain (Lunta proposes, the researcher decides). Pass the sentence with its citation taken out; `context` is the sentence before it. Read-only, on this computer.",
           json!({"claim": {"type": "string", "description": "The citing sentence (citations taken out)"}, "paper_ids": ids,
                  "context": {"type": "string", "description": "The sentence before it (optional)"}}), &["claim", "paper_ids"], true),
+        t("search_figures", "Find a paper by its figure: search the captions (and labels) of the figures and tables in the papers' reading views, across the library or in one collection (folder). Best first, each with the paper, the figure's label (\"Figure 3\", \"Table 1\"), kind, its place among the paper's figures and the caption. Read-only; papers without a reading view on this computer have none.",
+          json!({"query": {"type": "string", "description": "Words in the caption, e.g. \"UMAP microglia\"; \"quoted phrases\" stay phrases"},
+                 "collection": {"type": "string", "description": "Collection (folder) name: only its papers"},
+                 "limit": {"type": "integer", "default": 20}}), &["query"], true),
         t("library_status", "Papers in the library flagged by Lunta's checks: retracted, withdrawn, corrected or with an expression of concern (Crossref and Retraction Watch notices), and preprints that have been published (with the published version), linked to it, or switched to it. Also lists damaged records in the library's change logs, if any (skipped, left in the files). Read-only; the apps check weekly.",
           json!({"id": {"type": "string", "description": "Only this paper"}}), &[], true),
     ])
@@ -1005,6 +1009,22 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
             }
             let o = lib.outline_from_highlights(ids, arg_str(a, "topic").unwrap_or_default(), None, None);
             Ok(json!({"markdown": o.markdown, "highlights": o.items, "papers": o.papers, "note": o.note}))
+        }
+        "search_figures" => {
+            let q = arg_str(a, "query").ok_or("query is required")?;
+            let ids = match arg_str(a, "collection") {
+                Some(c) => {
+                    let cid = collection_id(lib, &c, false)?;
+                    Some(lib.papers(PaperFilter { collection: Some(cid), ..Default::default() }, SortKey::Added).into_iter().map(|p| p.id).collect())
+                }
+                None => None,
+            };
+            let hits = lib.search_figures(q, arg_u(a, "limit", 20).min(100) as u32, ids).map_err(|e| e.to_string())?;
+            Ok(json!(hits.iter().map(|h| json!({
+                "paper_id": h.figure.paper_id, "paper": h.title, "by": h.byline,
+                "label": h.figure.label, "kind": h.figure.kind.as_str(), "order": h.figure.order,
+                "caption": h.figure.caption, "snippet": h.snippet,
+            })).collect::<Vec<_>>()))
         }
         "library_status" => {
             let only = arg_str(a, "id");

@@ -292,6 +292,9 @@ struct LibraryHome: View {
                         Button("Outline from Highlights…", systemImage: "list.bullet.indent") {
                             OutlineUI.shared.open(model.outlineIDs(folder: item.folder.id), scope: "“\(item.folder.name)”")
                         }
+                        Button("Figures…", systemImage: "photo.on.rectangle.angled") {
+                            FiguresUI.shared.open(model.outlineIDs(folder: item.folder.id), scope: "“\(item.folder.name)”")
+                        }
                         Button("Delete Folder", systemImage: "trash", role: .destructive) { model.deleteFolder(item.folder.id) }
                     }
             }
@@ -316,6 +319,9 @@ struct LibraryHome: View {
                         .contextMenu {
                             Button("Outline from Highlights…", systemImage: "list.bullet.indent") {
                                 OutlineUI.shared.open(model.outlineIDs(tag: t), scope: "the tag “\(t)”")
+                            }
+                            Button("Figures…", systemImage: "photo.on.rectangle.angled") {
+                                FiguresUI.shared.open(model.outlineIDs(tag: t), scope: "the tag “\(t)”")
                             }
                         }
                 }
@@ -535,6 +541,9 @@ struct PaperMenuItems: View {
             Button("Folders & Tags…", systemImage: "folder") { organize(ids) }
             Button("Outline from Highlights…", systemImage: "list.bullet.indent") {
                 OutlineUI.shared.open(ids, scope: one != nil ? "this paper" : "the \(ids.count) papers selected")
+            }
+            Button("Figures…", systemImage: "photo.on.rectangle.angled") {
+                FiguresUI.shared.open(ids, scope: one != nil ? "this paper" : "the \(ids.count) papers selected")
             }
             FolderMenu(ids: ids) {
                 prompt = NameRequest(title: "New Folder", action: "Create") { model.newFolder($0, with: ids, undo: undo) }

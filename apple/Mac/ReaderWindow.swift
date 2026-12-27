@@ -554,6 +554,13 @@ struct ReaderWindow: View {
             try? await Task.sleep(for: delay)
             // a passage (Check Citations): found with the find bar
             if let words = HighlightJump.takeFind(paperID) { find.open(); find.query = words; return }
+            // a figure (the figure grid): in the reading view (switched to first)
+            if let f = HighlightJump.takeFigure(paperID) {
+                guard book != nil else { return }
+                if mode != .reading { mode = .reading; try? await Task.sleep(for: .milliseconds(800)) }
+                controller.showFigure(f)
+                return
+            }
             guard let id = HighlightJump.take(paperID), let a = model.annotations(paperID).first(where: { $0.id == id }) else { return }
             if mode == .pdf { pdfHighlights.show(a) } else { controller.showAnnotation(a.id) }
         }

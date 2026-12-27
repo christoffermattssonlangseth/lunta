@@ -363,6 +363,8 @@ struct ListMoreMenu: View {
             }
             Button("Outline from Highlights…", systemImage: "list.bullet.indent") { model.outlineOfList() }
                 .disabled(model.papers.isEmpty)
+            Button("Find by Figure…", systemImage: "photo.on.rectangle.angled") { model.figuresOfList() }
+                .disabled(model.papers.isEmpty)
         } label: { Label("More", systemImage: "ellipsis.circle") }
         .accessibilityIdentifier("library.more")
     }

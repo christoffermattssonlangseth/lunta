@@ -47,6 +47,8 @@ pub mod export;
 pub mod foryou;
 /// Figure marks: regions marked on a figure's image in the figure viewer.
 pub mod figmark;
+/// Find a paper by its figure: the reading views' figure and table captions, searched and listed.
+pub mod figures;
 pub mod highlight;
 pub mod import;
 /// Import from what was picked (folder, ZIP, export), for the desktop and Android apps.
