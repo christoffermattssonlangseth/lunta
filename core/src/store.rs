@@ -23,7 +23,17 @@ use std::path::{Path, PathBuf};
 pub enum OpKind {
     AddPaper { paper: String, meta: PaperMeta },
     SetMeta { paper: String, meta: PaperMeta },
-    DeletePaper { paper: String },
+    /// Deletes a paper for good. `trashed_at` (1.4.4 on; Delete Now in Recently Deleted): the
+    /// time of the `SetTrashed` that moved it there, as this device saw it; then it is deleted
+    /// only if, with every log read, it is still there from that time. A put-back on another
+    /// device this one hadn't seen yet wins, whatever order the ops are replayed in (the put-back
+    /// may have a later time than the delete). Without it (older versions, and papers deleted
+    /// from the library itself), it is deleted. Older versions ignore the field and delete.
+    DeletePaper {
+        paper: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trashed_at: Option<i64>,
+    },
     SetRead { paper: String, read: bool },
     SetStarred { paper: String, starred: bool },
     /// On the Must Read list (older versions skip this op).
@@ -56,7 +66,110 @@ pub enum OpKind {
     /// and time say who adds it and since when); None: done. The latest wins; older versions
     /// skip this op.
     SetAdding { paper: String, adding: Option<crate::model::PendingAdd> },
+    /// Moves a paper to Recently Deleted (`trashed`) or back from it. Nothing else changes: its
+    /// files stay in its folder and its highlights, notes, tags and folders in the logs, so
+    /// putting it back is this op again. When it was moved there is the op's time; the latest
+    /// wins. Older versions skip this op (they show the paper as before); deleting it for good
+    /// is `DeletePaper`, which they know.
+    SetTrashed { paper: String, trashed: bool },
+    /// Spaced review of a highlight (`review`): when it is shown again, how often it was kept,
+    /// or that the reader is done with it. The latest wins; a state with nothing in it (never
+    /// kept, not done) puts the highlight back among those never reviewed. Older versions skip
+    /// this op.
+    SetReview { paper: String, annotation: String, state: crate::review::ReviewState },
+    /// Links two highlights (`links::FindingLink`: disagrees with, agrees with, extends, and a
+    /// note); the latest for its id wins. Older versions skip this op.
+    LinkUpsert { link: crate::links::FindingLink },
+    /// Removes a link. Older versions skip this op.
+    LinkDelete { id: String },
+    /// Agent changes the user undid (`agent_changes`): the ids ("<device>@<at>.<n>") of changes in
+    /// an agent's log that the ops written just before this one put back. Changes nothing itself;
+    /// it is how every device lists those changes as undone. Older versions skip this op.
+    AgentUndone { changes: Vec<String> },
+    /// The software versions kept with a paper (`software::SoftwareVersion`: name, version, DOI,
+    /// the day it was used…), each citable next to it. Empty: none. The latest wins; older
+    /// versions skip this op.
+    SetSoftware { paper: String, entries: Vec<crate::software::SoftwareVersion> },
+    /// The researcher's contribution to a paper of theirs, for selected-publications lists
+    /// ("I designed the study and wrote the first draft"; `selected`). Empty: none. The latest
+    /// wins; older versions skip this op.
+    SetContribution { paper: String, text: String },
+    /// Marks of the paper's PDF (other apps' highlights and notes) imported as highlights
+    /// (`pdfmarks`): each mark's key, the highlight it became and who made it. Added to those
+    /// imported before; never offered again. Older versions skip this op.
+    PdfMarksImported { paper: String, marks: Vec<crate::pdfmarks::ImportedMark> },
+    /// Keep Away from AI (`keep`): a confidential paper, such as a manuscript under review. Agents
+    /// (lunta-mcp, which opens the library with `Store::hide_from_ai`) never see it, and the apps
+    /// send none of it to a cloud model. The latest wins. Older versions skip this op (they show
+    /// the paper as before), which is why the agent server enforces it itself.
+    SetKeepFromAi { paper: String, keep: bool },
 }
+
+impl OpKind {
+    /// The paper ids the op names (each one a folder name in papers/ somewhere).
+    pub fn paper_ids(&self) -> Vec<&str> {
+        use OpKind::*;
+        match self {
+            AddPaper { paper, .. }
+            | SetMeta { paper, .. }
+            | DeletePaper { paper, .. }
+            | SetRead { paper, .. }
+            | SetStarred { paper, .. }
+            | SetMustRead { paper, .. }
+            | SetCiteKey { paper, .. }
+            | Tag { paper, .. }
+            | Member { paper, .. }
+            | AnnotationDelete { paper, .. }
+            | SetUpdates { paper, .. }
+            | SetBibFields { paper, .. }
+            | SetAdding { paper, .. }
+            | SetTrashed { paper, .. }
+            | SetReview { paper, .. }
+            | SetSoftware { paper, .. }
+            | SetContribution { paper, .. }
+            | PdfMarksImported { paper, .. }
+            | SetKeepFromAi { paper, .. } => vec![paper.as_str()],
+            AnnotationUpsert { annotation } => vec![annotation.paper_id.as_str()],
+            LinkUpsert { link } => vec![link.from_paper.as_str(), link.to_paper.as_str()],
+            CollectionUpsert { .. } | CollectionDelete { .. } | CollectionBib { .. } | SetBibtexOptions { .. } | LinkDelete { .. } | AgentUndone { .. } => vec![],
+        }
+    }
+}
+
+/// Whether `id` can be a paper's id: a name Lunta could have made for a paper (a UUID; tests use
+/// shorter ones), so one plain name for its folder in papers/: ASCII letters, digits, '-' and '_',
+/// at most 128 of them, and not a name Windows keeps for a device ("CON", "NUL"…). Every id from
+/// the logs (written by any device, synced from anywhere) and from the apps or an agent is checked
+/// with this before it becomes a path: an op naming "../x" or "/Users/x" is skipped on replay
+/// (and reported as a damaged record), never written, and no file is read, written or deleted for it.
+pub fn is_paper_id(id: &str) -> bool {
+    const DEVICES: [&str; 4] = ["con", "prn", "aux", "nul"];
+    let lower = id.to_ascii_lowercase();
+    let device = DEVICES.contains(&lower.as_str())
+        || (lower.len() == 4 && (lower.starts_with("com") || lower.starts_with("lpt")) && lower.as_bytes()[3].is_ascii_digit());
+    !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') && !device
+}
+
+/// Whether `name` is a plain file name in a paper's folder: not empty, not hidden (".…", which
+/// also leaves out "." and ".."), no separators of any platform and no drive letter or NUL.
+pub fn is_plain_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', ':', '\0'])
+}
+
+/// Whether `rel` is a library-relative path into a paper's folder ("papers/<id>/paper.pdf",
+/// "papers/<id>/figures/f1.png"): a valid id and plain names all the way.
+pub fn is_paper_file_path(rel: &str) -> bool {
+    let mut parts = rel.split('/');
+    parts.next() == Some("papers") && parts.next().is_some_and(is_paper_id) && {
+        let rest: Vec<&str> = parts.collect();
+        !rest.is_empty() && rest.iter().all(|p| is_plain_name(p))
+    }
+}
+
+/// Where `paper_dir` points for an id that is no paper's (or a paper folder that is a link to
+/// somewhere else): a hidden name in papers/ that is never made, so nothing is found there and
+/// nothing outside the library is touched.
+const NO_PAPER: &str = ".no-such-paper";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Op {
@@ -80,6 +193,21 @@ pub struct PaperState {
     pub key_claim: Option<(String, i64, String)>,
     /// Being added, or its details not found (`SetAdding`).
     pub adding: Option<crate::model::PendingAdd>,
+    /// In Recently Deleted since then (Unix ms): the time of its latest `SetTrashed`, if that
+    /// one moved it there.
+    pub trashed: Option<i64>,
+    /// Keep Away from AI (`SetKeepFromAi`).
+    pub keep_from_ai: bool,
+}
+
+/// A paper in Recently Deleted (`State::trashed`), with what it had.
+#[derive(Clone, Debug, Default)]
+pub struct TrashedState {
+    pub paper: PaperState,
+    /// When it was moved there (Unix ms).
+    pub at: i64,
+    /// Its highlights and notes (id -> annotation).
+    pub annotations: BTreeMap<String, Annotation>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -101,10 +229,31 @@ pub struct State {
     pub bib_fields: BTreeMap<String, Vec<(String, String)>>,
     /// The latest `SetBibtexOptions`, if any.
     pub bibtex_options: Option<crate::export::BibtexOptions>,
+    /// Papers in Recently Deleted (`SetTrashed`), id -> what they had. They are not in `papers`
+    /// (nor their annotations in `annotations`, nor their checks, BibTeX fields or citation
+    /// keys), so every list, count, search, folder, export and lookup leaves them out.
+    pub trashed: BTreeMap<String, TrashedState>,
+    /// Annotation id -> (its paper, its spaced review state) (`SetReview`).
+    pub reviews: BTreeMap<String, (String, crate::review::ReviewState)>,
+    /// Links between highlights (`LinkUpsert`), id -> link; shown only while both highlights are
+    /// in `annotations` (see `links`).
+    pub links: BTreeMap<String, crate::links::FindingLink>,
+    /// Paper id -> its software versions (`SetSoftware`).
+    pub software: BTreeMap<String, Vec<crate::software::SoftwareVersion>>,
+    /// Paper id -> the researcher's contribution statement (`SetContribution`).
+    pub contributions: BTreeMap<String, String>,
+    /// `DeletePaper`s of a paper in Recently Deleted from a time (paper, that time), decided once
+    /// every op is applied (`finish`).
+    delete_if_still_trashed: Vec<(String, i64)>,
+    /// Paper id -> the marks of its PDF imported (`PdfMarksImported`), by their keys.
+    pub pdf_marks: BTreeMap<String, BTreeMap<String, crate::pdfmarks::ImportedMark>>,
+    /// Papers kept away from AI that this state leaves out (`Store::hide_from_ai`, the agent's
+    /// view): not in `papers`, `trashed` or anything else but their citation keys.
+    pub hidden_from_ai: BTreeSet<String>,
 }
 
 impl State {
-    fn apply(&mut self, op: &Op) {
+    pub(crate) fn apply(&mut self, op: &Op) {
         match &op.kind {
             OpKind::AddPaper { paper, meta } => {
                 if self.deleted.contains(paper) {
@@ -123,13 +272,8 @@ impl State {
                     p.modified = op.at;
                 }
             }
-            OpKind::DeletePaper { paper } => {
-                self.papers.remove(paper);
-                self.annotations.remove(paper);
-                self.updates.remove(paper);
-                self.bib_fields.remove(paper);
-                self.deleted.insert(paper.clone());
-            }
+            OpKind::DeletePaper { paper, trashed_at: None } => self.forget(paper),
+            OpKind::DeletePaper { paper, trashed_at: Some(at) } => self.delete_if_still_trashed.push((paper.clone(), *at)),
             OpKind::SetRead { paper, read } => {
                 if let Some(p) = self.papers.get_mut(paper) {
                     p.read = *read;
@@ -226,16 +370,124 @@ impl State {
             OpKind::SetBibtexOptions { max_authors, shown_authors } => {
                 self.bibtex_options = Some(crate::export::BibtexOptions { max_authors: *max_authors, shown_authors: *shown_authors });
             }
+            OpKind::SetSoftware { paper, entries } => {
+                if !self.papers.contains_key(paper) {
+                    return;
+                }
+                if entries.is_empty() {
+                    self.software.remove(paper);
+                } else {
+                    self.software.insert(paper.clone(), entries.clone());
+                }
+            }
+            OpKind::SetTrashed { paper, trashed } => {
+                if let Some(p) = self.papers.get_mut(paper) {
+                    p.trashed = if *trashed { Some(op.at) } else { None };
+                }
+            }
+            OpKind::SetReview { paper, annotation, state } => {
+                if state.is_empty() {
+                    self.reviews.remove(annotation);
+                } else {
+                    self.reviews.insert(annotation.clone(), (paper.clone(), state.clone()));
+                }
+            }
+            OpKind::LinkUpsert { link } => {
+                self.links.insert(link.id.clone(), link.clone());
+            }
+            OpKind::LinkDelete { id } => {
+                self.links.remove(id);
+            }
+            OpKind::AgentUndone { .. } => {}
+            OpKind::PdfMarksImported { paper, marks } => {
+                let m = self.pdf_marks.entry(paper.clone()).or_default();
+                for x in marks {
+                    m.insert(x.key.clone(), x.clone());
+                }
+            }
+            OpKind::SetKeepFromAi { paper, keep } => {
+                if let Some(p) = self.papers.get_mut(paper) {
+                    p.keep_from_ai = *keep;
+                }
+            }
+            OpKind::SetContribution { paper, text } => {
+                if !self.papers.contains_key(paper) {
+                    return;
+                }
+                if text.trim().is_empty() {
+                    self.contributions.remove(paper);
+                } else {
+                    self.contributions.insert(paper.clone(), text.clone());
+                }
+            }
         }
     }
 
-    /// Drops memberships pointing at collections that no longer exist.
-    fn finish(&mut self) {
+    /// Drops memberships pointing at collections that no longer exist, and moves the papers in
+    /// Recently Deleted out of `papers` into `trashed` (before the citation keys are worked
+    /// out: theirs are free while they are there; `Library::restore_paper` sees to a key taken
+    /// meanwhile). `hide_from_ai`: then leaves out the papers kept away from AI, after the keys
+    /// are worked out, so every other paper keeps the key it has on the devices.
+    fn finish(&mut self, hide_from_ai: bool) {
+        for (id, at) in std::mem::take(&mut self.delete_if_still_trashed) {
+            if self.papers.get(&id).is_some_and(|p| p.trashed == Some(at)) {
+                self.forget(&id);
+            }
+        }
         let ids: BTreeSet<String> = self.collections.keys().cloned().collect();
         for p in self.papers.values_mut() {
             p.collections.retain(|c| ids.contains(c));
         }
+        let gone: Vec<String> = self.papers.iter().filter(|(_, p)| p.trashed.is_some()).map(|(id, _)| id.clone()).collect();
+        for id in gone {
+            let Some(paper) = self.papers.remove(&id) else { continue };
+            let at = paper.trashed.unwrap_or(0);
+            let annotations = self.annotations.remove(&id).unwrap_or_default();
+            self.updates.remove(&id);
+            self.bib_fields.remove(&id);
+            self.software.remove(&id);
+            self.contributions.remove(&id);
+            self.trashed.insert(id, TrashedState { paper, at, annotations });
+        }
         self.assign_cite_keys();
+        if hide_from_ai {
+            self.hide_kept_from_ai();
+        }
+    }
+
+    /// Takes the papers kept away from AI out of everything an agent can reach: the library,
+    /// Recently Deleted, their highlights and notes (and so the links between them), their spaced
+    /// reviews, checks, BibTeX fields, software versions and contribution statements. Only their
+    /// citation keys stay, so no other paper's key changes and no new key takes theirs.
+    fn hide_kept_from_ai(&mut self) {
+        let mut hidden: Vec<String> = self.papers.iter().filter(|(_, p)| p.keep_from_ai).map(|(id, _)| id.clone()).collect();
+        hidden.extend(self.trashed.iter().filter(|(_, t)| t.paper.keep_from_ai).map(|(id, _)| id.clone()));
+        for id in &hidden {
+            self.papers.remove(id);
+            self.trashed.remove(id);
+            self.annotations.remove(id);
+            self.updates.remove(id);
+            self.bib_fields.remove(id);
+            self.software.remove(id);
+            self.contributions.remove(id);
+            self.pdf_marks.remove(id);
+        }
+        let set: BTreeSet<String> = hidden.into_iter().collect();
+        self.reviews.retain(|_, (paper, _)| !set.contains(paper));
+        self.links.retain(|_, l| !set.contains(&l.from_paper) && !set.contains(&l.to_paper));
+        self.hidden_from_ai = set;
+    }
+
+    /// A paper deleted for good (`DeletePaper`).
+    fn forget(&mut self, paper: &str) {
+        self.papers.remove(paper);
+        self.annotations.remove(paper);
+        self.updates.remove(paper);
+        self.bib_fields.remove(paper);
+        self.software.remove(paper);
+        self.contributions.remove(paper);
+        self.pdf_marks.remove(paper);
+        self.deleted.insert(paper.to_string());
     }
 
     /// Works out every paper's citation key from the logs alone, so every device that has the
@@ -293,8 +545,12 @@ pub struct Store {
     pub remote: BTreeSet<String>,
     /// Damaged records found by the last replay: (log file name, line number from 1). Skipped,
     /// never deleted or rewritten. A partly written last line (an append cut short, a file still
-    /// syncing) is not counted.
+    /// syncing) is not counted. An op naming a paper by something that is no paper id
+    /// (`is_paper_id`: "../x", a path) is skipped and counted here too.
     pub problems: Vec<(String, u32)>,
+    /// Replays leave out the papers kept away from AI (`State::hide_kept_from_ai`): the agent's
+    /// view of the library (lunta-mcp, `Library::open_for_agent`).
+    pub hide_from_ai: bool,
 }
 
 impl Store {
@@ -304,11 +560,32 @@ impl Store {
         }
         fs::create_dir_all(root.join("papers"))?;
         fs::create_dir_all(root.join("ops"))?;
-        Ok(Store { root: root.to_path_buf(), device: device.to_string(), seen: HashMap::new(), remote: BTreeSet::new(), problems: Vec::new() })
+        Ok(Store { root: root.to_path_buf(), device: device.to_string(), seen: HashMap::new(), remote: BTreeSet::new(), problems: Vec::new(), hide_from_ai: false })
     }
 
+    /// The paper's folder, papers/<id>. For an id that isn't one (`is_paper_id`) or a folder that
+    /// is a link to somewhere else, a name in papers/ that doesn't exist (`NO_PAPER`): reading
+    /// finds nothing there, and `write_named` refuses.
     pub fn paper_dir(&self, id: &str) -> PathBuf {
-        self.root.join("papers").join(id)
+        self.checked_dir(id).unwrap_or_else(|_| self.root.join("papers").join(NO_PAPER))
+    }
+
+    /// papers/<id> if `id` is a paper id and the folder isn't a link (it may not exist yet).
+    pub fn checked_dir(&self, id: &str) -> Result<PathBuf> {
+        if !is_paper_id(id) {
+            return Err(CoreError::Invalid(format!("not a paper id: {id:?}")));
+        }
+        let dir = self.root.join("papers").join(id);
+        if fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(CoreError::Invalid(format!("the paper's folder is a link to somewhere else: {}", dir.display())));
+        }
+        Ok(dir)
+    }
+
+    /// The file, if it is on this device as a plain file (not a link to somewhere else).
+    pub fn local_file(&self, id: &str, kind: FileKind) -> Option<PathBuf> {
+        let p = self.checked_dir(id).ok()?.join(kind.file_name());
+        fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_file()).then_some(p)
     }
 
     pub fn file_path(&self, id: &str, kind: FileKind) -> PathBuf {
@@ -318,7 +595,7 @@ impl Store {
     /// True if the file exists on this device, as an iCloud placeholder (".name.icloud"), or in
     /// the Google Drive folder of a library synced on demand (`remote`).
     pub fn has_file(&self, id: &str, kind: FileKind) -> bool {
-        let dir = self.paper_dir(id);
+        let Ok(dir) = self.checked_dir(id) else { return false };
         dir.join(kind.file_name()).exists()
             || dir.join(format!(".{}.icloud", kind.file_name())).exists()
             || (!self.remote.is_empty() && self.remote.contains(&format!("papers/{id}/{}", kind.file_name())))
@@ -326,20 +603,78 @@ impl Store {
 
     /// Writes a blob atomically (temp file + rename) so a half-written file never syncs.
     pub fn write_file(&self, id: &str, kind: FileKind, data: &[u8]) -> Result<()> {
-        let dir = self.paper_dir(id);
+        self.write_named(id, kind.file_name(), data)
+    }
+
+    /// `write_file` for any file in the paper's folder ("ink-page-3.drawing").
+    pub fn write_named(&self, id: &str, name: &str, data: &[u8]) -> Result<()> {
+        if !is_plain_name(name) {
+            return Err(CoreError::Invalid(format!("not a paper file's name: {name}")));
+        }
+        let dir = self.checked_dir(id)?;
         fs::create_dir_all(&dir)?;
-        let tmp = dir.join(format!(".{}.tmp-{}", kind.file_name(), self.device));
+        let tmp = dir.join(format!(".{name}.tmp-{}", self.device));
         fs::write(&tmp, data)?;
-        fs::rename(&tmp, dir.join(kind.file_name()))?;
+        fs::rename(&tmp, dir.join(name))?;
         Ok(())
     }
 
+    /// Everything in a paper's folder, wherever it is: file (or folder) name -> on this device.
+    /// An iCloud placeholder (".paper.pdf.icloud") and a file only in the Google Drive folder of
+    /// a library synced on demand (`remote`) count under the file's own name, as not on this
+    /// device. Hidden and temporary files (".name.tmp-…") are left out.
+    pub fn paper_files(&self, id: &str) -> BTreeMap<String, bool> {
+        let mut out = BTreeMap::new();
+        let Ok(dir) = self.checked_dir(id) else { return out };
+        if let Ok(rd) = fs::read_dir(dir) {
+            for e in rd.filter_map(|e| e.ok()) {
+                let n = e.file_name().to_string_lossy().to_string();
+                if let Some(name) = n.strip_prefix('.').and_then(|s| s.strip_suffix(".icloud")) {
+                    if !name.is_empty() {
+                        out.entry(name.to_string()).or_insert(false);
+                    }
+                } else if !n.starts_with('.') {
+                    out.insert(n.clone(), true);
+                }
+            }
+        }
+        let prefix = format!("papers/{id}/");
+        for r in &self.remote {
+            if let Some(rest) = r.strip_prefix(&prefix) {
+                let top = rest.split('/').next().unwrap_or(rest);
+                if !top.is_empty() && !top.starts_with('.') {
+                    out.entry(top.to_string()).or_insert(false);
+                }
+            }
+        }
+        out
+    }
+
+    /// Adds an op to this device's log, as one line written at once. If the log's last record
+    /// was cut short (the app quit or the disk filled mid-append), it is first copied aside
+    /// (ops/.<device>.jsonl.cut-short-<ms>, for recovery) and ended with a line break, so the new
+    /// record starts a line of its own instead of joining it (and both being lost); replay reports
+    /// the cut-short record as a damaged one. A whole last record that only lacks its line break
+    /// is completed by it.
     pub fn append(&mut self, kind: OpKind) -> Result<Op> {
+        if let Some(bad) = kind.paper_ids().into_iter().find(|id| !is_paper_id(id)) {
+            return Err(CoreError::Invalid(format!("not a paper id: {bad:?}")));
+        }
         let op = Op { at: now_ms(), device: self.device.clone(), kind };
         let line = serde_json::to_string(&op).map_err(|e| CoreError::Invalid(e.to_string()))?;
         let path = self.log_path();
-        let mut f = fs::OpenOptions::new().create(true).append(true).open(&path)?;
-        writeln!(f, "{line}")?;
+        let mut f = fs::OpenOptions::new().create(true).read(true).append(true).open(&path)?;
+        let mut buf = String::with_capacity(line.len() + 2);
+        if let Some(tail) = unfinished_tail(&mut f)? {
+            if serde_json::from_slice::<Op>(&tail).is_err() {
+                let aside = self.root.join("ops").join(format!(".{}.jsonl.cut-short-{}", self.device, op.at));
+                fs::write(&aside, &tail)?;
+            }
+            buf.push('\n');
+        }
+        buf.push_str(&line);
+        buf.push('\n');
+        f.write_all(buf.as_bytes())?;
         drop(f);
         // our own write is not a "change from elsewhere"
         if let Some(sig) = file_sig(&path) {
@@ -381,10 +716,25 @@ impl Store {
 
     /// Replays every device log into a fresh state.
     pub fn replay(&mut self) -> Result<State> {
+        let mut ops = self.read_ops(true)?;
+        ops.sort_by(|a, b| (a.at, &a.device).cmp(&(b.at, &b.device)));
+        let mut st = State::default();
+        for op in &ops {
+            st.apply(op);
+        }
+        st.finish(self.hide_from_ai);
+        Ok(st)
+    }
+
+    /// Every op in every log, in the order of the logs (not of time). `remember`: note the logs
+    /// as seen and their damaged records (`replay`).
+    pub(crate) fn read_ops(&mut self, remember: bool) -> Result<Vec<Op>> {
         let (logs, _) = self.logs()?;
-        let mut ops: Vec<Op> = Vec::new();
-        self.seen.clear();
-        self.problems.clear();
+        let mut ops = Vec::new();
+        if remember {
+            self.seen.clear();
+            self.problems.clear();
+        }
         for p in logs {
             let text = fs::read_to_string(&p)?;
             let lines: Vec<&str> = text.lines().collect();
@@ -393,29 +743,34 @@ impl Store {
                     continue;
                 }
                 match serde_json::from_str::<Op>(line) {
-                    Ok(op) => ops.push(op),
+                    Ok(op) if op.kind.paper_ids().iter().all(|id| is_paper_id(id)) => ops.push(op),
+                    // an op naming a paper by something that is no paper id ("../x", a path):
+                    // skipped, and reported like a damaged record, so it never becomes a path
+                    Ok(_) => {
+                        if remember {
+                            let name = p.file_name().map_or(String::new(), |n| n.to_string_lossy().to_string());
+                            self.problems.push((name, i as u32 + 1));
+                        }
+                    }
                     // a partially synced or written last line is skipped and picked up on the next refresh
                     Err(_) if i + 1 == lines.len() && !text.ends_with('\n') => {}
-                    // an op a newer version wrote (one this version doesn't know) isn't damage: skipped
+                    // written by a newer version (an op or a kind this one doesn't know): skipped
                     // quietly, as every version skips what was added after it
                     Err(e) if written_by_newer(&e) => {}
-                    Err(_) => {
+                    Err(_) if remember => {
                         let name = p.file_name().map_or(String::new(), |n| n.to_string_lossy().to_string());
                         self.problems.push((name, i as u32 + 1));
                     }
+                    Err(_) => {}
                 }
             }
-            if let Some(sig) = file_sig(&p) {
-                self.seen.insert(p, sig);
+            if remember {
+                if let Some(sig) = file_sig(&p) {
+                    self.seen.insert(p, sig);
+                }
             }
         }
-        ops.sort_by(|a, b| (a.at, &a.device).cmp(&(b.at, &b.device)));
-        let mut st = State::default();
-        for op in &ops {
-            st.apply(op);
-        }
-        st.finish();
-        Ok(st)
+        Ok(ops)
     }
 
     /// iCloud placeholders (".name.icloud") for files that have not been downloaded yet.
@@ -437,6 +792,42 @@ impl Store {
         }
         out
     }
+}
+
+/// The log's last line if it doesn't end with a line break (an append cut short), else None.
+fn unfinished_tail(f: &mut fs::File) -> Result<Option<Vec<u8>>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let len = f.metadata()?.len();
+    if len == 0 {
+        return Ok(None);
+    }
+    let mut last = [0u8; 1];
+    f.seek(SeekFrom::Start(len - 1))?;
+    f.read_exact(&mut last)?;
+    if last[0] == b'\n' {
+        return Ok(None);
+    }
+    // back to the last line break (a record is at most a few hundred KB: a long note)
+    let mut start = len;
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        let from = start.saturating_sub(chunk.len() as u64);
+        let n = (start - from) as usize;
+        f.seek(SeekFrom::Start(from))?;
+        f.read_exact(&mut chunk[..n])?;
+        if let Some(i) = chunk[..n].iter().rposition(|&b| b == b'\n') {
+            start = from + i as u64 + 1;
+            break;
+        }
+        start = from;
+        if from == 0 {
+            break;
+        }
+    }
+    let mut tail = vec![0u8; (len - start) as usize];
+    f.seek(SeekFrom::Start(start))?;
+    f.read_exact(&mut tail)?;
+    Ok(Some(tail))
 }
 
 /// A record that is sound JSON but names an op (or a kind of something) this version doesn't

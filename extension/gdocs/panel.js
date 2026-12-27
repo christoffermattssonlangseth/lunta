@@ -11,10 +11,26 @@
   if (!docId()) return;
   const FIREFOX = /Firefox\//.test(navigator.userAgent);
 
-  // journal styles used before: in the extension's storage, not Google's localStorage
+  // journal styles used before and Check Citations' decisions (under keyed digests, not the
+  // sentences): in the extension's storage, not Google's localStorage
   const journals = { data: {} };
-  LuntaCite.useStorage({ getItem: (k) => journals.data[k] || null, setItem: (k, v) => { journals.data[k] = v; chrome.storage.local.set({ [k]: v }).catch(() => {}); } });
-  chrome.storage.local.get("luntaJournals").then((r) => { if (r && r.luntaJournals) journals.data.luntaJournals = r.luntaJournals; }).catch(() => {});
+  const KEPT = ["luntaJournals", "luntaClaims", "luntaClaimsKey"];
+  LuntaCite.useStorage({
+    getItem: (k) => journals.data[k] || null,
+    setItem: (k, v) => { journals.data[k] = v; chrome.storage.local.set({ [k]: v }).catch(() => {}); },
+    removeItem: (k) => { delete journals.data[k]; chrome.storage.local.remove(k).catch(() => {}); },
+  });
+  chrome.storage.local.get(KEPT).then((r) => {
+    KEPT.forEach((k) => { if (r && r[k] && !(k in journals.data)) journals.data[k] = r[k]; });
+    // what an earlier version kept (the sentences themselves) becomes digests now
+    LuntaCite.claimDecisions();
+  }).catch(() => {});
+  // forgotten in the background at Disconnect: forgotten here too
+  try {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === "local" && changes.luntaClaimsKey && !changes.luntaClaimsKey.newValue) { delete journals.data.luntaClaims; delete journals.data.luntaClaimsKey; }
+    });
+  } catch (e) { /* this page only */ }
 
   const host = document.createElement("div");
   host.id = "lunta-gdocs-root";
@@ -45,6 +61,9 @@
       .hit.on { background: #e3f0f4; border-color: #9cc6d4; }
       .hit .t { font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
       .hit .m { color: #6e6e73; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cite-warn { margin-top: 6px; padding: 7px 8px; border-radius: 7px; border: 1px solid #c0392b66; background: #c0392b12; cursor: default; }
+      .cite-warn-t { font-weight: 600; color: #c0392b; font-size: 12px; }
+      .cite-warn-n { font-size: 11.5px; opacity: .75; margin-top: 2px; }
       .picked { color: #2a6478; font-size: 12px; margin: 6px 0; }
       .picked:empty { display: none; }
       .buttons { display: flex; gap: 6px; margin-top: 6px; }
@@ -87,6 +106,10 @@
       .orow { display: flex; gap: 5px; margin: 4px 0; }
       .orow input, .orow select { flex: 1; min-width: 0; }
       .orow select.olabel { flex: 0 0 auto; }
+      .limits { font-size: 12px; margin: 8px 0 2px; cursor: pointer; font-variant-numeric: tabular-nums; }
+      .limits .over { color: #b3261e; font-weight: 600; }
+      .limits-form .olabel-t { flex: 0 0 auto; align-self: center; font-size: 12px; min-width: 6.5em; }
+      .limits-form .ocheck { font-size: 12px; display: flex; align-items: center; gap: 4px; }
       .cv-sum { font-weight: 600; margin: 4px 0; }
       .cv-h { font-size: 12px; color: #2a6478; margin: 8px 0 2px; }
       .cv-row { display: flex; gap: 6px; align-items: flex-start; font-size: 12px; padding: 3px 0; }
@@ -120,7 +143,7 @@
         .card, .tab { background: #2a2a2c; color: #eee; } header strong { color: #9ec9d8; }
         select, input { background: #1f1f21; border-color: #48484a; }
         .hit:hover { background: #343437; } .hit.on { background: #233b44; border-color: #3f7486; } .hit .m, .note { color: #a1a1a6; }
-        .status { color: #c7c7cc; } .status.err { color: #ff8a80; } button.btn { background: #3d3127; color: #f2b45a; }
+        .status { color: #c7c7cc; } .status.err { color: #ff8a80; } .limits .over { color: #ff8a80; } button.btn { background: #3d3127; color: #f2b45a; }
         .picked, button.link { color: #9ec9d8; } .box { border-color: #3a3a3c; }
       }
     </style>
@@ -149,11 +172,18 @@
           <div class="buttons"><button class="btn primary insert" disabled>Insert Citation</button></div>
           <div class="buttons"><button class="btn bib" disabled>Insert Bibliography</button><button class="btn refresh" disabled>Update All</button></div>
           <div class="buttons"><button class="btn edit" disabled>Edit Citation…</button><button class="btn resolve" disabled title="Turn placeholders typed while writing, like (Langseth et al. 2025) or [Smith 2019 cortex], into citations: you confirm each one">Resolve Citations…</button></div>
+          <p class="limits" title="" hidden></p>
           <p class="morerow"><button class="link moreBtn" aria-expanded="false">More ▾</button></p>
           <div class="more" hidden>
             <div class="buttons"><button class="btn convert" disabled title="Make citations inserted with Zotero Lunta citations: you review the papers first, nothing changes until you click Convert">Convert Citations from Zotero…</button></div>
             <div class="buttons"><button class="btn plain" disabled title="For the version you submit: every Lunta citation and the bibliography become ordinary text, as they look now. Do it on a copy of the document.">Convert Citations to Plain Text…</button></div>
+            <div class="buttons"><button class="btn limitsBtn" disabled title="A grant’s or a journal’s limits on references and length: Lunta shows the count against them above. Kept in this document.">Reference and Length Limits…</button></div>
             <div class="buttons"><button class="btn claims" disabled title="Does each cited paper plausibly support its sentence? Lunta shows the best-matching passages (and, with an on-device model, a suggested verdict). Nothing in the document changes.">Check Citations…</button></div>
+          </div>
+          <div class="limbox box" hidden>
+            <div class="row"><strong>Reference and Length Limits</strong><button class="link limclose">Close</button></div>
+            <p class="note">For a grant or a journal: the most references (distinct papers cited) and the longest text (the document’s body, not footnotes). Kept in this document.</p>
+            <div class="limform"></div>
           </div>
           <div class="plainbox box" hidden>
             <div class="row"><strong>Convert Citations to Plain Text</strong><button class="link plainclose">Close</button></div>
@@ -226,6 +256,7 @@
     $(".convert").disabled = !can || needsStyle;
     $(".plain").disabled = $(".plaingo").disabled = !can || needsStyle;
     $(".claims").disabled = !ready || checking;
+    $(".limitsBtn").disabled = !can;
     $(".cadd").disabled = !can || !current || !picked.length;
   }
   /** The Docs API's answer for a document never given to Lunta (flow.js), not one given before and lost. */
@@ -285,11 +316,8 @@
       el.innerHTML = '<div class="t"></div><div class="m"></div>';
       el.querySelector(".t").textContent = h.title || "Untitled";
       el.querySelector(".m").textContent = LuntaCite.hitMeta(h);
-      el.onclick = () => {
-        const i = picked.findIndex((p) => p.id === h.id);
-        if (i >= 0) picked.splice(i, 1); else picked.push(h);
-        renderPicked();
-      };
+      // a retracted paper (or one with an expression of concern) is picked only once the writer says so
+      el.onclick = () => LuntaCite.togglePick(document, el, h, () => picked, renderPicked);
       box.appendChild(el);
     });
     renderPicked();
@@ -565,7 +593,39 @@
     done(r);
   }
 
+  // ---- reference and length limits (kept in the document's store; flow.js setLimits) ----
+  let limits = null;
+  function showUsage(r) {
+    if (!r || !("limits" in r)) return;
+    limits = r.limits || null;
+    LuntaCite.showLimits(document, $(".limits"), limits, r.usage);
+  }
+  async function refreshLimits() {
+    if (!limits || !ready) return;
+    const r = await send({ op: "limits", docId: docId() });
+    if (!r.error) showUsage(r);
+  }
+  function closeLimits() { $(".limbox").hidden = true; $(".limform").innerHTML = ""; }
+  function openLimits() {
+    const host = $(".limform");
+    host.innerHTML = "";
+    const form = LuntaCite.limitsForm(document, limits, (l) => exclusive(async () => {
+      closeLimits();
+      status("Saving the limits…");
+      const r = check(await send({ op: "setLimits", docId: docId(), limits: l }));
+      showUsage(r);
+      status(l ? "Limits saved in this document." : "Limits removed from this document.");
+    }), closeLimits);
+    host.appendChild(form);
+    $(".limbox").hidden = false;
+    form.focusFirst();
+  }
+  $(".limitsBtn").onclick = openLimits;
+  $(".limclose").onclick = closeLimits;
+  $(".limits").onclick = () => { refreshLimits(); };
+
   function done(r) {
+    showUsage(r);
     style = r.style || style; styleTitle = r.styleTitle || ""; styleSaved = true; needsStyle = false;
     fillStyles();
     status(r.summary || "");
@@ -873,6 +933,7 @@
       return;
     }
     styleSaved = !!st.style;
+    showUsage(st);
     needsStyle = !st.style && st.citations.length > 0;
     style = LuntaCite.isStyle(st.style) ? st.style : "apa";
     styleTitle = st.styleTitle || "";
@@ -937,7 +998,7 @@
     card.classList.toggle("open");
     if (card.classList.contains("open")) {
       if (savedPos) requestAnimationFrame(() => placeCard(savedPos));
-      if (!opened || !ready) { opened = true; load(); }
+      if (!opened || !ready) { opened = true; load(); } else refreshLimits();
       setTimeout(() => $(".q").focus(), 0);
     }
   });

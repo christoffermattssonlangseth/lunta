@@ -78,13 +78,60 @@ function makeLuntaGDocs(deps) {
   async function load(docId) {
     var doc = await deps.docs.get(docId);
     var parsed = D.read(doc);
-    return { parsed: parsed, store: await decodeStore(parsed.storeNames) };
+    return { doc: doc, parsed: parsed, store: await decodeStore(parsed.storeNames) };
+  }
+
+  // ---- reference and length limits: in the store, so they travel with the document ----
+
+  /** What the limits count in a document as read (common.js measure). */
+  function measure(doc, parsed) {
+    var t = D.textParagraphs(doc);
+    return C.measure(parsed.items.map(function (it) { return it.ids; }), t.paragraphs, t.bibliography);
+  }
+
+  /**
+   * Saves the document's limits (common.js cleanLimits; null removes them) in its store. Returns
+   * {limits, usage}.
+   */
+  async function setLimits(docId, limits) {
+    limits = C.cleanLimits(limits);
+    for (var attempt = 0; ; attempt++) {
+      var doc = await deps.docs.get(docId), parsed = D.read(doc), store = await decodeStore(parsed.storeNames);
+      var next = Object.assign({ v: 1, style: '', styleTitle: '', bibStyle: '', papers: {} }, store || {}, { at: Date.now() });
+      if (limits) next.limits = limits; else delete next.limits;
+      if (!D.sameStore(store || { v: 1, style: '', styleTitle: '', bibStyle: '', papers: {} }, next)) {
+        var names = await encodeStore(next);
+        var requests = names ? D.storeRequests(parsed, names) : [];
+        if (!requests.length) {
+          throw fail(names ? 'Write something in the document first: Lunta keeps the limits with its text.'
+            : 'Lunta couldn’t keep the limits in this document (too many papers saved in it).', 'limits');
+        }
+        try {
+          await deps.docs.batchUpdate(docId, requests, parsed.revisionId);
+        } catch (e) {
+          if (e.kind !== 'revision') throw e;
+          if (attempt < 3) { await sleep(300 * (attempt + 1)); continue; }
+          throw fail('The document kept changing while saving the limits (someone typing?). Try again.', 'revision');
+        }
+      }
+      return { limits: limits, usage: measure(doc, parsed) };
+    }
+  }
+
+  /** The limits and what they count now: {limits, usage} ({limits: null} without limits). */
+  async function limitsNow(docId, x) {
+    x = x || await load(docId);
+    var limits = C.cleanLimits(x.store && x.store.limits);
+    if (!limits) return { limits: null, usage: null };
+    return { limits: limits, usage: measure(x.doc, x.parsed) };
   }
 
   /** What the panel shows: the document's citations, style and bibliography. */
   async function state(docId) {
     var x = await load(docId), s = x.store;
+    var lim = await limitsNow(docId, x);
     return {
+      limits: lim.limits, usage: lim.usage,
       title: x.parsed.title,
       citations: x.parsed.items.map(function (it) { return it.ids; }),
       texts: x.parsed.items.map(function (it) { return it.text; }),
@@ -154,6 +201,7 @@ function makeLuntaGDocs(deps) {
       }
       var wantBib = !!parsed.bibliography || parsed.bibPlaceholders.length > 0;
       var next = { v: 1, at: Date.now(), style: style, styleTitle: styleTitle, bibStyle: style, papers: f.store };
+      if (store && store.limits) next.limits = store.limits;
       var names = null, saved = true;
       if (!D.sameStore(store, next)) {
         names = await encodeStore(next);
@@ -175,7 +223,10 @@ function makeLuntaGDocs(deps) {
         }
       }
       var name = journal ? (f.title || C.styleName(style, styleTitle)) : C.styleName(style);
+      // the limits measured on the document as written now
+      var lim = C.cleanLimits(store && store.limits) ? await limitsNow(docId) : { limits: null, usage: null };
       return {
+        limits: lim.limits, usage: lim.usage,
         count: parsed.items.length, references: f.references, updated: p.updated, bibliography: p.bibliography, saved: saved,
         style: style, styleTitle: styleTitle,
         summary: C.summary(parsed.items.length, f.references, name, f.fromDocument, offline) +
@@ -504,6 +555,10 @@ function makeLuntaGDocs(deps) {
         return state(msg.docId);
       case 'update':
         return update(msg.docId, style);
+      case 'limits':
+        return limitsNow(msg.docId);
+      case 'setLimits':
+        return setLimits(msg.docId, msg.limits || null);
       case 'prepareInsert': {
         // nothing pasted unless the document can be written afterwards
         var doc = await deps.docs.get(msg.docId), parsed = D.read(doc);
@@ -545,7 +600,7 @@ function makeLuntaGDocs(deps) {
     }
   }
 
-  return { claimSites: claimSites, state: state, update: update, finishInsert: finishInsert, details: details, editCitation: editCitation, scanZotero: scanZotero, convertZotero: convertZotero,
+  return { claimSites: claimSites, state: state, update: update, setLimits: setLimits, limitsNow: limitsNow, finishInsert: finishInsert, details: details, editCitation: editCitation, scanZotero: scanZotero, convertZotero: convertZotero,
            plainText: plainText, scanPlaceholders: scanPlaceholders, writePlaceholder: writePlaceholder,
            decodeStore: decodeStore, encodeStore: encodeStore, bareCount: bareCount, op: op };
 }

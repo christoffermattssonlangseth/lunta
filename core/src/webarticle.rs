@@ -931,42 +931,10 @@ fn flush(out: &mut String, run: &mut String) {
     run.clear();
 }
 
-const MATHML_NS: &str = "http://www.w3.org/1998/Math/MathML";
-
-/// MathML written back out (with its namespace).
+/// MathML written back out: its namespace, the formula's own elements and attributes and its TeX
+/// source (convert/sanitize.rs; nothing in it runs or loads).
 fn mathml(m: Node) -> String {
-    fn node(n: Node, out: &mut String, top: bool) {
-        if n.is_text() {
-            out.push_str(&esc(n.text()));
-            return;
-        }
-        if n.name() == "annotation-xml" {
-            return;
-        }
-        out.push('<');
-        out.push_str(n.name());
-        if top {
-            out.push_str(&format!(" xmlns=\"{MATHML_NS}\""));
-        }
-        for (k, v) in n.attrs() {
-            if k == "xmlns" || k.starts_with("xmlns:") || k == "class" || k == "style" || k.starts_with("data-") {
-                continue;
-            }
-            out.push_str(&format!(" {}=\"{}\"", k, esc(v)));
-        }
-        if !n.has_children() {
-            out.push_str("/>");
-            return;
-        }
-        out.push('>');
-        for c in n.children() {
-            node(c, out, false);
-        }
-        out.push_str(&format!("</{}>", n.name()));
-    }
-    let mut s = String::new();
-    node(m, &mut s, true);
-    s
+    crate::convert::sanitize::math_with_tex(m, m.attr("display") == Some("block"))
 }
 
 #[cfg(test)]

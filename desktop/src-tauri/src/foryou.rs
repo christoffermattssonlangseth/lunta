@@ -12,6 +12,7 @@
 //! Events: `foryou` {running, stage, finished, found, error}.
 
 use lunta_core::foryou::across::{AcrossScience, AcrossView, FieldChoice};
+use lunta_core::foryou::feeds::{FeedPreview, FollowedSiteView, SiteFeeds, SiteFeedsView};
 use lunta_core::foryou::fromlib::{FromLibraryView, FromYourLibrary};
 use lunta_core::foryou::journals::{HighlightsView, JournalChoice, JournalHighlights};
 use lunta_core::foryou::run::{NetFinder, Writer};
@@ -46,6 +47,8 @@ pub struct Feed {
     fromlib: Mutex<Option<(PathBuf, Arc<FromYourLibrary>)>>,
     /// its weekly run is going on (in the background)
     fromlib_running: AtomicBool,
+    /// the sites you follow (news sites and blogs, by their feeds) for the open library
+    sites: Mutex<Option<(PathBuf, Arc<SiteFeeds>)>>,
 }
 
 fn now() -> i64 {
@@ -118,6 +121,23 @@ fn fromlib(app: &AppHandle) -> R<Arc<FromYourLibrary>> {
     let f = FromYourLibrary::new(lib, root.to_string_lossy().into(), local.to_string_lossy().into());
     *open = Some((root, f.clone()));
     Ok(f)
+}
+
+/// The sites you follow for the open library (made when the library changes).
+fn sites(app: &AppHandle) -> R<Arc<SiteFeeds>> {
+    let state = app.state::<AppState>();
+    let (lib, root) = (state.lib()?, state.root()?);
+    let feed = app.state::<Feed>();
+    let mut open = feed.sites.lock().unwrap();
+    if let Some((r, x)) = open.as_ref() {
+        if *r == root {
+            return Ok(x.clone());
+        }
+    }
+    let local = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("foryou").join(folder_name(&root));
+    let x = SiteFeeds::new(lib, root.to_string_lossy().into(), local.to_string_lossy().into());
+    *open = Some((root, x.clone()));
+    Ok(x)
 }
 
 /// A stable folder name for a library path (FNV-1a, as the search index's cache folder).
@@ -457,6 +477,116 @@ fn digest_highlights(app: &AppHandle, j: &Arc<JournalHighlights>) {
     }
 }
 
+// ---- the sites you follow ("From the sites you follow": news sites and blogs, by their feeds) ----
+
+#[tauri::command]
+pub async fn foryou_sites(app: AppHandle, tz: i32) -> R<SiteFeedsView> {
+    let x = sites(&app)?;
+    tauri::async_runtime::spawn_blocking(move || x.view(now(), tz)).await.map_err(|e| e.to_string())
+}
+
+/// The sites you follow (for the settings).
+#[tauri::command]
+pub async fn foryou_sites_followed(app: AppHandle) -> R<Vec<FollowedSiteView>> {
+    Ok(sites(&app)?.followed_feeds())
+}
+
+/// The feed at a site's or a feed's address, to show before following it (network, a few seconds).
+#[tauri::command]
+pub async fn foryou_site_find(app: AppHandle, address: String) -> R<FeedPreview> {
+    let x = sites(&app)?;
+    tauri::async_runtime::spawn_blocking(move || x.find_feed(address)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
+}
+
+/// Follows the feed at a site's or a feed's address; its latest posts are in the list at once.
+#[tauri::command]
+pub async fn foryou_site_follow(app: AppHandle, address: String) -> R<FeedPreview> {
+    let x = sites(&app)?;
+    tauri::async_runtime::spawn_blocking(move || x.follow_feed(address, now())).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn foryou_site_unfollow(app: AppHandle, id: String) -> R<()> {
+    sites(&app)?.unfollow_feed(id).map_err(|e| e.to_string())
+}
+
+/// Looks at every site now (↻ and Retry), in the background.
+#[tauri::command]
+pub async fn foryou_sites_run(app: AppHandle) -> R<()> {
+    sites(&app)?;
+    start_sites(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn foryou_site_dismiss(app: AppHandle, key: String) -> R<()> {
+    sites(&app)?.dismiss(key).map_err(|e| e.to_string())
+}
+
+/// A post was added to the library some other way (its library id).
+#[tauri::command]
+pub async fn foryou_site_added(app: AppHandle, key: String, id: String) -> R<()> {
+    sites(&app)?.added(key, id).map_err(|e| e.to_string())
+}
+
+/// A post with a DOI as a paper's details; None for one without.
+#[tauri::command]
+pub async fn foryou_site_meta(app: AppHandle, key: String) -> R<Option<PaperMeta>> {
+    Ok(sites(&app)?.item_meta(key))
+}
+
+/// Adds a post: one with a DOI as that paper (as foryou_add does, the post's details to fall back
+/// on), else its link as a web page. The library's id.
+#[tauri::command]
+pub async fn foryou_site_add(app: AppHandle, state: State<'_, AppState>, key: String, must_read: bool) -> R<String> {
+    let x = sites(&app)?;
+    let lib = state.lib()?;
+    let log = crate::logger(&app);
+    tauri::async_runtime::spawn_blocking(move || -> R<String> {
+        let id = match x.item_meta(key.clone()) {
+            Some(meta) => match lib.find_by_doi(meta.doi.clone()) {
+                Some(p) => p.id,
+                None => {
+                    // in the library at once with the post's details; its own, its PDF and reading view after
+                    match crate::add::start(&app, &lib, &meta.doi, Some(meta.clone())).ok().flatten().map(|(p, _)| p.id) {
+                        Some(id) => id,
+                        None => lib.add_paper(meta, None, None, None).map_err(|e| e.to_string())?.id,
+                    }
+                }
+            },
+            None => {
+                let link = x.state().items.into_iter().find(|r| r.key == key).map(|r| r.link).ok_or("That post is no longer in the list.")?;
+                if link.is_empty() {
+                    return Err("That post has no address to add.".into());
+                }
+                crate::add::add_web_page(&lib, &link, None, &log)?.paper.id
+            }
+        };
+        if must_read {
+            lib.set_must_read(id.clone(), true).map_err(|e| e.to_string())?;
+        }
+        x.added(key, id.clone()).map_err(|e| e.to_string())?;
+        Ok(id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Every site's latest posts in the background (one look at a time: the core skips a second).
+fn start_sites(app: &AppHandle) {
+    let Ok(x) = sites(app) else { return };
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let r = x.run(now());
+        let (found, error) = match &r {
+            Ok(r) if !r.ran => return, // another look is going on
+            Ok(r) => (r.found, if r.failed { r.problem.clone() } else { None }),
+            Err(e) => (0, Some(e.to_string())),
+        };
+        let _ = app.emit("foryou", Event { running: false, stage: None, finished: true, found, error });
+    });
+}
+
 // ---- Across science ----
 
 #[tauri::command]
@@ -688,6 +818,11 @@ pub async fn foryou_tick(app: AppHandle, tz: i32) -> R<Option<(String, String)>>
         } else if a.digest_request().is_some() {
             let app2 = app.clone();
             std::thread::spawn(move || digest_across(&app2, &a));
+        }
+    }
+    if let Ok(x) = sites(&app) {
+        if x.is_due(now(), tz, false) {
+            start_sites(&app);
         }
     }
     if let Ok(j) = highlights(&app) {

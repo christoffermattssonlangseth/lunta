@@ -120,10 +120,12 @@ fn library_files(src: &Path) -> Vec<String> {
             match name.as_str() {
                 "ops" | "positions" => out.extend(names(&p).into_iter().filter(|n| p.join(n).is_file()).map(|n| format!("{name}/{n}"))),
                 "papers" => {
-                    for id in names(&p) {
+                    // a paper's folder and files as they are here, not what a link among them points to
+                    let plain = |p: &Path, dir: bool| std::fs::symlink_metadata(p).is_ok_and(|m| if dir { m.is_dir() } else { m.is_file() });
+                    for id in names(&p).into_iter().filter(|id| crate::store::is_paper_id(id)) {
                         let d = p.join(&id);
-                        if d.is_dir() {
-                            out.extend(names(&d).into_iter().filter(|n| d.join(n).is_file()).map(|n| format!("papers/{id}/{n}")));
+                        if plain(&d, true) {
+                            out.extend(names(&d).into_iter().filter(|n| plain(&d.join(n), false)).map(|n| format!("papers/{id}/{n}")));
                         }
                     }
                 }

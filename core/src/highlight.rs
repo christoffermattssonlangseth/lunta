@@ -68,7 +68,7 @@ pub fn dom_text(xhtml: &str) -> String {
     out
 }
 
-fn decode_into(s: &str, out: &mut String) {
+pub(crate) fn decode_into(s: &str, out: &mut String) {
     let mut rest = s;
     while let Some(a) = rest.find('&') {
         out.push_str(&rest[..a]);

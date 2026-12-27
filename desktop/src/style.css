@@ -77,6 +77,11 @@ p.onb-foot { font-size: 12px; margin: 14px 0 0; }
 .sync-line { margin: 14px 6px 0; font-size: 11px; color: var(--dim); cursor: pointer; }
 .sync-line.error { color: #c0392b; }
 .sync-line:hover { text-decoration: underline; }
+/* damaged records in the change logs (main.ts logProblemsLine) */
+.log-problems { margin: 10px 6px 0; font-size: 11px; color: var(--dim); }
+.log-problems p { margin: 0 0 3px; }
+.log-problems button.link { all: unset; cursor: pointer; color: var(--accent-text, #2a7a8c); text-decoration: underline; }
+.log-problems-list { margin: 4px 0 0; padding-left: 14px; font-family: ui-monospace, Menlo, Consolas, monospace; user-select: text; }
 .storage-body { display: flex; flex-direction: column; gap: 8px; max-height: 70vh; overflow-y: auto; }
 .storage-body p { margin: 0; }
 .storage-choice { display: flex; gap: 8px; align-items: flex-start; margin-top: 6px; }
@@ -159,6 +164,14 @@ label.check { display: flex; gap: 6px; align-items: center; }
 .modal blockquote { margin: 0; font-style: italic; max-height: 160px; overflow-y: auto; font-family: "Iowan Old Style", Georgia, serif; }
 .modal textarea { resize: vertical; }
 .modal .buttons { display: flex; gap: 8px; justify-content: flex-end; margin-top: 6px; }
+/* Import from Zotero (importer.ts) */
+.zotero-body { display: flex; flex-direction: column; gap: 6px; }
+.zotero-body .hint { margin: 0 0 0 22px; }
+.zotero-path { font: 12px ui-monospace, Menlo, Consolas, monospace; word-break: break-all; }
+.zotero-progress { display: flex; gap: 8px; align-items: center; }
+.zotero-report { display: flex; flex-direction: column; gap: 3px; }
+.zotero-count strong { display: inline-block; min-width: 3em; text-align: right; }
+.zotero-list { max-height: 160px; overflow-y: auto; margin: 4px 0; padding-left: 20px; font-size: 12px; color: var(--dim); user-select: text; }
 
 /* updates (updates.ts): the prompt after a quiet check, and the release notes */
 .update-banner { position: fixed; right: 16px; bottom: 16px; z-index: 60; background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
@@ -209,6 +222,11 @@ label.check { display: flex; gap: 6px; align-items: center; }
 .ref-failed { color: #c96a00; }
 .ref-row button { font-size: 12px; padding: 1px 8px; }
 .ref-in { color: #2e8b57; }
+/* an explanation (Explain on the Mac and iPhone): the reading view's purple, its model named */
+.c-explanation { background: rgba(130,110,230,.7); }
+.hl-item .ex-by { color: rgb(115,95,215); font-size: 12px; font-weight: 600; margin-top: 3px; }
+.modal.explanation .ex-text p { margin: 8px 0; line-height: 1.45; }
+.modal.explanation .ex-quote { border-left: 3px solid rgba(130,110,230,.7); padding-left: 10px; font-size: 13px; }
 .c-yellow { background: var(--yellow); } .c-green { background: var(--green); } .c-blue { background: var(--blue); } .c-pink { background: var(--pink); }
 .swatch { width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent; padding: 0; }
 .swatch.on { border-color: var(--text); }
@@ -397,6 +415,9 @@ h4 .mini { margin-left: auto; }
 .check-list { overflow: auto; min-height: 0; flex: 1; }
 .check-section h4 { margin: 12px 0 4px; }
 .check-item { padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; display: flex; flex-direction: column; gap: 2px; }
+/* Import Highlights from PDF (pdfmarks.ts): each mark with its colour at its side */
+.check-item.mark-yellow, .check-item.mark-green, .check-item.mark-blue, .check-item.mark-pink { border-left: 4px solid var(--yellow); padding-left: 8px; }
+.check-item.mark-green { border-left-color: var(--green); } .check-item.mark-blue { border-left-color: var(--blue); } .check-item.mark-pink { border-left-color: var(--pink); }
 .check-key { font-family: ui-monospace, monospace; color: var(--dim); display: flex; gap: 6px; align-items: center; }
 .check-red { color: #b91c1c; font-weight: 600; }
 .check-links { display: flex; gap: 12px; font-size: 12px; }
@@ -428,6 +449,18 @@ h4 .mini { margin-left: auto; }
 /* the reading view made while the PDF is read: offered, not forced */
 .rv-ready { position: absolute; left: 50%; bottom: 70px; transform: translateX(-50%); z-index: 20; display: flex; align-items: center; gap: 10px;
   padding: 8px 14px; border-radius: 999px; background: var(--bg, #fff); box-shadow: 0 4px 18px rgba(0,0,0,.18); }
+/* "Continue on page 12 (from your Mac)": at the top, where the resume note shows */
+.page-offer { top: 58px; bottom: auto; }
 
 /* Export Comments… (comments.ts) */
 .comments-preview { max-height: 260px; overflow: auto; white-space: pre-wrap; font-size: 11.5px; background: var(--side, rgba(127,127,127,.08)); border-radius: 8px; padding: 8px 10px; margin: 0; user-select: text; }
+
+/* Citations & Similar Papers, Find Missing Papers… (connected.ts) */
+.modal.connected-modal { width: 620px; max-height: 84vh; }
+.connected-tabs { display: flex; gap: 6px; margin-bottom: 8px; }
+.connected-list { overflow-y: auto; max-height: 56vh; display: flex; flex-direction: column; }
+.connected-row { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; padding: 7px 2px; border-bottom: 1px solid rgba(128,128,128,.18); }
+.connected-text { min-width: 0; flex: 1; }
+.connected-title { font-weight: 600; }
+.connected-row > button { flex: none; }
+.connected-foot p { margin: 4px 0 0; }

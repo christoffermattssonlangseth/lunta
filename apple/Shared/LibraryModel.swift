@@ -15,6 +15,10 @@ enum SidebarItem: Hashable {
     case all, starred, mustRead, unread
     case discover
     case alerts
+    /// Recently Deleted: deleted papers, to put back or delete for good (RecentlyDeleted.swift).
+    case trash
+    /// Review: a few older highlights a day to read again (Review.swift).
+    case review
     case collection(String)
     case tag(String)
     case smart(String)
@@ -56,8 +60,15 @@ final class LibraryModel: ObservableObject {
     @Published var refCheck: RefCheckResult?
     @Published var updatesReport: UpdatesResult?
     @Published var paperUpdates: [String: PaperUpdates] = [:]
+    /// Damaged records in the library's change logs (core log_problems), as of the last reload:
+    /// Library Storage says so (LogProblemsNote).
+    @Published var logProblems: [LogProblem] = []
     var updateChecksScheduled = false
     @Published var counts = (all: 0, starred: 0, mustRead: 0, unread: 0)
+    /// Recently Deleted, the latest first (RecentlyDeleted.swift).
+    @Published var trashed: [TrashedPaper] = []
+    /// Highlights left to review today (Review.swift).
+    @Published var reviewCount = 0
     // Discover: searching beyond the library (OpenAlex)
     @Published var discoverQuery = ""
     @Published var discoverResults: [DiscoverHit] = []
@@ -183,6 +194,7 @@ final class LibraryModel: ObservableObject {
             Task { @MainActor in self?.refresh() }
         }
         if inCloud { opsWatcher = CloudOpsWatcher { [weak self] in self?.refreshFromDisk() } }
+        NowPlaying.shared.model = self   // Highlight Sentence while listening, the listening queue
     }
 
     // MARK: - Reading the library
@@ -194,6 +206,8 @@ final class LibraryModel: ObservableObject {
         tags = lib.tags()
         loadSmartFolders()
         paperUpdates = lib.allPaperUpdates()
+        let damaged = lib.logProblems()
+        if damaged != logProblems { logProblems = damaged }
         // papers whose details weren't found (kept in the library: also from before a relaunch, or
         // another device), and those of adds going on here as they are
         var problems = lib.addProblems()
@@ -201,12 +215,16 @@ final class LibraryModel: ObservableObject {
         if problems != addProblems { addProblems = problems }
         let every = lib.papers(filter: PaperFilter(collection: nil, tag: nil, starredOnly: false, unreadOnly: false), sort: .added)
         counts = (every.count, every.filter(\.starred).count, every.filter(\.mustRead).count, every.filter { !$0.read }.count)
+        trashed = lib.trashedPapers()
+        updateReviewCount()
         #if os(iOS)
         publishSafariIndex()   // what the Safari extension answers "in your library?" from
         publishWidgetLibrary() // what a Home Screen widget shows (WidgetPublish.swift)
         #else
         BibFiles.shared.libraryChanged(self)   // .bib files kept updated (BibFiles.swift)
         #endif
+        publishSpotlight()   // the papers' titles, authors, journals and years in Spotlight (SpotlightIndex.swift)
+        NotesFolder.shared.libraryChanged(self)   // the notes folder, if one is kept (NotesFolder.swift)
     }
 
     /// A highlight or note was saved, changed or deleted here: only what shows annotations is
@@ -216,6 +234,7 @@ final class LibraryModel: ObservableObject {
     func annotationsChanged() {
         objectWillChange.send()   // the readers and highlight lists ask for annotations afresh
         reloadList()
+        updateReviewCount()
         #if os(iOS)
         widgetPublish?.cancel()
         widgetPublish = Task { [weak self] in
@@ -226,6 +245,7 @@ final class LibraryModel: ObservableObject {
         #else
         BibFiles.shared.libraryChanged(self)
         #endif
+        NotesFolder.shared.libraryChanged(self)
     }
 
     /// Typing in the search field: wait for a short pause, then search off the main thread.
@@ -241,7 +261,7 @@ final class LibraryModel: ObservableObject {
     /// Only the paper list (cheap): used for sidebar selection, sorting and search.
     func reloadList() {
         searchTask?.cancel()
-        if source == .discover || source == .alerts { return }
+        if source == .discover || source == .alerts || source == .trash || source == .review { return }
         let filter = currentFilter()
         let q = query.trimmingCharacters(in: .whitespaces)
         let lib = self.lib
@@ -284,7 +304,7 @@ final class LibraryModel: ObservableObject {
         case .starred: filter.starredOnly = true
         case .mustRead: filter.mustReadOnly = true
         case .unread: filter.unreadOnly = true
-        case .discover, .alerts: break
+        case .discover, .alerts, .trash, .review: break
         case .collection(let id): filter.collection = id
         case .tag(let t): filter.tag = t
         case .smart: break
@@ -300,6 +320,8 @@ final class LibraryModel: ObservableObject {
         case .unread: return "Unread"
         case .discover: return "Discover"
         case .alerts: return "New for You"
+        case .trash: return "Recently Deleted"
+        case .review: return "Review"
         case .collection(let id): return collections.first { $0.id == id }?.name ?? "Collection"
         case .tag(let t): return "#\(t)"
         case .smart(let id): return smartFolder(id)?.name ?? "Smart Folder"
@@ -492,9 +514,31 @@ final class LibraryModel: ObservableObject {
                     undo: undo) { try $0.setMustRead(id: $1, mustRead: on) }
     }
     func toggleMustRead(_ p: Paper, undo: UndoManager? = nil) { setMustRead([p.id], !p.mustRead, undo: undo) }
+    /// Keep Away from AI, on every device (a confidential paper, such as a manuscript under
+    /// review): AI agents don't see it, and none of it goes to Claude, ChatGPT or another cloud
+    /// model, nor to Spotlight, Siri, Handoff or the widget. Lunta's model on the device may still read it.
+    func setKeepFromAI(_ ids: [String], _ on: Bool, undo: UndoManager? = nil) {
+        guard !ids.isEmpty else { return }
+        setFlag(ids, on, name: on ? Self.undoName("Keep", ids.count, "Away from AI") : Self.undoName("Stop Keeping", ids.count, "Away from AI"),
+                undo: undo, get: \.keepFromAi, set: { try $0.setKeepFromAi(id: $1, keep: $2) })
+    }
+    func toggleKeepFromAI(_ p: Paper, undo: UndoManager? = nil) { setKeepFromAI([p.id], !p.keepFromAi, undo: undo) }
+    /// Keep Away from AI is on for this paper (false for an id not in the library).
+    func keptFromAI(_ id: String) -> Bool { paper(id)?.keepFromAi == true }
     /// Opening a paper marks it read, but keeps it on the Must Read list.
     func markOpened(_ p: Paper) { if !p.read { try? lib.markOpened(id: p.id); reload() } }
-    func delete(_ ids: [String]) { for id in ids { try? lib.deletePaper(id: id) }; reload() }
+    /// Moves papers to Recently Deleted (on every device); Undo puts them back.
+    func delete(_ ids: [String], undo: UndoManager? = nil) {
+        let gone = ids.filter { paper($0) != nil }
+        for id in gone { try? lib.deletePaper(id: id) }
+        reload()
+        guard !gone.isEmpty else { return }
+        let name = Self.undoName("Delete", gone.count)
+        registerUndo(undo, name) { m in
+            m.putBack(gone)
+            m.registerUndo(undo, name) { m in m.delete(gone, undo: undo) }
+        }
+    }
     func setTag(_ p: Paper, _ tag: String, _ on: Bool) { try? lib.setTag(id: p.id, tag: tag, present: on); reload() }
 
     func newCollection(_ name: String) {
@@ -832,7 +876,7 @@ final class LibraryModel: ObservableObject {
         }
         if let there = lib.findByUrl(url: page.url), there.id != id {
             // in the library already by its address (redirected to it, or its canonical one)
-            try? lib.deletePaper(id: id)
+            try? lib.deletePaperNow(id: id)
             paperMoved(id, to: there.id)
             reload()
             return .done(there.id)
@@ -1035,6 +1079,8 @@ final class LibraryModel: ObservableObject {
         let kind: Kind
         let paperID: String?
         let title: String
+        /// Highlights and notes from other apps in the PDF (Import Highlights from PDF, PDFMarks.swift).
+        var marks = 0
 
         /// The results card's headline for these outcomes.
         static func headline(_ list: [AddOutcome]) -> String {
@@ -1049,6 +1095,12 @@ final class LibraryModel: ObservableObject {
         }
     }
     @Published var addOutcomes: [AddOutcome] = []
+    /// A paper whose PDF's highlights from other apps are being reviewed for import (the Mac
+    /// library window's sheet, from the Added card).
+    @Published var pdfMarksRequest: PDFMarksRequest?
+    /// A PDF just added on the iPhone or iPad with highlights from another app: the library asks
+    /// whether to review them (PDFMarksOfferAlert).
+    @Published var pdfMarksOffer: PDFMarksOffer?
 
     @discardableResult
     func addPDFs(_ urls: [URL], privately: Bool = false) async -> [AddOutcome] {
@@ -1074,7 +1126,9 @@ final class LibraryModel: ObservableObject {
                 continue
             }
             if let p = await addPDF(data, name: name, privately: privately, doi: .some(doi)) {
-                out.append(AddOutcome(file: name, kind: p.added >= started ? .added : .attached, paperID: p.id, title: p.meta.title))
+                // highlights made in another app: offered on the Added card, never imported unasked
+                let marks = await Task.detached(priority: .utility) { Self.otherAppsMarks(in: data) }.value
+                out.append(AddOutcome(file: name, kind: p.added >= started ? .added : .attached, paperID: p.id, title: p.meta.title, marks: marks))
             } else {
                 out.append(AddOutcome(file: name, kind: .failed, paperID: nil, title: "Couldn't add this PDF"))
             }
@@ -1083,6 +1137,12 @@ final class LibraryModel: ObservableObject {
         status = nil
         reload()
         addOutcomes = out
+        #if os(iOS)
+        // (the Mac's Added card offers them; on the iPhone and iPad the library asks, PDFMarks.swift)
+        if let o = out.first(where: { $0.marks > 0 && $0.paperID != nil }) {
+            pdfMarksOffer = PDFMarksOffer(paperID: o.paperID!, title: o.title, count: o.marks)
+        }
+        #endif
         return out
     }
 

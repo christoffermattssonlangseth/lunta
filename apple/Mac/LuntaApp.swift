@@ -7,7 +7,8 @@ typealias PaperMeta = LuntaCore.PaperMeta
 
 @main
 struct LuntaApp: App {
-    @StateObject private var holder = ModelHolder()
+    /// (the one holder, also what Shortcuts' actions wait for the library from: LuntaIntents.swift)
+    @StateObject private var holder = ModelHolder.shared
 
     init() {
         DriveLibrarySync.keepEarlierChoice()   // before anything reads "Keep all papers on this Mac"
@@ -34,6 +35,9 @@ struct LuntaApp: App {
                 }
             }
             .frame(minWidth: 980, minHeight: 600)
+            // a Spotlight result, or a paper handed off from the iPhone or iPad: opened by the
+            // library window once it is up (PaperActivity.swift)
+            .continuesPaperActivities { id in PaperRequests.shared.ask(id) }
         }
         .commands {
             LuntaCommands(model: holder.model)
@@ -44,8 +48,13 @@ struct LuntaApp: App {
                 Button("Next Paragraph") { Narrator.active?.next() }.keyboardShortcut(.rightArrow, modifiers: [.command, .option])
                 Button("Previous Paragraph") { Narrator.active?.previous() }.keyboardShortcut(.leftArrow, modifiers: [.command, .option])
                 Button("Next Section") { Narrator.active?.nextSection() }.keyboardShortcut(.downArrow, modifiers: [.command, .option])
+                Button("Highlight Sentence") { Narrator.active?.highlightSentence() }.keyboardShortcut("b", modifiers: [.command, .option])
                 Divider()
                 Button("Stop") { Narrator.active?.stop() }
+                Divider()
+                SleepTimerMenu()
+                ListenQueueMenu()
+                Toggle("Next Track Highlights Sentence", isOn: Binding(get: { Narrator.nextHighlights }, set: { Narrator.nextHighlights = $0 }))
                 Divider()
                 Picker("Natural Voice", selection: Binding(get: { NarrationRenderer.shared.voice },
                                                           set: { NarrationRenderer.shared.voice = $0 })) {
@@ -64,6 +73,9 @@ struct LuntaApp: App {
         Window("Agent", id: "agent") { AgentPanel().frame(minWidth: 360, minHeight: 420).tint(.luntaTeal) }
             .defaultSize(width: 440, height: 640)
             .commandsRemoved()
+        Window("Agent Changes", id: "agent-changes") {
+            if let model = holder.model { NavigationStack { AgentChangesView() }.environmentObject(model).tint(.luntaTeal) }
+        }
         Window("Citations in Word & Google Docs", id: "citations") { CitationsView().tint(.luntaTeal) }
         Window("Also Sync with Google Drive", id: "drive") { DriveBridgeView().tint(.luntaTeal) }
             .windowResizability(.contentSize)
@@ -106,6 +118,8 @@ struct StorageAsk: Equatable {
 
 @MainActor
 final class ModelHolder: ObservableObject {
+    /// The app's one holder: the App's, and what Shortcuts' actions wait for the library from.
+    static let shared = ModelHolder()
     @Published var model: LibraryModel?
     @Published var error: String?
     @Published var progress = "Opening library…"
@@ -225,6 +239,8 @@ final class ModelHolder: ObservableObject {
             citations?.start()
             model.watchForOutsideChanges()
             NarrationRenderer.shared.model = model
+            QuickCite.shared.model = model   // Quick Cite in any app (Mac/QuickCite.swift)
+            QuickCite.shared.applySetting()
             LibraryLocation.publishRoot(url)   // where lunta-mcp (AI agents) finds the library
             if LibraryStorage.stored == .folder {
                 ChosenFolder.noteOpened(url)
@@ -363,6 +379,7 @@ struct LuntaCommands: Commands {
             if AgentPairingView.hasStyrman() {
                 Button("Set Up with Styrman…") { openWindow(id: "styrman") }
             }
+            Button("Agent Changes…") { openWindow(id: "agent-changes") }
             Button("Citations in Word & Google Docs…") { openWindow(id: "citations") }
             Button("Library Storage…") { openWindow(id: "storage") }
             Button("Also Sync with Google Drive…") { openWindow(id: "drive") }
@@ -376,7 +393,9 @@ struct LuntaCommands: Commands {
             Button("Add PDF Privately…") { addPDFs(privately: true) }
                 .keyboardShortcut("o", modifiers: [.command, .option])
             Divider()
-            Button("Import from Zotero, Mendeley, ReadCube, EndNote… (BibTeX / RIS)") { importExport() }
+            // Zotero's own library, read from its data folder (ZoteroImport.swift)
+            Button("Import from Zotero…") { NotificationCenter.default.post(name: .luntaImportZotero, object: nil) }
+            Button("Import from Mendeley, ReadCube, EndNote… (BibTeX / RIS)") { importExport() }
                 .keyboardShortcut("i", modifiers: [.command, .shift])
             Button("Import Folder of PDFs…") { importPDFFolder() }
             Button("Import BibTeX (Keep Citation Keys)…") { importBibKeepingKeys(model: model) }
@@ -390,6 +409,8 @@ struct LuntaCommands: Commands {
             Button("Make Missing Reading Views") { Task { await model?.makeReadingViews() } }
             Divider()
             Button("Outline from Highlights…") { model?.outlineOfList() }
+            Button("Find by Figure…") { model?.figuresOfList() }
+            Button("Selected Publications…") { SelectedPublicationsUI.shared.open() }
         }
     }
 
@@ -443,4 +464,5 @@ struct LuntaCommands: Commands {
 
 extension Notification.Name {
     static let luntaAddPaper = Notification.Name("luntaAddPaper")
+    static let luntaImportZotero = Notification.Name("luntaImportZotero")
 }

@@ -2,9 +2,11 @@
 
 Lunta imports from any reference manager that can export **BibTeX (.bib)** or **RIS (.ris)**: Zotero,
 Mendeley, ReadCube Papers, EndNote, Paperpile, JabRef, BibDesk and others. Titles, authors, DOIs, tags and
-notes come along; duplicates (same DOI, or the same title) are merged rather than added twice.
+notes come along; duplicates (same DOI, or the same title) are merged rather than added twice. **Zotero**
+can also be imported directly on a Mac, Windows or Linux computer, with its collections, PDFs and
+highlights (see [Zotero](#zotero)).
 
-Import in **Lunta for Mac** (**File › Import from Zotero, Mendeley, ReadCube, EndNote…**, ⇧⌘I), on
+Import in **Lunta for Mac** (**File › Import from Mendeley, ReadCube, EndNote… (BibTeX / RIS)**, ⇧⌘I), on
 **iPhone and iPad** (**+ › Import Library**, also in the list of folders), on **Windows and Linux**
 (**Import ▾ › Import Library…**, Ctrl+Shift+I, also under **Settings ▾**) or on **Android** (**+ › Import
 library**, also in Settings). The library then syncs to your other devices: through iCloud between Apple
@@ -53,6 +55,49 @@ arXiv, publishers' open versions). A published paper is never given its preprint
 Menu names in the other apps vary a little between versions.
 
 ## Zotero
+
+### Directly, on a Mac, Windows or Linux computer
+
+**File › Import from Zotero…** on the Mac, **Import ▾ › Import from Zotero…** on Windows and Linux. Lunta
+finds Zotero's data folder (the one Zotero's settings name, else `Zotero` in your home folder); if yours is
+elsewhere, **Choose Another Folder…** and pick the folder with `zotero.sqlite` in it (Zotero shows it under
+**Settings › Advanced › Files and Folders**). Lunta reads a copy of Zotero's database: nothing in Zotero is
+changed. Then **Import**; the progress shows as it goes, and a report at the end says what came across.
+
+What comes across:
+
+- **Papers**, with their details, matched to papers already in Lunta by DOI, other ids or title (so
+  nothing is added twice).
+- **Collections** as folders, nested as in Zotero; a paper in several collections is in several folders.
+- **Tags**: your own; Zotero's automatic tags (the publisher's keywords) only with **Include automatic
+  tags**.
+- **Notes** (Zotero's notes under a paper) as the paper's notes.
+- **The PDF** of each paper (the first one, for a paper that has none in Lunta yet): files stored by
+  Zotero and linked files, also those under Zotero's base folder for linked files. Further PDFs of a paper
+  are listed in the report, not attached.
+- **Highlights and underlines made in Zotero's reader** (Zotero 6 and later), with their comment and
+  colour (the nearest of Lunta's four), as highlights on the PDF. Zotero's sticky notes and text boxes
+  become notes on the paper beginning "Page N:".
+- **Group libraries** only with **Include group libraries**: each group's papers go into a folder named
+  after the group.
+
+Reading views are made afterwards in the background, as after any import. Importing again is safe: only
+what is new comes in, and the report counts the rest as already in your library. Papers you deleted in
+Lunta since the last import are not added again.
+
+Limits:
+
+- Drawings (ink) and image (area) annotations are skipped, and so are annotations in EPUBs and web
+  snapshots. The report counts them.
+- Items in Zotero's trash, standalone notes and standalone files are skipped.
+- PDFs that aren't on this computer (Zotero synced only the details, or the file has moved) are counted
+  as missing; open them once in Zotero to download them, then import again.
+- **On Windows, close Zotero first**: Windows may not let Lunta copy the database while Zotero has it open.
+  (On the Mac and Linux a running Zotero is fine.)
+- **iPhone, iPad and Android** can't reach Zotero's folder: import on your computer and the library syncs
+  to them (or export from Zotero as below and import the export on the device).
+
+### Through an export (any device)
 
 1. **File › Export Library…**, format **BibTeX**, and tick **Export Files**.
 2. Zotero writes a folder with the .bib file and a `files` folder with the PDFs.

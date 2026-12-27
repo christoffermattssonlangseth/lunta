@@ -446,6 +446,22 @@ pub struct LocalState {
     pub across_problem: String,
     /// what went wrong in this device's latest From your library run, "" if nothing
     pub from_library_problem: String,
+    /// what went wrong in this device's latest look at the sites you follow, "" if nothing
+    pub feeds_problem: String,
+    /// each followed site's validators from its last answer here, by the site's id (feeds.rs).
+    /// Kept on this device: a site can give each device an ETag of its own, and synced it would
+    /// tell the site that your devices are one person's.
+    #[serde(skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub feed_validators: std::collections::HashMap<String, FeedValidators>,
+}
+
+/// A feed's ETag and Last-Modified, for the address they came from.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FeedValidators {
+    pub url: String,
+    pub etag: String,
+    pub last_modified: String,
 }
 
 impl LocalState {

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- RSS 1.0 (RDF) with DOIs, shaped like www.science.org/rss/news_current.xml (25 Dec 2026): items beside the channel, CDATA titles, dc:identifier and prism:doi, dc:date written across lines. -->
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:prism="http://prismstandard.org/namespaces/basic/2.0/" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:enc="http://purl.oclc.org/net/rss_2.0/enc/" xmlns="http://purl.org/rss/1.0/"><channel rdf:about="https://www.science.org"><title>Latest News from Science Magazine</title><description>News Weekly Headlines</description><link>https://www.science.org</link><dc:publisher>AAAS</dc:publisher><items><rdf:Seq><rdf:li rdf:resource="https://www.science.org/do/10.1126/science.zdu3tv8/full/"></rdf:li></rdf:Seq></items></channel><image rdf:about="http://www.atypon.com/images/atypon_logo_small.gif"><title>Atypon Systems</title><url>http://www.atypon.com/images/atypon_logo_small.gif</url><link>https://www.science.org</link></image><item rdf:about="https://www.science.org/doi/10.1126/science.zdu3tv8">
+      <title><![CDATA[AI medical advice can turn dangerous when patients push back]]></title>
+      <link>https://www.science.org/content/article/ai-medical-advice-can-turn-dangerous-when-patients-push-back</link>
+      <description><![CDATA[One model offered a suicidal “patient” a crisis line and gun choices—in the same message]]></description>
+      <enc:enclosure rdf:resource="https://www.science.org/do/10.1126/science.zdu3tv8/rss/media/x.jpg" enc:length="165061" enc:type="image/jpeg" />
+      <dc:title><![CDATA[AI medical advice can turn dangerous when patients push back]]></dc:title>
+      <dc:identifier>doi:10.1126/science.zdu3tv8</dc:identifier>
+      <dc:date>2026-12-24
+T02:00:00
+Z</dc:date>
+      <dc:creator>Tom Howarth</dc:creator>
+      <prism:doi>10.1126/science.zdu3tv8</prism:doi>
+</item><item rdf:about="https://www.science.org/doi/10.1126/science.ze6ipml">
+      <title><![CDATA[The closest known relative of dinosaurs was a fierce nighttime hunter]]></title>
+      <link>https://www.science.org/content/article/closest-known-relative-dinosaurs-was-fierce-nighttime-hunter</link>
+      <description><![CDATA[New fossils out of Argentina shed light on the origin of dinos]]></description>
+      <dc:identifier>doi:10.1126/science.ze6ipml</dc:identifier>
+      <dc:date>2026-12-23</dc:date>
+      <dc:creator>Jane Smith</dc:creator>
+</item><item rdf:about="https://www.science.org/doi/10.1126/science.zpne44r">
+      <title><![CDATA[A lake that breathes]]></title>
+      <link>https://www.science.org/content/article/lake-that-breathes</link>
+      <description><![CDATA[<p>Scientists <b>listen</b> to a lake.</p>]]></description>
+      <dc:date>2026-12-20T09:00:00-05:00</dc:date>
+</item></rdf:RDF>

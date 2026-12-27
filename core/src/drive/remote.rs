@@ -43,6 +43,12 @@ pub struct Listing {
     /// Things the user should know that are not errors (e.g. files moved aside while Lunta adopted
     /// a folder for the narrower Google Drive access); the Syncer passes them on in its report.
     pub notices: Vec<String>,
+    /// Which remote folder this is (Drive: the library folder's id; a plain folder: its path), so
+    /// the Syncer notices when it is pointed at another one. None: the backend cannot tell.
+    pub root: Option<String>,
+    /// A folder this one took over from with the same contents (Drive: the app-created folder
+    /// that adoption put in place of the old library folder): the same library, not another one.
+    pub replaces_root: Option<String>,
 }
 
 pub trait RemoteStore: Send + Sync {
@@ -81,7 +87,12 @@ impl LocalDirRemote {
     }
 
     fn walk(&self, dir: &Path, prefix: &str, out: &mut Vec<RemoteFile>) -> Result<()> {
-        let Ok(rd) = fs::read_dir(dir) else { return Ok(()) };
+        // a folder that can't be read must fail the listing: its files would look deleted
+        let rd = match fs::read_dir(dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(CoreError::Io(format!("{}: {e}", dir.display()))),
+        };
         for e in rd {
             let e = e?;
             let name = e.file_name().to_string_lossy().to_string();
@@ -109,7 +120,8 @@ impl RemoteStore for LocalDirRemote {
         let mut files = Vec::new();
         self.walk(&self.root, "", &mut files)?;
         files.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(Listing { files, removed_ids: vec![], full: true, cursor: None, notices: vec![] })
+        let root = fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone()).to_string_lossy().to_string();
+        Ok(Listing { files, removed_ids: vec![], full: true, cursor: None, notices: vec![], root: Some(root), replaces_root: None })
     }
 
     fn download(&self, file: &RemoteFile, dest: &Path) -> Result<()> {

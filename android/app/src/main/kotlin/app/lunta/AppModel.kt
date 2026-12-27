@@ -43,6 +43,10 @@ sealed interface Place {
 sealed interface Screen {
     data object Home : Screen
     data class Papers(val place: Place) : Screen
+    /** Recently Deleted (ui/Trash.kt). */
+    data object Trash : Screen
+    /** What AI agents changed, with Undo (ui/AgentChanges.kt). */
+    data object AgentChanges : Screen
     data class Info(val id: String) : Screen
     data class Reader(val id: String, val pdf: Boolean = false) : Screen
     /** The paper's page on the journal's site, in the app (JournalScreen). */
@@ -85,6 +89,9 @@ class AppModel(val app: Application) {
         private set
     var smartFolders by mutableStateOf<List<SmartFolder>>(emptyList())
         private set
+    /** Recently Deleted, the latest first: deleted papers, to put back or delete for good. */
+    var trashed by mutableStateOf<List<TrashedPaper>>(emptyList())
+        private set
 
     var sort by mutableStateOf(runCatching { SortKey.valueOf(settings.sort) }.getOrDefault(SortKey.ADDED))
         private set
@@ -96,6 +103,8 @@ class AppModel(val app: Application) {
         private set
     /** Something the last sync wants the user to know (files adopted for the narrower Drive access). */
     var syncNotice by mutableStateOf<String?>(null)
+    /** Damaged records in the library's change logs (core log_problems), as of the last reload: Settings says so. */
+    var logProblems by mutableStateOf<List<uniffi.lunta_core.LogProblem>>(emptyList())
     /** The last sync failed in a way only signing in again fixes (expired or removed grant, Drive unticked). */
     var driveNeedsSignIn by mutableStateOf(false)
         private set
@@ -371,6 +380,9 @@ class AppModel(val app: Application) {
             )
         }
         papers = ps; collections = cols; tags = tg; smartFolders = sf
+        trashed = withContext(Dispatchers.IO) { lib.trashedPapers() }
+        val damaged = withContext(Dispatchers.IO) { lib.logProblems() }
+        if (damaged != logProblems) logProblems = damaged
         // papers whose details weren't found (kept in the library: from before a relaunch, or another
         // device), and those of adds going on here as they are
         val problems = withContext(Dispatchers.IO) { lib.addProblems() }.toMutableMap()
@@ -481,6 +493,9 @@ class AppModel(val app: Application) {
     fun toggleStar(p: Paper) = launchLib { withContext(Dispatchers.IO) { it.setStarred(p.id, !p.starred) } }
     fun toggleRead(p: Paper) = launchLib { withContext(Dispatchers.IO) { it.setRead(p.id, !p.read) } }
     fun toggleMustRead(p: Paper) = launchLib { withContext(Dispatchers.IO) { it.setMustRead(p.id, !p.mustRead) } }
+    /** Keep away from AI, on every device: AI agents (lunta-mcp) don't see the paper at all. The app's
+     *  own model runs on the phone, so it may still read it. For confidential papers. */
+    fun toggleKeepFromAi(p: Paper) = launchLib { withContext(Dispatchers.IO) { it.setKeepFromAi(p.id, !p.keepFromAi) } }
     /** On opening a paper: read, but it stays on the Must Read list. */
     fun markRead(id: String) { if (paper(id)?.read == false) launchLib { withContext(Dispatchers.IO) { it.markOpened(id) } } }
     fun setTag(p: Paper, tag: String, on: Boolean) = launchLib { withContext(Dispatchers.IO) { it.setTag(p.id, tag, on) } }
@@ -491,7 +506,12 @@ class AppModel(val app: Application) {
     }
     fun renameFolder(id: String, name: String) = launchLib { withContext(Dispatchers.IO) { it.renameCollection(id, name.trim()) } }
     fun deleteFolder(id: String) = launchLib { withContext(Dispatchers.IO) { it.deleteCollection(id) } }
+    /** To Recently Deleted (on every device), its files kept until it is deleted for good. */
     fun deletePaper(id: String) = launchLib { withContext(Dispatchers.IO) { it.deletePaper(id) } }
+    /** Back from Recently Deleted, as they were. */
+    fun putBack(ids: List<String>) = launchLib("Couldn't put it back") { lib -> withContext(Dispatchers.IO) { for (id in ids) lib.restorePaper(id) } }
+    /** Deleted for good, their files too, on every device (Recently Deleted's Delete now; asked first). */
+    fun deleteNow(ids: List<String>) = launchLib("Couldn't delete it") { lib -> withContext(Dispatchers.IO) { for (id in ids) lib.deletePaperNow(id) } }
 
     fun cite(p: Paper, style: CitationStyle): String? = library?.citation(p.id, style)
     /** \cite{key} for LaTeX (the paper's fixed citation key). */
@@ -512,6 +532,19 @@ class AppModel(val app: Application) {
         push(Screen.Papers(Place.All))
         push(Screen.Info(out.paper.id))
         out.note?.let { info = "Added “${out.paper.meta.title}”, but no reading view could be made: $it" }
+        offerPdfMarks(out.paper.id)
+    }
+
+    /** A paper whose PDF, just added, has highlights or notes from another app not in Lunta yet,
+     *  and how many: Root asks whether to review them (PdfMarks.kt), never imports them unasked. */
+    var pdfMarksOffer by mutableStateOf<Pair<String, Int>?>(null)
+
+    private suspend fun offerPdfMarks(id: String) {
+        val lib = library ?: return
+        val n = withContext(Dispatchers.IO) {
+            runCatching { lib.filePath(id, FileKind.PDF)?.let { lib.pdfMarksToImport(id, readPdfMarks(it)).size } ?: 0 }.getOrDefault(0)
+        }
+        if (n > 0) pdfMarksOffer = id to n
     }
 
     /** Papers just added whose details, PDF or reading view are on their way: what is being done. */
@@ -661,6 +694,7 @@ class AppModel(val app: Application) {
         }) { note ->
             reload()
             note?.let { info = "The PDF was added, but no reading view could be made: $it" }
+            offerPdfMarks(id)
         }
     }
 

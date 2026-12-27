@@ -58,6 +58,11 @@ pub struct Inner {
     pub token_error: Option<String>,
     /// every Drive call answers 403 "insufficient authentication scopes" (Drive unticked)
     pub no_drive_scope: bool,
+    /// `/changes` answers 410 (expired token), so the client lists the whole tree
+    pub expire_changes: bool,
+    /// listing pages (`GET /files`) whose answer contains this text are cut in half: sent whole
+    /// but invalid (`false`), or with the full Content-Length and the connection closed midway (`true`)
+    pub cut_lists: Option<(String, bool)>,
 }
 
 impl Inner {
@@ -253,8 +258,19 @@ impl Mock {
             let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
             (urldec(k), urldec(v))
         }).collect();
-        let (status, extra, resp) = self.route(&method, path, &q, &hdrs, &body);
-        let mut out = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n", resp.len());
+        let (status, extra, mut resp) = self.route(&method, path, &q, &hdrs, &body);
+        let mut length = resp.len();
+        if method == "GET" && path.ends_with("/files") {
+            if let Some((what, lie)) = self.inner.lock().unwrap().cut_lists.clone() {
+                if String::from_utf8_lossy(&resp).contains(&what) {
+                    resp.truncate(resp.len() / 2);
+                    if !lie {
+                        length = resp.len();
+                    }
+                }
+            }
+        }
+        let mut out = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {length}\r\nConnection: close\r\n");
         for (k, v) in extra {
             out.push_str(&format!("{k}: {v}\r\n"));
         }
@@ -315,6 +331,7 @@ impl Mock {
                 j(200, Self::meta(g.files.iter().find(|f| f.id == id).unwrap()))
             }
             ("GET", "/changes/startPageToken") => j(200, json!({"startPageToken": g.log.len().to_string()})),
+            ("GET", "/changes") if g.expire_changes => j(410, json!({"error": {"message": "Token expired"}})),
             ("GET", "/changes") => {
                 let from: usize = q["pageToken"].parse().unwrap_or(usize::MAX);
                 if from > g.log.len() {

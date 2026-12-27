@@ -266,7 +266,7 @@ fn arxiv_html_to_chapters() {
     assert_eq!(chs[1].title, "1 Intro");
     let hs: Vec<(u32, &str)> = chs[1].headings.iter().map(|h| (h.level, h.id.as_str())).collect();
     assert_eq!(hs, vec![(1, "S1"), (2, "S1.SS1")]);
-    assert!(chs[1].html.contains(r##"<math xmlns="http://www.w3.org/1998/Math/MathML" display="inline" alttext="x"><semantics><mi>x</mi></semantics></math> &amp; <a href="#S2">Sec 2</a><br/>"##));
+    assert!(chs[1].html.contains(r##"<math xmlns="http://www.w3.org/1998/Math/MathML" alttext="x"><semantics><mi>x</mi></semantics></math> &amp; <a href="#S2">Sec 2</a><br/>"##));
     assert!(chs[1].html.contains(r#"<figure id="S1.F1"><span class="missing">[Figure image not available]</span>"#));
     assert_eq!(conv.missing_figures, 1);
 }
@@ -562,4 +562,68 @@ fn jats_reference_sources_in_italics_and_supplementary_files_linked() {
     let html: String = conv.chapters().iter().map(|c| c.html.clone()).collect();
     assert!(!html.contains("supp1.xlsx"), "{html}");
     assert!(html.contains("Supplementary file 1."));
+}
+
+/// Markup a page or XML file puts inside its MathML (or an arXiv figure's SVG) must not reach the
+/// reading view as anything that runs: scripts, event attributes, links to javascript: or data:,
+/// external resources, or HTML smuggled in through <mtext> or <foreignObject>.
+fn assert_inert(html: &str) {
+    let lower = html.to_lowercase();
+    for bad in ["<script", "onerror", "onclick", "onload", "onmouseover", "javascript:", "data:text", "<img", "<iframe", "<image", "<a ", "href=", "src=", "<animate", "<set", " style=", "altimg", "<mglyph"] {
+        assert!(!lower.contains(bad), "{bad} in {html}");
+    }
+}
+
+const NASTY_MATH: &str = r#"<math display="block" alttext="x" onload="alert(0)" href="javascript:alert(0)"><semantics><mrow><mi onclick="alert(1)" href="javascript:alert(1)" style="background:url(https://tracker.example/x)" mathvariant="bold">x</mi><mo stretchy="false">=</mo><mtext><img src="https://tracker.example/p.png" onerror="alert(2)"/><span>text</span></mtext><mglyph src="https://tracker.example/g.png"/><maction actiontype="statusline"><mn>1</mn><mtext>s</mtext></maction><script>alert(3)</script><mstyle displaystyle="true" xlink:href="data:text/html,x"><mn>2</mn></mstyle><iframe src="javascript:alert(4)"></iframe></mrow><annotation-xml encoding="text/html"><script>alert(5)</script></annotation-xml></semantics></math>"#;
+
+fn assert_math_kept(html: &str) {
+    assert!(html.contains("<mi mathvariant=\"bold\">x</mi>"), "{html}");
+    assert!(html.contains("<mo stretchy=\"false\">=</mo>"), "{html}");
+    assert!(html.contains("text"), "{html}");
+    assert!(html.contains("<mn>1</mn>"), "{html}");
+    assert!(html.contains("<mstyle displaystyle=\"true\"><mn>2</mn></mstyle>"), "{html}");
+    assert!(!html.contains("alert"), "{html}");
+}
+
+#[test]
+fn webpage_mathml_is_inert() {
+    let doc = html::parse(&format!("<html><body><p>{NASTY_MATH}</p></body></html>"));
+    let m = doc.root().first_descendant("math").unwrap();
+    let out = webpage::mathml(m, true);
+    assert_inert(&out);
+    assert_math_kept(&out);
+}
+
+#[test]
+fn arxiv_mathml_and_svg_are_inert() {
+    let html = format!(
+        r##"<!DOCTYPE html><html><head><title>x</title></head><body><article class="ltx_document">
+<h1 class="ltx_title ltx_title_document">A Paper</h1>
+<section id="S1" class="ltx_section"><h2 class="ltx_title ltx_title_section">Intro</h2>
+<div id="S1.p1" class="ltx_para"><p class="ltx_p">See {NASTY_MATH}.</p>
+<p class="ltx_p"><svg onload="alert(6)" width="10" height="10" viewBox="0 0 10 10"><script>alert(7)</script><g fill="#000" style="fill:url(https://tracker.example/s)"><path d="M0 0L10 10" stroke="black" onmouseover="alert(8)"/><a href="javascript:alert(9)"><text x="1" y="2">label</text></a><animate attributeName="href" to="javascript:alert(10)"/><set attributeName="onclick" to="alert(11)"/><image href="https://tracker.example/i.png"/><use href="#p1"/><use href="https://tracker.example/u.svg#x"/><foreignObject width="5" height="5"><span class="ltx_text">fo <b>bold</b></span><img src="x" onerror="alert(12)"/><iframe src="javascript:alert(13)"></iframe></foreignObject></g></svg></p></div>
+</section></article></body></html>"##
+    );
+    let doc = arxiv::parse(&html).unwrap();
+    let mut conv = arxiv::ArxivConverter::new(&doc, url::Url::parse("https://arxiv.org/html/0000.00000/").unwrap());
+    let chs = conv.chapters(&PaperMeta::default());
+    let all: String = chs.iter().map(|c| c.html.clone()).collect();
+    // the same-document reference stays (it is checked separately)
+    assert!(all.contains(r##"<use href="#p1"/>"##), "{all}");
+    let all = all.replace(r##"<use href="#p1"/>"##, "<use/>");
+    assert_inert(&all);
+    assert_math_kept(&all);
+    assert!(all.contains("<path d=\"M0 0L10 10\" stroke=\"black\"/>"), "{all}");
+    assert!(all.contains("label") && all.contains("fo ") && all.contains("bold"), "{all}");
+}
+
+#[test]
+fn jats_mathml_is_inert() {
+    let math = NASTY_MATH.replace("<math ", "<mml:math ").replace("</math>", "</mml:math>");
+    let xml = format!(
+        r#"<article xmlns:mml="http://www.w3.org/1998/Math/MathML" xmlns:xlink="http://www.w3.org/1999/xlink"><front><article-meta><title-group><article-title>T</article-title></title-group></article-meta></front><body><sec><title>Intro</title><p>See <inline-formula>{math}</inline-formula> and <ext-link ext-link-type="uri" xlink:href="javascript:alert(14)">this</ext-link> and <ext-link xlink:href="httpx:alert(15)">that</ext-link>.</p><disp-formula>{math}</disp-formula></sec></body></article>"#
+    );
+    let html = jats_html(&xml);
+    assert_inert(&html);
+    assert_math_kept(&html);
 }

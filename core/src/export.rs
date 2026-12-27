@@ -239,6 +239,7 @@ pub fn bibtex_type(m: &PaperMeta) -> &'static str {
         Book => "book",
         Report | Standard => "techreport",
         Thesis => "phdthesis",
+        Software => "software",
         Preprint | Dataset | WebPage | BlogPost | Other => "misc",
     }
 }
@@ -433,7 +434,8 @@ pub fn bibtex_with(papers: &[Paper], options: BibtexOptions, own: &std::collecti
             },
         }
         field("year", &m.year());
-        field("volume", &m.volume);
+        // a software version: its version (biblatex's field), not a volume
+        field(if kind == Kind::Software { "version" } else { "volume" }, &m.volume);
         field("number", &m.issue);
         field("pages", &m.pages.replace('-', "--").replace('–', "--"));
         if !matches!(entry, "article" | "misc" | "techreport" | "phdthesis") {
@@ -456,8 +458,29 @@ pub fn bibtex_with(papers: &[Paper], options: BibtexOptions, own: &std::collecti
                 field("note", &format!("Accessed {}", m.accessed));
             }
         }
-        // the researcher's own fields win
+        if kind == Kind::Software {
+            // the day it was used, as biblatex's urldate ("visited on …"); the full release date
+            if m.date.len() > 4 {
+                field("date", &m.date);
+            }
+            field("urldate", &m.accessed);
+        }
+        // the paper's keywords; Lunta's tags stay private (an export is often shared with
+        // co-authors or a journal, and tags like "weak methods" aren't for them)
+        let keywords = keywords_and_tags(&m.keywords, &[]);
+        field("keywords", &keywords.iter().map(|k| bib_escape(k)).collect::<Vec<_>>().join(", "));
+        // the researcher's own fields win (their keywords are kept, with the tags added)
         for (k, v) in own.get(&p.id).map(|v| v.as_slice()).unwrap_or(&[]) {
+            if k.eq_ignore_ascii_case("keywords") {
+                let theirs: Vec<String> = v.split([',', ';']).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+                let ours: Vec<String> = keywords.iter().map(|k| bib_escape(k)).collect();
+                let merged = keywords_and_tags(&theirs, &ours).join(", ");
+                match fields.iter_mut().find(|(n, _)| n == "keywords") {
+                    Some(f) => f.1 = merged,
+                    None => fields.push(("keywords".into(), merged)),
+                }
+                continue;
+            }
             match fields.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(k)) {
                 Some(f) => f.1 = v.clone(),
                 None => fields.push((k.clone(), v.clone())),
@@ -492,6 +515,7 @@ pub fn ris_type(m: &PaperMeta) -> &'static str {
         Dataset => "DATA",
         WebPage => "ELEC",
         BlogPost => "BLOG",
+        Software => "COMP",
         Preprint | Other => if m.journal.is_empty() { "GEN" } else { "JOUR" },
     }
 }
@@ -524,7 +548,8 @@ pub fn ris(papers: &[Paper]) -> String {
         }
         line("PY", &m.year());
         line("DA", &m.date.replace('-', "/"));
-        line("VL", &m.volume);
+        // a software version's version as RIS's ET, as Zotero writes a program's version
+        line(if ty == "COMP" { "ET" } else { "VL" }, &m.volume);
         line("IS", &m.issue);
         let (sp, ep) = m.pages.split_once(['-', '–']).unwrap_or((m.pages.as_str(), ""));
         line("SP", sp);
@@ -535,10 +560,24 @@ pub fn ris(papers: &[Paper]) -> String {
         // the day a web page was read (Zotero's and EndNote's "Accessed")
         line("Y2", &m.accessed.replace('-', "/"));
         line("AB", &m.abstract_text);
-        for k in &m.keywords {
-            line("KW", k);
+        for k in keywords_and_tags(&m.keywords, &[]) {
+            line("KW", &k);
         }
         out += "ER  - \r\n\r\n";
+    }
+    out
+}
+
+/// A paper's keywords, then its tags that aren't among them already (in any case): what an
+/// export writes as its keywords (BibTeX `keywords`, RIS `KW`), where Zotero and other reference
+/// managers read their tags.
+pub fn keywords_and_tags(keywords: &[String], tags: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for k in keywords.iter().chain(tags) {
+        let k = k.trim();
+        if !k.is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(k)) {
+            out.push(k.to_string());
+        }
     }
     out
 }
@@ -564,6 +603,38 @@ pub fn citation(p: &Paper, style: CitationStyle) -> String {
     // titles and names in capitals in proper case (the library keeps them as they are)
     let fixed = Paper { meta: crate::worktype::for_export(&p.meta), ..p.clone() };
     no_stop_after_question(&styled(&fixed, style))
+}
+
+/// "(Smith, 2021)", "(Smith & Lee, 2021)", "(Smith et al., 2021)": an APA in-text citation; a short
+/// title without authors, "n.d." without a year.
+pub fn in_text_citation(m: &PaperMeta) -> String {
+    let fam = |a: &String| split_name(a).0;
+    let who = match m.authors.len() {
+        0 => {
+            let t: Vec<&str> = m.title.split_whitespace().take(4).collect();
+            if t.is_empty() { "Anonymous".to_string() } else { format!("“{}”", t.join(" ")) }
+        }
+        1 => fam(&m.authors[0]),
+        2 => format!("{} & {}", fam(&m.authors[0]), fam(&m.authors[1])),
+        _ => format!("{} et al.", fam(&m.authors[0])),
+    };
+    let y = m.year();
+    format!("({who}, {})", if y.trim().is_empty() { "n.d.".to_string() } else { y.trim().to_string() })
+}
+
+/// Copy with Citation (`Library::quote_with_citation`): “quote” (Smith et al., 2021), then the
+/// paper's link in the apps on a line of its own (with the highlight, when there is one).
+pub fn quote_with_citation(p: &Paper, quote: &str, annotation: &str) -> String {
+    // one line; quotation marks the passage itself starts and ends with are left to the ones put round it
+    let one = quote.split_whitespace().collect::<Vec<_>>().join(" ");
+    let q = one.trim_matches(|c: char| matches!(c, '"' | '“' | '”' | '„' | '«' | '»'));
+    let mut link = crate::outline::paper_link(&p.id);
+    let a: String = annotation.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    if !a.is_empty() {
+        link.push_str("&highlight=");
+        link.push_str(&a);
+    }
+    format!("“{q}” {}\n{link}", in_text_citation(&p.meta))
 }
 
 /// A title that ends with a question or exclamation mark takes no full stop after it: "Is it a
@@ -611,6 +682,9 @@ fn styled(p: &Paper, style: CitationStyle) -> String {
         let kind = crate::worktype::kind(&p.meta);
         if matches!(kind, Book | Thesis | Report | Dataset | Standard | Preprint) {
             return work_citation(p, style, kind);
+        }
+        if kind == Software {
+            return software_citation(p, style);
         }
     }
     let m = &p.meta;
@@ -1071,6 +1145,31 @@ fn joined(parts: &[&str], sep: &str) -> String {
 /// University). …"; Vancouver "… Title [dissertation]. Stockholm University; 2025. …"; Nature
 /// "… *Title*. PhD thesis, Stockholm Univ. (2025).". A master's thesis (work type
 /// "mastersthesis") is named so.
+/// A software version, cited as each style cites a data set, with its version after the name and
+/// "software" where the style says "data set": "Wolf, F. A. (2023). *Scanpy* (Version 1.9.3)
+/// [Computer software]. Zenodo. https://doi.org/…" in APA.
+fn software_citation(p: &Paper, style: CitationStyle) -> String {
+    let m = &p.meta;
+    let version = m.volume.trim();
+    let title = match (style, version.is_empty()) {
+        (_, true) => m.title.trim().to_string(),
+        (CitationStyle::Apa, false) => format!("{} (Version {version})", m.title.trim()),
+        (_, false) => format!("{}, version {version}", m.title.trim()),
+    };
+    let as_data = Paper { meta: PaperMeta { title, volume: String::new(), ..m.clone() }, ..p.clone() };
+    let s = work_citation(&as_data, style, crate::worktype::Kind::Dataset);
+    // APA's italics end before the version: "*Scanpy* (Version 1.9.3)"
+    let s = if matches!(style, CitationStyle::Apa) && !version.is_empty() {
+        s.replacen(&format!("*{} (Version {version})*", m.title.trim()), &format!("*{}* (Version {version})", m.title.trim()), 1)
+    } else {
+        s
+    };
+    s.replacen("[Data set]", "[Computer software]", 1)
+        .replacen("[Dataset]", "[Software]", 1)
+        .replacen("[dataset]", "[software]", 1)
+        .replacen(" Dataset.", " Software.", 1)
+}
+
 fn work_citation(p: &Paper, style: CitationStyle, kind: crate::worktype::Kind) -> String {
     use crate::worktype::Kind::*;
     let m = &p.meta;

@@ -485,7 +485,7 @@ const SKIP_SECTIONS: &[&str] = &[
     "data and code availability", "ethics declarations", "additional information", "supplementary information", "supplementary material",
 ];
 
-fn heading(line: &str) -> bool {
+pub(crate) fn heading(line: &str) -> bool {
     let n = line.chars().count();
     if !(2..80).contains(&n) || line.ends_with(['.', ',', ';']) {
         return false;
@@ -503,7 +503,7 @@ fn section_name(line: &str) -> String {
     line.trim().to_string()
 }
 
-fn skipped(section: &str) -> bool {
+pub(crate) fn skipped(section: &str) -> bool {
     let low = section.to_lowercase();
     let bare = low.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ' ');
     // "II. References"

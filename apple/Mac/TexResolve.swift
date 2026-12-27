@@ -80,7 +80,7 @@ final class TexResolveModel: ObservableObject {
             TexPlaceholder(id: i, placeholder: p, cites: p.cites.enumerated().map { j, c in TexCite(id: "\(i)-\(j)", cite: c) })
         }
         // the folder asked for, else the first whose .bib Lunta keeps
-        let kept = BibFiles.shared.links.map(\.source).filter { $0 != BibFiles.allPapers }
+        let kept = BibFiles.shared.links.filter { !$0.isCSL }.map(\.source).filter { $0 != BibFiles.allPapers }
         self.folder = folder ?? library.collections.first { kept.contains($0.id) }?.id ?? ""
     }
 

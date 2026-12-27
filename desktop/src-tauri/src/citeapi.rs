@@ -4,7 +4,8 @@
 //! `/cite/…` there), so `extension/gdocs` works the same with either app:
 //!
 //!   GET  /cite/status                       → {ok, papers, api}
-//!   GET  /cite/search?q=…[&limit=n]         → [item]  (item: id, title, authors, families, year, journal, doi, meta)
+//!   GET  /cite/search?q=…[&limit=n]         → [item]  (item: id, title, authors, families, year, journal, doi, meta;
+//!                                                       retracted, concern, notice when the checks found one)
 //!   POST /cite/bibliography {style, ids, papers?}
 //!        → {entries: [item + entry]}; an id the library lacks is formatted from `papers[id]` (the
 //!          details the document keeps) as {fromDocument: true}, or found again by DOI or title
@@ -55,16 +56,9 @@ pub(crate) fn route(lib: &Library, cache_dir: &str, method: &str, path: &str, qu
             if text.is_empty() {
                 return (200, json!([]));
             }
-            let mut papers: Vec<Paper> = Vec::new();
-            if let Some(p) = lib.find_by_doi(text.clone()) {
-                papers.push(p); // a pasted DOI
-            }
-            for h in lib.search(text, limit).unwrap_or_default() {
-                if !papers.iter().any(|p| p.id == h.paper.id) {
-                    papers.push(h.paper);
-                }
-            }
-            (200, Value::Array(papers.iter().take(limit as usize).map(item).collect()))
+            // a pasted DOI, the search's hits, and the software versions kept with them
+            let papers = lib.search_citable(text, limit);
+            (200, Value::Array(papers.iter().take(limit as usize + 10).map(|p| with_notice(lib, item(p), &p.id)).collect()))
         }
         ("POST", "/cite/bibliography") => {
             let Some(j) = object(body) else { return error(400, "Expected {style, ids}.") };
@@ -177,7 +171,8 @@ pub(crate) fn route(lib: &Library, cache_dir: &str, method: &str, path: &str, qu
             } else {
                 return error(400, "Expected {cite} or {query}.");
             };
-            (200, json!({"candidates": found.candidates.iter().map(candidate_json).collect::<Vec<_>>(), "exact": found.exact, "note": found.note}))
+            let candidates: Vec<Value> = found.candidates.iter().map(|c| with_notice(lib, candidate_json(c), &c.paper_id)).collect();
+            (200, json!({"candidates": candidates, "exact": found.exact, "note": found.note}))
         }
         ("POST", "/cite/add") => {
             let Some(m) = object(body).and_then(|j| j.get("meta").and_then(Value::as_object).cloned()).and_then(|m| meta(&m)) else {
@@ -299,6 +294,25 @@ fn short_list(a: &[String]) -> Vec<String> {
     }
 }
 
+/// A paper the writer may pick to cite, with what the checks found that they should know first
+/// (CitationAPI.withNotice on the Mac): `retracted` (retracted, withdrawn or removed) or `concern`
+/// (an expression of concern), and `notice`, the sentence ("This paper was retracted on 6 February
+/// 2010."). The add-ins ask before citing it. Nothing is added for any other paper.
+fn with_notice(lib: &Library, mut d: Value, id: &str) -> Value {
+    use lunta_core::checks::{level, notice_sentence, NoticeLevel};
+    if id.is_empty() {
+        return d;
+    }
+    let Some(u) = lib.paper_updates(id.to_string()) else { return d };
+    let l = level(&u.notices);
+    if l == NoticeLevel::Retracted || l == NoticeLevel::Concern {
+        d["retracted"] = json!(l == NoticeLevel::Retracted);
+        d["concern"] = json!(l == NoticeLevel::Concern);
+        d["notice"] = json!(notice_sentence(&u.notices, "This paper"));
+    }
+    d
+}
+
 /// What the extension gets for a paper. `meta` is what a document keeps of the papers it cites.
 fn item(p: &Paper) -> Value {
     item_of(&p.id, &p.meta)
@@ -307,8 +321,14 @@ fn item(p: &Paper) -> Value {
 fn item_of(id: &str, m: &PaperMeta) -> Value {
     let authors = short_list(&m.authors);
     let families: Vec<String> = authors.iter().map(|a| lunta_core::family_name(a.clone())).collect();
+    // a software version shows as such in the add-ins' lists (it has no journal)
+    let journal = if m.work_type == "software" {
+        if m.volume.is_empty() { "Software".to_string() } else { format!("Software, version {}", m.volume) }
+    } else {
+        m.journal.clone()
+    };
     json!({"id": id, "title": m.title, "authors": authors, "families": families, "year": m.year(),
-           "journal": m.journal, "doi": m.doi, "meta": meta_json(m)})
+           "journal": journal, "doi": m.doi, "meta": meta_json(m)})
 }
 
 fn meta_json(m: &PaperMeta) -> Value {
@@ -316,7 +336,8 @@ fn meta_json(m: &PaperMeta) -> Value {
     d.insert("title".into(), json!(cap(&m.title, 2000)));
     d.insert("authors".into(), json!(short_list(&m.authors).iter().map(|a| cap(a, 2000)).collect::<Vec<_>>()));
     for (k, v) in [("date", &m.date), ("journal", &m.journal), ("volume", &m.volume), ("issue", &m.issue), ("pages", &m.pages),
-                   ("publisher", &m.publisher), ("doi", &m.doi), ("pmid", &m.pmid), ("pmcid", &m.pmcid), ("arxiv", &m.arxiv), ("url", &m.url)] {
+                   ("publisher", &m.publisher), ("doi", &m.doi), ("pmid", &m.pmid), ("pmcid", &m.pmcid), ("arxiv", &m.arxiv), ("url", &m.url),
+                   ("work_type", &m.work_type), ("accessed", &m.accessed)] {
         if !v.is_empty() {
             d.insert(k.into(), json!(cap(v, 2000)));
         }
@@ -336,6 +357,7 @@ pub(crate) fn meta(d: &Map<String, Value>) -> Option<PaperMeta> {
     let m = PaperMeta {
         title: s("title"), authors, date, journal: s("journal"), volume: s("volume"), issue: s("issue"), pages: s("pages"),
         publisher: s("publisher"), doi: s("doi"), pmid: s("pmid"), pmcid: s("pmcid"), arxiv: s("arxiv"), url: s("url"),
+        work_type: s("work_type"), accessed: s("accessed"),
         ..Default::default()
     };
     // a DOI or PubMed id alone finds (and adds) a paper too: ReadCube Papers' citations may have only that

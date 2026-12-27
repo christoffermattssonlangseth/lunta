@@ -94,7 +94,7 @@ extension LibraryModel {
             guard let id = await add(input, findPDF: false), let p = paper(id) else { continue }
             guard let problem = addProblems[id] else { return .success(p) }
             why.append(problem)
-            if placeholder == nil { placeholder = id } else if id != placeholder { try? lib.deletePaper(id: id) }
+            if placeholder == nil { placeholder = id } else if id != placeholder { try? lib.deletePaperNow(id: id) }
         }
         var m = PaperMeta.empty
         m.title = title
@@ -109,7 +109,7 @@ extension LibraryModel {
         m.abstractText = str("abstract")
         m = cleanPageMeta(meta: m)
         guard !m.title.isEmpty else {
-            if let id = placeholder { try? lib.deletePaper(id: id); reload() }
+            if let id = placeholder { try? lib.deletePaperNow(id: id); reload() }
             let ids = [doi, pmcid, pmid, arxiv.isEmpty ? "" : "arXiv:" + arxiv].filter { !$0.isEmpty }
             if ids.isEmpty { return .failure(SaveProblem("This page gives no title or DOI Lunta can read. Add the paper in Lunta by its DOI or link.")) }
             return .failure(SaveProblem("Lunta couldn't look up \(ids.joined(separator: ", ")), and the page gives no title to save it by." + (why.first.map { " \($0)" } ?? "")))

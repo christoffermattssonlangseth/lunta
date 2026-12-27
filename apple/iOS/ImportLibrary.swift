@@ -252,6 +252,9 @@ struct MovingToLuntaHelp: View {
                 Section {
                     Text("Lunta imports BibTeX (.bib) and RIS (.ris) exports from any reference manager. Titles, authors, DOIs, tags and notes come along, PDFs too where the export has them, and duplicates are merged.")
                 }
+                Section("From Zotero, on your Mac") {
+                    Text("Lunta for Mac imports your Zotero library directly (File › Import from Zotero…), with its collections, notes, PDFs and the highlights made in Zotero's reader, and it syncs here through iCloud. To import on this device instead, export from Zotero as below.")
+                }
                 Section("1. Export on your computer") {
                     step("Zotero", "File › Export Library… (or right-click a collection › Export Collection…), format BibTeX, tick Export Files. Zotero makes a folder with the .bib file and a “files” folder with the PDFs.")
                     step("Mendeley", "Select the papers, File › Export… as BibTeX. The export has no PDFs: put the PDFs you have in a folder and use Import Folder of PDFs afterwards.")

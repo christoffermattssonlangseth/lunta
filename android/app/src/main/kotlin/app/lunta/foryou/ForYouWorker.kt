@@ -50,6 +50,13 @@ class ForYouWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 withContext(Dispatchers.IO) { runCatching { h.run(t2, ForYouModel.tz(t2)) } }
                 model.syncNow()
             }
+            // the sites you follow: each site's own feed
+            val sf = model.forYou.siteFeedsCore()
+            val t5 = System.currentTimeMillis()
+            if (sf != null && withContext(Dispatchers.IO) { sf.isDue(t5, ForYouModel.tz(t5), true) }) {
+                withContext(Dispatchers.IO) { runCatching { sf.run(t5) } }
+                model.syncNow()
+            }
             // Across science: one OpenAlex request in the morning (the digest is written in the app)
             val a = model.forYou.acrossCore()
             val t3 = System.currentTimeMillis()

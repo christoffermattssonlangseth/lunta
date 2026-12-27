@@ -89,11 +89,23 @@ async function googleToken(interactive, selectAccount) {
   return t.token;
 }
 
+/** Google's revocation of a token: the token in a form body (not in the address, where logs and history keep it). */
+function revokeToken(token) {
+  return fetch("https://oauth2.googleapis.com/revoke", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token }).toString(),
+  });
+}
+
 async function forgetGoogle() {
   const t = await savedToken();
   await saveToken(null);
   await forgetGrants();
-  if (t) fetch("https://oauth2.googleapis.com/revoke?token=" + encodeURIComponent(t.token), { method: "POST" }).catch(() => {});
+  // Check Citations' decisions go too (the panel keeps them in this extension's storage)
+  const s = localStore();
+  if (s) await s.remove(["luntaClaims", "luntaClaimsKey"]).catch(() => {});
+  if (t) revokeToken(t.token).catch(() => {});
 }
 
 // ---- the documents given to Lunta in Google's picker (drive.file) ----
@@ -197,7 +209,7 @@ const gdocsFlow = makeLuntaGDocs({
 
 const LUNTA_APP_GDOCS = "http://127.0.0.1:47480/gdocs";
 const APP_OPS = new Set(["status", "connect", "disconnect", "grant", "state", "update", "prepareInsert", "finishInsert", "details", "editCitation",
-  "scanPlaceholders", "writePlaceholder", "scanZotero", "convertZotero", "claimSites", "plainText"]);
+  "scanPlaceholders", "writePlaceholder", "scanZotero", "convertZotero", "claimSites", "plainText", "limits", "setLimits"]);
 
 /** Safari on the Mac (no sign-in for extensions; Lunta for Mac nearby). Not on iPhone and iPad. */
 async function docsThroughApp() {

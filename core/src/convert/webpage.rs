@@ -292,54 +292,10 @@ pub fn book(html: &str, url: Option<&url::Url>, images: Vec<PageImage>, opts: &O
 
 // MARK: - MathML
 
-const MATHML_NS: &str = "http://www.w3.org/1998/Math/MathML";
-
-/// MathML written back out (namespace on <math>, attributes EPUB accepts).
+/// MathML written back out (namespace on <math>, the formula's own elements and attributes only:
+/// sanitize.rs).
 pub(crate) fn mathml(m: Node, display: bool) -> String {
-    let mut s = format!("<math xmlns=\"{MATHML_NS}\"");
-    if display {
-        s += " display=\"block\"";
-    }
-    for (k, v) in m.attrs() {
-        if ["id", "display", "xmlns", "class", "style", "altimg", "alttext", "overflow"].contains(&k.as_str())
-            || k.starts_with("data-")
-        {
-            continue;
-        }
-        s += &format!(" {k}=\"{}\"", esc(v));
-    }
-    s += ">";
-    for c in m.children() {
-        s += &mathml_node(c);
-    }
-    s + "</math>"
-}
-
-fn mathml_node(n: Node) -> String {
-    if n.is_text() {
-        return esc(n.text());
-    }
-    if n.name() == "annotation" || n.name() == "annotation-xml" {
-        return String::new();
-    }
-    let mut s = format!("<{}", n.name());
-    for (k, v) in n.attrs() {
-        if k == "id" || k == "class" || k == "style" || k.starts_with("data-") {
-            continue;
-        }
-        if k == "displaystyle" && !["mstyle", "mtable", "math"].contains(&n.name()) {
-            continue;
-        }
-        s += &format!(" {k}=\"{}\"", esc(v));
-    }
-    if !n.has_children() {
-        return s + "/>";
-    }
-    s += ">";
-    for c in n.children() {
-        s += &mathml_node(c);
-    }
-    s + &format!("</{}>", n.name())
+    super::sanitize::math(m, display, false)
 }
 
 // MARK: - The generic reader

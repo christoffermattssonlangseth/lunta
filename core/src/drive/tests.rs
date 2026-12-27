@@ -243,7 +243,7 @@ fn delete_paper_propagates() {
     assert_eq!(p2.titles().len(), 2);
     assert!(p2.root.join(format!("papers/{}/book.epub", a.id)).exists());
 
-    p1.lib.delete_paper(a.id.clone()).unwrap();
+    p1.lib.delete_paper_now(a.id.clone()).unwrap();
     let r = p1.sync();
     assert_eq!(r.deleted_remote, 3, "{r:?}");
     assert!(!w.remote.join(format!("papers/{}", a.id)).exists());
@@ -375,6 +375,7 @@ fn reinstalled_device_with_same_id_does_not_lose_its_old_log() {
         assert!(merged.contains(line), "lost {line}");
     }
     assert!(merged.contains("\"zzz\""));
+    assert!(merged.lines().next().unwrap().contains("\"zzz\""), "the lines here keep their place; the remote's are added after them");
     assert_eq!(read(&w.remote.join("ops/phone.jsonl")), read(&root2.join("ops/phone.jsonl")));
 }
 
@@ -701,6 +702,98 @@ fn ignores_dot_files_and_unknown_folders() {
     assert!(!ph.root.join("papers/abc/.paper.pdf.tmp-mac").exists());
 }
 
+#[test]
+fn another_remote_folder_is_a_first_sync_not_a_deletion() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, b, root, state) = (tmp.path().join("a"), tmp.path().join("b"), tmp.path().join("lib"), tmp.path().join("state.json"));
+    for i in 0..3 {
+        fs::create_dir_all(a.join(format!("papers/p{i}"))).unwrap();
+        fs::write(a.join(format!("papers/p{i}/paper.pdf")), format!("pdf {i}")).unwrap();
+    }
+    fs::write(a.join("smart-folders.json"), b"[]").unwrap();
+    let syncer = |remote: &Path| Syncer::new(&root, "phone", Box::new(LocalDirRemote::new(remote)), SyncOptions::new(&state)).unwrap();
+    assert_eq!(syncer(&a).sync_now().unwrap().downloaded, 4);
+
+    // a state file from before the folder was recorded: its next folder is taken as the one it synced with
+    let mut st: serde_json::Value = serde_json::from_slice(&read(&state)).unwrap();
+    assert!(st.as_object_mut().unwrap().remove("remote_root").is_some());
+    fs::write(&state, serde_json::to_vec(&st).unwrap()).unwrap();
+    let r = syncer(&a).sync_now().unwrap();
+    assert_eq!((r.uploaded, r.downloaded, r.deleted_local, r.deleted_remote, r.conflicts.len()), (0, 0, 0, 0, 0), "{r:?}");
+
+    // pointed at another folder that has only some of the files: nothing is deleted on either side
+    fs::create_dir_all(b.join("papers/p0")).unwrap();
+    fs::write(b.join("papers/p0/paper.pdf"), b"pdf 0").unwrap();
+    fs::write(b.join("smart-folders.json"), b"[\"b\"]").unwrap();
+    set_time(&b.join("smart-folders.json"), now_ms() + 60_000);
+    let r = syncer(&b).sync_now().unwrap();
+    assert_eq!((r.deleted_local, r.deleted_remote), (0, 0), "{r:?}");
+    for i in 0..3 {
+        assert_eq!(read(&root.join(format!("papers/p{i}/paper.pdf"))), format!("pdf {i}").as_bytes());
+        assert_eq!(read(&b.join(format!("papers/p{i}/paper.pdf"))), format!("pdf {i}").as_bytes());
+    }
+    assert_eq!(r.conflicts, vec!["smart-folders.json"]); // both differ: the newer wins, the other is kept aside
+    assert_eq!(read(&root.join("smart-folders.json")), b"[\"b\"]");
+    // and from then on it is that folder's library: a file deleted there is deleted here
+    fs::remove_file(b.join("papers/p2/paper.pdf")).unwrap();
+    let r = syncer(&b).sync_now().unwrap();
+    assert_eq!(r.deleted_local, 1, "{r:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_folder_here_is_not_a_deletion() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new();
+    let ph = w.api("phone");
+    let a = ph.lib.add_paper(meta("Alpha", ""), Some(b"pdf".to_vec()), None, None).unwrap();
+    ph.sync();
+    let dir = ph.root.join("papers").join(&a.id);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+    let r = ph.syncer.as_ref().unwrap().sync_now();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(read(&w.remote.join("papers").join(&a.id).join("paper.pdf")), b"pdf");
+    assert_eq!(ph.sync().deleted_remote, 0);
+}
+
+#[test]
+fn a_file_only_in_icloud_is_not_a_deletion() {
+    let w = World::new();
+    let ph = w.api("phone");
+    let a = ph.lib.add_paper(meta("Alpha", ""), Some(b"pdf".to_vec()), None, None).unwrap();
+    ph.sync();
+    // iCloud evicted the PDF from this Mac and left its placeholder
+    let dir = ph.root.join("papers").join(&a.id);
+    fs::rename(dir.join("paper.pdf"), dir.join(".paper.pdf.icloud")).unwrap();
+    let r = ph.sync();
+    assert_eq!((r.deleted_remote, r.downloaded), (0, 0), "{r:?}");
+    assert_eq!(read(&w.remote.join("papers").join(&a.id).join("paper.pdf")), b"pdf");
+    assert!(!dir.join("paper.pdf").exists());
+}
+
+#[test]
+fn a_conflict_copy_that_cannot_be_kept_keeps_the_local_version() {
+    let w = World::new();
+    let p1 = w.api("p1");
+    let f = p1.root.join("smart-folders.json");
+    fs::write(&f, b"[\"v1\"]").unwrap();
+    p1.sync();
+    let t = util::file_sig(&f).unwrap().1;
+    fs::write(&f, b"[\"p1 edit\"]").unwrap();
+    set_time(&f, t + 1_000);
+    fs::write(w.remote.join("smart-folders.json"), b"[\"remote edit, newer\"]").unwrap();
+    set_time(&w.remote.join("smart-folders.json"), t + 50_000);
+    fs::write(p1.root.join(".lunta-sync"), b"a file where the conflicts folder would go").unwrap();
+    let r = p1.syncer.as_ref().unwrap().sync_now().unwrap();
+    assert!(r.errors.iter().any(|e| e.starts_with("smart-folders.json")), "{r:?}");
+    assert_eq!(read(&f), b"[\"p1 edit\"]");
+    // once the copy can be kept, the newer version wins as usual
+    fs::remove_file(p1.root.join(".lunta-sync")).unwrap();
+    p1.sync();
+    assert_eq!(read(&f), b"[\"remote edit, newer\"]");
+}
+
 // ---- Google Drive client against the in-memory mock ----
 
 mod gdrive_mock {
@@ -788,6 +881,38 @@ mod gdrive_mock {
         let r = p2.sync();
         assert!(r.errors.is_empty() && r.downloaded >= 5, "{r:?}");
         assert_eq!(m.read("ops/mac.jsonl").unwrap(), mac_log);
+    }
+
+    #[test]
+    fn an_incomplete_listing_deletes_nothing() {
+        // a listing page that arrives cut off (invalid JSON, or the connection dropped midway) once
+        // ended the listing as if the folder were empty, and its files were deleted here
+        for lie in [false, true] {
+            let m = Mock::start();
+            m.put("ops/mac.jsonl", b"{\"at\":1}\n", 1_700_000_000_000);
+            for i in 0..3 {
+                m.put(&format!("papers/p{i}/paper.pdf"), format!("pdf {i}").as_bytes(), 1_700_000_000_000);
+            }
+            let w = World::new();
+            let ph = dev(&w, "phone", &m);
+            assert_eq!(ph.sync().downloaded, 4);
+            {
+                let mut g = m.inner.lock().unwrap();
+                g.expire_changes = true; // the next sync lists the whole tree
+                g.cut_lists = Some(("paper.pdf".into(), lie));
+            }
+            match try_sync(&ph) {
+                Err(_) => {}
+                Ok(r) => panic!("an incomplete listing must fail the sync (lie: {lie}): {r:?}"),
+            }
+            for i in 0..3 {
+                assert_eq!(read(&ph.root.join(format!("papers/p{i}/paper.pdf"))), format!("pdf {i}").as_bytes());
+            }
+            // whole again: nothing to do, nothing deleted
+            m.inner.lock().unwrap().cut_lists = None;
+            let r = ph.sync();
+            assert_eq!((r.deleted_local, r.deleted_remote, r.downloaded), (0, 0, 0), "{r:?}");
+        }
     }
 
     #[test]
@@ -1170,8 +1295,8 @@ mod real_drive {
         // incremental: nothing to do now
         let r = a.sync();
         assert_eq!((r.uploaded, r.downloaded), (0, 0));
-        // delete propagates (trash)
-        a.lib.delete_paper(p.id.clone()).unwrap();
+        // deleting for good propagates (trash)
+        a.lib.delete_paper_now(p.id.clone()).unwrap();
         a.sync();
         let r = b.sync();
         assert!(r.deleted_local >= 1);
@@ -1396,4 +1521,38 @@ fn moving_into_drive_uploads_ours_and_leaves_theirs_in_drive() {
     Syncer::new(&root, "linux", Box::new(LocalDirRemote::new(&w2.remote)), o).unwrap().sync_now().unwrap();
     let l = lines.lock().unwrap();
     assert!(!l.is_empty() && l.iter().all(|x| x.starts_with("Uploading your library (2 papers)… ")), "{l:?}");
+}
+
+/// A name in the remote that would climb out of the library on another platform ("..\\x"), or
+/// isn't a paper id, is never downloaded; a paper's folder here that links to somewhere else
+/// stops the sync instead of being followed (or taken for deleted).
+#[test]
+fn remote_names_and_linked_folders_stay_inside_the_library() {
+    let w = World::new();
+    let p1 = w.api("p1");
+    let a = p1.lib.add_paper(meta("Alpha", ""), Some(b"%PDF alpha".to_vec()), None, None).unwrap();
+    p1.sync();
+    for bad in ["a\\..\\..\\x", "C:x", "not an id"] {
+        let d = w.remote.join("papers").join(bad);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("paper.pdf"), b"%PDF bad").unwrap();
+    }
+    let p2 = w.api("p2");
+    p2.sync();
+    assert_eq!(read(&p2.root.join(format!("papers/{}/paper.pdf", a.id))), b"%PDF alpha");
+    let names: Vec<String> = fs::read_dir(p2.root.join("papers")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+    assert_eq!(names, vec![a.id.clone()]);
+    #[cfg(unix)]
+    {
+        let outside = w.tmp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let dir = p2.root.join("papers").join(&a.id);
+        fs::remove_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink(&outside, &dir).unwrap();
+        p1.lib.attach_file(a.id.clone(), FileKind::Pdf, b"%PDF alpha v2".to_vec()).unwrap();
+        p1.sync();
+        assert!(p2.syncer.as_ref().unwrap().sync_now().is_err());
+        assert!(fs::read_dir(&outside).unwrap().next().is_none());
+        assert_eq!(read(&w.remote.join(format!("papers/{}/paper.pdf", a.id))), b"%PDF alpha v2");
+    }
 }

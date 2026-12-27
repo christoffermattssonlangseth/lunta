@@ -687,6 +687,170 @@ var LuntaCite = (function () {
     return s;
   }
 
+  // ---- reference and length limits (a grant or a journal's) ----
+  // The writer sets them per document; the document keeps them with its papers (Word: the custom XML
+  // part, Google Docs: the store's named ranges), so they travel with it. The panels measure the text
+  // (paragraph by paragraph, the bibliography's apart) and show "32/30 references · 4,218/4,000
+  // characters", what is over the limit in red. References: the distinct papers cited.
+
+  var LIMIT_UNITS = ['characters', 'words'];
+
+  /** {references, length (or null), unit: "characters" | "words", spaces (count them), excludeBibliography}, or null: no limits. */
+  function cleanLimits(l) {
+    if (!l || typeof l !== 'object') return null;
+    var num = function (v) {
+      var n = parseInt(String(v == null ? '' : v).replace(/[\s,.’']/g, ''), 10);
+      return isFinite(n) && n > 0 ? Math.min(n, 100000000) : null;
+    };
+    var out = {
+      references: num(l.references), length: num(l.length),
+      unit: LIMIT_UNITS.indexOf(l.unit) >= 0 ? l.unit : 'characters',
+      spaces: l.spaces !== false, excludeBibliography: l.excludeBibliography !== false
+    };
+    return out.references || out.length ? out : null;
+  }
+
+  /** What one text counts: {characters, noSpaces, words}. Zero-width characters and paragraph marks don't count. */
+  function countText(text) {
+    var t = String(text || '').replace(/[\u200B-\u200D\u2060\uFEFF\r\n\u000B\u000C\u2028\u2029]/g, '');
+    var chars = 0, noSpaces = 0;
+    for (var i = 0; i < t.length; i++) {
+      var c = t.charCodeAt(i);
+      if (c >= 0xDC00 && c <= 0xDFFF && i > 0) { var p = t.charCodeAt(i - 1); if (p >= 0xD800 && p <= 0xDBFF) continue; }   // a pair: one character
+      chars++;
+      if (!/\s/.test(t.charAt(i))) noSpaces++;
+    }
+    var words = (t.match(/\S+/g) || []).filter(function (w) { return /[0-9A-Za-z\u00C0-\uFFFF]/.test(w); }).length;
+    return { characters: chars, noSpaces: noSpaces, words: words };
+  }
+
+  /** The counts of paragraphs together. */
+  function countParagraphs(list) {
+    var out = { characters: 0, noSpaces: 0, words: 0 };
+    (list || []).forEach(function (p) {
+      var c = countText(p);
+      out.characters += c.characters; out.noSpaces += c.noSpaces; out.words += c.words;
+    });
+    return out;
+  }
+
+  /**
+   * What the panels measure: {references: distinct papers cited, text: counts of the whole text (the
+   * bibliography's paragraphs in it), bibliography: counts of the bibliography's paragraphs}.
+   */
+  function measure(citations, paragraphs, bibParagraphs) {
+    return { references: citedIds(citations).length, text: countParagraphs(paragraphs), bibliography: countParagraphs(bibParagraphs) };
+  }
+
+  /** 4218 → "4,218". */
+  function thousands(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+
+  /**
+   * The limits against what was measured: {parts: [{text, over}], over (any), text} ("32/30 references ·
+   * 4,218/4,000 characters"), or null without limits.
+   */
+  function limitsReport(limits, m) {
+    limits = cleanLimits(limits);
+    if (!limits || !m) return null;
+    var parts = [];
+    if (limits.references) {
+      parts.push({ text: thousands(m.references) + '/' + thousands(limits.references) + ' references',
+        over: m.references > limits.references });
+    }
+    if (limits.length) {
+      var key = limits.unit === 'words' ? 'words' : limits.spaces ? 'characters' : 'noSpaces';
+      var bib = m.bibliography || {}, n = (m.text || {})[key] || 0;
+      if (limits.excludeBibliography) n = Math.max(0, n - (bib[key] || 0));
+      parts.push({ text: thousands(n) + '/' + thousands(limits.length) + ' ' + (limits.unit === 'words' ? 'words' : 'characters'), over: n > limits.length });
+    }
+    return { parts: parts, over: parts.some(function (p) { return p.over; }), text: parts.map(function (p) { return p.text; }).join(' · ') };
+  }
+
+  /** How the limits are counted, for the line's tooltip: "Characters with spaces, the reference list left out". */
+  function limitsHow(limits) {
+    limits = cleanLimits(limits);
+    if (!limits || !limits.length) return '';
+    return (limits.unit === 'words' ? 'Words' : limits.spaces ? 'Characters with spaces' : 'Characters without spaces') +
+      (limits.excludeBibliography ? ', the reference list left out' : ', the reference list counted');
+  }
+
+  /** The limits line in `el` (emptied and hidden without limits); what is over the limit has the class "over". */
+  function showLimits(doc, el, limits, m) {
+    if (!el) return;
+    var r = limitsReport(limits, m);
+    el.innerHTML = '';
+    el.hidden = !r;
+    if (!r) return;
+    r.parts.forEach(function (p, i) {
+      if (i) { var dot = doc.createElement('span'); dot.textContent = ' · '; el.appendChild(dot); }
+      var s = doc.createElement('span');
+      if (p.over) s.className = 'over';
+      s.textContent = p.text;
+      el.appendChild(s);
+    });
+    el.title = limitsHow(limits);
+  }
+
+  /**
+   * A form for the document's limits: references, length (characters or words), whether spaces count
+   * and whether the reference list does. Save calls `save(limits or null)`, Remove Limits `save(null)`,
+   * Escape or Cancel `cancel()`.
+   */
+  function limitsForm(doc, limits, save, cancel) {
+    var l = cleanLimits(limits) || { references: null, length: null, unit: 'characters', spaces: true, excludeBibliography: true };
+    var box = doc.createElement('div');
+    box.className = 'opts limits-form';
+    var el = function (tag, cls, attrs) {
+      var e = doc.createElement(tag);
+      if (cls) e.className = cls;
+      Object.keys(attrs || {}).forEach(function (k) { e.setAttribute ? e.setAttribute(k, attrs[k]) : (e[k] = attrs[k]); });
+      return e;
+    };
+    var row = function () { var r = el('div', 'orow'); box.appendChild(r); return r; };
+    var check = function (cls, label, on) {
+      var lab = el('label', 'ocheck'), c = el('input', cls, { type: 'checkbox' });
+      c.checked = !!on;
+      var t = doc.createElement('span'); t.textContent = ' ' + label;
+      lab.appendChild(c); lab.appendChild(t);
+      return { label: lab, input: c };
+    };
+    var r1 = row();
+    var refs = el('input', 'lrefs', { type: 'text', inputmode: 'numeric', placeholder: 'No limit', 'aria-label': 'Most references', autocomplete: 'off' });
+    refs.value = l.references || '';
+    var t1 = el('span', 'olabel-t'); t1.textContent = 'References';
+    r1.appendChild(t1); r1.appendChild(refs);
+    var r2 = row();
+    var len = el('input', 'llen', { type: 'text', inputmode: 'numeric', placeholder: 'No limit', 'aria-label': 'Longest length', autocomplete: 'off' });
+    len.value = l.length || '';
+    var unit = el('select', 'lunit', { title: 'Count', 'aria-label': 'Count' });
+    [['characters', 'Characters'], ['words', 'Words']].forEach(function (u) { var op = doc.createElement('option'); op.value = u[0]; op.textContent = u[1]; unit.appendChild(op); });
+    unit.value = l.unit;
+    r2.appendChild(len); r2.appendChild(unit);
+    var spaces = check('lspaces', 'Count spaces', l.spaces);
+    row().appendChild(spaces.label);
+    var bib = check('lbib', 'Leave out the reference list', l.excludeBibliography);
+    row().appendChild(bib.label);
+    var sync = function () { spaces.label.hidden = unit.value === 'words'; };
+    unit.onchange = sync; sync();
+    var r5 = row();
+    var ok = el('button', 'lsave primary btn'), clear = el('button', 'lclear btn'), no = el('button', 'lcancel btn');
+    ok.textContent = 'Save'; clear.textContent = 'Remove Limits'; no.textContent = 'Cancel';
+    [ok, clear, no].forEach(function (b) { b.type = 'button'; r5.appendChild(b); });
+    var value = function () {
+      return cleanLimits({ references: refs.value, length: len.value, unit: unit.value, spaces: spaces.input.checked, excludeBibliography: bib.input.checked });
+    };
+    ok.onclick = function () { save(value()); };
+    clear.onclick = function () { save(null); };
+    no.onclick = function () { if (cancel) cancel(); };
+    if (box.addEventListener) box.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') { e.preventDefault(); save(value()); }
+      else if (e.key === 'Escape') { e.preventDefault(); if (cancel) cancel(); }
+    });
+    box.focusFirst = function () { try { refs.focus(); } catch (e) {} };
+    box.value = value;
+    return box;
+  }
+
   // ---- the options form (the panels' Edit Citation: one per paper) ----
 
   /**
@@ -1126,11 +1290,101 @@ var LuntaCite = (function () {
       ids: site.ids, papers: detailsFor(store, site.ids), judge: judge !== false };
   }
 
-  /** Where a decision about a citation is remembered: its papers and the sentence checked. */
-  function claimKey(ids, claim) { return unique(ids).join(',') + '|' + String(claim || '').replace(/\s+/g, ' ').trim(); }
+  // ---- decisions about citations (Looks right, Dismiss) ----
+  // Kept under a keyed digest of the papers and the sentence checked (HMAC-SHA-256 with a random
+  // key of this browser's or add-in's own), never the sentence itself: a manuscript's sentences
+  // stay out of the storage. Forgotten at Disconnect (forgetClaims).
 
+  function sha256(bytes) {
+    var K = [0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+      0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+      0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+      0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2];
+    var H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    var n = bytes.length, total = ((n + 9 + 63) >> 6) << 6, m = new Array(total), i, j;
+    for (i = 0; i < total; i++) m[i] = i < n ? bytes[i] : 0;
+    m[n] = 0x80;
+    var bits = n * 8;
+    for (i = 0; i < 8; i++) { m[total - 1 - i] = bits & 0xff; bits = Math.floor(bits / 256); }
+    var w = new Array(64);
+    for (var off = 0; off < total; off += 64) {
+      for (i = 0; i < 16; i++) w[i] = (m[off + 4 * i] << 24) | (m[off + 4 * i + 1] << 16) | (m[off + 4 * i + 2] << 8) | m[off + 4 * i + 3];
+      for (i = 16; i < 64; i++) {
+        var x = w[i - 15], y = w[i - 2];
+        var s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3);
+        var s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10);
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+      }
+      var a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+      for (i = 0; i < 64; i++) {
+        var S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+        var t1 = (h + S1 + ((e & f) ^ (~e & g)) + K[i] + w[i]) | 0;
+        var S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+        var t2 = (S0 + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+        h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+      }
+      H[0] = (H[0] + a) | 0; H[1] = (H[1] + b) | 0; H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0;
+      H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;
+    }
+    var out = [];
+    for (i = 0; i < 8; i++) for (j = 3; j >= 0; j--) out.push((H[i] >>> (8 * j)) & 0xff);
+    return out;
+  }
+  function utf8Bytes(s) {
+    var t = unescape(encodeURIComponent(String(s))), out = new Array(t.length);
+    for (var i = 0; i < t.length; i++) out[i] = t.charCodeAt(i);
+    return out;
+  }
+  function hexOf(bytes) { return bytes.map(function (b) { return (b < 16 ? '0' : '') + b.toString(16); }).join(''); }
+  /** HMAC-SHA-256 of a text under a key (both UTF-8), as hex. */
+  function hmacSha256Hex(key, text) {
+    var k = utf8Bytes(key);
+    if (k.length > 64) k = sha256(k);
+    var inner = [], outer = [];
+    for (var i = 0; i < 64; i++) { var b = k[i] || 0; inner.push(b ^ 0x36); outer.push(b ^ 0x5c); }
+    return hexOf(sha256(outer.concat(sha256(inner.concat(utf8Bytes(text))))));
+  }
+
+  var claimSecretInMemory = null;
+  function randomHex(n) {
+    var a = [], c = (typeof crypto !== 'undefined' && crypto.getRandomValues) ? crypto : null;
+    if (c) { var u = new Uint8Array(n); c.getRandomValues(u); for (var i = 0; i < n; i++) a.push(u[i]); }
+    else for (var j = 0; j < n; j++) a.push(Math.floor(Math.random() * 256));
+    return hexOf(a);
+  }
+  /** This browser's (add-in's) key for the digests, made the first time. */
+  function claimSecret() {
+    var s = storage(), k = null;
+    try { k = s && s.getItem('luntaClaimsKey'); } catch (e) { k = null; }
+    if (/^[0-9a-f]{64}$/.test(k || '')) return k;
+    if (!s) return claimSecretInMemory || (claimSecretInMemory = randomHex(32));
+    k = randomHex(32);
+    try { s.setItem('luntaClaimsKey', k); } catch (e) { return claimSecretInMemory || (claimSecretInMemory = k); }
+    return k;
+  }
+  function plainClaimKey(ids, claim) { return unique(ids).join(',') + '|' + String(claim || '').replace(/\s+/g, ' ').trim(); }
+  function digestOf(plain) { return 'h1:' + hmacSha256Hex(claimSecret(), plain).slice(0, 32); }
+  /** Where a decision about a citation is remembered: a keyed digest of its papers and the sentence checked. */
+  function claimKey(ids, claim) { return digestOf(plainClaimKey(ids, claim)); }
+
+  function saveClaims(all) { try { storage().setItem('luntaClaims', JSON.stringify(all)); } catch (e) {} }
   function claimDecisions() {
-    try { return JSON.parse((storage() && storage().getItem('luntaClaims')) || '{}') || {}; } catch (e) { return {}; }
+    var all;
+    try { all = JSON.parse((storage() && storage().getItem('luntaClaims')) || '{}') || {}; } catch (e) { return {}; }
+    // an earlier version kept "ids|sentence": the same decisions under their digests, the sentences gone
+    var keys = Object.keys(all), old = keys.filter(function (k) { return k.indexOf('h1:') !== 0; });
+    if (!old.length) return all;
+    var out = {};
+    keys.forEach(function (k) {
+      if (k.indexOf('h1:') === 0) { out[k] = all[k]; return; }
+      var bar = k.indexOf('|');
+      if (bar < 0 || (all[k] !== 'right' && all[k] !== 'dismissed')) return;
+      out[digestOf(plainClaimKey(k.slice(0, bar).split(','), k.slice(bar + 1)))] = all[k];
+    });
+    saveClaims(out);
+    return out;
   }
   /** Remembers "right" (Looks right), "dismissed", or nothing (null). At most 2,000 kept. */
   function rememberClaim(key, state) {
@@ -1138,8 +1392,17 @@ var LuntaCite = (function () {
     if (state) all[key] = state; else delete all[key];
     var keys = Object.keys(all);
     if (keys.length > 2000) keys.slice(0, keys.length - 2000).forEach(function (k) { delete all[k]; });
-    try { storage().setItem('luntaClaims', JSON.stringify(all)); } catch (e) {}
+    saveClaims(all);
     return all;
+  }
+  /** Forgets every decision and the key (Disconnect). */
+  function forgetClaims() {
+    var s = storage();
+    claimSecretInMemory = null;
+    if (!s) return;
+    ['luntaClaims', 'luntaClaimsKey'].forEach(function (k) {
+      try { if (s.removeItem) s.removeItem(k); else s.setItem(k, ''); } catch (e) {}
+    });
   }
 
   /**
@@ -1371,7 +1634,7 @@ var LuntaCite = (function () {
   var customStorage = null;
   function storage() { if (customStorage) return customStorage; try { return window.localStorage; } catch (e) { return null; } }
   /** Where journal styles used before are remembered, {getItem, setItem} (the browser extension's own storage); default the page's localStorage. */
-  function useStorage(s) { customStorage = s || null; }
+  function useStorage(s) { customStorage = s || null; claimSecretInMemory = null; }
 
   /** Journal styles used before on this computer, most recent first: [{id, title}]. */
   function recentJournals() {
@@ -1428,7 +1691,46 @@ var LuntaCite = (function () {
   /** A search hit's line under the title: "Smith, Lee, Wu et al. · 2020 · Nature". */
   function hitMeta(h) {
     var a = h.authors || [];
-    return [a.slice(0, 3).join(', ') + (a.length > 3 ? ' et al.' : ''), h.year, h.journal].filter(Boolean).join(' · ');
+    return [h.retracted ? 'Retracted' : h.concern ? 'Expression of concern' : '',
+      a.slice(0, 3).join(', ') + (a.length > 3 ? ' et al.' : ''), h.year, h.journal].filter(Boolean).join(' · ');
+  }
+
+  /** What a writer should know before citing a search hit: Lunta's /search marks the papers its checks
+   *  found retracted (`retracted`) or with an expression of concern (`concern`). '' for any other paper. */
+  function citeWarning(h) {
+    if (!h || !(h.retracted || h.concern)) return '';
+    var where = [h.journal, h.year].filter(Boolean).join(', ');
+    return 'This paper ' + (h.retracted ? 'was retracted' : 'has an expression of concern') + (where ? ' (' + where + ')' : '') + '. Cite it anyway?';
+  }
+
+  /** A search hit clicked: picked, or unpicked if it was. A paper with a citeWarning is picked only after
+   *  the writer says so: the warning shows under the hit, with Cite Anyway and Cancel. `picked`: the list,
+   *  or a function giving it (a panel that starts a new list after inserting). `done` after a change. */
+  function togglePick(doc, hitEl, h, picked, done) {
+    var list = function () { return typeof picked === 'function' ? picked() : picked; };
+    var i = list().findIndex(function (p) { return p.id === h.id; });
+    if (i >= 0) { list().splice(i, 1); done(); return; }
+    var warning = citeWarning(h);
+    if (!warning) { list().push(h); done(); return; }
+    if (hitEl.querySelector('.cite-warn')) return;   // already asking
+    var el = function (tag, cls, text) { var e = doc.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+    var box = el('div', 'cite-warn');
+    box.appendChild(el('div', 'cite-warn-t', warning));
+    // when it happened, as the checks found it ("This paper was retracted on 6 February 2010.")
+    if (h.notice) box.appendChild(el('div', 'cite-warn-n', h.notice));
+    var b = el('div', 'buttons');
+    var go = el('button', 'btn cite-warn-go', 'Cite Anyway'), no = el('button', 'btn cite-warn-no', 'Cancel');
+    go.type = 'button'; no.type = 'button';
+    go.onclick = function (e) {
+      if (e && e.stopPropagation) e.stopPropagation();
+      box.remove();
+      if (!list().some(function (p) { return p.id === h.id; })) list().push(h);
+      done();
+    };
+    no.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); box.remove(); };
+    b.appendChild(go); b.appendChild(no);
+    box.appendChild(b);
+    hitEl.appendChild(box);
   }
 
   /** "Smith 2020; Lee 2021" for the papers picked for a citation. */
@@ -1453,10 +1755,12 @@ var LuntaCite = (function () {
     convertPlan: convertPlan, convertSummary: convertSummary, convertResolve: convertResolve, convertReview: convertReview, convertDone: convertDone, formatJournal: formatJournal, unknownMessage: unknownMessage, summary: summary,
     request: request, describe: describe,
     isJournal: isJournal, isStyle: isStyle, styleName: styleName, fillStyles: fillStyles, showJournals: showJournals,
-    rememberJournal: rememberJournal, hitMeta: hitMeta, pickedLabel: pickedLabel, useStorage: useStorage,
-    claimSites: claimSites, claimBody: claimBody, claimKey: claimKey, claimDecisions: claimDecisions, rememberClaim: rememberClaim, runClaims: runClaims,
+    rememberJournal: rememberJournal, hitMeta: hitMeta, pickedLabel: pickedLabel, citeWarning: citeWarning, togglePick: togglePick, useStorage: useStorage,
+    claimSites: claimSites, claimBody: claimBody, claimKey: claimKey, claimDecisions: claimDecisions, rememberClaim: rememberClaim, forgetClaims: forgetClaims, hmacSha256Hex: hmacSha256Hex, runClaims: runClaims,
     claimVerdict: claimVerdict, claimCounts: claimCounts, claimSummary: claimSummary, claimsReview: claimsReview, parseOpenLink: parseOpenLink,
-    CLAIM_PRIVACY: CLAIM_PRIVACY, strayText: strayText, strayNote: strayNote, PLAIN_WARNING: PLAIN_WARNING, plainDone: plainDone
+    CLAIM_PRIVACY: CLAIM_PRIVACY, strayText: strayText, strayNote: strayNote, PLAIN_WARNING: PLAIN_WARNING, plainDone: plainDone,
+    cleanLimits: cleanLimits, countText: countText, countParagraphs: countParagraphs, measure: measure, thousands: thousands,
+    limitsReport: limitsReport, limitsHow: limitsHow, showLimits: showLimits, limitsForm: limitsForm
   };
 })();
 if (typeof module !== 'undefined') module.exports = LuntaCite;

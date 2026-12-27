@@ -12,25 +12,31 @@ export interface PaperMeta {
 }
 export interface Paper {
   id: string; meta: PaperMeta; year: string; added: number; has_pdf: boolean; has_epub: boolean;
-  read: boolean; starred: boolean; must_read: boolean; collections: string[]; tags: string[]; annotation_count: number;
+  read: boolean; starred: boolean; must_read: boolean; keep_from_ai: boolean; collections: string[]; tags: string[]; annotation_count: number;
   /** Citation key for LaTeX: fixed, unique, the same on every device. */
   cite_key: string;
   /** A natural-voice narration made on the Mac (narration.m4a + narration.json) is here. */
   has_audio?: boolean;
 }
 export interface Row { paper: Paper; snippet: string; }
+/** A paper in Recently Deleted: when it was deleted, and when it is deleted for good (Unix ms). */
+export interface TrashedPaper { paper: Paper; trashed_at: number; purge_at: number; }
 export interface Folder { id: string; name: string; parent: string | null; paper_count: number; }
-export interface Sidebar { all: number; starred: number; must_read: number; unread: number; folders: Folder[]; tags: string[]; smart: [string, string][]; }
+export interface Sidebar { all: number; starred: number; must_read: number; unread: number; trashed: number; folders: Folder[]; tags: string[]; smart: [string, string][]; }
 export interface Info { library: string | null; opened: boolean; error: string | null; device_id: string; device_label: string; storage: 'drive' | 'folder'; }
-export interface Source { kind: 'all' | 'starred' | 'must_read' | 'unread' | 'folder' | 'tag' | 'smart' | 'foryou'; id?: string; }
+export interface Source { kind: 'all' | 'starred' | 'must_read' | 'unread' | 'folder' | 'tag' | 'smart' | 'foryou' | 'trash'; id?: string; }
 export interface TocItem { title: string; level: number; anchor: string; }
 export interface Book { path: string; toc: TocItem[]; }
 export interface Annotation {
-  id: string; paper_id: string; kind: 'Highlight' | 'Underline' | 'Note' | 'FigureMark'; color: string; location: string;
+  id: string; paper_id: string; kind: 'Highlight' | 'Underline' | 'Note' | 'FigureMark' | 'Explanation'; color: string; location: string;
   position: string; quote: string; prefix: string; suffix: string; note: string; created: number; modified: number;
   /** A PDF highlight's place on its pages (the Apple apps'): kept as it is when the highlight is saved again. */
   spans?: string;
 }
+/** A language model's explanation of a passage (Explain on the Mac and iPhone, Explain.swift): its text is
+ *  the note, and its `color` is the model that wrote it, not a colour. One that quotes nothing is the
+ *  paper's own summary. */
+export const isExplanation = (a: Annotation) => a.kind === 'Explanation' && a.quote.trim() !== '';
 export interface PageSelection { quote: string; prefix: string; suffix: string; start: number; }
 export type CiteStyle = 'apa' | 'harvard' | 'chicago' | 'cell' | 'mla' | 'vancouver' | 'ieee' | 'ama' | 'nature' | 'science' | 'pnas' | 'acs' | 'bibtex' | 'latex' | 'ris';
 
@@ -39,11 +45,14 @@ export const api = {
   chooseLibrary: (path: string) => invoke<void>('choose_library', { path }),
   refresh: () => invoke<boolean>('refresh'),
   sidebar: () => invoke<Sidebar>('sidebar'),
+  /** Damaged records in the library's change logs (the file in ops/, its line from 1), as of the last refresh. */
+  logProblems: () => invoke<{ log: string; line: number }[]>('log_problems'),
   list: (source: Source, query: string, sort: string) => invoke<Row[]>('list', { source, query, sort }),
   paper: (id: string) => invoke<Paper | null>('paper', { id }),
   setRead: (id: string, read: boolean) => invoke<void>('set_read', { id, read }),
   setStarred: (id: string, starred: boolean) => invoke<void>('set_starred', { id, starred }),
   setMustRead: (id: string, mustRead: boolean) => invoke<void>('set_must_read', { id, mustRead }),
+  setKeepFromAi: (id: string, keep: boolean) => invoke<void>('set_keep_from_ai', { id, keep }),
   markOpened: (id: string) => invoke<void>('mark_opened', { id }),
   setTag: (id: string, tag: string, present: boolean) => invoke<void>('set_tag', { id, tag, present }),
   setMembership: (folder: string, id: string, present: boolean) => invoke<void>('set_membership', { folder, id, present }),
@@ -51,13 +60,24 @@ export const api = {
   renameFolder: (id: string, name: string) => invoke<void>('rename_folder', { id, name }),
   moveFolder: (id: string, parent: string | null) => invoke<void>('move_folder', { id, parent }),
   deleteFolder: (id: string) => invoke<void>('delete_folder', { id }),
+  /** To Recently Deleted (its files kept until it is deleted for good). */
   deletePaper: (id: string) => invoke<void>('delete_paper', { id }),
+  /** Recently Deleted, the latest first. */
+  trashedPapers: () => invoke<TrashedPaper[]>('trashed_papers'),
+  restorePaper: (id: string) => invoke<Paper>('restore_paper', { id }),
+  /** Deletes for good, its files too, on every device. */
+  deletePaperNow: (id: string) => invoke<void>('delete_paper_now', { id }),
   cite: (ids: string[], style: CiteStyle) => invoke<string>('cite', { ids, style }),
+  /** Copy with Citation: “quote” (Smith et al., 2021) and the paper's lunta:// link (`annotation`: a highlight's id, or ''). */
+  quoteWithCitation: (id: string, quote: string, annotation = '') => invoke<string>('quote_with_citation', { id, quote, annotation }),
   setCiteKey: (id: string, key: string) => invoke<string>('set_cite_key', { id, key }),
   /** .bib files kept up to date on this device: '*' (all papers) or folder id -> path. */
   bibFiles: () => invoke<Record<string, string>>('bib_files'),
   setBibFile: (source: string, path: string | null) => invoke<void>('set_bib_file', { source, path }),
   updateBibFiles: () => invoke<Record<string, string>>('update_bib_files'),
+  notesFolder: () => invoke<string | null>('notes_folder'),
+  setNotesFolder: (path: string | null) => invoke<void>('set_notes_folder', { path }),
+  updateNotesFolder: () => invoke<string>('update_notes_folder'),
   /** In the library at once (`adding`: its details, PDF and reading view come as "adding" events), or the one there (`existing`). */
   addPaper: (input: string) => invoke<{ paper: Paper; note: string | null; existing: boolean; adding: boolean }>('add_paper', { input }),
   retryAdd: (id: string, input: string) => invoke<void>('retry_add', { id, input }),
@@ -81,8 +101,11 @@ export const api = {
     invoke<Annotation>('add_highlight', { id, selection, color, note }),
   saveAnnotation: (annotation: Annotation) => invoke<Annotation>('save_annotation', { annotation }),
   deleteAnnotation: (paper: string, id: string) => invoke<void>('delete_annotation', { paper, id }),
-  positionLatest: (id: string) => invoke<{ offset: number; device: string; mine: boolean } | null>('position_latest', { id }),
+  positionLatest: (id: string) => invoke<{ offset: number; device: string; mine: boolean; from: string | null } | null>('position_latest', { id }),
   positionSave: (id: string, offset: number) => invoke<void>('position_save', { id, offset }),
+  /** The PDF's page last read on any device (0 is the first); `from`: "your Mac", null if this device's. */
+  positionPageLatest: (id: string) => invoke<{ page: number; mine: boolean; from: string | null } | null>('position_page_latest', { id }),
+  positionPageSave: (id: string, page: number) => invoke<void>('position_page_save', { id, page }),
 };
 
 export interface SmartFolder {

@@ -68,7 +68,8 @@ extension ReaderAssets {
           ' font: 12px -apple-system, sans-serif; color: rgba(127,127,127,.85); z-index: 10; }' +
           '#m-page-title { position: fixed; left: 50%; transform: translateX(-50%); top: ' + Math.max(2, top - 30) + 'px; max-width: 70vw; text-align: center;' +
           ' white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; -webkit-user-select: none; user-select: none;' +
-          ' font: 12px -apple-system, sans-serif; color: rgba(127,127,127,.85); z-index: 10; }';
+          ' font: 12px -apple-system, sans-serif; color: rgba(127,127,127,.85); z-index: 10; transition: opacity .22s; }' +
+          'html:not(.m-bars-hidden) #m-page-title { opacity: 0; }';
         document.documentElement.classList.add('m-paged');
         if (!label.parentNode) document.documentElement.appendChild(label);
         heading.textContent = pageTitle;
@@ -390,6 +391,7 @@ final class PageMessageHandler: NSObject, WKScriptMessageHandler {
     fileprivate var snap: DispatchWorkItem?
     #endif
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+        guard m.fromReaderPage else { return }   // never a frame inside the paper
         #if os(iOS)
         if let d = m.body as? [String: Any], let n = d["page"] as? Int, let v = m.webView {
             Self.show(page: n, in: v, animated: d["smooth"] as? Bool ?? false, keep: d["keep"] as? Bool ?? false)

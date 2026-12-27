@@ -62,6 +62,10 @@ fun HomeScreen(model: AppModel) {
                             DropdownMenuItem({ Text("Check a reference list…") }, { menu = false; model.checks.asking = true }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.FactCheck, null) })
                             DropdownMenuItem({ Text("Check for retractions and published versions") }, { menu = false; model.checks.checkLibrary() }, leadingIcon = { Icon(Icons.Filled.Report, null) })
                             DropdownMenuItem({ Text("Tidy library…") }, { menu = false; model.tidy.show() }, leadingIcon = { Icon(Icons.Filled.CleaningServices, null) })
+                            // what agents on a computer (Claude, Codex…) changed, synced here: once there is some
+                            if (model.library?.hasAgentChanges() == true) {
+                                DropdownMenuItem({ Text("Agent changes…") }, { menu = false; model.push(Screen.AgentChanges) }, leadingIcon = { Icon(Icons.Filled.AutoAwesome, null) })
+                            }
                         }
                     }
                     IconButton({ settings = true }) { Icon(Icons.Filled.Settings, "Settings") }
@@ -80,6 +84,8 @@ fun HomeScreen(model: AppModel) {
                 item { PlaceRow(Icons.Outlined.StarOutline, "Starred", model.count(Place.Starred)) { model.push(Screen.Papers(Place.Starred)) } }
                 item { PlaceRow(Icons.Outlined.BookmarkBorder, "Must Read", model.count(Place.MustRead)) { model.push(Screen.Papers(Place.MustRead)) } }
                 item { PlaceRow(Icons.Outlined.MarkEmailUnread, "Unread", model.count(Place.Unread)) { model.push(Screen.Papers(Place.Unread)) } }
+                // only while it has papers
+                if (model.trashed.isNotEmpty()) item { PlaceRow(Icons.Outlined.Delete, "Recently Deleted", model.trashed.size) { model.push(Screen.Trash) } }
                 item { PlaceRow(Icons.Outlined.AutoAwesome, "New for You", model.forYou.newCount.takeIf { it > 0 }) { model.push(Screen.Papers(Place.ForYou)) } }
 
                 item { SectionHeader("Folders") { IconButton({ newFolder = "" }) { Icon(Icons.Filled.CreateNewFolder, "New folder") } } }
@@ -220,6 +226,25 @@ private fun PlaceRow(
     }
 }
 
+/** Damaged records in the library's change logs (core log_problems, read again with each sync): a line
+ *  saying so, and each one's file and line under Show details. Nothing when all is well. */
+@Composable
+private fun LogProblemsNote(problems: List<uniffi.lunta_core.LogProblem>) {
+    if (problems.isEmpty()) return
+    var open by remember { mutableStateOf(false) }
+    val n = problems.size
+    Text(
+        (if (n == 1) "1 damaged record" else "$n damaged records") +
+            " in the library’s change log. Nothing was lost on this device, but changes in them weren’t applied.",
+        Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    TextButton({ open = !open }, contentPadding = PaddingValues(0.dp)) { Text(if (open) "Hide details" else "Show details") }
+    if (open) for (p in problems) {
+        Text("ops/${p.log}, line ${p.line}", style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsSheet(model: AppModel, onChooseDevices: () -> Unit, onDismiss: () -> Unit) {
@@ -234,6 +259,7 @@ private fun SettingsSheet(model: AppModel, onChooseDevices: () -> Unit, onDismis
             }
             Text(where, style = MaterialTheme.typography.bodyLarge)
             Text("${model.papers.size} papers", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            LogProblemsNote(model.logProblems)
             if (model.librarySync != null) {
                 val last = if (model.lastSyncMs == 0L) "never" else DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(model.lastSyncMs))
                 Text("Last sync: $last", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

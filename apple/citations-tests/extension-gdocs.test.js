@@ -320,7 +320,7 @@ test('the background script: Google sign-in, the Docs API over fetch, Lunta’s 
   const api = new FakeDocsAPI({ paragraphs: [P('Some text.'), P(link('Refs', BIB))] });
   const lunta = fakeLunta(LIB);
   const DOC = 'abcdefghijklmnopqrstuvwxyz0123';
-  let consented = false, tokenN = 0, valid = new Set(), luntaRoutes = true;
+  let consented = false, tokenN = 0, revoked = [], valid = new Set(), luntaRoutes = true;
   const flows = [], pickers = [];
   // drive.file: Google opens for Lunta only the documents given to it in the picker
   const given = new Set();
@@ -349,10 +349,11 @@ test('the background script: Google sign-in, the Docs API over fetch, Lunta’s 
       if (route.startsWith('/search')) return json(200, [item('a', LIB.a)]);
       if (route === '/bibliography') return json(200, await lunta.bibliography(JSON.parse(init.body)));
     }
-    if (url.startsWith('https://oauth2.googleapis.com/revoke')) return json(200, {});
+    if (url.startsWith('https://oauth2.googleapis.com/revoke')) { revoked.push({ url, method: init.method, type: h['Content-Type'], body: String(init.body || '') }); return json(200, {}); }
     throw new TypeError('fetch failed: ' + url);
   };
   const session = {}, local = {};
+  const drop = (o, k) => (Array.isArray(k) ? k : [k]).forEach((x) => { delete o[x]; });
   const grants = () => JSON.parse(JSON.stringify(local.grantedDocs || []));   // plain arrays across the vm boundary
   const chrome = {
     identity: {
@@ -384,8 +385,8 @@ test('the background script: Google sign-in, the Docs API over fetch, Lunta’s 
       }
     },
     storage: {
-      session: { get: async (k) => ({ [k]: session[k] }), set: async (o) => Object.assign(session, o), remove: async (k) => { delete session[k]; } },
-      local: { get: async (k) => ({ [k]: local[k] }), set: async (o) => Object.assign(local, o), remove: async (k) => { delete local[k]; } }
+      session: { get: async (k) => ({ [k]: session[k] }), set: async (o) => Object.assign(session, o), remove: async (k) => drop(session, k) },
+      local: { get: async (k) => ({ [k]: local[k] }), set: async (o) => Object.assign(local, o), remove: async (k) => drop(local, k) }
     }
   };
   const ctx = { chrome, fetch, LuntaCite: C, LuntaDocs: D, makeLuntaGDocs, LUNTA_GOOGLE_CLIENT_ID: 'test-client.apps.googleusercontent.com',
@@ -464,8 +465,16 @@ test('the background script: Google sign-in, the Docs API over fetch, Lunta’s 
   // disconnect: forgotten, the documents given too
   assert.equal((await ask({ op: 'state', docId: DOC })).error, undefined);
   assert.deepEqual(grants(), [DOC]);
+  local.luntaClaims = JSON.stringify({ ['h1:' + '0'.repeat(32)]: 'right' });
+  local.luntaClaimsKey = 'f'.repeat(64);
+  const lastToken = 'tok' + tokenN;
   await ask({ op: 'disconnect' });
   assert.deepEqual(grants(), []);
+  // Check Citations' decisions are forgotten too
+  assert.deepEqual([local.luntaClaims, local.luntaClaimsKey], [undefined, undefined]);
+  // the token is revoked in a form body, not in the address
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(revoked, [{ url: 'https://oauth2.googleapis.com/revoke', method: 'POST', type: 'application/x-www-form-urlencoded', body: 'token=' + lastToken }]);
   consented = false;
   assert.equal((await ask({ op: 'status' })).connected, false);
 });

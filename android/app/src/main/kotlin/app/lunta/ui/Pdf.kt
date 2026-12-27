@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
@@ -25,8 +26,13 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import app.lunta.AppModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -40,6 +46,50 @@ fun PdfReader(model: AppModel, paper: Paper) {
     val path = remember(paper.id) { model.library?.filePath(paper.id, FileKind.PDF) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var overflow by remember { mutableStateOf(false) }
+    // the page read, kept with the reading position (data/Positions.kt) and offered on the other
+    // devices: the page at the top of the screen
+    val list = rememberLazyListState()
+    var pages by remember { mutableIntStateOf(0) }
+    // pages are saved once the page to open at is settled: the first page would otherwise become
+    // the newest, on every device
+    var settled by remember { mutableStateOf(false) }
+    var offer by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    var note by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(paper.id, pages) {
+        if (pages == 0 || settled) return@LaunchedEffect
+        val spot = withContext(Dispatchers.IO) { model.positions?.latestPage(paper.id) }
+        settled = true
+        if (spot == null || spot.page <= 0 || spot.page >= pages || list.firstVisibleItemIndex == spot.page) return@LaunchedEffect
+        val from = spot.from
+        if (from != null) {
+            // "Continue on page 12 (from your Mac)"
+            offer = spot.page to from
+            delay(12_000)
+            if (offer?.first == spot.page) offer = null
+        } else if (list.firstVisibleItemIndex == 0) {
+            list.scrollToItem(spot.page)
+            note = "Continuing on page ${spot.page + 1}"
+            delay(3000)
+            note = null
+        }
+    }
+    LaunchedEffect(paper.id) {
+        snapshotFlow { list.firstVisibleItemIndex }.collectLatest { p ->
+            if (offer?.first == p) offer = null
+            if (!settled) return@collectLatest
+            delay(2000)
+            withContext(Dispatchers.IO) { model.positions?.savePage(paper.id, p) }
+        }
+    }
+    // leaving the app or the PDF: the page now (on the app's scope, which outlives this screen)
+    fun savePage() {
+        if (!settled) return
+        val p = list.firstVisibleItemIndex
+        model.scope.launch { withContext(Dispatchers.IO) { model.positions?.savePage(paper.id, p) } }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { savePage() }
+    DisposableEffect(paper.id) { onDispose { savePage() } }
     BackHandler { model.pop() }
     Scaffold(
         topBar = {
@@ -66,13 +116,28 @@ fun PdfReader(model: AppModel, paper: Paper) {
         if (path == null) {
             Box(Modifier.padding(pad).fillMaxSize(), contentAlignment = Alignment.Center) { Text("The PDF isn't on this device yet.") }
         } else {
-            PdfPages(File(path), zoom, Modifier.padding(pad).fillMaxSize())
+            Box(Modifier.padding(pad).fillMaxSize()) {
+                PdfPages(File(path), zoom, list, { pages = it }, Modifier.fillMaxSize())
+                offer?.let { (page, from) ->
+                    Surface(Modifier.align(Alignment.TopCenter).padding(16.dp), shape = MaterialTheme.shapes.large, tonalElevation = 6.dp, shadowElevation = 3.dp) {
+                        Row(Modifier.padding(start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            TextButton({ offer = null; scope.launch { list.scrollToItem(page) } }) { Text("Continue on page ${page + 1} (from $from)") }
+                            IconButton({ offer = null }) { Icon(Icons.Filled.Close, "Stay here") }
+                        }
+                    }
+                }
+                note?.let { n ->
+                    Surface(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(24.dp), shape = MaterialTheme.shapes.large, tonalElevation = 6.dp, shadowElevation = 3.dp) {
+                        Text("🔖  $n", Modifier.padding(horizontal = 16.dp, vertical = 10.dp), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun PdfPages(file: File, zoom: Float, modifier: Modifier) {
+private fun PdfPages(file: File, zoom: Float, list: LazyListState, onPages: (Int) -> Unit, modifier: Modifier) {
     val renderer by produceState<PdfRenderer?>(null, file) {
         value = withContext(Dispatchers.IO) { runCatching { PdfRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)) }.getOrNull() }
     }
@@ -81,12 +146,13 @@ private fun PdfPages(file: File, zoom: Float, modifier: Modifier) {
     if (r == null) { Box(modifier, contentAlignment = Alignment.Center) { CircularProgressIndicator() }; return }
     val lock = remember(r) { Mutex() }
     val pageCount = remember(r) { r.pageCount }
+    LaunchedEffect(r) { onPages(pageCount) }
     val density = LocalDensity.current
     val screenW = LocalConfiguration.current.screenWidthDp.dp
     val pageW = screenW * zoom
     val px = with(density) { pageW.roundToPx() }
     Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant).horizontalScroll(rememberScrollState())) {
-        LazyColumn(Modifier.width(pageW), state = rememberLazyListState(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        LazyColumn(Modifier.width(pageW), state = list, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items(pageCount) { i ->
                 val bmp by produceState<Bitmap?>(null, i, px) {
                     value = withContext(Dispatchers.Default) {

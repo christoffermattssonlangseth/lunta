@@ -20,9 +20,40 @@ fn summary_prompt_has_title_source_and_ask() {
 
 #[test]
 fn source_hash_is_the_apple_apps() {
-    // SHA256("hello") = 2cf24dba5fb0a30e26e83b2ac5b9e29e…; Swift keeps the first 12 bytes
-    assert_eq!(source_hash("hello"), "2cf24dba5fb0a30e26e83b2a");
+    // SHA256("summary-v2\nhello") = 102314ecf9835118feec62eb…; Swift keeps the first 12 bytes
+    assert_eq!(SUMMARY_VERSION, 2);
+    assert_eq!(source_hash("hello"), "102314ecf9835118feec62eb");
     assert_eq!(source_hash("hello").len(), 24);
+    // of the abstract part alone: the rest of the source doesn't change the key
+    assert_eq!(source_hash("Abstract:\nWe did.\n\nFrom the discussion:\nIt worked."), "3ec9c939c69191384960538f");
+    assert_eq!(source_hash("Abstract:\nWe did.\n\nFrom the conclusion:\nOther words."), "3ec9c939c69191384960538f");
+    // 1.4.3 and before: SHA256 of the source alone (2cf24dba… for "hello"), so those are made again
+    assert_ne!(source_hash("hello"), "2cf24dba5fb0a30e26e83b2a");
+}
+
+#[test]
+fn summary_source_is_the_abstract_when_there_is_one() {
+    let full = "Abstract:\nWe did X.\nThen Y.\n\nFrom the end of the introduction (the aims):\nHere we ask.\n\nFrom the discussion:\nIt worked.";
+    assert_eq!(summary_source(full), "Abstract:\nWe did X.\nThen Y.");
+    assert!(summary_from_abstract(full));
+    let none = "The beginning of the paper:\nWe did X.";
+    assert_eq!(summary_source(none), none);
+    assert!(!summary_from_abstract(none));
+}
+
+#[test]
+fn summary_instructions_are_the_evaluations_best() {
+    // abstract + careful + greedy (eval/summaries/README.md): 1.4.3's instructions, then the careful wording
+    assert_eq!(SUMMARY_INSTRUCTIONS, format!("{SUMMARY_INSTRUCTIONS_V1} {SUMMARY_CAREFUL}"));
+    assert_eq!(SUMMARY_TEMPERATURE, 0.0);
+}
+
+#[test]
+fn summary_note_says_from_what() {
+    assert_eq!(super::ai_summary_note("qwen3-4b".into(), "Abstract:\nWe did.".into()),
+        "Made on device by the open model (Qwen3 4B) from the abstract. It can be wrong: check it against the paper.");
+    assert_eq!(super::ai_summary_note("qwen3-1.7b".into(), "The beginning of the paper:\nWe did.".into()),
+        "Made on device by the open model (Qwen3 1.7B). It can be wrong: check it against the paper.");
 }
 
 #[test]
@@ -73,7 +104,7 @@ fn paper(id: &str, title: &str, abs: &str) -> Paper {
         id: id.into(),
         meta: PaperMeta { title: title.into(), authors: vec!["Smith, J".into(), "Doe, A".into()], date: "2021-02".into(), journal: "J Things".into(), abstract_text: abs.into(), ..Default::default() },
         added: 0, modified: 0, has_pdf: false, has_epub: true, has_audio: false, read: false, starred: true, must_read: false,
-        collections: vec![], tags: vec!["growth".into()], annotation_count: 0, cite_key: String::new(),
+        collections: vec![], tags: vec!["growth".into()], annotation_count: 0, cite_key: String::new(), keep_from_ai: false,
     }
 }
 

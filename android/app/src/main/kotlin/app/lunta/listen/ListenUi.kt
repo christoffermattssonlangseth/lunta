@@ -48,6 +48,7 @@ class ReaderListen(
 
     /** The page is ready (or loaded again): if this paper is being read, the page follows the voice. */
     fun attach() {
+        Narrator.library = model.library
         Narrator.attach(id,
             { el -> scope.launch { js("window.luntaHighlight && luntaHighlight(${JSONObject.quote(el)}) || ''") } },
             { on -> scope.launch { js("window.luntaListening && luntaListening($on) || ''") } })
@@ -69,7 +70,9 @@ class ReaderListen(
             val items = pageItems()
             if (items.isEmpty()) { model.info = "Nothing to read aloud in this paper."; return@launch }
             val from = js("window.luntaFirstVisible ? luntaFirstVisible() : ''") ?: ""
-            Narrator.start(id, paper.meta.title, items, from, recordedFiles())
+            // the paper's language (<html lang>, in reading views made since 1.4.3)
+            val lang = js("document.documentElement.lang || ''") ?: ""
+            Narrator.start(id, paper.meta.title, items, from, recordedFiles(), lang)
         }
     }
 
@@ -107,7 +110,10 @@ fun NarrationBar(onClose: () -> Unit, onDownload: () -> Unit) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
             LinearProgressIndicator({ n.progress }, Modifier.fillMaxWidth().padding(top = 0.dp).height(3.dp))
             Spacer(Modifier.height(8.dp))
-            Text(n.section.ifEmpty { "Listening" }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(n.section.ifEmpty { "Listening" }, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                IconButton({ n.highlightSentence() }) { Icon(Icons.Filled.BorderColor, "Highlight Sentence") }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (n.mode != Narrator.Mode.System) {
                     Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.primaryContainer) {
@@ -116,6 +122,10 @@ fun NarrationBar(onClose: () -> Unit, onDownload: () -> Unit) {
                     Spacer(Modifier.width(6.dp))
                 }
                 if (n.waiting && n.playing) { CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp); Spacer(Modifier.width(6.dp)) }
+                n.sleepLabel?.let {
+                    Icon(Icons.Filled.Bedtime, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(" $it  ", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Text(n.title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -125,6 +135,8 @@ fun NarrationBar(onClose: () -> Unit, onDownload: () -> Unit) {
                 Spacer(Modifier.weight(1f))
                 IconButton(onClose) { Icon(Icons.Filled.Close, "Stop listening") }
             }
+            n.highlighted?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+            n.languageNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             val d = n.download
             when {
                 d != null -> Text("Downloading the natural voice… ${mb(d.first)} of ${mb(d.second)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -165,7 +177,22 @@ private fun SpeedMenu() {
                 HorizontalDivider()
                 for (v in n.voices) DropdownMenuItem({ Text(v.name) }, { open = false; n.changeVoice(v.id) },
                     trailingIcon = { if (v.id == n.voice) Icon(Icons.Filled.Check, null) })
+            } else if (n.mode == Narrator.Mode.System && n.language != "en" && n.systemVoices.isNotEmpty()) {
+                // a paper in another language: the phone's voices for it
+                HorizontalDivider()
+                for (v in n.systemVoices.take(25)) DropdownMenuItem({ Text(v.name) }, { open = false; n.changeSystemVoice(v.name) },
+                    trailingIcon = { if (v.name == n.systemVoice) Icon(Icons.Filled.Check, null) })
             }
+            // sleep timer: pause in 15–60 minutes or at the end of the paper
+            HorizontalDivider()
+            for (m in listOf(15, 30, 45, 60)) DropdownMenuItem({ Text("Sleep in $m Minutes") }, { open = false; n.sleep(m) },
+                leadingIcon = { Icon(Icons.Filled.Bedtime, null) })
+            DropdownMenuItem({ Text("Sleep at End of Paper") }, { open = false; n.sleepAtEndOfPaper() },
+                trailingIcon = { if (n.sleepEndOfPaper) Icon(Icons.Filled.Check, null) })
+            if (n.sleepLabel != null) DropdownMenuItem({ Text("Turn Off Sleep Timer") }, { open = false; n.cancelSleep() })
+            HorizontalDivider()
+            DropdownMenuItem({ Text("Next Track Highlights Sentence") }, { n.changeNextHighlights(!n.nextHighlights) },
+                trailingIcon = { if (n.nextHighlights) Icon(Icons.Filled.Check, null) })
         }
     }
 }

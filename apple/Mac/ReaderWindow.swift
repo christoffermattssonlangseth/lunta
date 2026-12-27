@@ -48,6 +48,10 @@ struct ReaderWindow: View {
     @StateObject private var find = PaperFind()
     @State private var goToPage = 0
     @State private var exportingComments = false
+    /// Check Statistics (⋯): the reported p-values recomputed (CheckStatistics.swift).
+    @State private var checkingStatistics = false
+    @State private var connected = false
+    @State private var importingMarks = false
     @State private var pdfFinder = PDFFinder()
     @State private var showHighlights = false
     @State private var sideTab: SideTab = .contents
@@ -62,6 +66,8 @@ struct ReaderWindow: View {
     @State private var remakeRequest: RemakeRequest?
     @State private var remaking: String?
     @State private var remakeNote: String?
+    /// The PDF is a scanned image (no text layer) and there is no reading view: Recognize Text is offered.
+    @State private var scannedPDF = false
     /// The reading view was made while the PDF was being read (a paper just added): offered, the
     /// PDF stays where it is until Switch.
     @State private var readingViewReady = false
@@ -137,6 +143,7 @@ struct ReaderWindow: View {
                         HStack(spacing: 0) {
                             EpubWebView(url: chapters?.url ?? URL(fileURLWithPath: book.combined), readAccess: URL(fileURLWithPath: book.dir),
                                         fontScale: fontScale, theme: theme, paged: paged, findBar: find.shown, scrollRequest: scrollRequest, controller: controller) { id in current = id }
+                                .readerTranslation(controller)   // Translate in the selection menu (Translate.swift)
                                 .safeAreaInset(edge: .bottom) {
                                     if listening { NarrationBar(narrator: narrator) { stopListening() } }
                                 }
@@ -283,6 +290,24 @@ struct ReaderWindow: View {
                         // the PDF with the highlights, notes and ink written in, for another app or person
                         Button("Export Annotated PDF…") { Task { await model.saveAnnotatedPDF(paperID) } }
                             .disabled(paper?.hasPdf != true)
+                        // highlights and notes made in another app that are in the PDF (PDFMarks.swift)
+                        Button("Import Highlights from PDF…") { importingMarks = true }
+                            .disabled(paper?.hasPdf != true)
+                        // the abbreviations the paper defines (Glossary.swift); tapping one in the text shows it too
+                        Button("Abbreviations") { controller.webView?.evaluateJavaScript("window.luntaShowGlossary && luntaShowGlossary()") }
+                            .disabled(mode != .reading || book == nil)
+                        Divider()
+                        // the reported p-values recomputed from their test statistics (in the reading view's text)
+                        Button("Check Statistics") { checkingStatistics = true }
+                            .disabled(paper?.hasEpub != true)
+                        // Cited By, References, Similar from OpenAlex (ConnectedPapers.swift)
+                        Button("Citations & Similar Papers…") { connected = true }
+                            .disabled(paper.map(canConnect) != true)
+                        Divider()
+                        // a confidential paper: no agent or cloud model sees it (LibraryModel.setKeepFromAI)
+                        Toggle(isOn: Binding(get: { paper?.keepFromAi == true }, set: { model.setKeepFromAI([paperID], $0) })) {
+                            Label("Keep Away from AI", systemImage: "lock")
+                        }
                     } label: { Image(systemName: "ellipsis.circle") }
                     .menuIndicator(.hidden)
                     .help("More")
@@ -308,11 +333,35 @@ struct ReaderWindow: View {
             AnnotationEditor(annotation: d.annotation, draft: d) { refreshHighlights() }.environment(\.highlightUndo, undo)
         }
         .sheet(isPresented: $exportingComments) { ExportCommentsSheet(paperID: paperID).environmentObject(model) }
+        .sheet(isPresented: $connected) { ConnectedSheet(paperID: paperID).environmentObject(model) }
+        .sheet(isPresented: $importingMarks) { ImportPDFMarksSheet(paperID: paperID).environmentObject(model) }
+        .sheet(isPresented: $checkingStatistics) {
+            NavigationStack {
+                CheckStatisticsList(paperID: paperID) { text, n in
+                    checkingStatistics = false
+                    // found in the view shown (the reading view, or the PDF's own text)
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(300))
+                        find.use(findBackend)
+                        find.show(text, occurrence: n)
+                    }
+                }
+                .navigationTitle("Check Statistics")
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { checkingStatistics = false } } }
+            }
+            .frame(minWidth: 460, minHeight: 420)
+            .environmentObject(model)
+        }
         .onChange(of: paper?.annotationCount) { refreshHighlights() }
+        .task(id: "\(model.fileURL(paperID, .pdf)?.path ?? "")|\(paper?.hasEpub == true)") {
+            if let url = model.fileURL(paperID, .pdf), paper?.hasEpub != true { scannedPDF = await TextRecognition.isScanned(url) } else { scannedPDF = false }
+        }
         .onChange(of: highlightMode) { _, on in controller.setHighlightMode(on, color: hlColor) }
         .onChange(of: showsFigurePanel, initial: true) { _, on in controller.setFigurePanel(on) }
         .onChange(of: highlightModeColor) { controller.setHighlightMode(highlightMode, color: hlColor) }
         .onAppear { model.readerOpened(paperID, reader: readerID); undoButtons.watch(undo) }
+        // Handoff: the iPhone or iPad can open this paper (PaperActivity.swift)
+        .advertisesReading(paperID, title: paper?.meta.title ?? "", keptFromAI: paper?.keepFromAi == true)
         .showsPendingHighlight(paperID) { pdfOnly, delay in if !pdfOnly || mode == .pdf { showPendingHighlight(after: delay) } }
         .onDisappear { model.readerClosed(paperID, reader: readerID); position.stop(paperID, model: model, controller: controller); summary.stop() }
         .onChange(of: summariesOn) { _, on in summary.setEnabled(on) }
@@ -367,6 +416,10 @@ struct ReaderWindow: View {
             ask.selection = { [weak controller] in await controller?.selectedText() }
             wireAskToPaper(ask, controller, inReadingView: mode == .reading)
             pdfFinder.highlighter = pdfHighlights
+            pdfHighlights.onTranslate = { text, rect in
+                guard let t = TranslationRequest.trimmed(text) else { return }
+                controller.translation = TranslationRequest(text: t, source: .pdf, rect: rect)
+            }
             position.onSettled = { [weak find] in find?.pageSettled() }
             // warm up the natural voice so Listen starts right away
             if KokoroLive.shared.installed { Task { _ = await KokoroLive.shared.start() } }
@@ -405,10 +458,33 @@ struct ReaderWindow: View {
         ContentUnavailableView {
             Label("No reading view", systemImage: "book")
         } description: {
-            Text(error)
+            if scannedPDF {
+                Text("This PDF is a scanned image with no text. Recognize Text reads its pages on this Mac, then makes the reading view from them; nothing is uploaded.")
+            } else {
+                Text(error)
+            }
         } actions: {
             if model.paper(paperID)?.hasEpub == true { Button("Try Again") { self.error = nil; Task { await load() } } }
+            else if scannedPDF { Button(remaking ?? "Recognize Text") { recognizeText() }.disabled(remaking != nil) }
             else { Button(remaking ?? "Make Reading View") { askRemake() }.disabled(remaking != nil) }
+        }
+    }
+
+    /// Recognize Text: the scanned PDF's pages read on this Mac (Vision), page by page, then its
+    /// reading view made from the text; it is shown when it's there (`luntaReadingViewMade`).
+    private func recognizeText() {
+        remakeNote = nil
+        remaking = "Recognizing text…"
+        Task {
+            let ok = await model.recognizeText(paperID) { done, pages in
+                remaking = done < pages ? "Recognizing text: page \(done) of \(pages)…" : "Making the reading view…"
+            }
+            model.reload()
+            remaking = nil
+            let note = ok ? "Reading view ready, made from the recognized text." : "Couldn’t recognize text in this PDF."
+            remakeNote = note
+            try? await Task.sleep(for: .seconds(6))
+            if remakeNote == note { remakeNote = nil }
         }
     }
 
@@ -419,6 +495,7 @@ struct ReaderWindow: View {
             PDFReader(url: url, paperID: paperID, highlighter: pdfHighlights, onEdit: { editingAnnotation = $0 }, onNote: { noteDraft = $0 },
                       highlightModeColor: highlightMode ? hlColor : nil, onExitHighlightMode: { highlightMode = false })
                 .id(pdfArrived)
+                .readerTranslation(controller, source: .pdf)   // Translate in the PDF's menu (Translate.swift)
         } else if model.paper(paperID)?.hasPdf == true, let pdfProblem {
             ContentUnavailableView {
                 Label("PDF Not Downloaded", systemImage: "icloud.slash")
@@ -568,6 +645,13 @@ struct ReaderWindow: View {
             try? await Task.sleep(for: delay)
             // a passage (Check Citations): found with the find bar
             if let words = HighlightJump.takeFind(paperID) { find.open(); find.query = words; return }
+            // a figure (the figure grid): in the reading view (switched to first)
+            if let f = HighlightJump.takeFigure(paperID) {
+                guard book != nil else { return }
+                if mode != .reading { mode = .reading; try? await Task.sleep(for: .milliseconds(800)) }
+                controller.showFigure(f)
+                return
+            }
             guard let id = HighlightJump.take(paperID), let a = model.annotations(paperID).first(where: { $0.id == id }) else { return }
             if mode == .pdf { pdfHighlights.show(a) } else { controller.showAnnotation(a.id) }
         }
@@ -618,9 +702,15 @@ struct ReaderWindow: View {
             guard !items.isEmpty else { return }
             // natural (neural) narration when it has been rendered, otherwise the system voice
             let title = model.paper(paperID)?.meta.title ?? ""
+            // the paper's language: not English, its own system voice (the natural voice is English);
+            // English too when the Mac has no voice for it (with a note under the player)
+            let language = await controller.pageLanguage()
+            narrator.setLanguage(language)
+            if narrator.language != "en" {
+                narrator.load(items, title: title)
             // (a book read chapter by chapter is read one chapter at a time: a narration rendered
             // for the whole book doesn't follow its pages)
-            if chapters == nil, await model.loadNeuralNarration(paperID, into: narrator, pageItems: items) {
+            } else if chapters == nil, await model.loadNeuralNarration(paperID, into: narrator, pageItems: items) {
                 // a full natural-voice narration was rendered earlier
             } else if KokoroLive.shared.installed {
                 // natural voice, made paragraph by paragraph as it plays
@@ -670,7 +760,9 @@ struct ReaderWindow: View {
     private var chapterEnd: (() -> Void)? {
         guard chapters != nil else { return nil }
         return { [weak chapters, weak controller, weak narrator] in
-            guard let chapters, let controller, let narrator, chapters.current + 1 < chapters.parts.count else { return }
+            guard let chapters, let controller, let narrator else { return }
+            // the book's last chapter read: as at a paper's end (sleep timer, listening queue)
+            guard chapters.current + 1 < chapters.parts.count else { NowPlaying.shared.paperEnded(narrator); return }
             Task {
                 guard await chapters.open(chapters.current + 1, then: .top, hop: .read) else { return }
                 let items = await controller.narrationItems()
@@ -722,6 +814,7 @@ struct EpubWebView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
+        cfg.onlyLuntasScripts()   // the paper's own scripts never run (ReaderLinks.swift)
         cfg.userContentController.addUserScript(WKUserScript(source: ReaderAssets.styleScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         cfg.userContentController.addUserScript(WKUserScript(source: ReaderAssets.trackingJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         cfg.userContentController.addUserScript(WKUserScript(source: ReaderAssets.narrationJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
@@ -802,6 +895,7 @@ struct EpubWebView: NSViewRepresentable {
         var applied: PagedState?
         init(onPosition: @escaping (String) -> Void) { self.onPosition = onPosition }
         func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+            guard m.fromReaderPage else { return }   // never a frame inside the paper
             if let id = m.body as? String { onPosition(id) }
         }
     }

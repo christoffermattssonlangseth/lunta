@@ -551,7 +551,7 @@ pub fn is_citation_at(text: &str, offset: usize) -> bool {
     citation_at(text, offset).is_some()
 }
 
-fn fold(s: &str) -> String {
+pub(crate) fn fold(s: &str) -> String {
     s.chars()
         .map(|c| match c {
             'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a',

@@ -554,7 +554,7 @@ impl<'a> JatsConverter<'a> {
                 if ch.attr("ext-link-type") == Some("doi") && !href.starts_with("http") {
                     href = format!("https://doi.org/{href}");
                 }
-                if !(href.starts_with("http") || href.starts_with("mailto:") || href.starts_with("ftp")) {
+                if !super::sanitize::safe_link(&href) {
                     return self.inline(ch);
                 }
                 format!("<a href=\"{}\">{}</a>", esc(&href), self.inline(ch))
@@ -675,21 +675,7 @@ impl<'a> JatsConverter<'a> {
     }
 
     fn mathml(&self, m: Node<'a>, display: bool) -> String {
-        let mut s = format!("<math xmlns=\"{MATH_NS}\"");
-        if display {
-            s += " display=\"block\"";
-        }
-        for (k, v) in m.attrs() {
-            if ["id", "display", "xmlns"].contains(&k.as_str()) {
-                continue;
-            }
-            s += &format!(" {k}=\"{}\"", esc(v));
-        }
-        s += ">";
-        for c in m.children() {
-            serialize(c, &mut s);
-        }
-        s + "</math>"
+        super::sanitize::math(m, display, true)
     }
 
     /// There is no TeX → MathML converter; keep the source readable.
@@ -1160,30 +1146,3 @@ fn has_section_ancestor(n: Node, stop: Node) -> bool {
     false
 }
 
-fn serialize(n: Node, s: &mut String) {
-    if n.is_text() {
-        s.push_str(&esc(n.text()));
-        return;
-    }
-    s.push('<');
-    s.push_str(n.name());
-    for (k, v) in n.attrs() {
-        if k == "id" {
-            continue;
-        }
-        // EPUB's MathML schema rejects displaystyle on most elements other than these
-        if k == "displaystyle" && !["mstyle", "mtable", "math"].contains(&n.name()) {
-            continue;
-        }
-        s.push_str(&format!(" {k}=\"{}\"", esc(v)));
-    }
-    if !n.has_children() {
-        s.push_str("/>");
-        return;
-    }
-    s.push('>');
-    for c in n.children() {
-        serialize(c, s);
-    }
-    s.push_str(&format!("</{}>", n.name()));
-}

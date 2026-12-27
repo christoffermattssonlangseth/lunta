@@ -19,6 +19,10 @@ pub enum Kind {
     WebPage,
     /// A blog post (CSL `post-weblog`).
     BlogPost,
+    /// A release of a piece of software (CSL `software`, BibTeX `@software`, RIS `COMP`): a
+    /// Zenodo or DataCite software DOI, or a software version kept with its paper (`software`),
+    /// its version in `volume` and the day it was used in `accessed`.
+    Software,
     Other,
 }
 
@@ -39,6 +43,7 @@ pub fn from_type(t: &str) -> Option<Kind> {
         "standard" | "standard-series" => Standard,
         "webpage" | "web-page" | "online" | "electronic" | "www" | "website" | "post" => WebPage,
         "post-weblog" | "blog-post" | "blogpost" | "blog" => BlogPost,
+        "software" | "computer-program" | "computerprogram" | "computer_program" | "comp" => Software,
         _ => Other,
     })
 }
@@ -517,6 +522,8 @@ mod tests {
             ("webpage", Kind::WebPage),
             ("post-weblog", Kind::BlogPost),
             ("online", Kind::WebPage),
+            ("software", Kind::Software),
+            ("computerProgram", Kind::Software),
             ("peer-review", Kind::Other),
         ] {
             assert_eq!(from_type(t), Some(k), "{t}");

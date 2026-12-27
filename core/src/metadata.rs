@@ -341,6 +341,241 @@ pub(crate) fn get_page(url: &str) -> Result<(String, String, Vec<u8>)> {
     Ok((final_url, content_type, body))
 }
 
+/// What a conditional GET brought: the page, or `not_modified` (HTTP 304: as it was when the
+/// validators were given).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ConditionalPage {
+    /// the address after redirects
+    pub url: String,
+    pub not_modified: bool,
+    pub content_type: String,
+    pub body: Vec<u8>,
+    /// the validators to give next time ("" when the server gave none)
+    pub etag: String,
+    pub last_modified: String,
+}
+
+/// A site's feed (or the page to find it in), fetched straight from the site with the same agent
+/// and User-Agent, given up after `limit`. With `etag` / `last_modified` from the last time the
+/// request is conditional (If-None-Match, If-Modified-Since): a feed that hasn't changed answers
+/// 304 and nothing is downloaded. For the sites you follow in New for You (foryou/feeds.rs).
+/// Whether an address is on the public web: http(s), and its host is no name or number for this
+/// computer or a private network (localhost, 10/8, 192.168/16, a router's link-local address,
+/// IPv6's own ranges). A site's feed, or a redirect, then can't point Lunta at a printer, a router
+/// or a service on this computer.
+pub(crate) fn public_web_address(url: &str) -> std::result::Result<(), String> {
+    use std::net::{IpAddr, ToSocketAddrs};
+    let (scheme, rest) = url.split_once("://").ok_or("not a web address")?;
+    let port = match scheme.to_ascii_lowercase().as_str() {
+        "https" => 443,
+        "http" => 80,
+        _ => return Err("not a web address".into()),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+        let (h, after) = v6.split_once(']').ok_or("not a web address")?;
+        (h.to_string(), after.strip_prefix(':').and_then(|p| p.parse().ok()).unwrap_or(port))
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), p.parse().map_err(|_| "not a web address")?),
+            None => (authority.to_string(), port),
+        }
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() || host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") || host.ends_with(".internal") {
+        return Err(format!("{host} is on this computer or its network"));
+    }
+    let addrs: Vec<IpAddr> = (host.as_str(), port).to_socket_addrs().map_err(|_| format!("Couldn't find {host}"))?.map(|a| a.ip()).collect();
+    if addrs.is_empty() || addrs.iter().any(|ip| private_ip(*ip)) {
+        return Err(format!("{host} is on this computer or its network"));
+    }
+    Ok(())
+}
+
+/// An address on this computer or a private network (loopback, 10/8, 172.16/12, 192.168/16,
+/// link-local such as 169.254.169.254, 100.64/10, 198.18/15, IPv6 loopback, unique-local and
+/// link-local, and IPv4 ones written as IPv6).
+fn private_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    let v4 = |a: std::net::Ipv4Addr| {
+        let o = a.octets();
+        a.is_loopback() || a.is_private() || a.is_link_local() || a.is_unspecified() || a.is_broadcast() || a.is_multicast()
+            || o[0] == 0 || (o[0] == 100 && (64..128).contains(&o[1])) || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+    };
+    match ip {
+        IpAddr::V4(a) => v4(a),
+        IpAddr::V6(a) => {
+            let s = a.segments();
+            a.is_loopback() || a.is_unspecified() || a.is_multicast() || (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80
+                || a.to_ipv4_mapped().is_some_and(v4)
+        }
+    }
+}
+
+/// Resolves a host as usual, then refuses it when any of its addresses is on this computer or a
+/// private network. It is what the connection is made to, so a name that answered with a public
+/// address when `public_web_address` asked and with 127.0.0.1 a moment later (DNS rebinding)
+/// isn't connected to. TLS still checks the certificate against the host name in the address.
+/// The proxy you set up (HTTPS_PROXY) is asked as it is.
+type Lookup = fn(&ureq::http::Uri, &ureq::config::Config, ureq::unversioned::transport::NextTimeout) -> std::result::Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error>;
+
+#[derive(Debug)]
+struct PublicOnly(Lookup);
+
+impl ureq::unversioned::resolver::Resolver for PublicOnly {
+    fn resolve(&self, uri: &ureq::http::Uri, config: &ureq::config::Config, timeout: ureq::unversioned::transport::NextTimeout) -> std::result::Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        let addrs = (self.0)(uri, config, timeout)?;
+        let host = uri.host().unwrap_or("").trim_start_matches('[').trim_end_matches(']');
+        if config.proxy().is_some_and(|p| p.host().trim_start_matches('[').trim_end_matches(']').eq_ignore_ascii_case(host)) {
+            return Ok(addrs);
+        }
+        if addrs.is_empty() || addrs.iter().any(|a| private_ip(a.ip())) {
+            return Err(ureq::Error::Io(std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("{host} is on this computer or its network"))));
+        }
+        Ok(addrs)
+    }
+}
+
+fn default_resolve(uri: &ureq::http::Uri, config: &ureq::config::Config, timeout: ureq::unversioned::transport::NextTimeout) -> std::result::Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+    use ureq::unversioned::resolver::Resolver;
+    ureq::unversioned::resolver::DefaultResolver::default().resolve(uri, config, timeout)
+}
+
+/// The agent for the public web only (site feeds): `agent()`'s settings, connecting only to the
+/// public addresses its resolver allows.
+fn public_agent() -> &'static ureq::Agent {
+    static A: OnceLock<ureq::Agent> = OnceLock::new();
+    A.get_or_init(|| {
+        let config = ureq::Agent::config_builder()
+            .tls_config(crate::tls::config())
+            .timeout_global(Some(Duration::from_secs(30)))
+            .timeout_connect(Some(Duration::from_secs(8)))
+            .build();
+        ureq::Agent::with_parts(config, ureq::unversioned::transport::DefaultConnector::default(), PublicOnly(default_resolve))
+    })
+}
+
+/// "scheme://host:port" of an address, lowercased, the port given when it is the scheme's.
+fn origin_of(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let scheme = scheme.to_ascii_lowercase();
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h).to_ascii_lowercase();
+    let default = match scheme.as_str() {
+        "https" => ":443",
+        "http" => ":80",
+        _ => "",
+    };
+    let has_port = match authority.strip_prefix('[') {
+        Some(v6) => v6.contains("]:"),
+        None => authority.contains(':'),
+    };
+    if has_port { format!("{scheme}://{authority}") } else { format!("{scheme}://{authority}{default}") }
+}
+
+/// A feed or page from the public web, following at most five redirects, each checked with
+/// `public_web_address` and connected only to public addresses (`public_agent`).
+pub(crate) fn get_conditional(url: &str, etag: &str, last_modified: &str, limit: Duration) -> Result<ConditionalPage> {
+    follow_redirects(url, etag, last_modified, |at, etag, modified| {
+        public_web_address(at).map_err(CoreError::Network)?;
+        get_conditional_once(at, etag, modified, limit)
+    })
+}
+
+/// Asks `hop` for the address and the redirects it gives, at most five. The validators (an ETag
+/// and Last-Modified from this site the last time) go only to the address's own origin: a
+/// redirect to another site isn't given them, and validators that came from another site's
+/// answer aren't kept (they would go to this one next time).
+fn follow_redirects(url: &str, etag: &str, last_modified: &str, mut hop: impl FnMut(&str, &str, &str) -> Result<Hop>) -> Result<ConditionalPage> {
+    let home = origin_of(url);
+    let mut at = url.to_string();
+    for _ in 0..=5 {
+        let same = origin_of(&at) == home;
+        let (e, m) = if same { (etag, last_modified) } else { ("", "") };
+        match hop(&at, e, m)? {
+            Hop::Page(mut p) => {
+                if !same {
+                    p.etag.clear();
+                    p.last_modified.clear();
+                }
+                return Ok(p);
+            }
+            Hop::Redirect(next) => at = next,
+        }
+    }
+    Err(CoreError::Network(format!("{} redirected too many times", url.split('/').nth(2).unwrap_or("the site"))))
+}
+
+enum Hop {
+    Page(ConditionalPage),
+    Redirect(String),
+}
+
+/// Joins a redirect's Location to the address it came from.
+fn resolve_location(base: &str, loc: &str) -> String {
+    if loc.contains("://") {
+        return loc.to_string();
+    }
+    let (scheme, rest) = base.split_once("://").unwrap_or(("https", base));
+    let host = rest.split('/').next().unwrap_or("");
+    if let Some(r) = loc.strip_prefix("//") {
+        return format!("{scheme}://{r}");
+    }
+    if loc.starts_with('/') {
+        return format!("{scheme}://{host}{loc}");
+    }
+    let dir = base.split(['?', '#']).next().unwrap_or(base);
+    let dir = if dir.matches('/').count() > 2 { &dir[..dir.rfind('/').unwrap() + 1] } else { "" };
+    if dir.is_empty() { format!("{scheme}://{host}/{loc}") } else { format!("{dir}{loc}") }
+}
+
+fn get_conditional_once(url: &str, etag: &str, last_modified: &str, limit: Duration) -> Result<Hop> {
+    use ureq::ResponseExt;
+    let host = url.split('/').nth(2).unwrap_or("the site").to_string();
+    let mut req = public_agent()
+        .get(url)
+        .header("User-Agent", UA)
+        .header("Accept", "application/rss+xml, application/atom+xml, application/rdf+xml;q=0.9, application/xml;q=0.8, text/xml;q=0.8, text/html;q=0.7, */*;q=0.5");
+    if !etag.is_empty() {
+        req = req.header("If-None-Match", etag);
+    }
+    if !last_modified.is_empty() {
+        req = req.header("If-Modified-Since", last_modified);
+    }
+    let mut r = req.config().http_status_as_error(false).max_redirects(0).timeout_global(Some(limit)).build().call().map_err(|e| match e {
+        ureq::Error::Timeout(_) => CoreError::Network(format!("{host} didn't answer in time")),
+        e => CoreError::Network(format!("Couldn't open {host}: {e}")),
+    })?;
+    let code = r.status().as_u16();
+    if matches!(code, 301 | 302 | 303 | 307 | 308) {
+        let loc = r.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or("").trim().to_string();
+        if loc.is_empty() {
+            return Err(CoreError::Network(format!("{host} answered HTTP {code}")));
+        }
+        return Ok(Hop::Redirect(resolve_location(url, &loc)));
+    }
+    let new_etag = r.headers().get("etag").and_then(|v| v.to_str().ok()).unwrap_or("").trim().to_string();
+    let new_modified = r.headers().get("last-modified").and_then(|v| v.to_str().ok()).unwrap_or("").trim().to_string();
+    let content_type = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_lowercase();
+    let final_url = r.get_uri().to_string();
+    if code == 304 {
+        return Ok(Hop::Page(ConditionalPage {
+            url: final_url,
+            not_modified: true,
+            content_type,
+            body: vec![],
+            etag: if new_etag.is_empty() { etag.to_string() } else { new_etag },
+            last_modified: if new_modified.is_empty() { last_modified.to_string() } else { new_modified },
+        }));
+    }
+    if !(200..300).contains(&code) {
+        return Err(CoreError::Network(format!("{host} answered HTTP {code}")));
+    }
+    let body = r.body_mut().with_config().limit(10 * 1024 * 1024).read_to_vec().map_err(|e| CoreError::Network(e.to_string()))?;
+    Ok(Hop::Page(ConditionalPage { url: final_url, not_modified: false, content_type, body, etag: new_etag, last_modified: new_modified }))
+}
+
 pub(crate) fn get_json(url: &str) -> Result<Value> {
     get_json_within(url, None)
 }
@@ -2523,5 +2758,84 @@ mod tests {
         let got = preprint_or_published(&publ, found);
         assert_eq!(got.len(), 2);
         assert!(got.iter().all(|c| c.version == "published"));
+    }
+}
+
+#[cfg(test)]
+mod public_web_tests {
+    use super::*;
+
+    #[test]
+    fn feeds_reach_only_the_public_web() {
+        for bad in ["http://127.0.0.1/feed", "http://localhost:8080/rss", "https://192.168.1.1/", "http://10.0.0.5/x",
+                    "http://169.254.169.254/latest/meta-data", "http://[::1]/", "http://[fe80::1]/", "http://printer.local/",
+                    "file:///etc/passwd", "ftp://example.org/", "http://user@127.0.0.1/", "http://100.64.0.1/"] {
+            assert!(public_web_address(bad).is_err(), "{bad} should be refused");
+        }
+        assert!(public_web_address("https://1.1.1.1/feed.xml").is_ok());
+        assert!(public_web_address("http://[2606:4700:4700::1111]/").is_ok());
+    }
+
+    #[test]
+    fn validators_go_only_to_their_own_site() {
+        // a.org's feed moved to b.org: b.org isn't given a.org's ETag, and b.org's isn't kept
+        let mut asked: Vec<(String, String, String)> = vec![];
+        let page = |url: &str, etag: &str| ConditionalPage { url: url.into(), etag: etag.into(), last_modified: "Sat, 26 Dec 2026 10:00:00 GMT".into(), ..Default::default() };
+        let p = follow_redirects("https://a.org/feed", "\"a-1\"", "Fri, 25 Dec 2026 10:00:00 GMT", |at, e, m| {
+            asked.push((at.into(), e.into(), m.into()));
+            Ok(match at {
+                "https://a.org/feed" => Hop::Redirect("https://a.org/rss".into()),
+                "https://a.org/rss" => Hop::Redirect("https://b.org/feed.xml".into()),
+                _ => Hop::Page(page(at, "\"b-7\"")),
+            })
+        })
+        .unwrap();
+        assert_eq!(asked[0].1, "\"a-1\"");
+        assert_eq!(asked[1].1, "\"a-1\"", "the same site keeps them across its own redirect");
+        assert_eq!((asked[2].1.as_str(), asked[2].2.as_str()), ("", ""), "another site isn't given them");
+        assert_eq!((p.etag.as_str(), p.last_modified.as_str()), ("", ""), "another site's aren't kept for this one");
+        // on its own site they are kept
+        let p = follow_redirects("https://a.org/feed", "", "", |at, _, _| Ok(Hop::Page(page(at, "\"a-2\"")))).unwrap();
+        assert_eq!(p.etag, "\"a-2\"");
+        assert_eq!(origin_of("HTTPS://A.org/x"), origin_of("https://a.org:443/y"));
+        assert_ne!(origin_of("http://a.org/x"), origin_of("https://a.org/x"));
+        assert_ne!(origin_of("https://a.org:8443/x"), origin_of("https://a.org/x"));
+    }
+
+    #[test]
+    fn a_name_that_now_answers_with_a_private_address_isnt_connected_to() {
+        use ureq::unversioned::resolver::{ResolvedSocketAddrs, Resolver};
+        fn addrs(list: &[&str]) -> ResolvedSocketAddrs {
+            let mut v = ureq::unversioned::resolver::DefaultResolver::default().empty();
+            for a in list {
+                v.push(a.parse().unwrap());
+            }
+            v
+        }
+        // DNS rebinding: public when checked, 127.0.0.1 when the connection is made
+        let rebound = PublicOnly(|_, _, _| Ok(addrs(&["127.0.0.1:443"])));
+        let metadata = PublicOnly(|_, _, _| Ok(addrs(&["93.184.216.34:80", "169.254.169.254:80"])));
+        let public = PublicOnly(|_, _, _| Ok(addrs(&["93.184.216.34:443", "[2606:2800:220:1::248]:443"])));
+        let config = ureq::config::Config::builder().proxy(None).build();
+        let uri: ureq::http::Uri = "https://feeds.example.org/rss".parse().unwrap();
+        let t = ureq::unversioned::transport::NextTimeout::default();
+        assert!(rebound.resolve(&uri, &config, t).is_err());
+        assert!(metadata.resolve(&uri, &config, t).is_err());
+        assert_eq!(public.resolve(&uri, &config, t).unwrap().len(), 2);
+        // the proxy you set up is asked as it is
+        let proxied = ureq::config::Config::builder().proxy(Some(ureq::Proxy::new("http://10.0.0.8:3128").unwrap())).build();
+        let proxy: ureq::http::Uri = "http://10.0.0.8:3128".parse().unwrap();
+        let at_proxy = PublicOnly(|_, _, _| Ok(addrs(&["10.0.0.8:3128"])));
+        assert!(at_proxy.resolve(&proxy, &proxied, t).is_ok());
+        assert!(at_proxy.resolve(&uri, &proxied, t).is_err());
+    }
+
+    #[test]
+    fn redirects_are_joined_to_where_they_came_from() {
+        assert_eq!(resolve_location("https://a.org/blog/index.html", "feed.xml"), "https://a.org/blog/feed.xml");
+        assert_eq!(resolve_location("https://a.org/blog/", "/rss"), "https://a.org/rss");
+        assert_eq!(resolve_location("https://a.org", "rss"), "https://a.org/rss");
+        assert_eq!(resolve_location("https://a.org/x", "//b.org/y"), "https://b.org/y");
+        assert_eq!(resolve_location("https://a.org/x", "http://127.0.0.1/"), "http://127.0.0.1/");
     }
 }

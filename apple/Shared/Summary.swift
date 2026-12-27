@@ -38,8 +38,9 @@ enum SummaryModel: String {
         return open ? .open : nil
     }
 
-    /// Under the summary: who wrote it (summaries can be wrong).
-    static func note(_ id: String) -> String {
+    /// Under the summary: who wrote it, from what (the abstract when `source`, luntaSummarySource's
+    /// text, has one), and that it can be wrong (prompt.rs ai_summary_note).
+    static func note(_ id: String, source: String) -> String {
         // summaries sync: one may come from the Android or Windows/Linux app's open model
         let who: String
         switch id {
@@ -48,7 +49,8 @@ enum SummaryModel: String {
         case "qwen3-1.7b": who = "the open model (Qwen3 1.7B)"
         default: who = "an open model (\(id))"
         }
-        return "Made on device by \(who). It can be wrong."
+        let from = SummaryWriter.fromAbstract(source) ? " from the abstract" : ""
+        return "Made on device by \(who)\(from). It can be wrong: check it against the paper."
     }
 
     @available(macOS 26.0, iOS 26.0, *)
@@ -200,14 +202,14 @@ final class SummaryMaker: ObservableObject {
     private func run(_ id: String, force: Bool) async {
         guard let model, let controller, let paper = model.paper(id) else { return }
         let title = paper.meta.title, abstract = paper.meta.abstractText
-        // what the summary is made from, and the key it's kept under
+        // what the summary is made from (its abstract part, SummaryWriter.source), and the key it's kept under
         guard let full = await controller.summarySource(words: SummaryWriter.wordBudget, abstract: abstract),
               full.split(separator: " ").count >= 80 else { hide(); return }
         let hash = SummaryWriter.sourceHash(full)
         // (UI tests: the fixture's summary, whatever it was made from)
         if !force, let saved = await SummaryStore.read(id, model: model), saved.source == hash || LibraryModel.uiTesting, !saved.text.isEmpty {
             guard !Task.isCancelled else { return }
-            show("done", saved.text, note: SummaryModel.note(saved.model))
+            show("done", saved.text, note: SummaryModel.note(saved.model, source: full))
             return
         }
         guard !Task.isCancelled, let engine = SummaryModel.current, #available(macOS 26.0, iOS 26.0, *),
@@ -235,12 +237,12 @@ final class SummaryMaker: ObservableObject {
             if engine == .apple {
                 let limit = SystemLanguageModel.default.contextSize - SummaryWriter.answerTokens
                 prompt = await SummaryWriter.fit(limit: limit, source: { [weak controller] w in
-                    if w == SummaryWriter.wordBudget { return SummaryWriter.prompt(title: title, source: full) }
-                    return await controller?.summarySource(words: w, abstract: abstract).map { SummaryWriter.prompt(title: title, source: $0) }
+                    if w == SummaryWriter.wordBudget { return SummaryWriter.prompt(title: title, source: SummaryWriter.source(full)) }
+                    return await controller?.summarySource(words: w, abstract: abstract).map { SummaryWriter.prompt(title: title, source: SummaryWriter.source($0)) }
                 }, tokens: { await SummaryWriter.appleTokens($0) })
             } else {
                 // Qwen3 holds far more; "/no_think" skips its thinking trace
-                prompt = SummaryWriter.prompt(title: title, source: full) + " /no_think"
+                prompt = SummaryWriter.prompt(title: title, source: SummaryWriter.source(full)) + " /no_think"
             }
             guard let prompt, !Task.isCancelled else { hide(); return }
             sp.emitEvent("prompt ready", "\(Date().timeIntervalSince(started), format: .fixed(precision: 2)) s")
@@ -259,7 +261,7 @@ final class SummaryMaker: ObservableObject {
             guard let text, !Task.isCancelled else { if !Task.isCancelled { hide() }; return }
             let s = PaperSummary(text: text, model: engine.rawValue, created: Date(), source: hash)
             SummaryStore.write(s, id, model: model)
-            show("done", text, note: SummaryModel.note(engine.rawValue))
+            show("done", text, note: SummaryModel.note(engine.rawValue, source: full))
             SummaryTrace.log.info("summary of \(id, privacy: .public) by \(engine.rawValue, privacy: .public) in \(Date().timeIntervalSince(started), format: .fixed(precision: 1)) s, \(updates) partial texts, \(self.pushes) drawn")
         } catch {
             // refused (guardrails), too long, or the model went away: no card, nothing kept
@@ -322,6 +324,7 @@ extension ReaderController {
 final class SummaryMessageHandler: NSObject, WKScriptMessageHandler {
     weak var controller: ReaderController?
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+        guard m.fromReaderPage else { return }   // never a frame inside the paper
         guard let action = m.body as? String else { return }
         Task { @MainActor in self.controller?.onSummary?(action) }
     }
@@ -340,7 +343,7 @@ extension WKWebViewConfiguration {
 /// Settings: "Show summaries in the reader".
 struct SummarySettingToggle: View {
     @AppStorage(SummaryMaker.key) private var on = true
-    static let explanation = "A few sentences on what the paper did and found, at the top of the reading view. Written on this device by Apple Intelligence and kept with the paper. Summaries can be wrong."
+    static let explanation = "A few sentences on what the paper did and found, at the top of the reading view. Written on this device by Apple Intelligence from the paper's abstract and kept with the paper. Summaries can be wrong: check them against the paper."
 
     var body: some View { Toggle("Show summaries in the reader", isOn: $on) }
 }

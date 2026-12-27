@@ -45,6 +45,10 @@ struct ReaderView: View {
     @State private var showInfo = false
     /// Outline from Highlights of this paper (shown over the reader: the library's sheet is behind it).
     @State private var outline: OutlineRequest?
+    /// Check Statistics (⋯): the reported p-values recomputed (CheckStatistics.swift).
+    @State private var checkingStatistics = false
+    @State private var connected = false
+    @State private var importingMarks = false
     @AppStorage("readerFontScale") private var fontScale = 1.0
     @AppStorage("readerPaged") private var paged = false
     @AppStorage("readerTheme") private var themeRaw = ReaderTheme.automatic.rawValue
@@ -124,6 +128,8 @@ struct ReaderView: View {
     @State private var remakeRequest: RemakeRequest?
     @State private var remaking: String?
     @State private var remakeNote: String?
+    /// The PDF is a scanned image (no text layer) and there is no reading view: Recognize Text is offered.
+    @State private var scannedPDF = false
     /// The reading view was made while the PDF was being read (a paper just added): offered, the
     /// PDF stays where it is until Switch.
     @State private var readingViewReady = false
@@ -158,7 +164,7 @@ struct ReaderView: View {
                     HStack(spacing: 0) {
                         EpubWebViewIOS(url: chapters?.url ?? URL(fileURLWithPath: book.combined), readAccess: URL(fileURLWithPath: book.dir),
                                        fontScale: textScale, theme: theme, paged: paged, findBar: find.shown, banner: mode == .reading ? bannerHeight : 0,
-                                       pageTitle: model.paper(paperID)?.meta.title ?? "",
+                                       pageTitle: model.paper(paperID)?.meta.title ?? "", chromeShown: !chromeHidden,
                                        scrollRequest: scrollRequest, controller: controller,
                                        onPinch: { step in fontScale = ReaderTextSize.step(fontScale, by: step) },
                                        onToggleChrome: {
@@ -168,6 +174,7 @@ struct ReaderView: View {
                                            guard hide != chromeHidden, !(hide && listening), !find.shown else { return }
                                            withMotion(.easeInOut(duration: 0.22)) { chromeHidden = hide }
                                        }) { current = $0 }
+                            .readerTranslation(controller)   // Translate in the selection menu (Translate.swift)
                             // pages stay put when the bars come and go: the view always fills the screen
                             .ignoresSafeArea(edges: paged ? (bottomBar ? .top : .all) : (bottomBar ? [] : .bottom))
                             // "Opening…" until the page has drawn itself (not an empty, black page meanwhile)
@@ -342,6 +349,10 @@ struct ReaderView: View {
                         Button { sidePanelTapped(.references) } label: {
                             Label(shownSidePanel == .references ? "Hide References" : "References", systemImage: "text.book.closed")
                         }
+                        // the abbreviations the paper defines (Glossary.swift); tapping one in the text shows it too
+                        Button { controller.webView?.evaluateJavaScript("window.luntaShowGlossary && luntaShowGlossary()") } label: {
+                            Label("Abbreviations", systemImage: "character.book.closed")
+                        }
                         Button { showAppearance = true } label: { Label("Viewer Options…", systemImage: "textformat.size") }
                         if figurePanelFits {
                             Button { figurePanel.toggle() } label: {
@@ -364,15 +375,35 @@ struct ReaderView: View {
                         }
                     }
                     Button { organizing = true } label: { Label("Folders & Tags…", systemImage: "folder") }
+                    // Cited By, References, Similar from OpenAlex (ConnectedPapers.swift)
+                    if let p = model.paper(paperID), canConnect(p) {
+                        Button { connected = true } label: { Label("Citations & Similar Papers…", systemImage: "point.3.connected.trianglepath.dotted") }
+                    }
                     Button { editing = true } label: { Label("Edit Details…", systemImage: "pencil") }
                     Button { sharing = true } label: { Label("Share…", systemImage: "square.and.arrow.up") }
+                    if scannedPDF {
+                        // a scanned PDF: its pages read on this device, then its reading view made from them
+                        Button { recognizeText() } label: { Label("Recognize Text", systemImage: "text.viewfinder") }
+                            .disabled(remaking != nil)
+                    }
                     if let paper, paper.hasEpub || paper.hasPdf || !paper.meta.pmcid.isEmpty || !paper.meta.doi.isEmpty || !paper.meta.arxiv.isEmpty {
                         // "Remake Reading View…" asks first (it replaces the one there is)
                         Button { askRemake() } label: { Label(RemakeReadingView.title([paperID], model: model), systemImage: "wand.and.stars") }
                             .disabled(remaking != nil)
                     }
                     Button { outline = OutlineRequest(ids: [paperID], scope: "this paper", inReader: true) } label: { Label("Outline from Highlights…", systemImage: "list.bullet.indent") }
+                    if paper?.hasPdf == true {
+                        // highlights and notes made in another app that are in the PDF (PDFMarks.swift)
+                        Button { importingMarks = true } label: { Label("Import Highlights from PDF…", systemImage: "highlighter") }
+                    }
+                    if paper?.hasEpub == true {
+                        Button { checkingStatistics = true } label: { Label("Check Statistics", systemImage: "function") }
+                    }
                     Button { showInfo = true } label: { Label("Paper Info", systemImage: "info.circle") }
+                    // a confidential paper: no agent or cloud model sees it (LibraryModel.setKeepFromAI)
+                    Toggle(isOn: Binding(get: { paper?.keepFromAi == true }, set: { model.setKeepFromAI([paperID], $0, undo: undoManager) })) {
+                        Label("Keep Away from AI", systemImage: "lock")
+                    }
                 } label: { Label("More", systemImage: "ellipsis.circle").labelStyle(.iconOnly) }
                 .accessibilityIdentifier("reader.more")
             }
@@ -417,6 +448,10 @@ struct ReaderView: View {
             .presentationDetents([.medium, .large])
         }
         .onChange(of: paper?.annotationCount) { refreshHighlights() }
+        .task(id: "\(pdfURL?.path ?? "")|\(paper?.hasEpub == true)") {
+            if let pdfURL, paper?.hasEpub != true { scannedPDF = await TextRecognition.isScanned(pdfURL) } else { scannedPDF = false }
+        }
+        .sheet(isPresented: $connected) { ConnectedSheet(paperID: paperID).environmentObject(model) }
         .sheet(isPresented: $organizing) { OrganizeView(ids: [paperID]).environmentObject(model).environment(\.libraryUndo, undoManager) }
         .sheet(isPresented: $editing) { MetadataEditor(paperID: paperID).environmentObject(model).environment(\.libraryUndo, undoManager) }
         .sheet(isPresented: $showContents) {
@@ -465,6 +500,23 @@ struct ReaderView: View {
         }
         .sheet(isPresented: $showInfo) { NavigationStack { PaperInfoView(paperID: paperID, embedded: false) } }
         .sheet(item: $outline) { r in OutlineView(request: r).environmentObject(model) }
+        .sheet(isPresented: $importingMarks) { ImportPDFMarksSheet(paperID: paperID).environmentObject(model) }
+        .sheet(isPresented: $checkingStatistics) {
+            NavigationStack {
+                CheckStatisticsList(paperID: paperID) { text, n in
+                    checkingStatistics = false
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(350))
+                        find.use(findBackend)
+                        find.show(text, occurrence: n)
+                    }
+                }
+                .navigationTitle("Check Statistics").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { checkingStatistics = false } } }
+            }
+            .environmentObject(model)
+            .presentationDetents([.medium, .large])
+        }
         .onChange(of: highlightMode) { _, on in controller.setHighlightMode(on, color: HighlightColor(rawValue: highlightModeColor) ?? .yellow) }
         .onChange(of: highlightModeColor) { controller.setHighlightMode(highlightMode, color: HighlightColor(rawValue: highlightModeColor) ?? .yellow) }
         .onChange(of: mode) { _, m in
@@ -480,6 +532,8 @@ struct ReaderView: View {
         // the paper is touched, clicked or written on: it is being read
         .onReceive(commands?.readerTouched.eraseToAnyPublisher() ?? Empty<Void, Never>().eraseToAnyPublisher()) { touchedToRead() }
         .task { await setUp() }
+        // Handoff: the Mac or another iPhone or iPad can open this paper (PaperActivity.swift)
+        .advertisesReading(paperID, title: paper?.meta.title ?? "", keptFromAI: paper?.keepFromAi == true)
         .onAppear {
             shown.on = true
             OpenReader.set(paperID); model.readerOpened(paperID, reader: readerID); position.resume(); NowPlaying.shared.readerAppeared()
@@ -563,6 +617,13 @@ struct ReaderView: View {
         guard HighlightJump.has(paperID) else { return }
         Task { @MainActor in
             try? await Task.sleep(for: delay)
+            // a figure (the figure grid): in the reading view (switched to first)
+            if let f = HighlightJump.takeFigure(paperID) {
+                guard book != nil else { return }
+                if mode != .reading { mode = .reading; try? await Task.sleep(for: .milliseconds(800)) }
+                controller.showFigure(f)
+                return
+            }
             guard let id = HighlightJump.take(paperID), let a = model.annotations(paperID).first(where: { $0.id == id }) else { return }
             if mode == .pdf { pdfHighlights.show(a) } else { controller.showAnnotation(a.id) }
         }
@@ -811,7 +872,7 @@ struct ReaderView: View {
     /// A sheet is open over the reader (the keys go back to where they were when it closes).
     private var sheetShown: Bool {
         editingAnnotation != nil || noteDraft != nil || showHighlights || organizing || editing || showContents
-            || showReferences || asking || agentShown || sharing || showAppearance || showInfo || outline != nil || showFigures
+            || showReferences || asking || agentShown || sharing || showAppearance || showInfo || outline != nil || showFigures || connected
     }
 
     /// The next page (1) or the one before (-1): Go › Next Page / Previous Page. The reading view
@@ -933,9 +994,15 @@ struct ReaderView: View {
             guard !items.isEmpty else { return }
             // natural (neural) narration when it has been rendered, otherwise the system voice
             let title = model.paper(paperID)?.meta.title ?? ""
+            // the paper's language: not English, its own system voice (the natural voice is English);
+            // English too when the device has no voice for it (with a note under the player)
+            let language = await controller.pageLanguage()
+            narrator.setLanguage(language)
+            if narrator.language != "en" {
+                narrator.load(items, title: title)
             // (a book read chapter by chapter is read one chapter at a time: a narration rendered on
             // the Mac for the whole book doesn't follow its pages)
-            if chapters == nil, await model.loadNeuralNarration(paperID, into: narrator, pageItems: items) {
+            } else if chapters == nil, await model.loadNeuralNarration(paperID, into: narrator, pageItems: items) {
                 // a full natural-voice narration was rendered on the Mac
             } else {
                 // natural voice made on this iPhone, paragraph by paragraph as it plays
@@ -995,7 +1062,9 @@ struct ReaderView: View {
     private var chapterEnd: (() -> Void)? {
         guard chapters != nil else { return nil }
         return { [weak chapters, weak controller, weak narrator] in
-            guard let chapters, let controller, let narrator, chapters.current + 1 < chapters.parts.count else { return }
+            guard let chapters, let controller, let narrator else { return }
+            // the book's last chapter read: as at a paper's end (sleep timer, listening queue)
+            guard chapters.current + 1 < chapters.parts.count else { NowPlaying.shared.paperEnded(narrator); return }
             Task {
                 guard await chapters.open(chapters.current + 1, then: .top, hop: .read) else { return }
                 let items = await controller.narrationItems()
@@ -1110,7 +1179,28 @@ struct ReaderView: View {
             model.reload()
             remaking = nil
             let note = ok ? (had ? "Reading view remade." : "Reading view ready.")
-                : had ? "Couldn’t make the reading view again; the current one is kept." : "No open full text found for this paper."
+                : had ? "Couldn’t make the reading view again; the current one is kept."
+                : scannedPDF ? "This PDF is a scanned image with no text. Choose Recognize Text in the ⋯ menu to read its pages on this iPhone or iPad."
+                : "No open full text found for this paper."
+            remakeNote = note
+            try? await Task.sleep(for: .seconds(scannedPDF && !ok ? 10 : 6))
+            if remakeNote == note { remakeNote = nil }
+        }
+    }
+
+    /// Recognize Text: the scanned PDF's pages read on this device (Vision), page by page, then
+    /// its reading view made from the text; it is shown when it's there (`luntaReadingViewMade`).
+    private func recognizeText() {
+        remakeNote = nil
+        chromeHidden = false
+        remaking = "Recognizing text…"
+        Task {
+            let ok = await model.recognizeText(paperID) { done, pages in
+                remaking = done < pages ? "Recognizing text: page \(done) of \(pages)…" : "Making the reading view…"
+            }
+            model.reload()
+            remaking = nil
+            let note = ok ? "Reading view ready, made from the recognized text." : "Couldn’t recognize text in this PDF."
             remakeNote = note
             try? await Task.sleep(for: .seconds(6))
             if remakeNote == note { remakeNote = nil }
@@ -1297,6 +1387,8 @@ struct EpubWebViewIOS: UIViewRepresentable {
     var banner: CGFloat = 0
     /// The paper's title, small at the top of each page on iPhone (as Apple Books shows the book's).
     var pageTitle = ""
+    /// The bars are over the page: the title hides under them (they show the reader's own buttons).
+    var chromeShown = true
     let scrollRequest: ScrollRequest
     let controller: ReaderController
     var onPinch: (Double) -> Void = { _ in }
@@ -1306,6 +1398,7 @@ struct EpubWebViewIOS: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
+        cfg.onlyLuntasScripts()   // the paper's own scripts never run (ReaderLinks.swift)
         cfg.userContentController.addUserScript(WKUserScript(source: ReaderAssets.styleScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         cfg.userContentController.addUserScript(WKUserScript(source: ReaderAssets.trackingJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         cfg.userContentController.addUserScript(WKUserScript(source: ReaderAssets.narrationJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
@@ -1416,8 +1509,14 @@ struct EpubWebViewIOS: UIViewRepresentable {
             context.coordinator.textScale = fontScale
             v.evaluateJavaScript("luntaSetTextScale(\(fontScale))")
         }
-        context.coordinator.reapply = { [weak coordinator = context.coordinator] v in coordinator?.apply(pagedState(v), to: v) }
+        let chromeJS = "document.documentElement.classList.toggle('m-bars-hidden', \(!chromeShown))"
+        context.coordinator.reapply = { [weak coordinator = context.coordinator] v in
+            coordinator?.apply(pagedState(v), to: v)
+            v.evaluateJavaScript(chromeJS)
+        }
         context.coordinator.apply(pagedState(v), to: v)
+        // every update, not only on a change: a page that has just loaded starts without it
+        if paged { v.evaluateJavaScript(chromeJS) }
         if context.coordinator.loaded != url {
             context.coordinator.loaded = url
             controller.load(url, into: v, readAccess: readAccess)
@@ -1500,6 +1599,7 @@ struct EpubWebViewIOS: UIViewRepresentable {
             }
         }
         func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+            guard m.fromReaderPage else { return }   // never a frame inside the paper
             if let id = m.body as? String { onPosition(id) }
         }
     }

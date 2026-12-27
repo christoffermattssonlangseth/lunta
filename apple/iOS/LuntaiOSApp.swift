@@ -6,7 +6,8 @@ typealias PaperMeta = LuntaCore.PaperMeta
 
 @main
 struct LuntaiOSApp: App {
-    @StateObject private var holder = ModelHolder()
+    /// (the one holder, also what Shortcuts' actions wait for the library from: LuntaIntents.swift)
+    @StateObject private var holder = ModelHolder.shared
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
@@ -44,12 +45,18 @@ struct LuntaiOSApp: App {
 /// The library, in whatever shape the device wants it (iPadLibrary.swift). In a DEBUG build
 /// `-widgetPreview` shows the Home Screen widget's sizes instead, for the layout check.
 struct RootScreen: View {
+    @EnvironmentObject var model: LibraryModel
+
     var body: some View {
-        #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-widgetPreview") { WidgetPreviewScreen() } else { AdaptiveLibrary() }
-        #else
-        AdaptiveLibrary()
-        #endif
+        Group {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-widgetPreview") { WidgetPreviewScreen() } else { AdaptiveLibrary() }
+            #else
+            AdaptiveLibrary()
+            #endif
+        }
+        // a PDF just added with highlights from another app: offered (PDFMarks.swift)
+        .modifier(PDFMarksOfferAlert(model: model))
     }
 }
 
@@ -112,6 +119,10 @@ struct LuntaWindow<Content: View>: View {
             OpenFromOutside.shared.handle(url, scene: scene)
             if let m = holder.model { Task { await m.importShared() } }
         }
+        // a Spotlight result, or a paper handed off from the Mac or another iPhone or iPad: opened as
+        // the widget's are (PaperActivity.swift). Any library window may take it (nil: a paper's own
+        // window can't open another paper).
+        .continuesPaperActivities { id in OpenFromOutside.shared.open(id, scene: nil) }
         // a link is this window's to open, rather than a new window's
         .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
     }
@@ -141,6 +152,9 @@ struct LibraryStorageSheet: View {
 
 @MainActor
 final class ModelHolder: ObservableObject {
+    /// The app's one holder: the App's, and what Shortcuts' actions wait for the library from (an
+    /// action run in the background can start the app without a window, so not through a view).
+    static let shared = ModelHolder()
     @Published var model: LibraryModel?
     @Published var error: String?
     @Published var progress = "Opening library…"

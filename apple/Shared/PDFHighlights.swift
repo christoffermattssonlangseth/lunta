@@ -58,6 +58,8 @@ final class PDFHighlighter: ObservableObject {
     /// Right-click ▸ Change Color (Mac): the highlight's current colour (nil: unknown), and the change.
     var currentColor: (String) -> HighlightColor? = { _ in nil }
     var onRecolor: (String, HighlightColor) -> Void = { _, _ in }
+    /// Right-click ▸ Translate (Mac): the selected text and where it is in the view (top left 0, 0).
+    var onTranslate: ((String, CGRect?) -> Void)?
 
     /// The highlight drawn at a point in the view (its id).
     func highlightID(at point: CGPoint) -> String? {
@@ -84,16 +86,29 @@ final class PDFHighlighter: ObservableObject {
     /// The document and highlights last drawn: the library publishes for any change anywhere in
     /// it (another paper's tag, a sync), and redrawing every page's highlights each time made
     /// marking up a long PDF stutter. Only a change to this paper's highlights redraws.
-    private var drawn: (doc: ObjectIdentifier, anns: [Annotation])?
+    private var drawn: (doc: ObjectIdentifier, anns: [Annotation], hidden: Set<String>)?
+
+    /// The keys of other apps' marks in the PDF imported as highlights (Import Highlights from PDF,
+    /// PDFMarks.swift): the PDF's own drawing of them is hidden, as Lunta draws their highlights
+    /// (or they were deleted since).
+    var importedMarks: () -> Set<String> = { [] }
 
     func apply(_ anns: [Annotation]) {
         guard let doc = view?.document else { return }
-        if let d = drawn, d.doc == ObjectIdentifier(doc), d.anns == anns { return }
+        let hidden = importedMarks()
+        if let d = drawn, d.doc == ObjectIdentifier(doc), d.anns == anns, d.hidden == hidden { return }
         // (no pages yet: drawn once they are there)
-        drawn = doc.pageCount > 0 ? (ObjectIdentifier(doc), anns) : nil
+        drawn = doc.pageCount > 0 ? (ObjectIdentifier(doc), anns, hidden) : nil
         for i in 0..<doc.pageCount {
             guard let page = doc.page(at: i) else { continue }
             for a in page.annotations where (a.userName ?? "").hasPrefix("lunta:") { page.removeAnnotation(a) }
+            if !hidden.isEmpty {
+                for m in PDFMarkReader.marks(on: page, index: i, of: doc) {
+                    let a = m.annotation, show = !hidden.contains(m.key)
+                    if a.shouldDisplay != show { a.shouldDisplay = show }
+                    if !show, let popup = a.popup { popup.shouldDisplay = false }
+                }
+            }
         }
         var lost = Set<String>()
         // (a region marked on a figure, an explanation, a passage of the summary card: the reading
@@ -234,9 +249,9 @@ private final class ClickablePDFView: PDFView {
     private var swallowUp = false
     weak var highlighter: PDFHighlighter?
 
-    /// Right-click on a highlight: Change Color for it.
+    /// Right-click on a highlight: Change Color for it. On selected text: Translate.
     override func menu(for event: NSEvent) -> NSMenu? {
-        let menu = super.menu(for: event)
+        let menu = addTranslate(to: super.menu(for: event))
         guard let h = highlighter, let id = MainActor.assumeIsolated({ h.highlightID(at: convert(event.locationInWindow, from: nil)) }) else { return menu }
         let menu2 = menu ?? NSMenu()
         let current = MainActor.assumeIsolated { h.currentColor(id) }
@@ -258,6 +273,29 @@ private final class ClickablePDFView: PDFView {
     @objc private func recolor(_ sender: NSMenuItem) {
         guard let p = sender.representedObject as? [String], p.count == 2, let c = HighlightColor(rawValue: p[1]) else { return }
         MainActor.assumeIsolated { highlighter?.onRecolor(p[0], c) }
+    }
+
+    /// Translate for the selected text, on the device (Translate.swift); the system's own item goes.
+    private func addTranslate(to menu: NSMenu?) -> NSMenu? {
+        let text = currentSelection?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !text.isEmpty, MainActor.assumeIsolated({ highlighter?.onTranslate != nil }) else { return menu }
+        let m = menu ?? NSMenu()
+        removeSystemTranslate(from: m)
+        let item = NSMenuItem(title: "Translate", action: #selector(translateSelection), keyEquivalent: "")
+        item.target = self; item.identifier = luntaTranslateItem
+        m.insertItem(.separator(), at: 0)
+        m.insertItem(item, at: 0)
+        return m
+    }
+
+    @objc private func translateSelection() {
+        guard let sel = currentSelection, let text = sel.string else { return }
+        var rect: CGRect?
+        if let page = sel.pages.first {
+            let r = convert(sel.bounds(for: page), from: page).intersection(bounds)
+            if !r.isNull, !r.isEmpty { rect = isFlipped ? r : CGRect(x: r.minX, y: bounds.height - r.maxY, width: r.width, height: r.height) }
+        }
+        MainActor.assumeIsolated { highlighter?.onTranslate?(text, rect) }
     }
 
     private var trackingSelection = false
@@ -473,6 +511,8 @@ struct PDFReader: View {
     /// Two pages side by side (iPad, a wide reader): the reader's choice, kept by its window.
     var spread = false
     @StateObject private var citations = PDFCitations()
+    /// The page read, kept and offered on the other devices (ReadingPosition.swift).
+    @StateObject private var place = PDFPlaceKeeper()
     #if os(macOS)
     /// The current highlight colour while highlight mode is on.
     let highlightModeColor: HighlightColor?
@@ -518,7 +558,13 @@ struct PDFReader: View {
                 }
             }
             .animation(.easeOut(duration: 0.15), value: showsHighlightBar)
+            // "Continue on page 12 (from your Mac)"
+            .overlay(alignment: .top) { PDFPlaceNote(place: place) }
+            .onChange(of: highlighter.document, initial: true) { _, d in
+                if d != nil, let v = highlighter.view { place.attach(v, paper: paperID, root: model.libraryURL) }
+            }
             .onAppear {
+                highlighter.importedMarks = { model.importedPDFMarkKeys(paperID) }
                 highlighter.onTap = { id in if let a = model.annotations(paperID).first(where: { $0.id == id }) { onEdit(a) } }
                 highlighter.currentColor = { id in model.annotations(paperID).first { $0.id == id }.flatMap { HighlightColor(rawValue: $0.color) } }
                 highlighter.onRecolor = { [weak highlighter] id, c in
@@ -529,6 +575,8 @@ struct PDFReader: View {
                 // after the document has loaded its pages
                 DispatchQueue.main.async {
                     highlighter.apply(model.annotations(paperID))
+                    // (shown again after onDisappear, the same document: onChange doesn't come)
+                    if highlighter.document != nil, let v = highlighter.view { place.attach(v, paper: paperID, root: model.libraryURL) }
                     #if DEBUG
                     highlighter.selectAcrossPagesForTest()
                     #endif
@@ -537,7 +585,7 @@ struct PDFReader: View {
             .onReceive(model.objectWillChange.debounce(for: .milliseconds(250), scheduler: RunLoop.main)) { _ in
                 highlighter.apply(model.annotations(paperID))
             }
-            .onDisappear { highlighter.ink.detach() }
+            .onDisappear { highlighter.ink.detach(); place.stop() }
             #if DEBUG
             .modifier(PDFMarksProbe(highlighter: highlighter))
             #endif

@@ -10,11 +10,11 @@
 // Microsoft store listing): either way the library comes from the Lunta app on this computer.
 var LUNTA = 'https://localhost:47481';
 var API = (location.origin === LUNTA ? '' : LUNTA) + '/api';
-var VERSION = '23';   // bump with the ?v= in index.html, so Word loads the new files
+var VERSION = '24';   // bump with the ?v= in index.html, so Word loads the new files
 var NS = 'https://lunta.app/ns/word-citations/1';
 var picked = [];          // [{id, title, ...}]
 var style = 'apa';
-var state = { papers: {} };   // what the document keeps: {style, styleTitle, bibStyle, papers}
+var state = { papers: {} };   // what the document keeps: {style, styleTitle, bibStyle, papers, limits}
 var styleUnknown = false;     // citations in the document, but no saved style: ask before updating
 var busy = false, ready = false, lastSearch = 0;
 var checking = false, stopChecking = false, claimItems = [];   // Check Citations
@@ -101,6 +101,7 @@ function setButtons() {
   if ($('plain')) $('plain').disabled = busy || !ready;
   if ($('plainGo')) $('plainGo').disabled = busy || !ready;
   if ($('claims')) $('claims').disabled = !ready || checking;
+  if ($('limitsBtn')) $('limitsBtn').disabled = !ready;
 }
 
 /** One change to the document at a time (a second click while updating does nothing). */
@@ -141,11 +142,8 @@ function search(q) {
       el.innerHTML = '<div class="t"></div><div class="m"></div>';
       el.querySelector('.t').textContent = h.title || 'Untitled';
       el.querySelector('.m').textContent = LuntaCite.hitMeta(h);
-      el.onclick = function () {
-        var i = picked.findIndex(function (p) { return p.id === h.id; });
-        if (i >= 0) picked.splice(i, 1); else picked.push(h);
-        renderPicked();
-      };
+      // a retracted paper (or one with an expression of concern) is picked only once the writer says so
+      el.onclick = function () { LuntaCite.togglePick(document, el, h, function () { return picked; }, renderPicked); };
       $('results').appendChild(el);
     });
     renderPicked();
@@ -629,7 +627,12 @@ function evenBibliography(ctx, bibs, cite) {
   });
 }
 
+/** Update All, then the limits line measured again. */
 function update() {
+  return updateDocument().then(function (r) { refreshLimits(); return r; });
+}
+
+function updateDocument() {
   if (styleUnknown) {
     return Promise.reject(new Error('This document’s citation style wasn’t saved with it. Choose its style in the menu above first (Update All would otherwise rewrite every citation in ' + LuntaCite.styleName(style) + ').'));
   }
@@ -722,6 +725,79 @@ function update() {
 }
 
 var updateAll = exclusive(function () { return update(); });
+
+// ---- reference and length limits (a grant's or a journal's) ----
+// Set per document and kept with its papers (state.limits, in the custom XML part), so they travel
+// with the document. The line under the buttons: "32/30 references · 4,218/4,000 characters", red
+// where over (common.js limitsReport). Measured after every update, when the panel comes back and on
+// a click on the line; the text is the body's paragraphs (not footnotes or headers), the
+// bibliography's apart, the references the distinct papers in the citations.
+
+var measuring = false;
+
+/** {references, text, bibliography} of the document as it is now (common.js measure). */
+function measureDocument() {
+  return wordRun(function (ctx) {
+    var all = ctx.document.contentControls;
+    all.load('items/id,items/tag,items/text');
+    var paras = ctx.document.body.paragraphs;
+    paras.load('items/text');
+    return ctx.sync().then(function () {
+      var bibs = all.items.filter(function (c) { return c.tag === LuntaCite.BIB_TAG; });
+      var bibParas = bibs.map(function (b) { var ps = b.paragraphs; ps.load('items/text'); return ps; });
+      var inner = bibs.map(function (b) { var cs = b.contentControls; cs.load('items/id'); return cs; });
+      return (bibs.length ? ctx.sync() : Promise.resolve()).then(function () {
+        var nested = {};
+        inner.forEach(function (cs) { cs.items.forEach(function (c) { nested[c.id] = true; }); });
+        var lists = [];
+        all.items.forEach(function (c) {
+          var ids = LuntaCite.parseTag(c.tag);
+          if (ids && ids.length && !nested[c.id] && c.text.replace(/[\s\u200B]/g, '')) lists.push(ids);
+        });
+        var bibTexts = [];
+        bibParas.forEach(function (ps) { ps.items.forEach(function (p) { bibTexts.push(p.text); }); });
+        return LuntaCite.measure(lists, paras.items.map(function (p) { return p.text; }), bibTexts);
+      });
+    });
+  }, true);
+}
+
+/** The limits line measured again (nothing to do without limits). */
+function refreshLimits() {
+  var el = $('limits');
+  if (!el) return Promise.resolve();
+  if (!LuntaCite.cleanLimits(state.limits)) { LuntaCite.showLimits(document, el, null, null); return Promise.resolve(); }
+  if (measuring) return Promise.resolve();
+  measuring = true;
+  return measureDocument().then(function (m) {
+    measuring = false;
+    LuntaCite.showLimits(document, el, state.limits, m);
+  }, function (e) {
+    measuring = false;
+    if (window.console) console.error('measuring the document', e);
+  });
+}
+
+function openLimits() {
+  var box = $('limitsBox'), host = $('limitsForm');
+  host.innerHTML = '';
+  var form = LuntaCite.limitsForm(document, state.limits, function (l) { saveLimits(l); }, closeLimits);
+  host.appendChild(form);
+  box.hidden = false;
+  form.focusFirst();
+}
+function closeLimits() { $('limitsBox').hidden = true; $('limitsForm').innerHTML = ''; }
+
+function saveLimits(l) {
+  if (l) state.limits = l; else delete state.limits;
+  closeLimits();
+  return saveState().then(function () {
+    status(l ? 'Limits saved in this document.' : 'Limits removed from this document.');
+  }, function (e) {
+    if (window.console) console.error('saving the limits', e);
+    status('Lunta couldn’t save the limits in this document.', true);
+  }).then(refreshLimits);
+}
 
 // ---- Resolve Citations: placeholders typed while writing, made citations one by one ----
 // The panel lists the placeholders in the text (not in citations: Lunta's citations are content
@@ -1221,13 +1297,16 @@ Office.onReady(function () {
   if ($('plainClose')) $('plainClose').onclick = closePlain;
   if ($('clclose')) $('clclose').onclick = closeClaims;
   if ($('clstop')) $('clstop').onclick = function () { stopChecking = true; };
+  if ($('limitsBtn')) $('limitsBtn').onclick = openLimits;
+  if ($('limitsClose')) $('limitsClose').onclick = closeLimits;
+  if ($('limits')) $('limits').onclick = function () { refreshLimits(); };
   // clicking a citation in the text shows its papers here
   watch();
   // Word for Mac may lose the handler on a save: registered again when the panel shows or gets the focus
   if (document.addEventListener) document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible' && ready) { watch(true); lookAtSelection(); }
+    if (document.visibilityState === 'visible' && ready) { watch(true); lookAtSelection(); refreshLimits(); }
   });
-  if (window.addEventListener) window.addEventListener('focus', function () { if (ready) watch(true); });
+  if (window.addEventListener) window.addEventListener('focus', function () { if (ready) { watch(true); refreshLimits(); } });
   status('Loading…');
   // the document's style before anything may be updated
   loadState().then(function (st) {
@@ -1254,6 +1333,7 @@ Office.onReady(function () {
   }).then(function () {
     fillStyles();
     ready = true; setButtons();
+    refreshLimits();
     if (watching === false) watch();   // Word wasn't ready for it at first
     // the citation the cursor is in already, without waiting for a click or Update All
     checkSelection();

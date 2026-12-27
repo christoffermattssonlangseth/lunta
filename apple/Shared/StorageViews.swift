@@ -179,6 +179,38 @@ final class LibraryMover: ObservableObject {
 }
 
 /// Settings › Library Storage: where the library is, its Google Drive sync, and moving it.
+/// Damaged records in the library's change logs (core Library::log_problems, read again with each
+/// refresh): a line saying so, and the files and lines under Show Details. Nothing when all is well.
+/// The files are left as they are (a device that wrote them may still mend them by syncing).
+struct LogProblemsNote: View {
+    @EnvironmentObject var model: LibraryModel
+    @State private var showing = false
+
+    var body: some View {
+        if !model.logProblems.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(Self.text(model.logProblems.count), systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                DisclosureGroup("Show Details", isExpanded: $showing) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(model.logProblems.enumerated()), id: \.offset) { _, p in
+                            Text("ops/\(p.log), line \(p.line)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                        }
+                    }
+                    .textSelection(.enabled)
+                }
+                .font(.caption)
+            }
+            .accessibilityIdentifier("storage.log-problems")
+        }
+    }
+
+    static func text(_ n: Int) -> String {
+        (n == 1 ? "1 damaged record" : "\(n) damaged records")
+            + " in the library’s change log. Nothing was lost on this device, but changes in them weren’t applied."
+    }
+}
+
 struct LibraryStorageView: View {
     @EnvironmentObject var model: LibraryModel
     @ObservedObject private var mover = LibraryMover.shared
@@ -202,6 +234,7 @@ struct LibraryStorageView: View {
             Section {
                 Label(current.name, systemImage: StorageText.icon(current)).font(.headline)
                 Text(where_).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                LogProblemsNote()
                 if current == .googleDrive {
                     DriveSyncStatusView()
                     DriveDownloadsView()

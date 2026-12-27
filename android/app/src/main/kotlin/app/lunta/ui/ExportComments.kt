@@ -44,11 +44,13 @@ fun ExportCommentsSheet(model: AppModel, paperId: String, onDismiss: () -> Unit)
     var leaveOut by remember { mutableStateOf(false) }
     var includeBare by remember { mutableStateOf(prefs.getBoolean("includeBare", true)) }
     var group by remember { mutableStateOf(prefs.getBoolean("groupByColour", false)) }
+    // explanations written by a language model (Explain on the Mac and iPhone), marked as such
+    var explanations by remember { mutableStateOf(prefs.getBoolean("includeExplanations", true)) }
     var result by remember { mutableStateOf<CommentsExport?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(leaveOut, includeBare, group) {
+    LaunchedEffect(leaveOut, includeBare, group, explanations) {
         val lib = model.library ?: return@LaunchedEffect
-        val opts = CommentsOptions(leaveOut, includeBare, group, Locale.getDefault().country.uppercase() in LETTER)
+        val opts = CommentsOptions(leaveOut, includeBare, group, Locale.getDefault().country.uppercase() in LETTER, explanations)
         runCatching { withContext(Dispatchers.IO) { lib.exportComments(paperId, opts, emptyList()) } }
             .onSuccess { result = it; failure = null }
             .onFailure { failure = it.message ?: "Couldn't make the document" }
@@ -88,6 +90,7 @@ fun ExportCommentsSheet(model: AppModel, paperId: String, onDismiss: () -> Unit)
             option("Leave out the paper's title and authors", leaveOut) { leaveOut = it }
             option("Include highlights without a note", includeBare) { includeBare = it; prefs.edit().putBoolean("includeBare", it).apply() }
             option("Group by color", group) { group = it; prefs.edit().putBoolean("groupByColour", it).apply() }
+            option("Include explanations (written by a language model)", explanations) { explanations = it; prefs.edit().putBoolean("includeExplanations", it).apply() }
             Text(
                 "Each highlight with its page and line in the PDF (the manuscript's line numbers when it has them), its section or figure, and your note. Made on this phone.",
                 Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A Jekyll blog's feed.xml (RSS 2.0), shaped like karpathy.github.io/feed.xml (Dec 2026): an atom:link before the channel's link, post HTML escaped in the description, a style block in it. -->
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>Lab Notes</title>
+    <description>Notes from a spatial biology lab.</description>
+    <atom:link href="https://labnotes.example.org/feed.xml" rel="self" type="application/rss+xml" />
+    <link>https://labnotes.example.org/</link>
+    <pubDate>Tue, 22 Dec 2026 10:00:00 +0100</pubDate>
+    <generator>Jekyll v3.10.0</generator>
+    <item>
+      <title>Notes on a preprint about microglia</title>
+      <link>https://doi.org/10.1101/2026.12.18.623456</link>
+      <guid isPermaLink="false">labnotes-2026-12-21</guid>
+      <pubDate>Mon, 21 Dec 2026 16:30:00 GMT</pubDate>
+      <author>jane@example.org (Jane Doe)</author>
+      <description>&lt;p&gt;We read the new preprint on microglia &amp;amp; synapses.&lt;/p&gt;</description>
+    </item>
+    <item>
+      <title>A new way to clear &lt;i&gt;tissue&lt;/i&gt;</title>
+      <link>https://labnotes.example.org/2026/12/22/clearing/</link>
+      <guid isPermaLink="true">https://labnotes.example.org/2026/12/22/clearing/</guid>
+      <pubDate>Tue, 22 Dec 2026 10:00:00 +0100</pubDate>
+      <dc:creator>Jane Doe</dc:creator>
+      <dc:creator>Sam Lee</dc:creator>
+      <description>&lt;style&gt;
+.post-header h1 {
+    font-size: 35px;
+}
+&lt;/style&gt;
+
+&lt;p&gt;This post describes how we clear whole mouse brains in three days with a cheap protocol, what went wrong the first time, and the settings that worked for &lt;a href=&quot;/protocols&quot;&gt;light-sheet imaging&lt;/a&gt;. It is long, because the details matter: the temperature of every step, the order of the washes, how long the samples sat in each solution and what we would change next time. We also list the reagents and where we bought them, with the prices we paid in December.&lt;/p&gt;</description>
+    </item>
+    <item>
+      <title>Our lab retreat</title>
+      <link>https://labnotes.example.org/2026/11/02/retreat/</link>
+      <pubDate>Mon, 02 Nov 2026 08:00:00 GMT</pubDate>
+      <description>Photos from the retreat.</description>
+    </item>
+    <item>
+      <title>Welcome to the blog</title>
+      <link>https://labnotes.example.org/2026/10/15/welcome/</link>
+      <pubDate>Thu, 15 Oct 2026 08:00:00 GMT</pubDate>
+      <description>Hello.</description>
+    </item>
+  </channel>
+</rss>

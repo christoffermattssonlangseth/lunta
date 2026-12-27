@@ -8,9 +8,9 @@
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { ask } from '@tauri-apps/plugin-dialog';
-import { api, type Annotation, type Paper, type PageSelection, type TocItem } from './api';
+import { api, isExplanation, type Annotation, type Paper, type PageSelection, type TocItem } from './api';
 import { fill, h, $, status, copy, menu, authorsShort, type MenuItem } from './ui';
-import { showPdf, closePdf, pdfZoom, pdfFind, pdfFindStep, pdfFindClear } from './pdf';
+import { showPdf, closePdf, pdfZoom, pdfFind, pdfFindStep, pdfFindClear, pdfPage, pdfGoToPage, pdfPageCount } from './pdf';
 import { closeFigureOverlay, figMarks, figureList, figureOpen, refreshFigureMarks, shownCaption, showFigureGrid, showFigureViewer, type CaptionHighlights, type Fig } from './figures';
 import { cropStyle, fileName, hashBytes, markTitle, placeMarks, regionOf, type FigureRegion, type Mark } from './figure-marks';
 import { openFind, closeFind, findOpen, findStep, findUpdate, type FindResult, type FindTarget } from './find';
@@ -63,6 +63,13 @@ function run<T = unknown>(code: string): Promise<T | null> {
 
 const pagedCall = () => `luntaSetPaged(${paged}, 30, 40, false)`;
 
+/** A link the reading view may open outside the app: http(s) and mailto only. (The page runs only
+ *  Lunta's scripts, lib.rs reader_csp; this is the check at the door all the same.) */
+export function outsideLink(u: unknown): boolean {
+  if (typeof u !== 'string') return false;
+  try { return ['http:', 'https:', 'mailto:'].includes(new URL(u).protocol); } catch { return false; }
+}
+
 window.addEventListener('message', (e) => {
   if (!frame || e.source !== frame.contentWindow) return;
   const d = e.data;
@@ -78,6 +85,8 @@ window.addEventListener('message', (e) => {
     case 'ann':      // the page is ready, or a highlight was clicked
       if (body === '__ready__') pageReady();
       else if (typeof body === 'string' && body.startsWith('__hl__')) selectionDone(body.slice(6).replace(/^:/, ''));
+      else if (typeof body === 'string' && body.startsWith('__ex__:')) editAnnotation(body.slice(7));   // an explained passage (Explain.swift)
+      else if (typeof body === 'string' && body.startsWith('__')) break;   // the page's other messages (__ctx__, …) aren't highlights
       else editAnnotation(String(body));
       break;
     case 'page':     // pagedJS loaded: tell it the mode (PageMessageHandler in Swift)
@@ -109,11 +118,11 @@ window.addEventListener('message', (e) => {
       else if (body === 'larger') scale(0.1);
       else if (body === 'smaller') scale(-0.1);
       break;
-    case '__link':
-      openUrl(String(body));
+    case '__link':     // a tapped web or mail link: in the browser (never another kind of address)
+      if (outsideLink(body)) openUrl(String(body));
       break;
     case '__cite':     // the citation card's "Add to Lunta"
-      citeFromPage(String(body));
+      if (typeof body === 'string' && /^lunta:\/\/cite\?/i.test(body)) citeFromPage(body);
       break;
     case 'narr':       // a paragraph tapped while listening: read from there
       playFromId(String(body));
@@ -244,6 +253,8 @@ function render() {
         hlBtn,
         h('button.icon#ask-btn', { text: '✨', title: 'Ask about this paper (on-device AI)', 'aria-label': 'Ask about this paper', onclick: () => openAsk(p.id, p.meta.title) }),
         reading ? h('button.icon#refs-btn' + (showingRefs ? '.on' : ''), { text: '❝', title: 'References', 'aria-label': 'References', onclick: () => toggleRefs() }) : null,
+        // the abbreviations the paper defines (Glossary.swift); clicking one in the text shows it too
+        reading ? h('button.icon#abbr-btn', { text: 'ABC', title: 'Abbreviations', 'aria-label': 'Abbreviations', onclick: () => { run('window.luntaShowGlossary && luntaShowGlossary()'); frame?.contentWindow?.focus(); } }) : null,
         reading ? h('button.icon#appearance-btn', { text: 'Aa', title: 'Text size, theme and layout', 'aria-label': 'Text and theme', onclick: (e: MouseEvent) => toggleAppearance(e.currentTarget as HTMLElement) }) : null,
         reading ? null : h('button.icon', { text: '−', title: 'Zoom out (Ctrl+−)', onclick: () => pdfZoom(1 / 1.15) }),
         reading ? null : h('button.icon', { text: '+', title: 'Zoom in (Ctrl+=)', onclick: () => pdfZoom(1.15) }))),
@@ -255,7 +266,8 @@ function render() {
     playerBar(),
     h('div#resume', { hidden: true }),
     h('div#selbar', { hidden: true }, COLORS.map((c) => h(`button.swatch.c-${c}`, { title: `Highlight ${c}`, onmousedown: (e: Event) => { e.preventDefault(); highlight(c); } })),
-      h('button', { text: 'Note…', onmousedown: (e: Event) => { e.preventDefault(); noteOnSelection(); } })),
+      h('button', { text: 'Note…', onmousedown: (e: Event) => { e.preventDefault(); noteOnSelection(); } }),
+      h('button', { text: 'Copy with Citation', title: 'The passage in quotes, cited, with the paper’s link', onmousedown: (e: Event) => { e.preventDefault(); copySelectionWithCitation(); } })),
   );
   modeButton();
   figuresButton();
@@ -285,6 +297,7 @@ async function show() {
   const p = paper!;
   restored = false;
   clearInterval(saver);
+  pdfStopped();
   closePdf();
   const page = $('#page');
   if (mode === 'pdf' && !p.has_pdf) {
@@ -294,7 +307,7 @@ async function show() {
   }
   if (mode === 'pdf') {
     frame = null;
-    try { await showPdf(page, p.id, (id) => openRef(id)); }
+    try { await showPdf(page, p.id, (id) => openRef(id), { ready: () => pdfReady(p.id), changed: (n) => pdfPageChanged(p.id, n) }); }
     catch (e) { page.replaceChildren(h('div.empty', {}, h('p', { text: `Couldn't open the PDF: ${e}` }))); }
     refreshList();
     return;
@@ -355,16 +368,77 @@ async function pageReady() {
   if (spot && spot.offset > 300) {
     await new Promise((r) => setTimeout(r, 350));     // let figures and tables settle first
     await run(`luntaScrollToOffset(${Math.floor(spot.offset)})`);
-    const myLabel = (await api.info()).device_label;
-    resumeNote(spot.mine || spot.device === myLabel ? 'Continuing where you left off' : `Continuing where you left off on your ${spot.device}`);
+    // (spot.from: "your Mac", "your other Linux PC", "one of your iPhones"; null if this device's)
+    resumeNote(spot.from ? `Continuing where you left off on ${spot.from}` : 'Continuing where you left off');
   }
   saver = window.setInterval(savePosition, 6000);
 }
 
 async function savePosition() {
+  if (paper && mode === 'pdf') { savePdfPage(); return; }
   if (!paper || mode !== 'reading' || !frame || !restored) return;
   const o = await run<number>('luntaReadingOffset()');
   if (typeof o === 'number' && paper) api.positionSave(paper.id, o).catch(() => {});
+}
+
+// ---- the PDF's page, kept with the reading position (positions.rs) ----
+
+/** Pages are saved once the page to open at is settled: the first page the PDF opens at would
+ *  otherwise become the newest, on every device. */
+let pdfSettled = false;
+let pageSaver: number | undefined;
+let pageOffer: number | null = null;
+
+/** The PDF's pages are laid out: the page last read on this device is gone to, the one last read
+ *  on another device offered ("Continue on page 12 (from your Mac)"), as the Apple apps do. */
+async function pdfReady(id: string) {
+  pdfSettled = false;
+  const spot = await api.positionPageLatest(id).catch(() => null);
+  if (!paper || paper.id !== id || mode !== 'pdf') return;
+  pdfSettled = true;
+  if (!spot || spot.page <= 0 || spot.page >= pdfPageCount() || pdfPage() === spot.page) return;
+  if (spot.from) {
+    offerPage(spot.page, spot.from);
+  } else if ((pdfPage() ?? 0) === 0) {
+    pdfGoToPage(spot.page);
+    resumeNote(`Continuing on page ${spot.page + 1}`);
+  }
+}
+
+function pdfPageChanged(id: string, page: number) {
+  if (pageOffer === page) closePageOffer();
+  window.clearTimeout(pageSaver);
+  if (!pdfSettled) return;
+  pageSaver = window.setTimeout(() => { if (paper?.id === id && mode === 'pdf') api.positionPageSave(id, page).catch(() => {}); }, 2000);
+}
+
+/** Saves the page shown now (leaving the PDF, closing the reader). */
+function savePdfPage() {
+  window.clearTimeout(pageSaver);
+  const n = pdfPage();
+  if (paper && pdfSettled && n !== null) api.positionPageSave(paper.id, n).catch(() => {});
+}
+
+/** The PDF is going away (another view or paper): nothing more saved from it. */
+function pdfStopped() {
+  window.clearTimeout(pageSaver);
+  pdfSettled = false;
+  closePageOffer();
+}
+
+function offerPage(page: number, from: string) {
+  closePageOffer();
+  pageOffer = page;
+  const offer = h('div#page-offer.rv-ready.page-offer', {},
+    h('button.primary', { text: `Continue on page ${page + 1} (from ${from})`, onclick: () => { closePageOffer(); pdfGoToPage(page); } }),
+    h('button.icon', { text: '×', title: 'Stay here', onclick: () => closePageOffer() }));
+  $('#reader').append(offer);
+  window.setTimeout(() => { if (pageOffer === page) closePageOffer(); }, 12000);
+}
+
+function closePageOffer() {
+  pageOffer = null;
+  document.querySelector('#page-offer')?.remove();
 }
 
 function resumeNote(text: string) {
@@ -535,8 +609,10 @@ async function startListening() {
   let items: NarrationItem[] = [];
   try { items = JSON.parse(json || '[]'); } catch { items = []; }
   const from = (await run<string>('window.luntaFirstVisible ? luntaFirstVisible() : ""')) || '';
+  // the paper's language (<html lang>, in reading views made since 1.4.3)
+  const lang = (await run<string>('document.documentElement.lang || ""')) || '';
   if (!paper) return;
-  await startNarration(paper.id, paper.meta.title, items, from, pageLink, !!paper.has_audio);
+  await startNarration(paper.id, paper.meta.title, items, from, pageLink, !!paper.has_audio, lang);
 }
 
 /** Go to Page: the page's own panel (page number and slider; JumpBack.swift's luntaShowGoTo), with the keyboard. */
@@ -598,6 +674,20 @@ async function highlight(color: string) {
   } catch (e) { status(String(e), 'error'); }
 }
 
+/** The selected passage in curly quotes, cited author–year, and the paper's lunta:// link (core quote_with_citation). */
+async function copySelectionWithCitation() {
+  if (!paper) return;
+  const sel = await pageSelection();
+  const quote = sel?.quote || (await run<string>('String(window.getSelection() || "")')) || '';
+  if (!quote.trim()) { status('Select some text first.'); return; }
+  try { copy(await api.quoteWithCitation(paper.id, quote), 'the quote with its citation'); } catch (e) { status(String(e), 'error'); }
+}
+
+/** A highlight, cited (as copySelectionWithCitation), its link opening the paper at it. */
+async function copyHighlightWithCitation(a: Annotation) {
+  try { copy(await api.quoteWithCitation(a.paper_id, a.quote, a.id), 'the quote with its citation'); } catch (e) { status(String(e), 'error'); }
+}
+
 async function noteOnSelection() {
   if (!paper) return;
   const sel = await pageSelection();
@@ -614,10 +704,13 @@ async function noteOnSelection() {
 /** Draws the paper's highlights into the page (ReaderController.showAnnotations). */
 async function refreshHighlights() {
   if (!paper) return;
+  window.dispatchEvent(new Event('lunta-annotations'));   // the notes folder follows (main.ts)
   const list = await api.annotations(paper.id).catch(() => [] as Annotation[]);
   if (mode === 'reading' && frame) {
     const items = list.filter((a) => a.location === 'epub').map((a) => ({
       id: a.id, quote: a.quote, prefix: a.prefix, suffix: a.suffix, color: a.color, note: a.note, start: parseInt(a.position, 10) || 0,
+      // an explanation is marked as one (a faint tint and a ✦), and clicking it shows it (openExplanation)
+      ex: isExplanation(a),
     }));
     await run(`luntaApplyAnnotations(${JSON.stringify(JSON.stringify(items))})`);
     // regions marked on figures: a badge on each figure's card (FigureMarks.swift)
@@ -719,8 +812,33 @@ async function editAnnotation(id: string) {
   if (a) openEditor(a);
 }
 
+/** An explanation (written on the Mac or iPhone by Explain): read-only here, as in ExplanationSheet
+ *  (Explain.swift): the passage, the text, who wrote it, and Remove. Never the highlight editor, whose
+ *  colours would overwrite the model that wrote it. */
+function openExplanation(a: Annotation) {
+  const close = () => back.remove();
+  const paras = a.note.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean)
+    // the model's **bold**, kept as bold
+    .map((p) => h('p', {}, ...p.split(/(\*\*[^*]+\*\*)/).filter(Boolean).map((t) => /^\*\*[^*]+\*\*$/.test(t) ? h('strong', { text: t.slice(2, -2) }) : t)));
+  const back = h('div.modal-back', { onmousedown: (e: MouseEvent) => { if (e.target === back) close(); } },
+    h('div.modal.wide.explanation', {},
+      h('h3', { text: 'Explanation' }),
+      h('blockquote.ex-quote', { text: `“${a.quote.trim()}”` }),
+      h('div.ex-text', {}, ...paras),
+      h('p.hint', { text: `✦ Written by ${a.color.trim() || 'a language model'}: check it against the paper.` }),
+      h('div.buttons', {},
+        h('button.danger', { text: 'Remove', onclick: async () => { close(); await api.deleteAnnotation(a.paper_id, a.id); refreshHighlights(); } }),
+        h('div.spacer'),
+        h('button.primary', { text: 'Done', onclick: close }))));
+  back.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Escape') close(); });
+  if (document.querySelector('#figure')) back.classList.add('over-figure');
+  document.body.append(back);
+  (back.querySelector('button.primary') as HTMLElement | null)?.focus();
+}
+
 function openEditor(a: Annotation) {
   if (isMark(a)) { openMarkEditor(a); return; }
+  if (isExplanation(a)) { openExplanation(a); return; }
   const note = h('textarea', { rows: 5, placeholder: 'Add a note' }) as HTMLTextAreaElement;
   note.value = a.note;
   let color = a.color || 'yellow';
@@ -740,6 +858,7 @@ function openEditor(a: Annotation) {
       h('h4', { text: 'Note' }), note,
       h('div.buttons', {},
         h('button', { text: 'Copy Quote', onclick: () => copy(a.quote.trim(), 'the quote') }),
+        h('button', { text: 'Copy with Citation', onclick: () => copyHighlightWithCitation(a) }),
         h('button.danger', { text: 'Delete Highlight', onclick: async () => { close(); await api.deleteAnnotation(a.paper_id, a.id); refreshHighlights(); } }),
         h('div.spacer'),
         h('button', { text: 'Cancel', onclick: close }),
@@ -769,7 +888,10 @@ function renderList(all: Annotation[]) {
   const list = [...all].sort((a, b) => order(a) - order(b));
   const md = () => `## ${paper?.meta.title || 'Highlights'}\n\n` + list.map((a) => isMark(a)
     ? `> **${markTitle(regionOf(a))}**${a.suffix ? ` — ${a.suffix}` : ''}\n${a.note ? `\n${a.note}\n` : ''}\n`
-    : `> ${a.quote.trim()}\n${a.note ? `\n${a.note}\n` : ''}\n`).join('');
+    : isExplanation(a)
+      // marked as a model's, as Export Comments marks it (core/src/comments.rs)
+      ? `> ${a.quote.trim()}\n\nExplanation written by ${a.color.trim() ? `${a.color.trim()}, a language model` : 'a language model'}:\n\n${a.note.trim()}\n\n`
+      : `> ${a.quote.trim()}\n${a.note ? `\n${a.note}\n` : ''}\n`).join('');
   const markRow = (a: Annotation) => {
     const r = regionOf(a), p = placed.get(a.id), src = p ? figures[p.figure]?.srcs[p.image] : undefined;
     return h('div.hl-item.hl-mark', { onclick: () => showMark(a), oncontextmenu: (e: MouseEvent) => { e.preventDefault(); openEditor(a); } },
@@ -791,8 +913,10 @@ function renderList(all: Annotation[]) {
       },
       oncontextmenu: (e: MouseEvent) => { e.preventDefault(); openEditor(a); },
     },
-      h(`span.bar.c-${a.color || 'yellow'}`),
-      h('div', {}, h('div.quote', { text: a.quote.trim() }), a.note ? h('div.note', { text: `✎ ${a.note}` }) : null,
+      isExplanation(a) ? h('span.bar.c-explanation') : h(`span.bar.c-${COLORS.includes(a.color as any) ? a.color : 'yellow'}`),
+      h('div', {}, h('div.quote', { text: a.quote.trim() }),
+        isExplanation(a) ? h('div.ex-by', { text: `✦ Explanation · ${a.color.trim() || 'a language model'}` }) : null,
+        a.note ? h('div.note', { text: isExplanation(a) ? a.note : `✎ ${a.note}` }) : null,
         a.location === 'pdf' ? h('div.where', { text: 'in the PDF' }) : null),
       h('button.icon.edit', { text: '…', title: 'Edit', onclick: (e: Event) => { e.stopPropagation(); openEditor(a); } }))),
     list.length && paper ? h('button', { text: 'Export Comments…', onclick: () => { if (paper) exportComments(paper); } }) : null,

@@ -7,7 +7,9 @@ struct LibraryWindow: View {
     @Environment(\.openWindow) private var openWindow
     @State private var selection = Set<String>()
     @State private var discoverSelection: String?
+    @State private var trashSelection = Set<String>()
     @State private var addingPaper = false
+    @State private var importingZotero = false
     @State private var asking = false
     @State private var dropping = false
     @State private var editing: EditTarget?
@@ -36,6 +38,10 @@ struct LibraryWindow: View {
                         DiscoverList(selection: $discoverSelection)
                     } else if model.source == .alerts {
                         WatchInbox(selection: $discoverSelection)
+                    } else if model.source == .trash {
+                        RecentlyDeletedList(selection: $trashSelection)
+                    } else if model.source == .review {
+                        ReviewScreen()
                     } else {
                         PaperTable(selection: $selection)
                     }
@@ -46,10 +52,17 @@ struct LibraryWindow: View {
             .navigationSplitViewColumnWidth(min: 420, ideal: 560)
         } detail: {
             Group {
-                if model.source == .alerts {
+                if model.source == .trash {
+                    TrashDetail(selection: $trashSelection)
+                } else if model.source == .review {
+                    ContentUnavailableView("Review", systemImage: "arrow.triangle.2.circlepath",
+                                           description: Text("Read each highlight again, then Keep it to see it later or say you're done with it. Open in Paper shows it where you made it."))
+                } else if model.source == .alerts {
                     if let id = discoverSelection, let f = WatchCenter.shared.finds.first(where: { $0.id == id }) {
                         DiscoverDetail(hit: f.hit)
                     } else if let id = discoverSelection, id.hasPrefix("hl:"), let p = HighlightsCenter.shared.paper(String(id.dropFirst(3))) {
+                        DiscoverDetail(hit: p.hit)
+                    } else if let id = discoverSelection, id.hasPrefix("sf:"), let p = SiteFeedsCenter.shared.item(String(id.dropFirst(3))), p.isPaper {
                         DiscoverDetail(hit: p.hit)
                     } else if let id = discoverSelection, id.hasPrefix("as:"), let p = AcrossCenter.shared.paper(String(id.dropFirst(3))) {
                         DiscoverDetail(hit: p.hit)
@@ -72,7 +85,7 @@ struct LibraryWindow: View {
                     MultiSelection(ids: Array(selection))
                 } else {
                     ContentUnavailableView("No paper selected", systemImage: "doc.text",
-                                           description: Text("Add papers with ⇧⌘N, or import your library from Zotero, Mendeley, ReadCube or EndNote with ⇧⌘I."))
+                                           description: Text("Add papers with ⇧⌘N, import your Zotero library with File › Import from Zotero…, or import from Mendeley, ReadCube or EndNote with ⇧⌘I."))
                 }
             }
             // never narrower than the toolbar's search field above it, and a solid edge under the
@@ -120,14 +133,19 @@ struct LibraryWindow: View {
                 selection = [id]
             }
         }
+        .sheet(isPresented: $importingZotero) { ZoteroImportSheet().environmentObject(model) }   // File › Import from Zotero… (ZoteroImport.swift)
         .sheet(item: $model.bibImport) { r in
             BibImportReportView(result: r) { BibFiles.shared.choose(source: r.folderID, name: r.folder, model: model) }
         }
         .referenceChecks()   // Check a Reference List, retractions, published versions (Checks.swift)
         .outlineSheet()   // Outline from Highlights (Outline.swift)
+        .figuresSheet()   // Figures and Find by Figure (FigureSearch.swift)
+        .missingPapersSheet()   // a folder's Find Missing Papers… (ConnectedPapers.swift)
+        .selectedPublicationsSheet()   // Selected Publications (SelectedPublications.swift)
         .modifier(EditSheet(editing: $editing))
         .followsMovedPapers($selection)   // a paper just added that was in the library already
         .onReceive(NotificationCenter.default.publisher(for: .luntaAddPaper)) { _ in addingPaper = true }
+        .onReceive(NotificationCenter.default.publisher(for: .luntaImportZotero)) { _ in importingZotero = true }
         .onReceive(NotificationCenter.default.publisher(for: .luntaAskCompare)) { n in
             guard let ids = n.object as? [String] else { return }
             asking = true
@@ -181,6 +199,11 @@ struct LibraryWindow: View {
         .onReceive(NotificationCenter.default.publisher(for: .luntaOpenPaper)) { n in
             if let id = n.object as? String { openFromExtension(id) }
         }
+        // a Spotlight result, Handoff from the iPhone or iPad, Shortcuts' Open Paper (PaperActivity.swift):
+        // one that launched Lunta is waiting, and is handed over as this subscribes
+        .onReceive(PaperRequests.shared.$paperID.compactMap { $0 }) { id in
+            PaperRequests.shared.take(id, model) { openFromExtension($0) }
+        }
         .onDrop(of: [.pdf, .fileURL], isTargeted: $dropping) { providers in
             let privately = NSEvent.modifierFlags.contains(.option)
             Task {
@@ -208,6 +231,8 @@ struct LibraryWindow: View {
             Button("OK") { model.errorMessage = nil }
         } message: { Text(model.errorMessage ?? "") }
         .modifier(LibraryRemakeAlert())
+        // Import Highlights… on the Added card: the PDF's highlights from another app, to choose from
+        .sheet(item: $model.pdfMarksRequest) { r in ImportPDFMarksSheet(paperID: r.paperID).environmentObject(model) }
         .tint(.luntaTeal)
     }
 
@@ -263,6 +288,13 @@ struct Sidebar: View {
                 Label("Must Read", systemImage: "bookmark").badge(model.counts.mustRead).tag(SidebarItem.mustRead)
                     .modifier(SidebarDrop.Target { items in model.setMustRead(SidebarDrop.paperIDs(items), true) })
                 Label("Unread", systemImage: "smallcircle.filled.circle").badge(model.counts.unread).tag(SidebarItem.unread)
+                Label("Review", systemImage: "arrow.triangle.2.circlepath").badge(model.reviewCount).tag(SidebarItem.review)
+                    .help("A few of your older highlights to read again each day")
+                // only while it has papers (or is shown)
+                if !model.trashed.isEmpty || model.source == .trash {
+                    Label("Recently Deleted", systemImage: "trash").badge(model.trashed.count).tag(SidebarItem.trash)
+                        .help("Deleted papers, kept until you delete them for good")
+                }
             }
             Section("Beyond your library") {
                 Label("Discover New Papers", systemImage: "globe.europe.africa").tag(SidebarItem.discover)
@@ -319,6 +351,7 @@ struct Sidebar: View {
                                 Button("Remove Tag from All Papers", role: .destructive) { model.deleteTag(t) }
                                 Divider()
                                 Button("Outline from Highlights…") { OutlineUI.shared.open(model.outlineIDs(tag: t), scope: "the tag “\(t)”") }
+                                Button("Figures…") { FiguresUI.shared.open(model.outlineIDs(tag: t), scope: "the tag “\(t)”") }
                             }
                     }
                 }
@@ -370,6 +403,8 @@ struct Sidebar: View {
             .contextMenu {
                 Button("Summarize with Ask") { NotificationCenter.default.post(name: .luntaAskFolder, object: c.id) }
                 Button("Outline from Highlights…") { OutlineUI.shared.open(model.outlineIDs(folder: c.id), scope: "“\(c.name)”") }
+                Button("Figures…") { FiguresUI.shared.open(model.outlineIDs(folder: c.id), scope: "“\(c.name)”") }
+                Button("Find Missing Papers…") { MissingPapersUI.shared.open(folder: c.id, name: c.name) }
                 Divider()
                 Button("New Subfolder…") { newFolder(parent: c) }
                 Button("Rename…") {
@@ -448,6 +483,9 @@ struct PaperTable: View {
                     if p.mustRead {
                         Image(systemName: "bookmark.fill").font(.caption).foregroundStyle(Color.luntaTeal).help("Must Read")
                     }
+                    if p.keepFromAi {
+                        Image(systemName: "lock.fill").font(.caption).foregroundStyle(.secondary).help("Kept Away from AI")
+                    }
                     if p.starred {
                         Image(systemName: "star.fill").font(.caption).foregroundStyle(Color.luntaCopper)
                     } else if !p.read && !p.mustRead {
@@ -508,7 +546,7 @@ struct PaperTable: View {
             if model.papers.isEmpty {
                 if model.query.isEmpty {
                     ContentUnavailableView("No papers", systemImage: "books.vertical",
-                                           description: Text("Add a paper (⇧⌘N), drop PDFs here, or import from Zotero, Mendeley, ReadCube or EndNote (⇧⌘I)."))
+                                           description: Text("Add a paper (⇧⌘N), drop PDFs here, import your Zotero library (File › Import from Zotero…), or import from Mendeley, ReadCube or EndNote (⇧⌘I)."))
                 } else {
                     ContentUnavailableView.search(text: model.query)
                 }
@@ -565,6 +603,8 @@ struct SnippetText: View {
 struct PaperMenu: View {
     @EnvironmentObject var model: LibraryModel
     @Environment(\.openWindow) private var openWindow
+    /// The window's: Edit › Undo Delete puts the papers back from Recently Deleted.
+    @Environment(\.undoManager) private var undoManager
     let ids: [String]
 
     var body: some View {
@@ -578,6 +618,8 @@ struct PaperMenu: View {
             Divider()
             CiteMenu(ids: ids)
             Button(model.latexCiteMenuTitle(ids)) { model.copyLatexCite(ids) }
+            // the paper's link in the apps (lunta://open?id=…), to paste into notes or a message
+            Button("Copy Link") { copyToPasteboard("lunta://open?id=\(id)") }
         } else {
             Button("Share \(ids.count) Papers…") { NotificationCenter.default.post(name: .luntaSharePapers, object: ids) }
             Button("Copy BibTeX") { copyToPasteboard(model.bibtex(ids)) }
@@ -586,6 +628,12 @@ struct PaperMenu: View {
         Divider()
         let allMustRead = ids.allSatisfy { model.paper($0)?.mustRead == true }
         Button(allMustRead ? "Remove from Must Read" : "Add to Must Read") { model.setMustRead(ids, !allMustRead) }
+        // confidential papers (a manuscript under review): no agent, cloud model or Spotlight sees them
+        let allKept = ids.allSatisfy { model.keptFromAI($0) }
+        Toggle(isOn: Binding(get: { allKept }, set: { model.setKeepFromAI(ids, $0, undo: undoManager) })) {
+            Label("Keep Away from AI", systemImage: "lock")
+        }
+        .help("AI agents and cloud models (Claude, ChatGPT) don't see it, nor Spotlight, Siri or Handoff; Lunta's model on this Mac may still read it. On every device.")
         FolderMenu(ids: ids) { NotificationCenter.default.post(name: .luntaNewFolder, object: ids) }
         if case .collection(let cid) = model.source {
             Button("Remove from “\(model.collections.first { $0.id == cid }?.name ?? "Folder")”") { model.setMembership(ids, collection: cid, false) }
@@ -601,16 +649,20 @@ struct PaperMenu: View {
         // "Remake Reading View(s)…" when one of them has a reading view: it asks first
         Button(RemakeReadingView.title(Array(ids), model: model)) { RemakeReadingView.shared.makeOrAsk(Array(ids), model: model) }
         Button("Make Natural Narration") { NarrationRenderer.shared.enqueue(ids.filter { model.paper($0)?.hasEpub == true }) }
+        ListenMenuItems(ids: ids)
         Divider()
         Button("Check for Retractions and Published Versions") { Task { await model.checkUpdates(ids) } }
         Button("Outline from Highlights…") {
             OutlineUI.shared.open(ids, scope: ids.count == 1 ? "this paper" : "the \(ids.count) papers selected")
         }
+        Button("Figures…") { FiguresUI.shared.open(Array(ids), scope: ids.count == 1 ? "this paper" : "the \(ids.count) papers selected") }
+        Button("Selected Publications…") { SelectedPublicationsUI.shared.open(Array(ids)) }
         if ids.count == 1, let p = model.paper(ids[0]), p.hasEpub || p.hasPdf {
             Button("Check This Paper's References") { Task { await model.checkPaperReferences(p.id) } }
         }
         Divider()
-        Button("Delete", role: .destructive) { model.delete(ids) }
+        // to Recently Deleted (put back from there, or with Undo)
+        Button("Delete", role: .destructive) { model.delete(ids, undo: undoManager) }
     }
 }
 
@@ -672,6 +724,7 @@ struct PaperDetail: View {
                 actions
                 if let note { Text(note).font(.callout).foregroundStyle(.secondary) }
                 FreeToReadNote(paper: paper)
+                LibraryAccessRow(paper: paper)   // LibraryAccessViews.swift
                 if !paper.meta.abstractText.isEmpty {
                     Card(title: "Abstract") {
                         Text(paper.meta.abstractText).textSelection(.enabled).lineSpacing(4)
@@ -679,6 +732,10 @@ struct PaperDetail: View {
                 }
                 // a model's summary of this paper, if one was written (PaperSummary.swift)
                 PaperSummarySection(paperID: paper.id)
+                // its highlights' links to findings in other papers (LinkedFindings.swift)
+                PaperLinksSection(paperID: paper.id)
+                // Cited By, References, Similar from OpenAlex, when opened (ConnectedPapers.swift)
+                ConnectedCard(paper: paper)
                 Card(title: "Folders & Tags") {
                     PaperFolders(paper: paper)
                     FlowTags(paper: paper, newTag: $newTag)
@@ -686,7 +743,10 @@ struct PaperDetail: View {
                 Card(title: "Identifiers") {
                     LinksRow(meta: paper.meta)
                     CiteKeyRow(paper: paper)
+                    // a paper that describes software: the version used, cited next to it (SoftwareVersions.swift)
+                    if model.lib.softwareVersions(paper: paper.id).isEmpty { AddSoftwareVersionButton(paper: paper) }
                 }
+                SoftwareVersionsCard(paper: paper)
             }
             .padding(22)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -880,8 +940,15 @@ struct AddedCard: View {
                         Text(o.title).lineLimit(2).font(.callout)
                         Text(o.kind == .attached ? "PDF attached to a paper you already had" : o.kind == .alreadyInLibrary ? "Already in your library" : o.kind == .added ? "Added · \(o.file)" : o.file)
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        if o.marks > 0 {
+                            Text(o.marks == 1 ? "Has a highlight or note from another app" : "Has \(o.marks) highlights and notes from another app")
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
                     }
                     Spacer(minLength: 6)
+                    if let id = o.paperID, o.marks > 0 {
+                        Button("Import Highlights…") { model.pdfMarksRequest = PDFMarksRequest(paperID: id) }.controlSize(.small)
+                    }
                     if let id = o.paperID {
                         Button("Read") { openWindow(value: id) }.controlSize(.small)
                         Button("Show") { selection = [id] }.controlSize(.small)
@@ -897,7 +964,8 @@ struct AddedCard: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
         .shadow(color: .black.opacity(0.15), radius: 12, y: 4)
         .task(id: model.addOutcomes) {
-            try? await Task.sleep(for: .seconds(12))
+            // longer when there are highlights to import
+            try? await Task.sleep(for: .seconds(model.addOutcomes.contains { $0.marks > 0 } ? 30 : 12))
             model.addOutcomes = []
         }
     }

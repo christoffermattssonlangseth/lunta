@@ -39,7 +39,16 @@ fun InfoScreen(model: AppModel, id: String) {
     var organizing by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var remaking by remember { mutableStateOf(false) }
+    var connected by remember { mutableStateOf(false) }
     var citation by remember { mutableStateOf<Pair<String, String>?>(null) }
+    // a citation of a retracted paper, waiting for Cite Anyway: (label, text, the warning)
+    var askCite by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+    fun copyCitation(label: String, text: String) {
+        val warning = model.checks.citeWarning(p)
+        if (warning != null) { askCite = Triple(label, text, warning); return }
+        copyText(ctx, "$label citation", text)
+        citation = label to text
+    }
     var menu by remember { mutableStateOf(false) }
     val files by produceState(emptySet<String>(), p.id, p.hasEpub, p.hasPdf) { value = model.availableFiles(p.id) }
     val hasEpub = p.hasEpub || "book.epub" in files
@@ -66,8 +75,14 @@ fun InfoScreen(model: AppModel, id: String) {
                         DropdownMenu(menu, { menu = false }) {
                             DropdownMenuItem({ Text(if (p.read) "Mark as unread" else "Mark as read") }, { menu = false; model.toggleRead(p) })
                             DropdownMenuItem({ Text("Folders & tags…") }, { menu = false; organizing = true })
+                            // a confidential paper (a manuscript under review): AI agents don't see it
+                            DropdownMenuItem({ Text("Keep away from AI") }, { menu = false; model.toggleKeepFromAi(p) },
+                                leadingIcon = { Icon(Icons.Outlined.Lock, null) },
+                                trailingIcon = { if (p.keepFromAi) Icon(Icons.Filled.Check, "On") })
                             DropdownMenuItem({ Text("Share as BibTeX") }, { menu = false; LibraryImport.share(model, ctx, listOf(p.id), ris = false, name = p.citeKey.ifBlank { p.meta.title }) })
                             DropdownMenuItem({ Text("Share as RIS") }, { menu = false; LibraryImport.share(model, ctx, listOf(p.id), ris = true, name = p.citeKey.ifBlank { p.meta.title }) })
+                            // the paper's link in the apps (lunta://open?id=…, as the Mac and the agents give it)
+                            DropdownMenuItem({ Text("Copy link") }, { menu = false; copyText(ctx, "link", "lunta://open?id=${p.id}") })
                             // replaces the reading view there is: asks first
                             if (hasEpub) DropdownMenuItem({ Text("Remake reading view…") }, { menu = false; remaking = true })
                             DropdownMenuItem({ Text("Delete paper…") }, { menu = false; deleting = true })
@@ -141,6 +156,10 @@ fun InfoScreen(model: AppModel, id: String) {
                 } else {
                     TextButton({ pickPdf.launch(arrayOf("application/pdf")) }) { Text("Replace PDF…") }
                 }
+                // cited by, references and similar papers, from OpenAlex when tapped (Connected.kt)
+                if (canConnect(p)) {
+                    OutlinedButton({ connected = true }) { Icon(Icons.Outlined.Hub, null); Spacer(Modifier.width(6.dp)); Text("Citations") }
+                }
             }
             // Find PDF: free to read on a site that doesn't let apps download its PDFs (PubMed Central)
             val free = model.freeToRead[p.id]
@@ -179,17 +198,11 @@ fun InfoScreen(model: AppModel, id: String) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for ((style, label) in listOf(CitationStyle.APA to "APA", CitationStyle.VANCOUVER to "Vancouver", CitationStyle.NATURE to "Nature")) {
                     OutlinedButton({
-                        model.cite(p, style)?.let { text ->
-                            copyText(ctx, label, text)
-                            citation = label to text
-                        }
+                        model.cite(p, style)?.let { text -> copyCitation(label, text) }
                     }, contentPadding = PaddingValues(horizontal = 12.dp)) { Text(label) }
                 }
                 OutlinedButton({
-                    model.latexCite(p)?.let { text ->
-                        copyText(ctx, "\\cite", text)
-                        citation = "\\cite" to text
-                    }
+                    model.latexCite(p)?.let { text -> copyCitation("\\cite", text) }
                 }, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("\\cite") }
             }
             if (p.citeKey.isNotEmpty()) Text(
@@ -219,7 +232,17 @@ fun InfoScreen(model: AppModel, id: String) {
             }
         }
     }
+    askCite?.let { (label, text, warning) ->
+        AlertDialog(
+            onDismissRequest = { askCite = null },
+            title = { Text("Cite a retracted paper?") },
+            text = { Text(warning) },
+            confirmButton = { TextButton({ askCite = null; copyText(ctx, "$label citation", text); citation = label to text }) { Text("Cite Anyway") } },
+            dismissButton = { TextButton({ askCite = null }) { Text("Cancel") } },
+        )
+    }
     if (organizing) OrganizeSheet(model, p.id) { organizing = false }
+    if (connected) ConnectedSheet(model, p.id) { connected = false }
     if (remaking) AlertDialog(
         onDismissRequest = { remaking = false },
         title = { Text("Remake the reading view?") },
@@ -233,8 +256,8 @@ fun InfoScreen(model: AppModel, id: String) {
     )
     if (deleting) AlertDialog(
         onDismissRequest = { deleting = false },
-        title = { Text("Delete this paper?") },
-        text = { Text("“${p.meta.title}” and its files, highlights and notes are removed from your library, on every device that syncs it.") },
+        title = { Text("Move to Recently Deleted?") },
+        text = { Text("“${p.meta.title}” leaves your library on every device that syncs it. You can put it back later.") },
         confirmButton = { TextButton({ deleting = false; model.pop(); model.deletePaper(p.id) }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete") } },
         dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } },
     )
@@ -246,5 +269,5 @@ private fun SectionTitle(text: String, modifier: Modifier = Modifier) =
 
 fun copyText(ctx: Context, label: String, text: String) {
     (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText(label, text))
-    Toast.makeText(ctx, "Copied $label citation", Toast.LENGTH_SHORT).show()
+    Toast.makeText(ctx, "Copied $label", Toast.LENGTH_SHORT).show()
 }

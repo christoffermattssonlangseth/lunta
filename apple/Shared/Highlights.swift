@@ -742,6 +742,7 @@ extension ReaderAssets {
 final class AnnotationMessageHandler: NSObject, WKScriptMessageHandler {
     weak var controller: ReaderController?
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+        guard m.fromReaderPage else { return }   // never a frame inside the paper
         guard let id = m.body as? String else { return }
         if id.hasPrefix("__ctx__:") {
             // at once (not in the Task below): the menu opens right after this, and reads it
@@ -1141,6 +1142,10 @@ struct AnnotationEditor: View {
                         .lineLimit(3...10)
                         #endif
                 }
+                // findings this one disagrees or agrees with, or extends (LinkedFindings.swift)
+                if draft == nil, !annotation.isExplanation, !annotation.isPaperNote {
+                    LinkedFindingsSection(annotation: annotation) { onDone(); dismiss() }
+                }
                 Section {
                     if let onExtend, draft == nil {
                         Button("Extend…") {
@@ -1150,6 +1155,10 @@ struct AnnotationEditor: View {
                         }
                     }
                     Button("Copy Quote") { copyText(annotation.quote) }
+                    // “quote” (Smith et al., 2021) and the paper's lunta:// link (core quote_with_citation)
+                    Button("Copy with Citation") {
+                        if let t = model.lib.quoteWithCitation(paper: annotation.paperId, quote: annotation.quote, annotation: draft == nil ? annotation.id : "") { copyText(t) }
+                    }
                     // (a new note isn't saved yet: Cancel leaves it)
                     if draft == nil {
                         Button("Delete Highlight", role: .destructive) {
@@ -1287,6 +1296,11 @@ struct AnnotationsList: View {
                 .contextMenu {
                     Button("Edit…") { onEdit(a) }
                     if !a.isFigureMark { Button("Copy Quote") { copyText(a.quote) } }
+                    if !a.isFigureMark && !a.isPaperNote {
+                        Button("Copy with Citation") {
+                            if let t = model.lib.quoteWithCitation(paper: paperID, quote: a.quote, annotation: a.id) { copyText(t) }
+                        }
+                    }
                     Button("Delete", role: .destructive) { model.deleteAnnotation(a, undo: undo) }
                 }
                 .swipeActions {
@@ -1342,7 +1356,11 @@ struct AnnotationsList: View {
                 continue
             }
             out += "> \(a.quote.trimmingCharacters(in: .whitespacesAndNewlines))\n"
-            if !a.note.isEmpty { out += "\n\(a.note)\n" }
+            if a.isExplanation {
+                // marked as a model's, as Export Comments marks it (core/src/comments.rs)
+                let who = a.color.trimmingCharacters(in: .whitespacesAndNewlines)
+                out += "\nExplanation written by \(who.isEmpty ? "a language model" : who + ", a language model"):\n\n\(a.note.trimmingCharacters(in: .whitespacesAndNewlines))\n"
+            } else if !a.note.isEmpty { out += "\n\(a.note)\n" }
             out += "\n"
         }
         return out
@@ -1396,7 +1414,15 @@ final class ReaderWebView: WKWebView {
         note.target = self
         let explain = NSMenuItem(title: "Explain", action: #selector(explainSelection), keyEquivalent: "")
         explain.target = self
+        let cited = NSMenuItem(title: "Copy with Citation", action: #selector(copyWithCitation), keyEquivalent: "")
+        cited.target = self
+        // on the device, in Apple's translation popover (Translate.swift); the system's own item goes
+        removeSystemTranslate(from: menu)
+        let translate = NSMenuItem(title: "Translate", action: #selector(translateSelection), keyEquivalent: "")
+        translate.target = self; translate.identifier = luntaTranslateItem
         menu.insertItem(.separator(), at: 0)
+        menu.insertItem(translate, at: 0)
+        menu.insertItem(cited, at: 0)
         menu.insertItem(explain, at: 0)
         menu.insertItem(note, at: 0)
         menu.insertItem(colors, at: 0)
@@ -1431,6 +1457,8 @@ final class ReaderWebView: WKWebView {
     }
     @objc private func addNote() { controller?.onMenu?(.note) }
     @objc private func explainSelection() { controller?.onMenu?(.explain) }
+    @objc private func copyWithCitation() { controller?.copySelectionWithCitation() }
+    @objc private func translateSelection() { controller?.translateSelection() }
 }
 #else
 final class ReaderWebView: WKWebView {
@@ -1485,7 +1513,20 @@ final class ReaderWebView: WKWebView {
         let explain = UIAction(title: "Explain", image: UIImage(systemName: "sparkles")) { [weak self] _ in
             self?.controller?.onMenu?(.explain)
         }
-        var items: [UIMenuElement] = [hl, note, explain, colors]
+        let cited = UIAction(title: "Copy with Citation", image: UIImage(systemName: "quote.opening")) { [weak self] _ in
+            self?.controller?.copySelectionWithCitation()
+        }
+        // on the device, in Apple's translation popover (Translate.swift); the system's own Translate goes
+        let translate = UIAction(title: "Translate", image: UIImage(systemName: "translate")) { [weak self] _ in
+            self?.controller?.translateSelection()
+        }
+        builder.replaceChildren(ofMenu: .lookup) { children in
+            children.filter { e in
+                let sel = (e as? UICommand).map { NSStringFromSelector($0.action).lowercased() } ?? ""
+                return !sel.contains("translate") && !((e as? UIMenu)?.title ?? (e as? UIAction)?.title ?? (e as? UICommand)?.title ?? "").hasPrefix("Translate")
+            }
+        }
+        var items: [UIMenuElement] = [hl, note, explain, colors, cited, translate]
         // a passage running over the page's end: highlight from here to the word tapped next
         if controller?.onHighlightTo != nil {
             items.append(UIAction(title: "Highlight to…", image: UIImage(systemName: "arrow.right.to.line")) { [weak self] _ in
@@ -1496,6 +1537,21 @@ final class ReaderWebView: WKWebView {
     }
 }
 #endif
+
+extension ReaderController {
+    /// Copy with Citation in the text selection menu: the selected passage in curly quotes, cited
+    /// author–year, and the paper's lunta:// link on the next line (core quote_with_citation).
+    @MainActor
+    func copySelectionWithCitation() {
+        Task { @MainActor in
+            var text = (await selectedText()) ?? ""
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { text = menuSelection?.text ?? "" }
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let model,
+                  let t = model.lib.quoteWithCitation(paper: paperID, quote: text, annotation: "") else { return }
+            copyText(t)
+        }
+    }
+}
 
 extension WKWebViewConfiguration {
     /// Adds the highlight script and its message handler.

@@ -15,6 +15,7 @@ import android.media.PlaybackParams
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -67,12 +68,33 @@ object Narrator {
     var voice by mutableStateOf("af_heart"); private set
     /** A line under the player: "offer" (system voice; download the natural one), "novoice", or a message. */
     var note by mutableStateOf<String?>(null)
+    /** The language the paper is read in (two letters, from its reading view's `<html lang>`). Not
+     *  English: the phone's voice for it, never the (English) natural voice. */
+    var language by mutableStateOf("en"); private set
+    /** "No Swedish voice: add one in …": the phone has none, so the paper is read in English as before. */
+    var languageNote by mutableStateOf<String?>(null); private set
+    /** The phone's voices for [language] while such a paper plays (the speed menu lists them), and the one used. */
+    var systemVoices by mutableStateOf<List<Voice>>(emptyList()); private set
+    var systemVoice by mutableStateOf<String?>(null); private set
     /** The paper whose reader shows the player now (the library's Now Playing bar steps aside for it). */
     var readerPaper by mutableStateOf<String?>(null); private set
     var voiceStatus by mutableStateOf<VoiceStatus?>(null); private set
     var download by mutableStateOf<Pair<Long, Long>?>(null); private set
     /** Make Natural Narration: (paper, items done, items) while it runs. */
     var rendering by mutableStateOf<Triple<String, Int, Int>?>(null); private set
+
+    /** The library, for Highlight Sentence (set by the reader that starts Listen). */
+    internal var library: Library? = null
+    /** Counts the sentences highlighted while listening: the reader shows its highlights again. */
+    var highlightsMade by mutableIntStateOf(0); private set
+    /** "Highlighted: …" under the player for a moment after Highlight Sentence. */
+    var highlighted by mutableStateOf<String?>(null); private set
+    /** The headset's next button (and the notification's) highlights the sentence being read instead. */
+    var nextHighlights by mutableStateOf(false); private set
+    /** Sleep timer: Listen pauses at this time (System.currentTimeMillis), or at the end of the paper. */
+    var sleepAt by mutableStateOf<Long?>(null); private set
+    var sleepEndOfPaper by mutableStateOf(false); private set
+    private var sleepTick by mutableIntStateOf(0)
 
     val speeds = listOf(0.8f, 1.0f, 1.15f, 1.3f, 1.5f, 1.75f, 2.0f)
     val voices: List<VoiceInfo> by lazy { ttsVoices() }
@@ -93,6 +115,7 @@ object Narrator {
         val p = prefs()
         speed = p.getFloat("narrationSpeed", 1f)
         voice = p.getString("neuralVoice", "af_heart")!!
+        nextHighlights = p.getBoolean("listenNextHighlights", false)
         natural = NaturalVoice(File(app.noBackupFilesDir, "voice").path)
         // sherpa-onnx comes with the app on Android (scripts/fetch-sherpa-onnx-android.sh)
         natural.setLibraryDir(app.applicationInfo.nativeLibraryDir)
@@ -107,21 +130,30 @@ object Narrator {
      * Starts reading a paper. [pageItems]: luntaNarration(false) from its reading view; [fromId]: the
      * paragraph the reader is looking at; [recorded]: narration.m4a and narration.json, when it has them.
      */
-    fun start(id: String, paperTitle: String, pageItems: List<NarrationSegment>, fromId: String, recorded: Pair<String, String>?) {
+    fun start(id: String, paperTitle: String, pageItems: List<NarrationSegment>, fromId: String, recorded: Pair<String, String>?, lang: String = "") {
         stop()
         paperId = id
         title = paperTitle
         note = null
         main.launch {
-            if (recorded != null && loadRecorded(recorded, pageItems)) {
+            // the paper's language: the phone's voice for it, or English (as before) if it has none
+            val wanted = languageCode(lang)
+            language = "en"
+            languageNote = null
+            systemVoices = emptyList()
+            systemVoice = null
+            if (wanted != "en") {
+                if (systemReady() && useLanguage(wanted)) language = wanted
+                else languageNote = "No ${displayLanguage(wanted)} voice: add one in Settings › Text-to-speech (Google Speech Services)."
+            }
+            if (language == "en" && ttsState == 1) tts?.let { useEnglish(it) }     // after a paper in another language
+            if (language != "en") {
+                items = prepare(pageItems, language)
+                mode = Mode.System
+            } else if (recorded != null && loadRecorded(recorded, pageItems)) {
                 mode = Mode.Recorded
             } else {
-                items = withContext(Dispatchers.Default) {
-                    pageItems.mapNotNull { s ->
-                        val said = ttsSpoken(s.text, s.kind)
-                        if (said.isBlank()) null else Item(s.id, s.kind, s.text, ttsChunks(said, 300u))
-                    }
-                }
+                items = prepare(pageItems, "en")
                 val st = withContext(Dispatchers.IO) { natural.status() }
                 voiceStatus = st
                 mode = if (st.installed) Mode.Natural else Mode.System
@@ -136,6 +168,14 @@ object Narrator {
             val from = items.indexOfFirst { it.id == fromId }.coerceAtLeast(0)
             if (note == "novoice") { index = from; refresh(); return@launch }
             play(from)
+        }
+    }
+
+    /** The reading view's items as the voice will say them, in the paper's language (core/src/tts/text.rs). */
+    private suspend fun prepare(pageItems: List<NarrationSegment>, lang: String): List<Item> = withContext(Dispatchers.Default) {
+        pageItems.mapNotNull { s ->
+            val said = if (lang == "en") ttsSpoken(s.text, s.kind) else ttsSpokenIn(s.text, s.kind, lang)
+            if (said.isBlank()) null else Item(s.id, s.kind, s.text, ttsChunks(said, 300u))
         }
     }
 
@@ -275,6 +315,97 @@ object Narrator {
         if (mode == Mode.Natural && items.isNotEmpty() && playing) play(index)
     }
 
+    // ---- Highlight Sentence, sleep timer (as the Apple apps: Narrator.swift, NowPlaying.swift) ----
+
+    fun changeNextHighlights(on: Boolean) {
+        nextHighlights = on
+        prefs().edit { putBoolean("listenNextHighlights", on) }
+    }
+
+    /** Where the voice is in the paragraph being read: its text, what has been said of it (the
+     *  spoken form, to its last whole word) and how far through it the voice is (0–1). */
+    private fun heardPosition(): Triple<String, String, Double>? {
+        val it = items.getOrNull(index) ?: return null
+        fun said(k: Int, upTo: Int): Triple<String, String, Double> {
+            val cur = it.pieces.getOrElse(k) { "" }
+            val part = cur.take(upTo.coerceIn(0, cur.length)).let { p -> if (upTo >= cur.length) p else p.substringBeforeLast(' ', "") }
+            val heard = (it.pieces.take(k) + part).joinToString(" ").trim()
+            val total = it.pieces.sumOf { p -> p.length + 1 }.coerceAtLeast(1)
+            return Triple(it.text, heard, heard.length.toDouble() / total)
+        }
+        return when (mode) {
+            Mode.Recorded -> {
+                val (s, e) = times.getOrNull(index) ?: return Triple(it.text, "", 0.0)
+                val now = (recorder?.currentPosition ?: 0) / 1000.0
+                Triple(it.text, "", if (e > s) (now - s) / (e - s) else 0.0)
+            }
+            Mode.System -> said(piece, saidInPiece)
+            Mode.Natural -> {
+                val t = track ?: return Triple(it.text, "", 0.0)
+                val head = t.playbackHeadPosition.toLong() and 0xffffffffL
+                val all = marks.toList()
+                val mine = all.withIndex().filter { m -> m.value.item == index }
+                val k = mine.indexOfLast { m -> m.value.frame <= head }
+                if (k < 0) return Triple(it.text, "", 0.0)
+                val start = mine[k].value.frame
+                val end = all.getOrNull(mine[k].index + 1)?.frame ?: written.get()
+                val f = if (end > start) ((head - start).toDouble() / (end - start)).coerceIn(0.0, 1.0) else 0.0
+                said(k, (it.pieces.getOrElse(k) { "" }.length * f).toInt())
+            }
+        }
+    }
+
+    private var highlightedClear: Job? = null
+
+    /** Highlights the sentence being read (or the one just finished, a word or two into the next), in the paper. */
+    fun highlightSentence() {
+        val lib = library ?: return
+        val (para, heard, f) = heardPosition() ?: return
+        val id = paperId
+        main.launch {
+            val a = withContext(Dispatchers.IO) { runCatching { lib.highlightHeard(id, para, heard, f) }.getOrNull() }
+            if (a != null) highlightsMade++
+            highlighted = a?.let { "Highlighted: “${it.quote.trim().split(Regex("\\s+")).joinToString(" ")}”" } ?: "Couldn't highlight that sentence."
+            highlightedClear?.cancel()
+            highlightedClear = main.launch { delay(4000); highlighted = null }
+        }
+    }
+
+    fun sleep(minutes: Int) {
+        val at = System.currentTimeMillis() + minutes * 60_000L
+        sleepEndOfPaper = false
+        sleepAt = at
+        sleepJob?.cancel()
+        sleepJob = main.launch {
+            while (true) {
+                val left = at - System.currentTimeMillis()
+                if (left <= 0) break
+                delay(minOf(left, 30_000L))
+                sleepTick++
+            }
+            sleepAt = null
+            if (playing) pause()
+        }
+    }
+
+    fun sleepAtEndOfPaper() { sleepJob?.cancel(); sleepAt = null; sleepEndOfPaper = true }
+    fun cancelSleep() { sleepJob?.cancel(); sleepAt = null; sleepEndOfPaper = false }
+    private var sleepJob: Job? = null
+
+    /** "12 min" left, "End of paper", or null with no timer. */
+    val sleepLabel: String? get() {
+        sleepTick.let { }
+        val at = sleepAt
+        return when {
+            sleepEndOfPaper -> "End of paper"
+            at != null -> "${maxOf(1L, (at - System.currentTimeMillis() + 59_999L) / 60_000L)} min"
+            else -> null
+        }
+    }
+
+    /** The paper has been read to its end: a sleep timer set for the end of the paper is done. */
+    private fun paperEnded() { if (sleepEndOfPaper) sleepEndOfPaper = false }
+
     // ---- the natural voice: pieces made ahead, streamed into one AudioTrack ----
 
     private const val AHEAD = 3
@@ -369,6 +500,7 @@ object Narrator {
                     playing = false
                     waiting = false
                     unfocus(keep = false)
+                    paperEnded()
                     refresh()
                     break
                 }
@@ -415,6 +547,8 @@ object Narrator {
     private var tts: TextToSpeech? = null
     private var ttsState = 0          // 0 starting, 1 ready, -1 none
     private var piece = 0
+    /** How much of the piece being said the phone's voice has said (characters), for Highlight Sentence. */
+    private var saidInPiece = 0
     private var utterance: String? = null
     private var utteranceSeq = 0
 
@@ -425,11 +559,11 @@ object Narrator {
             tts = TextToSpeech(app) { status ->
                 ttsState = if (status == TextToSpeech.SUCCESS) 1 else -1
                 if (ttsState == 1) tts?.let { t ->
-                    val ok = t.isLanguageAvailable(Locale.US) >= TextToSpeech.LANG_AVAILABLE
-                    t.language = if (ok) Locale.US else Locale.ENGLISH
+                    useEnglish(t)
                     t.setAudioAttributes(attributes)
                     t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(id: String?) {}
+                        override fun onRangeStart(id: String?, start: Int, end: Int, frame: Int) { main.launch { if (id == utterance) saidInPiece = end } }
                         override fun onDone(id: String?) { main.launch { if (id == utterance && playing) advanceSystem() } }
                         @Deprecated("Deprecated in Java")
                         override fun onError(id: String?) { main.launch { if (id == utterance && playing) advanceSystem() } }
@@ -441,12 +575,61 @@ object Narrator {
         return ttsState == 1
     }
 
+    private fun useEnglish(t: TextToSpeech) {
+        val ok = t.isLanguageAvailable(Locale.US) >= TextToSpeech.LANG_AVAILABLE
+        t.language = if (ok) Locale.US else Locale.ENGLISH
+    }
+
+    /** The language a page's `<html lang>` names, as two letters ("sv-SE" → "sv"); English when unknown. */
+    private fun languageCode(tag: String): String {
+        val code = tag.lowercase(Locale.ROOT).split('-', '_').first()
+        return if (Regex("[a-z]{2,3}").matches(code)) code else "en"
+    }
+
+    /** The language's name in English ("Swedish"). */
+    private fun displayLanguage(code: String): String =
+        runCatching { Locale.Builder().setLanguage(code).build().getDisplayLanguage(Locale.ENGLISH) }.getOrNull()?.ifBlank { null } ?: code
+
+    private fun voiceKey(lang: String) = if (lang == "en") "narrationVoice" else "narrationVoice.$lang"
+
+    /** Sets the phone's voice to [code]'s (the one picked for it before, or the best: its home region,
+     *  on the phone, highest quality); false if the phone has no voice for it. */
+    private fun useLanguage(code: String): Boolean {
+        val t = tts ?: return false
+        val region = mapOf("sv" to "SE", "da" to "DK", "nb" to "NO", "en" to "US")[code] ?: code.uppercase(Locale.ROOT)
+        val home = runCatching { Locale.Builder().setLanguage(code).setRegion(region).build() }.getOrElse { Locale.Builder().setLanguage(code).build() }
+        val avail = t.isLanguageAvailable(home)
+        if (avail < TextToSpeech.LANG_AVAILABLE) return false
+        val codes = if (code == "nb") setOf("nb", "no") else setOf(code)
+        val list = runCatching { t.voices?.toList() }.getOrNull().orEmpty()
+            .filter { v -> v.locale.language in codes && TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in v.features }
+            .sortedWith(compareByDescending<Voice> { it.locale.country == region }
+                .thenByDescending { !it.isNetworkConnectionRequired }
+                .thenByDescending { it.quality })
+        systemVoices = list
+        val saved = prefs().getString(voiceKey(code), null)
+        val v = list.firstOrNull { it.name == saved } ?: list.firstOrNull()
+        if (v != null) t.voice = v else t.language = home
+        systemVoice = v?.name
+        return true
+    }
+
+    /** Picks the phone's voice for the paper's language (remembered for that language). */
+    fun changeSystemVoice(name: String) {
+        val v = systemVoices.firstOrNull { it.name == name } ?: return
+        tts?.voice = v
+        systemVoice = name
+        prefs().edit { putString(voiceKey(language), name) }
+        if (mode == Mode.System && playing) speakSystem()
+    }
+
     private fun speakSystem() {
         val it = items.getOrNull(index) ?: return
         val t = tts ?: return
         t.setSpeechRate(speed)
         val id = "u${++utteranceSeq}"
         utterance = id
+        saidInPiece = 0
         t.speak(it.pieces.getOrElse(piece) { "" }, TextToSpeech.QUEUE_FLUSH, Bundle(), id)
         refresh()
     }
@@ -462,6 +645,7 @@ object Narrator {
         } else {
             playing = false
             unfocus(keep = false)
+            paperEnded()
             refresh()
             return
         }
@@ -492,7 +676,7 @@ object Narrator {
         val mp = MediaPlayer()
         mp.setAudioAttributes(attributes)
         withContext(Dispatchers.IO) { mp.setDataSource(files.first); mp.prepare() }
-        mp.setOnCompletionListener { playing = false; unfocus(keep = false); refresh() }
+        mp.setOnCompletionListener { playing = false; unfocus(keep = false); paperEnded(); refresh() }
         recorder = mp
         items = list
         times = t
@@ -530,7 +714,7 @@ object Narrator {
                 }
                 voiceStatus = withContext(Dispatchers.IO) { natural.status() }
                 // a paper being read in the phone's voice goes on in the natural one
-                if (items.isNotEmpty() && mode == Mode.System && voiceStatus?.installed == true) {
+                if (items.isNotEmpty() && mode == Mode.System && voiceStatus?.installed == true && language == "en") {
                     val was = playing
                     pause()
                     mode = Mode.Natural

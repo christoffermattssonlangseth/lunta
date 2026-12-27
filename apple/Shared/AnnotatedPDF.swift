@@ -53,10 +53,21 @@ enum AnnotatedPDF {
 
     /// The annotated copy of `pdf`. `ink`: page index (from 0) → that page's drawing, in the
     /// space Lunta keeps strokes in (the page as shown: crop box, rotation applied, origin at the
-    /// top left; PencilInk.swift).
-    static func make(pdf: Data, marks: [Mark], paperNotes: [String], ink: [Int: PKDrawing]) -> Result<(Data, Summary), Failure> {
+    /// top left; PencilInk.swift). `replacing`: the keys of other apps' marks in the PDF imported
+    /// as Lunta highlights (PDFMarkReader): taken out, as `marks` has them now (or they were deleted).
+    static func make(pdf: Data, marks: [Mark], paperNotes: [String], ink: [Int: PKDrawing],
+                     replacing: Set<String> = []) -> Result<(Data, Summary), Failure> {
         guard let doc = PDFDocument(data: pdf), !doc.isLocked, doc.pageCount > 0 else { return .failure(.unreadable) }
         var summary = Summary()
+        if !replacing.isEmpty {
+            for i in 0..<doc.pageCount {
+                guard let page = doc.page(at: i) else { continue }
+                for m in PDFMarkReader.marks(on: page, index: i, of: doc) where replacing.contains(m.key) {
+                    if let popup = m.annotation.popup { page.removeAnnotation(popup) }
+                    page.removeAnnotation(m.annotation)
+                }
+            }
+        }
 
         // highlights
         let placer = PDFTextPlacer(doc)

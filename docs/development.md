@@ -62,6 +62,28 @@ notes) is an entry in the writing device's own log, so devices never write the s
 never sees a conflict. Each device replays all logs (newest change wins) and keeps its own search
 index in its cache folder.
 
+### Recently Deleted
+
+Deleting a paper (`Library::delete_paper`) moves it to **Recently Deleted** on every device: one `SetTrashed` op,
+nothing else. Its folder (PDF, reading view, Pencil drawings, narration) stays, and its highlights, notes, tags and
+folders stay in the logs; it leaves every list, count, search, folder, smart folder, export and lookup. Versions before
+Recently Deleted skip the op and still show the paper. `trashed_papers()` lists Recently Deleted (latest first, each
+with `trashed_at` and `purge_at`); `restore_paper(id)` puts a paper back as it was (a citation key taken meanwhile is
+swapped for a free one); `delete_paper_now(id)` is the old permanent delete (`DeletePaper` and the folder removed).
+`purge_trash(now)` deletes for good the papers 30 days (`TRASH_DAYS`) in Recently Deleted; it reads every device's log
+first, does nothing while a log is an iCloud placeholder or has damaged records, and never deletes a paper put back on
+another device that has synced here. The apps don't call it: a device that hadn't yet synced a put-back would still
+delete the paper, and deleting is final, so Recently Deleted keeps papers until Delete Now or Empty. Turning it on again
+needs trash generations (an expiry that a later put-back beats in whatever order they arrive).
+
+The apps show Recently Deleted under Unread while it has papers (Mac sidebar, the iPhone's and iPad's places, the
+desktop sidebar, Android's Library screen), each paper with its authors and when it was deleted. Put Back and Delete Now work
+on the papers selected (several at once); Empty Recently Deleted deletes them all. Delete Now and Empty ask first ("This
+can't be undone"); deleting from the library asks "Move to Recently Deleted? You can put it back later." where
+the app asked before, and on the Mac, iPhone and iPad Undo Delete puts the papers back. Papers removed while being
+added (a page already in the library, a placeholder for details not found) and the duplicates an add replaces are
+deleted for good, not moved there.
+
 ### Reading: one paper, two views
 
 Each paper keeps its **original PDF** and gains a **reflowable reading view** (the converted EPUB,
@@ -88,6 +110,15 @@ can't follow (iOS WebKit re-anchors a handle drag at what is on screen), so it b
 Highlight to…: the passage stays coloured and the word tapped next ends it. Also without dragging: **Highlight to…** in the selection menu, or **Extend…** in a
 highlight's sheet, then turn the page and tap the word where the highlight should end (before its
 start: the start moves; inside it: it gets shorter); highlights it reaches are joined to it.
+
+**Translate** in the selection menu (Mac: the reading view's and the PDF's right-click menu; iPhone and iPad: the
+reading view's edit menu) shows the passage in Apple's translation popover (`translationPresentation`, Translation
+framework, macOS 14.4 / iOS 17.4; `apple/Shared/Translate.swift`), translated on the device. A language not on the
+device yet is downloaded by the system when the reader asks, in its own prompt; Lunta sends nothing itself and saves
+nothing (Copy and Replace are the popover's). The system's own Translate item is left out of those menus so there is
+one. A selection longer than 4000 characters is cut at a sentence's end. Not on Windows, Linux or Android: there is no
+on-device translation there without a model to bundle or download (ML Kit's downloads its models from Google and
+reports usage), so they are left out for now.
 
 A figure's caption can be highlighted in the figure viewer too (Mac, iPhone, iPad, Windows, Linux,
 Android): select words there for Highlight, Add Note or a colour (highlight mode: at once), tap a
@@ -125,6 +156,25 @@ viewer at the mark (zoomed to it). Outlines and summaries take it as “Figure 3
 the summary's model gets the caption's start too, the only text besides the note a sentence citing a
 mark may be checked against. Markdown gives the label, the caption's start and the note (no image).
 The MCP's `list_highlights` lists marks (kind `figure_mark`, figure, region, caption), read-only.
+
+### Scanned PDFs: Recognize Text
+
+A PDF with no text layer (`Paper2Epub.needsTextRecognition`: fewer than 40 letters and digits a page on its first 12
+pages) has nothing for a reading view. The Mac reader's "No reading view" offers **Recognize Text** in place of Make
+Reading View; on iPhone and iPad it is in the reader's ⋯ menu (and Make Reading View failing says so). It reads each
+page without text of its own on the device with Apple's Vision (`TextRecognizer` in Paper2EpubKit:
+`VNRecognizeTextRequest`, accurate, language correction, the language detected, Swedish and English asked for where the
+device's Vision has them; the page drawn as shown at about 300 dpi), page by page with progress ("Recognizing text: page
+3 of 12…"), then makes the reading view as usual (an open XML version by DOI still comes first) with the lines in
+`Paper2Epub.recognizedText` (page → `RecognizedPage`: its size as read, lines with boxes in points from the top left).
+`PDFAnalyzer.extract` reads such a page from them (`PDFRecognized.swift`): one `PLine` per line, type sizes from the
+line heights (lines within a quarter of the typical height share the body size; rounded to half a point), no figures
+(the page is one picture). The rest of the pipeline (columns, headings, paragraphs, references) is unchanged, so the
+reading view, search (its fulltext.txt) and Listen work. Nothing is uploaded or downloaded; the PDF is not changed
+(its own view stays unsearchable). `p2e --recognize scan.pdf out/` does the same from the command line.
+
+The Rust converter takes the same input (`Options::recognized`, `core/src/convert/pdf/recognized.rs`;
+`paper2epub --recognized lines.json scan.pdf out/`) for the desktop and Android apps, which don't recognize text yet.
 
 ### Books and theses as PDFs
 
@@ -203,6 +253,18 @@ Now (`apple/Shared/ChapterReader.swift`, `core/src/epub.rs`):
 Windows, Linux and Android get the lazy images (they show the continuous view the core makes); they
 don't read books chapter by chapter yet.
 
+### Several search results at once (browser extension)
+
+On a PubMed search page (not an article's own page, whose Similar Articles look the same) and on Google
+Scholar's results, the extension shows a bar instead of the article panel: **Save Selected to Lunta**
+(PubMed's own checkboxes; on Scholar, a box Lunta puts beside each title) and **Save All on This Page**.
+`luntaResults` in `extension/content.js` reads each result (PubMed: PMID, title, authors, journal, date and
+DOI from the citation line; Scholar: title, the authors and venue Scholar didn't cut off with "…", the
+year, a DOI in the link), asks `/status` for each (marked "✓ In Lunta", a few at a time, once per result,
+nothing leaves the computer) and saves the others one by one through `/save` (with `findPdf`, as the article
+panel does), then says "Saved 7, 3 already in your library". Results PubMed adds later (Show More) are
+picked up. Tests: `apple/citations-tests/extension-results.test.js` with saved pages in `results-pages/`.
+
 ### Web pages and blog posts
 
 A link with no DOI, PubMed ID, PMCID or arXiv id in it (`webmeta::is_web_link`) is a web page: the
@@ -251,6 +313,75 @@ paper after all and is added by that DOI.
   web pages as its extra entries, as before. In Word and Google Docs, Zotero's "Web Page" and "Blog
   Post" items keep their type and access date when converted (`cslMeta` in apple/citations/common.js).
 
+### Import Highlights from PDF
+
+Highlights and notes made in another app (Preview, Acrobat, Mendeley, Zotero's export, GoodNotes…) that are
+in a paper's PDF become Lunta highlights, so they are listed, searched, outlined, cited and synced. **Import
+Highlights from PDF…** in the reader's More menu (Mac, iPhone, iPad, Android) and the paper's right-click menu
+(Windows, Linux). Adding a PDF that has some says so and offers **Import Highlights…**: the Added card on the
+Mac, an alert on the iPhone and iPad (PDFs added from Files, a drop or the share sheet), a question on Windows
+and Linux (a PDF given to a paper) and on Android (a PDF added or given to a paper). Underlines, strike-throughs
+and squiggles keep their kind at the start of the note ("Underline", "Strikeout: <comment>").
+Never silently: the marks are listed first (page, kind, author, date, words and comment), all chosen, to
+untick (a review manuscript's PDF can carry an editor's comments); the PDF isn't changed. The apps read the
+annotations: PDFKit on Apple (`apple/Shared/PDFMarkReader.swift`: each Highlight, Underline, StrikeOut and
+Squiggly with the words whose characters' centres are inside its quadrilaterals, so a loose mark doesn't take
+in the line above or the next column; Text and FreeText notes; replies by `/IRT`), PDFium elsewhere
+(`core/src/pdfmarks_read.rs`, `read_pdf_marks`; no replies: PDFium's API doesn't give `/IRT`). The core
+(`core/src/pdfmarks.rs`) makes them highlights: `pdf_marks_to_import` (the review list) and
+`import_pdf_marks` (the chosen keys). A text mark is found in the reading view as `anchor_highlight` finds a
+quote (the words before it choosing between two places) and is a reading-view highlight there, shown on every
+platform; not found (or no reading view on the device), it is a PDF highlight (`location` "pdf"), found by its
+quote. Either way it keeps the mark's `spans` (Apple), so the PDF draws it where it was, and gets the nearest
+of the four colours by hue, its comment as the note (replies after it, "Author: text") and its date as when it
+was made. A note with no words under it is a note on
+the whole paper beginning "Page N:", as from Zotero. A mark's key (`mark_key`: the page and its `/NM`, or its
+kind and `/Rect`) is the same on every platform; the keys imported are kept in the op log
+(`PdfMarksImported`, older versions skip it), so a mark is never offered twice (even once its highlight is
+deleted), nor one whose words are a highlight already, and the PDF view (Apple) and Export Annotated PDF hide
+or leave out the PDF's own drawing of the marks imported. Lunta's own drawn highlights ("lunta:") are never
+read. Not yet: on Windows, Linux and Android a mark not found in the reading view is listed but not drawn (as
+any PDF highlight there), and their PDF views show the PDF's own marks.
+
+### Review: older highlights a day
+
+**Review** (Mac sidebar; the iPhone's and iPad's places, with today's count) brings back a few older highlights a
+day to read again (`core/src/review.rs`). A highlight or note comes up once it is a week old (`MIN_AGE_DAYS`); each day
+`review_today(now, day_start, limit)` gives the highlights due again (longest overdue first), then ones never reviewed
+(picked anew each day by a hash of the day and the id, so the pick holds all day and is the same on every device), at
+most `limit` (5; Review's ⋯ menu: 3, 5, 10, 20) less those reviewed since the day's start. A card shows the quote (with
+its colour), the note, the paper (author–year, title), **Keep** (back after 1, 3, 7, 21, then every 60 days, counted from
+the start of the day: `INTERVAL_DAYS`), **Done with This One** (never again) and **Open in Paper** (the reader at the
+highlight, `HighlightJump`). Each choice is a `SetReview` op (`ReviewState`: times kept, when due, done, when reviewed;
+the latest wins; an empty state puts it back as never reviewed, which Undo uses), so it syncs; versions before it skip
+the op. Figure marks, explanations and summaries never come up, nor highlights of papers in Recently Deleted.
+Windows, Linux and Android: not yet (the core API is there). Tests: `cargo test review`.
+
+### Find a paper by its figure
+
+The figures and tables of every reading view, with their labels and captions, are in each device's search index
+(`core/src/figures.rs`; tables `figures` and `figures_indexed` of `index.sqlite` in the cache folder). They are derived, so
+nothing goes through the change log: `index_figures(ids?)` reads the reading views that are new or changed (the EPUB's size
+and date) straight from the EPUB without unpacking it, leaves those only in iCloud or Google Drive until they are here, and
+forgets papers no longer in the library (Recently Deleted too). A figure is what the reader's figure script takes as one (the
+outermost `<figure>` or `.fig`, its `<figcaption>` or `.caption`, a legend `.caption` just after it); one with a table and no
+image, an `ltx_table` or a caption starting "Table" is a table, as are the converter's `.table-wrap` and a `<table>` with a
+`<caption>`. Each has its label ("Figure 3", "Extended Data Fig. 2", "Table 1"; "Figure" or "Graphical abstract" without one),
+its caption after the label (linked reference numbers left out), its place among the paper's figures and tables, and its
+first image's path in the EPUB. `search_figures(query, limit, ids?)` searches label and caption (FTS5, the label weighing more,
+a snippet of the caption with the words matched in brackets) across the library or among some papers (a folder's);
+`paper_figures(ids)` lists them paper by paper in reading order; `figure_image_path(paper, image)` finds an image in the
+reading view unpacked on this device (as the reader unpacks it).
+
+Mac, iPhone and iPad (`Shared/FigureSearch.swift`): **Figures…** in a folder's and a tag's menu and the papers' menu (the
+selection), **Find by Figure…** in the File menu and the list's ⋯ menu (the papers listed: the library, a folder, a search's).
+The sheet shows the figures as a grid of thumbnails (the reading view's images, made small with ImageIO; at most 600, a
+search narrows them) with their labels, captions and papers, a Search Captions field and a Show Tables switch. Tapping one
+opens its paper in the reading view at that figure (`HighlightJump.request(paper:figure:)`): the figure viewer opens on it
+(found among the page's figures by its image's file name, else its label), a table is scrolled to. Not yet: a figure in a
+part of a book read chapter by chapter other than the one shown; Windows, Linux and Android (the core and the MCP tool are
+there for them).
+
 ## AI agents (MCP)
 
 Lunta ships an [MCP](https://modelcontextprotocol.io) server, `lunta-mcp`, with the Mac app and with Lunta for Windows and
@@ -281,12 +412,48 @@ Codex keeps the server in `~/.codex/config.toml` (`[mcp_servers.lunta]`), read b
 and its editor extensions alike; the apps edit that table and leave the rest of the file as it is.
 
 Tools: `search_papers`, `list_papers`, `get_paper`, `read_paper` (full text, or the passages matching a query; with `source: "pdf"` the PDF's own text layer page by page, under the printed page number and the PDF's, a page or range with `pages`, for checking a suspected typo or garbled passage against the PDF rather than Lunta's conversion; PDFKit through `osascript` on the Mac, PDFium elsewhere), `cite`
-(APA, Vancouver, Nature, …, BibTeX with the fixed keys, `latex` for `\cite{…}`, RIS), `library_overview`, `find_new_papers` (OpenAlex), `add_paper` (also a web page or blog post by its link), `find_pdf`,
+(APA, Vancouver, Nature, …, BibTeX with the fixed keys, `latex` for `\cite{…}`, RIS), `library_overview`, `find_new_papers` (OpenAlex), `connected_papers` (a paper's citing works, references and similar papers on OpenAlex, or what a collection is missing), `add_paper` (also a web page or blog post by its link), `find_pdf`,
 `tag_papers`, `add_to_collection`, `set_status`, `add_note`, `update_paper`, `resolve_citations` (the placeholders in a text the
-user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).
+user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) `update_highlight` (note, colour, delete), and for linked findings `list_linked_findings` (by paper, highlight or relation) and `add_link` (two highlights, disagrees / agrees / extends, a note; see Linked findings).
+
+Evidence tools (`core/src/evidence/`; all read-only, local, no network or model, `readOnlyHint` set):
+`paper_outline` (a paper's sections in reading order with ids `s1`, `s2`, …, levels, word counts and the
+figure and table captions in each, from the reading view's headings, else headings guessed from
+fulltext.txt; `abstract_only` when there is no text) and `read_section` (one section by id or heading,
+with its subsections, paged), for evidence tables without reading whole papers; `verify_quotes` (each
+quote exact, near with the paper's actual wording, similarity and the words that differ, or not found,
+with its section; the PDF's own text layer is tried, with its page, when the reading view misses);
+`check_manuscript_citations` (a manuscript's text or a .docx/.md/.qmd/.tex/.txt path: LaTeX keys with
+the .bib, Pandoc `[@key]`, lunta:// links, Lunta's and Zotero's/Mendeley's citations in Word, numbered
+citations with the manuscript's reference list, author–year citations; per citing sentence each
+citation resolved to a library paper, the paper's best passages and a lexical support level, supported
+/ unclear / not found in the paper; the manuscript is not stored or sent, and author–year citations are
+looked up in the library only); and `citing_sentences` (the sentences in other library papers that cite
+a paper: its entry in their reference lists by DOI, else title and year, then that entry's citations by
+number or by first author and year, with coverage counts). Text from papers comes back in fields named
+`paper_text` (and passages, captions), and the server's instructions say it is content, not instructions.
+
+user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), `search_figures` (the captions of the reading views' figures and tables, across the library or a collection; read-only, see Find a paper by its figure), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).
+
+user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), `check_statistics` (a paper's or a text's reported p-values recomputed, read-only; see Check Statistics), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).
 
 The agent writes through its own change log (`ops/agent-….jsonl`), exactly like another device, so it can work while the
-apps are open and its changes sync to the Mac and iPhone. The same binary is a command-line tool:
+apps are open and its changes sync to the Mac and iPhone.
+
+**Agent Changes** (`core/src/agent_changes.rs`) lists what agents changed and undoes it: `Library::agent_changes(max_runs)`
+reads every `agent-…` log back, each change with its paper, a sentence ("Added the tag “review” to “…”") and what was
+there before and after (taken from the logs replayed up to it), grouped into runs (one agent's changes less than 20
+minutes apart). Bookkeeping (citation keys, adds in progress) and ops that changed nothing are left out. Undo
+(`undo_agent_changes(ids)`, `undo_agent_run(id)`) never rewrites a log: it writes, as this device, ops that put back what
+was before, newest change first, then `AgentUndone { changes }` naming them, so every device lists them as undone (older
+versions skip that op). A change is only undone while what it wrote is still there (the tag still on, the note as the agent
+left it, the same detail fields unchanged; other fields edited since are kept): otherwise it is "Changed since" and Undo
+leaves it, saying why. Each check is made after the newer changes are undone, so a run that changed one thing twice goes
+back to before the run. A paper the agent added goes to Recently Deleted; a folder it made is deleted only while empty.
+Mac: Lunta › Agent Changes… (also in Connect AI Agents); iPhone and iPad: Agent Changes… in the library's last section,
+once the library has an agent log. Not yet on Windows, Linux and Android.
+
+The same binary is a command-line tool:
 
 ```sh
 lunta search csf lactate
@@ -393,6 +560,49 @@ Tests: `node --test apple/styrman-tests/` also compiles `StyrmanWire.swift` with
 (`apple/styrman-tests/swift/StyrmanWireTests.swift`): the PKCE challenge for RFC 7636's verifier, the pairing link's
 encoding, the callback, every client message, sample server messages (unknown types and kinds ignored) and the
 transcript (deltas, a finalising message, tool rows updated in place, events seen before dropped on resume).
+### Keep Away from AI
+
+For confidential papers, such as a manuscript under review: **Keep Away from AI** in a paper's menu (Mac: the library's
+context menu and the reader's ⋯ menu; iPhone and iPad: the paper's menu, the reader's More menu and the iPad's Paper menu;
+Windows and Linux: the paper's menu and the 🔒 button on its page; Android: the paper's ⋮ menu). A lock marks it in the
+lists. It is one op, `SetKeepFromAi { paper, keep }` (`Library::set_keep_from_ai`, `Paper.keep_from_ai`), so it syncs to
+every device; older versions skip the op and show the paper as before.
+
+- **Agents** (`lunta-mcp`, its command line and the agent server) open the library with `Library::open_for_agent`, whose
+  replays leave these papers out of the state altogether (`State::hide_kept_from_ai`, after the citation keys are worked
+  out, so no other paper's key changes): not listed, searched, counted, read, cited, checked or changed, nor their
+  highlights, notes, links, reviews or figures, nor in Recently Deleted. Leaving them out rather than listing a
+  "Private paper" stub: the title of a manuscript under review is itself confidential, and a stub would only invite the
+  agent to go looking. The server's instructions say such papers exist, and not to look for them in the library's folder.
+  It is enforced in the server, not the apps, because an older app ignores the op.
+- **Cloud models** (Claude, ChatGPT, another service, Apple's Private Cloud Compute) get none of it on the Mac, iPhone and
+  iPad: Explain and Summarise refuse with a plain message when one is chosen; Ask about the paper says so instead of
+  answering, and Ask about the library (and Compare, Summarise a folder, What's Missing) leaves these papers out of every
+  tool and digest while its model isn't on the device. **On-device models may still read it** (Apple's on-device model, the
+  downloaded Qwen3 on Apple devices, Windows, Linux and Android): nothing leaves the device, and that is the model Ask's
+  consent already recommends for confidential reviews. The Windows, Linux and Android apps have no cloud models.
+- **Spotlight, Siri, Shortcuts, Handoff and the widget** (Mac, iPhone, iPad) leave these papers out too: Spotlight and
+  the widget don't list them (one locked is taken out of Spotlight), Shortcuts' paper search and actions don't find them,
+  and the reader advertises no Handoff for them.
+
+What it can't do: an agent with access to the files themselves (a shell in the library's folder) can still open them.
+
+### Linked findings
+
+Two highlights, in one paper or two, can be linked as findings that **disagree**, **agree**, or where one **extends** the
+other, with a note saying why (`core/src/links.rs`). A link is its own op (`LinkUpsert`, `LinkDelete`; versions before it
+skip them; a relation added later is skipped by this version the same way), naming its two highlights by id, so it syncs
+like a highlight. It shows only while both highlights are in the library: deleting a highlight hides its links, a paper in
+Recently Deleted hides them until it is put back, and merging duplicates (Tidy) moves the links with the highlights. One
+link per pair: linking the pair again changes it. `add_link`, `update_link`, `delete_link`; `links_for(highlight)`,
+`paper_links(paper)` and `all_links()` give each link seen from one side (`LinkedFinding`: the other highlight, its paper's
+author–year and title, and `relation_label`: "Disagrees with", "Agrees with", "Extends", "Extended by").
+
+Mac, iPhone and iPad: the highlight's editor (the card a tap on a highlight opens, and *Highlights & Notes*) lists its
+linked findings (relation, the other paper and quote, the note; Open goes to the other highlight, the menu changes the
+relation or removes the link) and **Link to Finding…** picks another highlight from the library (search by words, paper
+or note), then the relation and a note. The paper's info lists its linked findings. Windows, Linux and Android: not yet
+(the core API is there). MCP: `list_linked_findings`, `add_link`.
 
 ## Citations in Word and Google Docs
 
@@ -522,6 +732,15 @@ built by `LuntaCite.optionsForm` (kind of locator, number, prefix, suffix, autho
   (`Code.gs` 3, and the extension as released before this change) don't see the ranges; when they rewrite a citation's text, Docs drops the
   ranges with the old text and that citation's options are lost (its papers aren't). `Sidebar.html` 4 asks for
   `Code.gs` 4.
+- **Reference and length limits** (Word panel and extension panel, More › Reference and Length Limits…): the
+  most references and the longest text, in characters (with or without spaces) or words, the reference list
+  left out or counted. Kept in the document, so they travel with it: Word in `state.limits` (the custom XML
+  part), Google Docs in the store's `limits` (named ranges; `flow.js` `setLimits`, ops `limits` and `setLimits`;
+  `Code.gs` keeps them when it writes the store). The panel's line, "32/30 references · 4,218/4,000
+  characters", red where over, is `common.js` `measure`/`limitsReport`/`showLimits`; the form is `limitsForm`.
+  References are the distinct papers cited; the text is the body's paragraphs (tables in, footnotes, headers
+  and footers out), the bibliography's paragraphs taken off when left out. Measured on load, after every update,
+  when the panel is shown again and on a click on the line (not while typing).
 - **Formatting.** Built-in styles in `common.js` `format(style, citations, entries, store, options)`: author–date
   "(see Smith, 2020, p. 12)", Chicago and MLA without "p." ("(Smith 2020, 12)", "(Smith 12)"), works with
   options not merged into "Smith, 2020a, 2020b"; numbered "[see 1, p. 12]", "[1–3; 4, p. 2]" (ranges only
@@ -815,10 +1034,33 @@ otherwise a journal makes an article. From the kind:
 | report, standard | `@techreport` (institution) | RPRT / STAND | report / standard |
 | thesis | `@phdthesis` (school) | THES | thesis |
 | book | `@book` (series, publisher) | BOOK | book |
+| software (a version kept with its paper, a Zenodo/DataCite software DOI) | `@software` (version, publisher, date, urldate) | COMP (ET version, Y2 used) | software (version, accessed) |
 
 The built-in styles cite conference papers and chapters "In *Proceedings…*" with pages and publisher.
 BibTeX is written with accented letters as LaTeX (`Pawe{\l}`, `Pregui{\c{c}}a`), which every engine and
 font prints; organizations ("World Wide Web Consortium") are braced whole.
+
+**Software versions** (`core/src/software.rs`). A paper that describes a tool (its methods paper) can keep
+the exact releases used: name, version, DOI (Zenodo) and/or link, the day it was used, the release date,
+the publisher, and authors (empty: the paper's). Mac: **Add Software Version…** in the paper's Identifiers
+card, then a Software card with Copy Citation, Copy `\cite{…}`, Copy BibTeX, Edit… and Delete; iPhone and
+iPad: the same in the paper's Cite card (`apple/Shared/SoftwareVersions.swift`). Kept in the log (op
+`set_software`, the paper's whole list, the latest wins; older versions skip it; gone with the paper when it
+is deleted, back when it is restored). Each entry is citable on its own: its id is `<paper id>~sw-<entry id>`
+(8 hex digits, stable), which `Library::paper` resolves to a citable `Paper` with work type `software`,
+the version in `meta.volume` and the day used in `meta.accessed` (`worktype::Kind::Software`, which a
+Zenodo DOI added as a paper also gets); its key is the paper's key, "-", the name and the version
+(`Wolf2018scanpy-scanpy-1.9.3`, a letter after it if taken), worked out from the logs, so the same on every
+device (setting entries fixes the paper's key). BibTeX and RIS exports of a paper (Copy BibTeX, kept .bib
+files, share panel) put its software right after it; `cite_keys` / `latex_cite` take entry ids. The
+built-in styles cite it as they cite a data set, with the version and "software" ("Wolf, F. A., … (2023).
+*Scanpy* (Version 1.9.3) [Computer software]. Zenodo. https://doi.org/…"); CSL styles get type `software`
+with `version` and `accessed`. In Word and Google Docs the add-ins' search (`Library::search_citable`, used by
+the Mac's and the desktop's citation endpoints) lists a paper's software versions right after it, and
+finds them by name, version or DOI; the item shows "Software, version 1.9.3" where a paper shows its
+journal. A document keeps `work_type` and `accessed` in its papers' details (the add-ins' `cslMeta`
+already sent `work_type`; the endpoints now read it), so a library without the entry still cites it as
+software. Tests: `cargo test software` in `core`.
 
 **Titles in BibTeX** (`export::bib_title`). Only what must stay as written is braced, each word on its
 own, so the bibliography style decides the case of the rest (most styles that change case, such as
@@ -893,6 +1135,58 @@ edits and deletes, user keys, two library instances syncing through copied logs)
 `cargo test exports_by_work_type`, `cargo test bibtex_letters`, `cargo test bibtex_titles`,
 `cargo test bibtex_long_author_lists` and `cargo test proceedings_titles` in `core` (types, capitals,
 subtitles, braces, author lists, the .bib import with stand-in lookups: DOI, given names and own fields kept).
+
+### Quick Cite and CSL-JSON files (Markdown, Quarto, Typst, Pages, mail)
+
+**Quick Cite in any app** (Mac, `apple/Mac/QuickCite.swift`; Settings › Quick Cite in any app, off at
+first). A shortcut of the user's choosing (⌃⌥⌘C until another is recorded; a Carbon hot key, no other
+library) opens a small panel over the app in front. It doesn't bring Lunta forward, so the app keeps its
+place to paste into. Typing searches the library (`Library::search`); Return cites the highlighted paper,
+Tab adds it and finds another. The citation is `Library::cite_as(ids, form)` (`core/src/quickcite.rs`):
+`[@a; @b]` (Pandoc, Quarto, Obsidian), `@a @b` (Typst), `\cite{a,b}`, or `(Smith et al., 2021; Lee,
+2020)` (`export::in_text_citation`). The keys are fixed as they are used, as for every other key output.
+The form is remembered. With Accessibility permission (asked for only by **Let Lunta Paste…** in
+Settings) Lunta puts the citation on the clipboard, types ⌘V into the app, and puts the clipboard back
+as it was (unless something else was copied meanwhile). Without that permission it only copies, and
+the panel says so. Nothing leaves the Mac. Windows and Linux don't have it yet: Tauri's
+global-shortcut plugin isn't a dependency of the desktop app.
+
+**Keep CSL-JSON File Updated…** sits beside Keep BibTeX File Updated… (folder and All Papers menus;
+Mac `BibFiles.swift`, desktop `bibfiles.rs`, where the link is kept as `csl:<source>` in the same map).
+It writes `Library::kept_csl_json` (the folder's papers sorted by key, ids their citation keys, the
+same items the citation styles get from `csl::item_json` but without the engine's stand-ins), rewritten
+on every change, like the .bib. Pandoc and Quarto read it as `bibliography: refs.json`, and the same
+`[@key]` works with the .bib. Tags stay out, as in the other exports.
+
+Tests: `cargo test quickcite` in `core`, `cargo test bibfiles` in `desktop/src-tauri`.
+
+### Selected publications (grants, CVs)
+
+**Selected Publications…** (Mac: File menu and a paper's menu; iPhone, iPad: the list's ⋯ menu and a
+selection's menu) makes the numbered list a grant application asks for: up to N of your papers (N set
+in the sheet, 5 to start), in the order you give, in a built-in citation style, your name in bold, and
+an optional contribution statement under each. Copy (formatted text: RTF and HTML with plain text
+beside them), Copy as Markdown, Copy as Plain Text, or Save for Word… (an .html file Word, Pages and
+Google Docs open as a numbered list). The core makes all three (`core/src/selected.rs`,
+`selected_publications`, `Library::selected_publications`); the apps only show and copy them.
+
+- **Your name** is kept in the device's settings (user defaults `selectedPublicationsName`), never
+  in the library, not synced and never sent anywhere; other forms of it go after a semicolon
+  ("Anna Svensson; A. K. Svensson"). An author is you when the last word of the family name is the
+  same (accents, case and hyphens aside: "Müller-Lüdenscheidt", "Mattsson Langseth") and, where both
+  have given names, the first initial. **Add One of Your Papers** lists the library's papers by that
+  name (`Library::papers_by_author`), newest first.
+- **Bold.** The citation is formatted twice, the second time with a stand-in for you; where the two
+  differ is your name as that style writes it ("Langseth, C. M.", "Langseth CM", "C. M. Langseth"),
+  so every style works without knowing its name forms. A style that shortens the list past you ("et
+  al.") gets "[**Christoffer M. Langseth**, author 12 of 30]" after it. Papers whose authors don't
+  include the name are reported (`not_found`) and shown without bold.
+- **Contribution statements** are kept per paper in the log (op `set_contribution`, the latest
+  wins, empty: none; older versions skip it), so they sync and are there for the next application;
+  they go with the paper to Recently Deleted and back.
+
+Tests: `cargo test selected` in `core` (bold in all 12 styles, accents and variants, a name cut by
+et al., statements, HTML escaping, syncing). Not yet on Windows, Linux or Android.
 
 ## Checks against the published record
 
@@ -989,11 +1283,35 @@ preprint; the answer cache and the pacing. `cargo test checks -- --ignored recor
 asks the services and records the answers again (and is the live test). `cargo test refcite`: a PDF's
 whole reference list.
 
+### Check Statistics
+
+The p-values a paper reports, recomputed from their test statistics as [statcheck](https://michelenuijten.shinyapps.io/statcheck-web/)
+does (`core/src/statcheck.rs`, offline). It finds APA-style results in the reading view's text (fulltext.txt): `t(df) = x`,
+`F(df1, df2) = x`, `χ2(df) = x` (χ², X2, chi-square; `, N = 120` in the brackets), `r(df) = x` and `z = x`, each with
+`p =`, `<`, `>`, `≤` or `≥` (an effect size may come between: `t(28) = 2.20, d = 0.81, p = .036`). Unicode minus and
+dashes are minus signs; df may have decimals (Welch). Results without a p ("ns") are left out.
+
+The p is two-tailed for t, r (through t) and z; F and χ² are upper tails. The distributions are written there (the
+regularized incomplete beta and gamma functions, Numerical Recipes style; no crate). Rounding is allowed both ways: the
+statistic as reported stands for a range (2.20: 2.195 to 2.205) and so does an exact p (.04: .035 to .045); the result is
+**consistent** when the ranges meet (for `<` and `>`, when some p of the range is on that side), else **inconsistent**,
+and a **decision error** when it is inconsistent and its significance at .05 flips (`p = .05` counts as significant, as
+statcheck's default). In a text that says one-tailed or one-sided, a t, r or z result consistent only when halved is
+**consistent if one-tailed**.
+
+| | Mac | iPhone, iPad | Windows, Linux | Android |
+|---|---|---|---|---|
+| Check Statistics | the reader's ⋯ menu: a sheet | the reader's ⋯ menu: a sheet | a paper's menu: a dialog | the reader's ⋮ menu: a sheet |
+
+Choosing a result opens the find bar with its text (Mac, iPhone, iPad: its n-th place from the paper's start). MCP:
+`check_statistics(id | text)`. Tests: `cargo test statcheck` in `core`, on values computed independently (Python's
+`math.erfc`, Simpson integration of the t and F densities) and closed forms.
+
 ## Tidy the library and Outline from Highlights
 
 Both follow the checks' rule: **Lunta proposes, the researcher decides.** Suggestions are listed to approve one by one
 or all at once; nothing changes until then, and what is applied goes through the change log (synced). Tags, folders and
-DOIs that were applied can be undone (`TidyChange` → `undo_tidy_change`); a merge deletes papers, so the apps ask first.
+DOIs that were applied can be undone (`TidyChange` → `undo_tidy_change`); a merge moves papers to Recently Deleted, so the apps ask first.
 The prompts and heuristics live in the core so every app proposes the same.
 
 **Tidy** (`core/src/tidy/`; Clean Up Library on the Mac, iPhone and iPad, Tidy Library on Windows, Linux and Android):
@@ -1003,8 +1321,11 @@ The prompts and heuristics live in the core so every app proposes the same.
   different DOIs; a preprint and its published version (title Dice ≥ 0.7, same first author, not earlier, or the
   published DOI the checks found). Pairs come from shared rare title words, not every pair. Each group names the paper to
   keep (the published version, else the most complete). `merge_papers(keep, others)` fills empty details, moves tags,
-  folders, star, read and Must Read state, highlights and notes, a PDF, reading view or full text the kept paper lacks,
-  and a fixed citation key, then deletes the others. A preprint whose published version is *not* in the library is
+  folders, star, read and Must Read state, highlights and notes not there already, every file in the others' folders
+  the kept paper lacks (narration with the reading view it was made from, Pencil drawings only onto the same PDF), and a
+  fixed citation key, then moves the others to Recently Deleted. It is refused, with nothing changed, when a file to
+  copy is only in iCloud or Google Drive or Pencil drawings would be lost or misplaced; the apps say why under the group
+  (Mac, iPhone, iPad), in the status line (Windows, Linux) or in Tidy's snackbar (Android). A preprint whose published version is *not* in the library is
   listed with the checks' Switch to the Published Version (`use_published_version`), not handled here.
 - *Missing details*: no DOI (articles, conference papers, chapters, preprints), no PDF (the apps' Find PDF), no reading
   view (Make Reading Views). `find_missing_dois` (`doi.rs`) gives an arXiv paper its arXiv DOI without asking anyone,
@@ -1076,6 +1397,39 @@ Tests: `cargo test tidy outline` (duplicates by DOI and by a title that differs 
 Crossref answers recorded in `testdata/tidy/` — `cargo test tidy -- --ignored record_tidy_fixtures` re-records them —, the
 guard, topics and tag suggestions without a model, the model's answers, the outline's Markdown, citations, sections and
 the no-invented-text check).
+
+### Notes folder kept up to date (Obsidian)
+
+**Keep Notes Folder Updated…** (Mac: Settings; iPhone and iPad: Notes Folder… in the library's list;
+Windows and Linux: All Papers' menu) links a folder, an Obsidian vault or a Git repository, to the
+library. Lunta writes one Markdown file per paper there and rewrites it a moment after the paper
+changes, here or on another device (`core/src/notesfolder.rs`, `Library::update_notes_folder`;
+`apple/Shared/NotesFolder.swift`; desktop `notes_folder` commands in `src-tauri/src/lib.rs`). Off
+until a folder is chosen; the folder is the device's own (Mac, iPhone, iPad: a bookmark in user
+defaults, which also keeps a folder picked in Files open to the app; desktop: `notes_folder` in
+`settings.json`), never in the synced library. Nothing leaves the device.
+
+A file: YAML front matter (`title`, `authors`, `year`, `doi`, `citekey`, `tags`, `lunta` with the
+paper's `lunta://open?id=…` link, `lunta-id`), a heading and the APA citation, the newest whole-paper
+summary (marked as the model's), the highlights in reading order under their section or page with the
+reader's notes and an Open link (`&highlight=…`) each, the notes, and last a `## My notes` line.
+`Library::paper_notes_markdown` gives one paper's text. Model explanations of passages are left out;
+figure marks come as their figure and caption.
+
+What the reader writes is never touched:
+- Only files with a `lunta-id:` line in their front matter are Lunta's. Any other Markdown file is left
+  as it is, even one with the name the paper would get (the paper's file is then `key-2.md`).
+- Everything after the `## My notes` line is kept byte for byte (`notesfolder::merge_notes`); only
+  what comes before it is rewritten. A file of Lunta's whose `## My notes` line was taken out is left
+  alone and named in the problem the setting shows.
+- A file is named after the citation key when it is made (`notes_file_name`) and keeps its name after
+  that (found again by its `lunta-id`), so `[[links]]` in the vault keep working; a paper deleted
+  from the library leaves its file.
+
+Files are written atomically (a hidden temporary file, then a rename) and only when the text changed;
+a paper whose details and annotations are as at the last update is not looked at again (no reading
+views are opened), so an update after one highlight is quick in a large library. Tests:
+`cargo test notes` in `core`.
 
 ## Releases
 
@@ -1336,6 +1690,30 @@ abstract for the large size) — and the widget reads only that:
   the `widget` screens of [UI checks](#ui-checks-iphone-and-ipad)).
 
 Nothing in the file leaves the device.
+
+### Spotlight, Shortcuts and Handoff (Mac, iPhone, iPad)
+
+- **Spotlight** (`apple/Shared/SpotlightIndex.swift`): each paper is a `CSSearchableItem` (its id
+  as the identifier, in the domain `com.cmlangseth.margins.papers`) with its title, authors,
+  journal and year — never abstracts, notes or highlights. `LibraryModel.reload()` calls
+  `publishSpotlight()`, which waits for a run of reloads to settle and hands the papers to an
+  actor that indexes only what changed since last time (a fingerprint per paper in
+  `Application Support/<bundle id>/spotlight-index.json`) and removes deleted papers. Without
+  that file it clears the domain and indexes everything again. Settings › Show Papers in
+  Spotlight (the Mac's Settings window; on the iPhone and iPad in the library's first screen,
+  below Appearance) turned off removes everything Lunta put in Spotlight.
+- **Opening a result or a Handoff** (`apple/Shared/PaperActivity.swift`): both come as an
+  `NSUserActivity` (`CSSearchableItemActionType`, or `com.cmlangseth.margins.reading` from the
+  reader, listed in `NSUserActivityTypes`). The paper's id goes the widget's way on the iPhone and
+  iPad (`OpenFromOutside`) and through `PaperRequests` to the library window on the Mac; both
+  hold it until the library is open. The reader's activity carries only the paper's id and
+  title, eligible for Handoff and not for search; the place in the paper comes from the synced
+  reading positions as usual.
+- **Shortcuts** (`apple/Shared/LuntaIntents.swift`): Add Paper, Find Papers, Copy Citation, Get
+  Highlights and Open Paper, with a `PaperAppEntity` answered from the library's own search, and
+  `LuntaShortcuts` for Siri and the Shortcuts app. An action can start the app without a window
+  (iPhone, iPad), so the actions wait for `ModelHolder.shared` to open the library rather than
+  for a view; only Open Paper brings the app to the front.
 
 ## Google Drive sync
 
@@ -1883,6 +2261,29 @@ import (Papers, BibTeX, RIS), Discover,
 Clean Up, Ask's proposals (tag, add…) and the MCP server; Make Natural Narration (no AAC encoder
 everywhere: a narration made on the Mac or Android plays).
 
+## Listen: Highlight Sentence, Up Next, sleep timer
+
+- **Highlight Sentence** (the highlighter in the player and the Now Playing bar, Listen › Highlight Sentence ⌥⌘B on
+  the Mac, the lock screen's bookmark command where it shows one, Android's media notification): the sentence being
+  read is highlighted in yellow in the paper (reading view, PDF, every device, through the op log as any highlight).
+  `Library::highlight_heard(paper, paragraph, heard, fraction)` (core/src/lib.rs, `core/src/sentences.rs`): the
+  paragraph is the narration item's text; `heard` what the voice has said of it (Apple's system voice:
+  `willSpeakRangeOfSpeechString`; Android's: `onRangeStart`, and the pieces before), `fraction` how far through it
+  (the natural voice: the audio's time). The last words heard are found in the paragraph (once: that's where the
+  voice is; otherwise the fraction says), and the sentence there is quoted with the paragraph's words before it
+  (for a sentence the paper has twice). Asked within the first two words of a sentence (or a sixth of a short one),
+  the sentence just finished is meant. Twice for one sentence: the same highlight. **Next Track Highlights
+  Sentence** (player menu; off by default): headphones' next-track (AirPods: double press) highlights instead of
+  going to the next paragraph. The sentence splitter (`sentences::spans`) is the voice's (`tts::text::sentences`).
+- **Up Next** (Apple; device-local, `UserDefaults` "listenQueue"): **Listen Next** / **Listen Later** in a paper's
+  menu (one or several papers with a reading view). At a paper's end (`NowPlaying.paperEnded`; a book's last
+  chapter) the next is opened without a reader (`ListenQueue`: `PageTextExtractor`, an invisible web view running
+  `narration.js`, so the paragraphs and ids are the reader's) and read from its start, in the voice its reader would
+  use. The next paper's paragraphs are read ahead while the app is in front. The player's menu lists Up Next (Play
+  Now, Remove, Clear). Nothing plays: Listen Next starts at once.
+- **Sleep Timer** (player menu, every Apple player and Android's): 15, 30, 45 or 60 minutes, or End of Paper; the
+  minutes left show beside the title. It pauses (End of Paper: stays at the end; Up Next doesn't go on).
+
 ## Listen on Windows, Linux and Android
 
 As in the Apple apps (`apple/Shared/Narrator.swift`): the reading view's narration items (`narration.js`) are read in
@@ -1915,6 +2316,16 @@ section, speed (0.8–2×), voice; it goes on when the reader closes (Now Playin
   AAC (MediaCodec) into `narration.m4a` + `narration.json`, the Mac's format, so it syncs and plays everywhere.
 - **Made on the Mac:** a paper with `narration.m4a` + `narration.json` plays that, following its timing map, on
   every platform.
+- **The paper's language** (every platform, the Apple apps too): Listen reads a paper in the language of its
+  reading view, `document.documentElement.lang` (the `<html lang>` that `core/src/convert/epub.rs` `language()`
+  guesses: en, sv, da, nb, de, nl, fr, es, it, pt, fi). English or unknown reads as always. Another language uses
+  the system's voice for it (Apple: Premium > Enhanced > default, home region first, sv-SE for Swedish), never the
+  natural voice (Kokoro here is English) or a narration made on the Mac, with its own remembered voice
+  (`narrationVoice.sv`; the voice menu lists that language's voices), and its text made with
+  `text::spoken_in` / `Narrator.spoken(_:language:)`: no English expansions, Swedish ones for Swedish (t.ex.,
+  bl.a., dvs.; the sentence splitter knows them too). No voice for the language on the device: read in English as
+  before, with a line under the player saying how to add one. Reading views made before 1.4.3 have no language (or
+  say "en"): **Remake Reading View** gives them theirs.
 - Tests: `cargo test tts` in `core` (text, pieces, download checks with a fake archive, timings);
   `LUNTA_TTS_DIR=<folder> cargo test tts -- --ignored` speaks with a downloaded voice.
 
@@ -1934,7 +2345,8 @@ bindings. It follows the iPhone app's Mail-style layout.
   smart folders written by the Apple apps, tags) each opening a paper list with full-text search and
   sort; swipe from the right edge for star, read/unread and Folders & Tags. The paper page has the
   abstract, folders and tags, APA / Vancouver / Nature citations (copied), **Read**, Add PDF from Files
-  (the system picker), Find PDF, Make reading view and delete (with confirmation).
+  (the system picker), Find PDF, Make reading view and delete (with confirmation: to Recently Deleted, listed
+  on the Library screen while it has papers, with Put back and Delete now).
 - **Adding:** by DOI or link (core lookup and the Rust converter, PDFs through PDFium), a PDF from
   Files, or the share sheet of other apps (links, DOIs and PDFs).
 - **Reader:** a WebView with the Apple apps' reader CSS and scripts (extracted from the Swift by
@@ -2000,9 +2412,12 @@ run in the desktop and Android apps on an open-weights model through llama.cpp, 
 - **Summary card:** the Apple apps' own card and source (`luntaSummarySource`, now also extracted to
   `desktop/src/reader/generated/summary.js` and injected on Android), the same prompt and cleaning rules
   as `SummaryWriter.swift` (`llm/prompt.rs`), and the same `summary.json` next to the paper, with the same
-  source hash (SHA-256 of the 1,900-word source): a summary made on any device is shown on the others
-  (it syncs like the paper's other small files, also in the Android app's lazy sync), and one made from a
-  different reading view is made again. The card's note says which model wrote it, and that it can be wrong.
+  source hash (SHA-256 of `summary-v2` and the abstract part of the 1,900-word source): a summary made on
+  any device is shown on the others (it syncs like the paper's other small files, also in the Android
+  app's lazy sync), and one made from a different abstract or an older prompt is made again. Since 1.4.4
+  the model gets the abstract alone (the whole source when there is none), the careful wording and
+  temperature 0, the summary evaluation's best (eval/summaries/README.md). The card's note says which
+  model wrote it, from the abstract, and to check it against the paper.
   While a summary is written, the card never changes under a moving page: `luntaSummaryShow` holds each
   change until the page has been still for 0.7 s (no finger on it, not scrolled or turned), and while the
   card is out of sight (in pages, not on the first page; scrolling, above the screen) only the finished
@@ -2098,6 +2513,32 @@ desktop and Android apps have it too, on **the same files**:
   follow" (weekly/daily, a toggle per journal, the ones you follow marked, another journal by name), and on the
   Mac/iPhone a Highlights switch on each followed journal. Tests: `cargo test foryou::tests::journal_highlights`
   (recorded Crossref and Europe PMC answers for 16–23 Nov 2026 in `testdata/journals/`).
+- **From the sites you follow** (`feeds.rs`, `SiteFeeds` through UniFFI on every platform; Apple:
+  `apple/Shared/SiteFeeds.swift`): news sites and blogs by their RSS or Atom feed (a lab's blog, a journal's news,
+  a Substack). Follow a Site… takes a site's address or its feed's: the page is looked in for
+  `<link rel="alternate">` of an RSS/Atom/RDF type (a comments feed last), then the usual places (`/feed`,
+  `/feed.xml`, `/rss`, `/rss.xml`, `/atom.xml`, `/index.xml`, … at the root and under the path given, at most 12
+  tries); what is found must parse as a feed, and its title (" — Atom Feed" and the like taken off) names the site;
+  "No feed found at that address." otherwise. The found feed's title and latest post are shown before Follow.
+  RSS 2.0, RSS 1.0/RDF (Science, Nature, bioRxiv) and Atom are read with `convert/xml.rs` (quick-xml; namespace
+  prefixes dropped, so `atom:link` is told from RSS's `<link>` by having no text): title, link (joined to the
+  feed's address), date (RFC 822 with named or numeric zones, ISO 8601, a date alone; Science writes `dc:date`
+  across three lines), authors (`dc:creator`, RSS's "email (Name)", Atom's `author/name`), a summary (style and
+  script blocks and tags out, entities decoded, cut at a word near 300 characters) and a DOI (`prism:doi`,
+  `dc:identifier`, a doi.org, `/doi/10.…` or `/content/10.…` link or `rdf:about`). A post with a DOI is keyed by
+  it and Add adds it by the DOI (as a journal's paper); one without is keyed `url:` + `webmeta::url_key` and Add
+  adds its link as a web page (the reading view). Looked at at the morning time each day (a phone leaves the
+  first two hours to a computer) and again when the last look is 6 h old (`REFRESH`), all sites at once; each
+  request goes straight to the site with the core's agent and is conditional (`metadata::get_conditional`:
+  If-None-Match / If-Modified-Since from the site's last answer; 304 downloads nothing). A site that fails is
+  asked once more after 3 s, given 45 s instead of 20 (as Crossref is); only one failing twice is said ("Lab
+  Notes: … didn't answer in time.", orange, with Retry); none answering leaves the list as it was and the look
+  due. The list: posts from the last 7 days (`WINDOW_DAYS`; a new follow's latest three whatever their date,
+  kept a week from when found), at most 30 a site and 200 in all, newest first, never offered twice (Not for Me
+  is for good). Shared state: `<library>/site-feeds.json` (sites with their validators, the posts, offered keys;
+  unknown keys kept), this device's last problem in `foryou-local.json` (`feeds_problem`). Tests: `cargo test
+  foryou::feeds` (fixtures in `testdata/feeds/`: a Jekyll RSS 2.0, Science's RDF with DOIs, an Atom blog, a broken
+  feed, pages with and without a feed link).
 - **Across science** (`across.rs`, `AcrossScience` through UniFFI on every platform; Apple:
   `apple/Shared/AcrossScience.swift`): each morning (the feed's morning time), the standout new research paper (or
   two, a setting) in each of 13 broad fields (`FIELDS`: OpenAlex's 26 fields folded, plus the Genetics subfields

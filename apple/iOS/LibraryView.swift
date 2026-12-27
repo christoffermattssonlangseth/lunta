@@ -125,15 +125,17 @@ struct LibraryView: View {
             Group {
                 if model.source == .discover { DiscoverListIOS() }
                 else if model.source == .alerts { WatchInbox(selection: .constant(nil)).listStyle(.insetGrouped) }
+                else if model.source == .trash { RecentlyDeletedScreen() }
+                else if model.source == .review { ReviewScreen() }
                 else { libraryList }
             }
             .navigationTitle(model.sourceTitle)
             // from the destination, not model.source: toggling .searchable after the push left an empty
             // search capsule at the bottom of New for You
-            .modifier(LibrarySearch(enabled: item != .alerts))
+            .modifier(LibrarySearch(enabled: item != .alerts && item != .trash && item != .review))
             .onSubmit(of: .search) { if model.source == .discover { Task { await model.discover(model.query) } } }
             .toolbar {
-                if model.source != .alerts && model.source != .discover {
+                if model.source != .alerts && model.source != .discover && model.source != .trash && model.source != .review {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Picker("Sort", selection: $model.sort) {
@@ -235,10 +237,13 @@ struct LibraryHome: View {
     @ObservedObject private var center = WatchCenter.shared
     @State private var managing = false
     @State private var cleaning = false
+    @State private var agentChanges = false
+    @State private var hasAgentChanges = false
     @State private var newSmart = false
     @State private var editingSmart: SmartFolder?
     @State private var prompt: NameRequest?
     @State private var storage = false
+    @State private var notesFolder = false
 
     var body: some View {
         Group {
@@ -252,8 +257,16 @@ struct LibraryHome: View {
         .namePrompt($prompt)
         .sheet(isPresented: $managing) { ManageFoldersView().environmentObject(model) }
         .sheet(isPresented: $storage) { LibraryStorageSheet().environmentObject(model) }
+        .sheet(isPresented: $notesFolder) { NotesFolderSheet().environmentObject(model) }
         .sheet(isPresented: $newSmart) { SmartFolderEditor(folder: SmartFolder(), isNew: true).environmentObject(model) }
         .sheet(item: $editingSmart) { f in SmartFolderEditor(folder: f).environmentObject(model) }
+        .sheet(isPresented: $agentChanges) {
+            NavigationStack {
+                AgentChangesView().toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { agentChanges = false } } }
+            }
+            .environmentObject(model)
+        }
+        .task(id: model.counts.all) { hasAgentChanges = model.lib.hasAgentChanges() }
         .sheet(isPresented: $cleaning) {
             NavigationStack {
                 CleanupView().toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { cleaning = false } } }
@@ -268,6 +281,13 @@ struct LibraryHome: View {
             place(.starred, "Starred", "star", count: model.counts.starred)
             place(.mustRead, "Must Read", "bookmark", count: model.counts.mustRead)
             place(.unread, "Unread", "smallcircle.filled.circle", count: model.counts.unread)
+            place(.review, "Review", "arrow.triangle.2.circlepath", count: model.reviewCount, badge: true)
+                .accessibilityHint("A few of your older highlights to read again each day")
+            // only while it has papers (or is shown)
+            if !model.trashed.isEmpty || model.source == .trash {
+                place(.trash, "Recently Deleted", "trash", count: model.trashed.count)
+                    .accessibilityHint("Deleted papers, kept until you delete them for good")
+            }
         }
         Section {
             place(.alerts, "New for You", "bell.badge", count: center.newCount, badge: true)
@@ -285,6 +305,12 @@ struct LibraryHome: View {
                         }
                         Button("Outline from Highlights…", systemImage: "list.bullet.indent") {
                             OutlineUI.shared.open(model.outlineIDs(folder: item.folder.id), scope: "“\(item.folder.name)”")
+                        }
+                        Button("Figures…", systemImage: "photo.on.rectangle.angled") {
+                            FiguresUI.shared.open(model.outlineIDs(folder: item.folder.id), scope: "“\(item.folder.name)”")
+                        }
+                        Button("Find Missing Papers…", systemImage: "rectangle.stack.badge.plus") {
+                            MissingPapersUI.shared.open(folder: item.folder.id, name: item.folder.name)
                         }
                         Button("Delete Folder", systemImage: "trash", role: .destructive) { model.deleteFolder(item.folder.id) }
                     }
@@ -311,6 +337,9 @@ struct LibraryHome: View {
                             Button("Outline from Highlights…", systemImage: "list.bullet.indent") {
                                 OutlineUI.shared.open(model.outlineIDs(tag: t), scope: "the tag “\(t)”")
                             }
+                            Button("Figures…", systemImage: "photo.on.rectangle.angled") {
+                                FiguresUI.shared.open(model.outlineIDs(tag: t), scope: "the tag “\(t)”")
+                            }
                         }
                 }
             }
@@ -318,10 +347,17 @@ struct LibraryHome: View {
         Section {
             Button { managing = true } label: { Label("Manage Folders & Tags…", systemImage: "folder.badge.gearshape") }
             Button { cleaning = true } label: { Label("Clean Up Library…", systemImage: "wand.and.sparkles") }
+            // what agents on a Mac (Claude, Codex…) changed, synced here: only once there is some
+            if hasAgentChanges {
+                Button { agentChanges = true } label: { Label("Agent Changes…", systemImage: "sparkles") }
+            }
             Menu {
                 ImportMenuItems()
             } label: { Label("Import Library…", systemImage: "square.and.arrow.down.on.square") }
+            Button { notesFolder = true } label: { Label("Notes Folder…", systemImage: "note.text") }
             AppearancePicker().pickerStyle(.menu)
+            // the app's own settings live here, beside Appearance (SpotlightIndex.swift)
+            SpotlightSettingToggle()
             Button { storage = true } label: {
                 Label {
                     VStack(alignment: .leading, spacing: 2) {
@@ -415,6 +451,7 @@ struct PaperRow: View {
                     if paper.hasPdf { Pill(text: "PDF", icon: inDrive.contains(.pdf) ? Self.cloud : nil, color: .luntaCopper) }
                     if paper.hasAudio { Pill(text: "Audio", icon: inDrive.contains(.audio) ? Self.cloud : "waveform", color: .purple) }
                     if paper.annotationCount > 0 { Pill(text: "\(paper.annotationCount)", icon: "highlighter", color: .secondary) }
+                    if paper.keepFromAi { Pill(text: "Away from AI", icon: "lock.fill", color: .secondary) }
                     if let preparing {
                         HStack(spacing: 4) {
                             ProgressView().controlSize(.mini)
@@ -519,17 +556,26 @@ struct PaperMenuItems: View {
         let ids = ps.map(\.id)
         let one = ps.count == 1 ? ps.first : nil
         let allStarred = ps.allSatisfy(\.starred), allMust = ps.allSatisfy(\.mustRead), allRead = ps.allSatisfy(\.read)
+        let allKept = ps.allSatisfy(\.keepFromAi)
         if !ps.isEmpty {
             // iPad: beside the library or the paper being read (Scenes.swift)
             if let one { OpenInNewWindowButton(id: one.id, divider: true) }
             Button(allStarred ? "Unstar" : "Star", systemImage: allStarred ? "star.slash" : "star") { model.setStarred(ids, !allStarred, undo: undo) }
             Button(allMust ? "Remove from Must Read" : "Must Read", systemImage: allMust ? "bookmark.slash" : "bookmark") { model.setMustRead(ids, !allMust, undo: undo) }
             Button(allRead ? "Mark as Unread" : "Mark as Read", systemImage: allRead ? "circle" : "checkmark.circle") { model.setRead(ids, !allRead, undo: undo) }
+            // a confidential paper (a manuscript under review): no agent, cloud model, Spotlight or Siri sees it
+            Toggle(isOn: Binding(get: { allKept }, set: { model.setKeepFromAI(ids, $0, undo: undo) })) {
+                Label("Keep Away from AI", systemImage: "lock")
+            }
             Divider()
             Button("Folders & Tags…", systemImage: "folder") { organize(ids) }
             Button("Outline from Highlights…", systemImage: "list.bullet.indent") {
                 OutlineUI.shared.open(ids, scope: one != nil ? "this paper" : "the \(ids.count) papers selected")
             }
+            Button("Figures…", systemImage: "photo.on.rectangle.angled") {
+                FiguresUI.shared.open(ids, scope: one != nil ? "this paper" : "the \(ids.count) papers selected")
+            }
+            Button("Selected Publications…", systemImage: "list.number") { SelectedPublicationsUI.shared.open(ids) }
             FolderMenu(ids: ids) {
                 prompt = NameRequest(title: "New Folder", action: "Create") { model.newFolder($0, with: ids, undo: undo) }
             }
@@ -541,7 +587,10 @@ struct PaperMenuItems: View {
             }
             Button("Share…", systemImage: "square.and.arrow.up") { share(ids) }
             Button("Copy \\cite", systemImage: "doc.on.doc") { model.copyLatexCite(ids) }
+            // the paper's link in the apps (lunta://open?id=…), to paste into notes or a message
+            if let one { Button("Copy Link", systemImage: "link") { copyText("lunta://open?id=\(one.id)") } }
             DownloadMenuItems(ids: ids)
+            ListenMenuItems(ids: ids)
             if let one { Menu("Watch", systemImage: "bell") { WatchMenu(paper: one) } }
             Menu("Check", systemImage: "checkmark.seal") {
                 Button("Retractions and Published Version", systemImage: "exclamationmark.shield") { Task { await model.checkUpdates(ids) } }

@@ -85,7 +85,7 @@ class SummaryCard(
         val hash = aiSourceHash(text)
         val saved = withContext(Dispatchers.IO) { runCatching { lib.summary(paperId) }.getOrNull() }
         if (!force && saved != null && saved.source == hash && saved.text.isNotBlank()) {
-            show("done", saved.text, aiSummaryNote(saved.model))
+            show("done", saved.text, aiSummaryNote(saved.model, text))
             return
         }
         // no model here (a summary never starts a download): no card, or the old one stays on Regenerate
@@ -112,7 +112,7 @@ class SummaryCard(
         if (summary == null) { hide(); return }
         val s = PaperSummary(summary, engine.modelId(), System.currentTimeMillis(), hash)
         withContext(Dispatchers.IO) { runCatching { lib.saveSummary(paperId, s) } }
-        show("done", summary, aiSummaryNote(s.model))
+        show("done", summary, aiSummaryNote(s.model, text))
         Log.i("Lunta", "summary of $paperId in ${(System.currentTimeMillis() - started) / 1000.0} s")
     }
 }

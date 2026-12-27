@@ -35,7 +35,7 @@ settings:
     CODE_SIGN_STYLE: Automatic
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "1.4.3"
-    CURRENT_PROJECT_VERSION: "202612252"
+    CURRENT_PROJECT_VERSION: "202612261"
 
 targets:
   LuntaMac:
@@ -90,6 +90,8 @@ targets:
           - CFBundleURLName: com.cmlangseth.margins
             CFBundleURLSchemes: [lunta, margins]   # margins:// from before the rename
         NSHumanReadableCopyright: ""
+        # Handoff from the reader (Shared/PaperActivity.swift); the iPhone/iPad app lists it too
+        NSUserActivityTypes: [com.cmlangseth.margins.reading]
         # Sparkle (Mac/Updates.swift): the feed is attached to the latest GitHub release by
         # scripts/release-mac.sh, signed with the EdDSA key in the release Mac's login Keychain
         # (Sparkle's generate_keys --account lunta); only the public key is here
@@ -168,6 +170,8 @@ targets:
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
         ITSAppUsesNonExemptEncryption: false
+        # Handoff from the reader (Shared/PaperActivity.swift); the Mac app lists it too
+        NSUserActivityTypes: [com.cmlangseth.margins.reading]
         UIBackgroundModes: [audio, fetch]
         # the Agent panel (Shared/StyrmanClient.swift): Styrman's app API on the Mac, plain http over Tailscale
         # (WireGuard-encrypted) at <mac>.<tailnet>.ts.net, or loopback; as Styrman's own app allows it

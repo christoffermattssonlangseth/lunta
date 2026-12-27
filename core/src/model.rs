@@ -103,6 +103,21 @@ pub struct Paper {
     /// changes it). Empty for papers that aren't in the library.
     #[uniffi(default = "")]
     pub cite_key: String,
+    /// Keep Away from AI (`Library::set_keep_from_ai`): a confidential paper, such as a manuscript
+    /// under review. Agents never see it; the apps send none of it to a cloud model.
+    #[uniffi(default = false)]
+    pub keep_from_ai: bool,
+}
+
+/// A paper in Recently Deleted (`Library::trashed_papers`): out of the library on every device,
+/// its files, highlights and notes kept until it is deleted for good.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct TrashedPaper {
+    pub paper: Paper,
+    /// When it was moved there, Unix ms.
+    pub trashed_at: i64,
+    /// When it is deleted for good (`Library::purge_trash`), Unix ms: 30 days after.
+    pub purge_at: i64,
 }
 
 #[derive(uniffi::Enum, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]

@@ -2,6 +2,7 @@ package app.lunta.listen
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.os.Bundle
 import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaMetadata
@@ -9,8 +10,11 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import app.lunta.MainActivity
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -33,7 +37,31 @@ class ListenService : MediaSessionService() {
             this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        session = MediaSession.Builder(this, player).setSessionActivity(open).build()
+        // Highlight Sentence in the media notification (and on watches and Android Auto)
+        val highlight = CommandButton.Builder(CommandButton.ICON_BOOKMARK_UNFILLED)
+            .setDisplayName("Highlight Sentence")
+            .setSessionCommand(HIGHLIGHT)
+            .setSlots(CommandButton.SLOT_FORWARD_SECONDARY, CommandButton.SLOT_OVERFLOW)
+            .build()
+        session = MediaSession.Builder(this, player)
+            .setSessionActivity(open)
+            .setCallback(object : MediaSession.Callback {
+                override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
+                    MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                        .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(HIGHLIGHT).build())
+                        .build()
+
+                override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo, customCommand: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
+                    if (customCommand.customAction == HIGHLIGHT.customAction) Narrator.highlightSentence()
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+            })
+            .setMediaButtonPreferences(listOf(highlight))
+            .build()
+    }
+
+    companion object {
+        val HIGHLIGHT = SessionCommand("app.lunta.HIGHLIGHT_SENTENCE", Bundle.EMPTY)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
@@ -104,7 +132,10 @@ class NarrationPlayer(looper: Looper) : SimpleBasePlayer(looper) {
     }
 
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
-        if (mediaItemIndex >= 0) Narrator.play(mediaItemIndex)
+        val forward = seekCommand == Player.COMMAND_SEEK_TO_NEXT || seekCommand == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM
+        // the headset's next button: Highlight Sentence, when chosen (Narrator.nextHighlights)
+        if (forward && Narrator.nextHighlights) Narrator.highlightSentence()
+        else if (mediaItemIndex >= 0) Narrator.play(mediaItemIndex)
         return Futures.immediateVoidFuture()
     }
 

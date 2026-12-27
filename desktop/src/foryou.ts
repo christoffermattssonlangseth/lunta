@@ -50,6 +50,15 @@ interface FromLibrary {
   on: boolean; subtitle: string; papers: FLPaper[]; last_run: number | null; next_run: number; problem: string | null;
   running: boolean;
 }
+interface SitePost {
+  key: string; title: string; site: string; site_id: string; link: string; date: string; published: string | null;
+  authors: string[]; byline: string; summary: string; doi: string; in_library: string | null;
+}
+interface FollowedSite { id: string; title: string; site_url: string; feed_url: string; host: string; last_fetched: number | null; }
+interface Sites {
+  on: boolean; sites: FollowedSite[]; items: SitePost[]; subtitle: string; last_run: number | null; problem: string | null;
+}
+interface FeedPreview { title: string; site_url: string; feed_url: string; posts: number; latest: string; latest_date: string; followed: boolean; }
 interface FieldChoice { id: string; label: string; on: boolean; }
 interface WatchView { id: string; kind: string; value: string; label: string; describe: string; }
 interface Coauthor { name: string; author: string; orcid: string; shared: number; following: boolean; }
@@ -102,6 +111,14 @@ const fy = {
   runFromLib: () => invoke<void>('foryou_fromlib_run'),
   flDismiss: (key: string) => invoke<void>('foryou_fromlib_dismiss', { key }),
   flAdd: (key: string, mustRead: boolean) => invoke<string>('foryou_fromlib_add', { key, mustRead }),
+  sites: () => invoke<Sites>('foryou_sites', { tz: tz() }),
+  sitesFollowed: () => invoke<FollowedSite[]>('foryou_sites_followed'),
+  findSite: (address: string) => invoke<FeedPreview>('foryou_site_find', { address }),
+  followSite: (address: string) => invoke<FeedPreview>('foryou_site_follow', { address }),
+  unfollowSite: (id: string) => invoke<void>('foryou_site_unfollow', { id }),
+  runSites: () => invoke<void>('foryou_sites_run'),
+  sDismiss: (key: string) => invoke<void>('foryou_site_dismiss', { key }),
+  sAdd: (key: string, mustRead: boolean) => invoke<string>('foryou_site_add', { key, mustRead }),
 };
 
 // ---- the app around it (set by main.ts) ----
@@ -112,6 +129,8 @@ let hl: Highlights | null = null;
 let showAllHighlights = false;
 let across: Across | null = null;
 let fromLib: FromLibrary | null = null;
+let sitesView: Sites | null = null;
+let showAllSites = false;
 let selected: string | null = null;
 let showEarlier = false;
 let stage: string | null = null;
@@ -186,6 +205,7 @@ async function reloadFeed() {
   hl = await fy.highlights().catch(() => null);
   across = await fy.across().catch(() => null);
   fromLib = await fy.fromLib().catch(() => null);
+  sitesView = await fy.sites().catch(() => null);
   if (!f || !showing) return;
   feed = f;
   // a run that is still loading the model isn't running in the core yet: keep the event's word
@@ -195,7 +215,8 @@ async function reloadFeed() {
   // the detail pane always shows a paper: the first one, or the next after one is turned down
   const inHighlights = (selected?.startsWith('hl:') && hl?.papers.some((p) => 'hl:' + p.key === selected))
     || (selected?.startsWith('as:') && across?.papers.some((p) => 'as:' + p.key === selected))
-    || (selected?.startsWith('fl:') && fromLib?.papers.some((p) => 'fl:' + p.key === selected));
+    || (selected?.startsWith('fl:') && fromLib?.papers.some((p) => 'fl:' + p.key === selected))
+    || (selected?.startsWith('st:') && sitesView?.items.some((p) => 'st:' + p.key === selected));
   if (!selected || (!inHighlights && !all.some((x) => x.key === selected))) selected = f.latest[0]?.key ?? (showEarlier ? f.earlier[0]?.key : null) ?? null;
   paintList();
   paintDetail();
@@ -255,7 +276,7 @@ function paintList() {
   else if (f.has_interests && !running && style !== 'limit' && style !== 'error') {
     kids.push(h('p.fy-empty', { text: (f.earlier.length ? 'Nothing new today.' : 'Nothing yet.') + ' New papers are picked once a day; ↻ looks now.' }));
   }
-  if (f.has_setup) kids.push(...fromLibSection(), ...highlightsSection(), ...acrossSection());
+  if (f.has_setup) kids.push(...fromLibSection(), ...highlightsSection(), ...sitesSection(), ...acrossSection());
   if (f.earlier.length) {
     kids.push(h('button.fy-earlier', { onclick: () => { showEarlier = !showEarlier; paintList(); } },
       `${showEarlier ? '▾' : '▸'} Earlier (${f.earlier.length})`));
@@ -410,6 +431,99 @@ async function hDismiss(p: HPaper) {
     const i = hl?.papers.findIndex((x) => x.key === p.key) ?? -1;
     const next = hl?.papers[i + 1] ?? hl?.papers[i - 1];
     selected = next ? 'hl:' + next.key : null;
+  }
+  await reloadFeed();
+}
+
+// ---- "From the sites you follow" (news sites and blogs, by their feeds) ----
+
+function runSites() {
+  fy.runSites().then(() => status('Looking for the latest posts on your sites…', 'busy')).catch((e) => status(String(e), 'error'));
+}
+
+function sitesSection(): HTMLElement[] {
+  const v = sitesView;
+  if (!v) return [];
+  if (!v.on) {
+    return [h('div.fy-hl-intro', {},
+      h('div.fy-hl-head', { text: 'FROM THE SITES YOU FOLLOW' }),
+      h('p', { text: 'The latest posts from news sites and blogs you choose, such as Retraction Watch or a lab’s blog, straight from each site’s feed.' }),
+      h('div.row', {}, h('button', { text: 'Follow a Site…', onclick: () => settingsDialog('sites') })))];
+  }
+  const out: HTMLElement[] = [h('div.fy-hl-title', {},
+    h('div', {}, h('div.fy-hl-head', { text: 'FROM THE SITES YOU FOLLOW' }), h('div.fy-dim', { text: v.subtitle })),
+    h('div.spacer'),
+    h('button.icon', { text: '↻', title: 'Look for the latest posts now', onclick: runSites }))];
+  if (v.problem) {
+    out.push(h('div.fy-problem', {}, h('div.fy-problem-head', { text: '⚠ Couldn’t get the sites’ posts' }), h('p', { text: v.problem }),
+      h('div.row', {}, h('button', { text: '↻ Retry', onclick: runSites }))));
+  }
+  if (!v.items.length && !v.problem) {
+    out.push(h('p.fy-empty', { text: v.last_run ? 'No new posts in the last week.' : 'Looking for the latest posts…' }));
+  }
+  const shown = showAllSites ? v.items : v.items.slice(0, 10);
+  out.push(...shown.map(sRow));
+  if (v.items.length > 10) {
+    out.push(h('button.fy-earlier', { onclick: () => { showAllSites = !showAllSites; paintList(); } },
+      showAllSites ? '▾ Fewer' : `▸ All ${v.items.length} posts`));
+  }
+  return out;
+}
+
+function sRow(p: SitePost): HTMLElement {
+  const id = 'st:' + p.key;
+  return h('div.fy-row' + (id === selected ? '.on' : ''), { 'data-key': id, onclick: () => select(id) },
+    h('div.fy-title', { text: p.title }),
+    h('div.fy-byline', { text: p.byline }),
+    p.published ? h('div.fy-dim', { text: p.published }) : null,
+    p.summary ? h('div.fy-abstract', { text: p.summary }) : null,
+    h('div.fy-actions', { onclick: (e: Event) => e.stopPropagation() },
+      p.in_library ? h('button', { text: 'Open', onclick: () => onOpenPaper(p.in_library!) })
+        : h('button.primary', { text: adding.has(id) ? 'Adding…' : '＋ Add', disabled: adding.has(id), onclick: () => sAdd(p, false) }),
+      p.link ? h('button', { text: 'Open in Browser', onclick: () => openUrl(p.link) }) : null,
+      h('div.spacer'),
+      h('button.icon', { text: '👎', title: 'Not for me: hides it', onclick: () => sDismiss(p) })));
+}
+
+function sDetail(p: SitePost): HTMLElement {
+  const busy = adding.has('st:' + p.key);
+  return h('div.detail.fy-detail', {},
+    h('div.fy-beyond', { text: `📰 From ${p.site}, a site you follow.` + (p.doi ? ' The post is a paper: Add adds it by its DOI.' : ' Add keeps the post in your library as a web page.') }),
+    h('div.actions', {},
+      p.in_library ? h('button.primary', { text: 'Show in Library', onclick: () => onOpenPaper(p.in_library!) })
+        : h('button.primary', { text: busy ? 'Adding…' : 'Add to Library', disabled: busy, onclick: () => sAdd(p, false) }),
+      p.in_library ? null : h('button', { text: '🔖 Add as Must Read', disabled: busy, onclick: () => sAdd(p, true) }),
+      p.link ? h('button', { text: 'Open in Browser', onclick: () => openUrl(p.link) }) : null,
+      h('div.spacer'),
+      h('button.icon', { text: '👎', title: 'Not for Me', onclick: () => sDismiss(p) })),
+    h('h2', { text: p.title }),
+    p.authors.length ? h('p.authors', { text: p.authors.join(', ') }) : null,
+    h('p.venue', { text: [p.site, p.published ?? p.date].filter(Boolean).join(' · ') }),
+    p.link ? h('p.ids', {}, h('a', { href: '#', text: p.doi ? `DOI ${p.doi}` : p.link, onclick: (e: Event) => { e.preventDefault(); openUrl(p.link); } })) : null,
+    p.summary ? h('p.abstract', { text: p.summary }) : h('p.hint', { text: 'The feed gives no summary of this post.' }));
+}
+
+async function sAdd(p: SitePost, mustRead: boolean) {
+  const id = 'st:' + p.key;
+  if (adding.has(id)) return;
+  adding.add(id);
+  paintList(); paintDetail();
+  status(`Adding “${p.title}”…`, 'busy');
+  try {
+    await fy.sAdd(p.key, mustRead);
+    status(mustRead ? `Added “${p.title}” to Must Read` : `Added “${p.title}”`);
+    onLibraryChanged();
+  } catch (e) { status(String(e), 'error'); }
+  adding.delete(id);
+  await reloadFeed();
+}
+
+async function sDismiss(p: SitePost) {
+  try { await fy.sDismiss(p.key); status('Not for you: hidden'); } catch (e) { status(String(e), 'error'); }
+  if (selected === 'st:' + p.key) {
+    const i = sitesView?.items.findIndex((x) => x.key === p.key) ?? -1;
+    const next = sitesView?.items[i + 1] ?? sitesView?.items[i - 1];
+    selected = next ? 'st:' + next.key : null;
   }
   await reloadFeed();
 }
@@ -690,6 +804,8 @@ function paintDetail() {
   if (lp) { box.replaceChildren(flDetail(lp)); return; }
   const ap = selected?.startsWith('as:') ? across?.papers.find((p) => 'as:' + p.key === selected) : undefined;
   if (ap) { box.replaceChildren(aDetail(ap)); return; }
+  const sp = selected?.startsWith('st:') ? sitesView?.items.find((p) => 'st:' + p.key === selected) : undefined;
+  if (sp) { box.replaceChildren(sDetail(sp)); return; }
   const f = feed && [...feed.latest, ...feed.earlier].find((x) => x.key === selected);
   if (!f) {
     box.replaceChildren(h('div.empty', {}, h('p', { text: feed && (feed.latest.length || feed.earlier.length) ? 'Select a paper' : '' })));
@@ -760,7 +876,9 @@ const KINDS: [string, string, string][] = [
   ['topic', 'Topic', 'Words, e.g. velocity-based training'],
 ];
 
-export async function settingsDialog() {
+/** `focus` 'sites': opened from "Follow a Site…" (the address field is shown and focused). As
+ *  an onclick handler it gets the click, which is ignored. */
+export async function settingsDialog(focus?: unknown) {
   let s: Settings;
   try { s = await fy.settings(); } catch (e) { status(String(e), 'error'); return; }
   const text = h('textarea.fy-interests', { rows: 7, placeholder: 'A few sentences on your topics, methods and systems.' }) as HTMLTextAreaElement;
@@ -774,6 +892,8 @@ export async function settingsDialog() {
   const hlBox = h('div');
   const asBox = h('div');
   const flBox = h('div');
+  const stBox = h('div');
+  const siteAddress = h('input', { type: 'text', spellcheck: 'false', placeholder: 'A site or its feed, e.g. retractionwatch.com' }) as HTMLInputElement;
   let changedFollows = false;
 
   const draftBtn = h('button', {
@@ -889,7 +1009,58 @@ export async function settingsDialog() {
       h('p.hint', { text: 'Once a week, papers that several of your papers cite, or that cite several of them, and that aren’t in your library. ' + FROM_LIBRARY_NOTE }));
   }
 
-  paintOrcid(); paintWatches(); paintFromLib(); paintHighlights(); paintAcross();
+  // the sites you follow: an address, Find, what was found, Follow
+  const siteFound = h('div');
+  const siteProblem = h('p.error', { hidden: true });
+  const findSite: HTMLElement = h('button', { text: 'Find', onclick: async () => {
+    const address = siteAddress.value.trim();
+    if (!address) return;
+    findSite.textContent = 'Looking…'; (findSite as HTMLButtonElement).disabled = true; siteProblem.hidden = true; fill(siteFound);
+    try { showFound(address, await fy.findSite(address)); }
+    catch (e) { siteProblem.textContent = String(e); siteProblem.hidden = false; }
+    findSite.textContent = 'Find'; (findSite as HTMLButtonElement).disabled = false;
+  } });
+  siteAddress.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); findSite.click(); } });
+
+  function hostOf(url: string): string {
+    try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; }
+  }
+
+  function showFound(address: string, f: FeedPreview) {
+    const follow: HTMLElement = h('button.primary', { text: 'Follow', onclick: async () => {
+      follow.textContent = 'Following…'; (follow as HTMLButtonElement).disabled = true; siteProblem.hidden = true;
+      try {
+        await fy.followSite(address);
+        siteAddress.value = ''; fill(siteFound);
+        await paintSites();
+        if (showing) reloadFeed();
+      } catch (e) { siteProblem.textContent = String(e); siteProblem.hidden = false; follow.textContent = 'Follow'; (follow as HTMLButtonElement).disabled = false; }
+    } });
+    fill(siteFound, h('div.row.fy-watch', {},
+      h('div', {},
+        h('div', { text: f.title || hostOf(f.site_url || f.feed_url) }),
+        h('div.fy-dim', { text: hostOf(f.site_url || f.feed_url) }),
+        f.latest ? h('div.fy-dim', { text: `Latest: ${f.latest}${f.latest_date ? ` (${f.latest_date})` : ''}` }) : null),
+      h('div.spacer'),
+      f.followed ? h('span.fy-dim', { text: 'Already following.' }) : follow));
+  }
+
+  async function paintSites() {
+    const followed = await fy.sitesFollowed().catch(() => [] as FollowedSite[]);
+    fill(stBox,
+      ...followed.map((x) => h('div.row.fy-watch', {},
+        h('div', {}, h('div', { text: x.title || x.host }), h('div.fy-dim', { text: x.host })),
+        h('div.spacer'),
+        h('button', { text: 'Unfollow', onclick: async () => {
+          try { await fy.unfollowSite(x.id); } catch (e) { status(String(e), 'error'); }
+          await paintSites();
+          if (showing) reloadFeed();
+        } }))),
+      h('div.row', {}, siteAddress, findSite), siteProblem, siteFound,
+      h('p.hint', { text: 'Posts come straight from each site; Lunta asks no other service.' }));
+  }
+
+  paintOrcid(); paintWatches(); paintFromLib(); paintHighlights(); paintAcross(); paintSites();
   const done = () => back.remove();
   const save = async () => {
     const [hh, mm] = (morning.value || '07:00').split(':').map(Number);
@@ -942,6 +1113,7 @@ export async function settingsDialog() {
       h('h4', { text: 'Also follow' }), watchBox,
       h('h4', { text: 'From your library' }), flBox,
       h('h4', { text: 'From the journals you follow' }), hlBox,
+      h('h4.fy-sites-head', { text: 'Sites you follow' }), stBox,
       h('h4', { text: 'Across science' }), asBox,
       h('h4', { text: 'OpenAlex' }),
       h('div.row', {}, key), pendingLine,
@@ -951,7 +1123,10 @@ export async function settingsDialog() {
       h('div.buttons', {}, h('button', { text: 'Cancel', onclick: done }), h('button.primary', { text: 'Save', onclick: save }))));
   back.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Escape') done(); });
   document.body.append(back);
-  text.focus();
+  if (focus === 'sites') {
+    back.querySelector('.fy-sites-head')?.scrollIntoView({ block: 'start' });
+    siteAddress.focus();
+  } else text.focus();
 }
 
 /** Follow a journal, author, paper or topic (NewWatchView). True when one was added. */

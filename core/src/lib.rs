@@ -12,6 +12,7 @@ mod tls;
 
 #[cfg(feature = "convert")]
 pub mod adder;
+pub mod agent_changes;
 pub mod agent_home;
 pub mod bibimport;
 /// Checks against the published record: reference lists, retractions, published preprints.
@@ -21,6 +22,8 @@ pub mod claims;
 pub mod citeimport;
 /// Export Comments…: a paper's highlights and notes as a document (Markdown, PDF) with their pages and lines.
 pub mod comments;
+/// Connected papers: cited by, references and similar papers (OpenAlex), and what a collection is missing.
+pub mod connected;
 pub mod csl;
 #[cfg(feature = "convert")]
 pub mod convert;
@@ -30,6 +33,7 @@ pub mod convert;
 #[allow(dead_code)]
 pub(crate) mod convert {
     pub mod html;
+    pub(crate) mod sanitize;
     pub mod xml;
 
     #[derive(Debug, thiserror::Error)]
@@ -41,12 +45,16 @@ pub(crate) mod convert {
 #[cfg(feature = "drive")]
 pub mod drive;
 pub mod epub;
+/// Evidence tools for agents: sections, quotes, a manuscript's citations, citing sentences.
+pub mod evidence;
 pub mod explain;
 pub mod export;
 /// New for You on Windows, Linux and Android (the Apple apps' feed, same files).
 pub mod foryou;
 /// Figure marks: regions marked on a figure's image in the figure viewer.
 pub mod figmark;
+/// Find a paper by its figure: the reading views' figure and table captions, searched and listed.
+pub mod figures;
 pub mod highlight;
 pub mod import;
 /// Import from what was picked (folder, ZIP, export), for the desktop and Android apps.
@@ -56,22 +64,37 @@ pub mod index;
 pub mod journal;
 /// Copying a library into another folder when it moves (the Apple apps' copy rules).
 pub mod librarycopy;
+pub mod links;
 #[cfg(feature = "llm")]
 pub mod llm;
 pub mod metadata;
+pub mod notesfolder;
 pub mod model;
 /// Outline from Highlights: a folder's (tag's, search's, selection's) highlights and notes as a
 /// Markdown outline with citations.
 pub mod outline;
 /// Resolve Citations: placeholders typed while writing, and the papers they may mean.
 pub mod placeholders;
+/// Quick Cite in any app (`[@key]`, `@key`, `\cite{key}`, "(Smith et al., 2021)") and the kept CSL-JSON file.
+pub mod quickcite;
 pub mod refcite;
+pub mod review;
+pub mod selected;
 #[cfg(feature = "convert")]
 pub mod pagetext;
+/// Import Highlights from PDF: other apps' highlights and notes in a PDF, made Lunta highlights.
+pub mod pdfmarks;
+#[cfg(feature = "pdf")]
+pub mod pdfmarks_read;
+/// Sentences of a paragraph (the voice's pieces, Highlight Sentence while listening).
+pub mod sentences;
 pub mod store;
 /// A summary of a whole paper, written by a language model and kept in the paper.
 pub mod summary;
+/// Check Statistics: reported p-values recomputed from their test statistics (as statcheck).
+pub mod statcheck;
 /// Tidy the Library: duplicates, missing details, tags and folders to suggest.
+pub mod software;
 pub mod tidy;
 #[cfg(feature = "tts")]
 pub mod tts;
@@ -80,6 +103,8 @@ pub mod webarticle;
 /// Web pages and blog posts: their details (title, authors, date, site) from the page.
 pub mod webmeta;
 pub mod worktype;
+/// Import from Zotero: its database (collections, notes, tags, PDFs and highlights), read from a copy.
+pub mod zotero;
 
 use model::*;
 use std::collections::BTreeSet;
@@ -120,14 +145,7 @@ impl Library {
     /// folder for the search index. `device_id`: stable, unique per device.
     #[uniffi::constructor]
     pub fn open(root: String, cache_dir: String, device_id: String) -> Result<Arc<Self>> {
-        let mut store = Store::open(&PathBuf::from(&root), &device_id)?;
-        let state = store.replay()?;
-        let index = index::Index::open(&PathBuf::from(&cache_dir).join("index.sqlite"))?;
-        // what names and DOIs are on OpenAlex, kept on this device (New for You asks once)
-        foryou::gather::use_cache_dir(&PathBuf::from(&cache_dir));
-        let lib = Library { inner: Mutex::new(Inner { store, state, index, cache: PathBuf::from(&cache_dir), files: Default::default(), ft_failed: Default::default() }), finishing: Default::default() };
-        lib.reindex_quick()?;
-        Ok(Arc::new(lib))
+        Self::open_with(root, cache_dir, device_id, false)
     }
 
     /// Picks up changes synced from other devices. Returns true if anything changed.
@@ -286,9 +304,14 @@ impl Library {
         v
     }
 
+    /// A paper by its id; also a software version kept with a paper, by its own id
+    /// (`<paper>~sw-<entry>`, see `software`), as a citable work.
     pub fn paper(&self, id: String) -> Option<Paper> {
         let g = self.inner.lock().unwrap();
-        g.state.papers.contains_key(&id).then(|| paper_of(&g, &id))
+        if g.state.papers.contains_key(&id) {
+            return Some(paper_of(&g, &id));
+        }
+        software::citable(&g, &id)
     }
 
     pub fn find_by_doi(&self, doi: String) -> Option<Paper> {
@@ -563,7 +586,7 @@ impl Library {
     /// narration flags changed (reload the list).
     pub fn set_remote_files(&self, paths: Vec<String>) -> bool {
         let mut g = self.inner.lock().unwrap();
-        g.store.remote = paths.into_iter().filter(|p| p.starts_with("papers/") && !p.contains("..")).collect();
+        g.store.remote = paths.into_iter().filter(|p| store::is_paper_file_path(p)).collect();
         let ids: Vec<String> = g.state.papers.keys().cloned().collect();
         let files: std::collections::HashMap<String, (bool, bool, bool)> = ids
             .iter()
@@ -578,7 +601,7 @@ impl Library {
     /// folder of a library synced on demand; not downloaded yet), or nowhere.
     pub fn file_status(&self, id: String, kind: FileKind) -> FileStatus {
         let g = self.inner.lock().unwrap();
-        if g.store.file_path(&id, kind).exists() {
+        if g.store.local_file(&id, kind).is_some() {
             FileStatus::Local
         } else if g.store.has_file(&id, kind) {
             FileStatus::InCloud
@@ -595,8 +618,7 @@ impl Library {
     /// Absolute path of a paper's file, if it is on this device.
     pub fn file_path(&self, id: String, kind: FileKind) -> Option<String> {
         let g = self.inner.lock().unwrap();
-        let p = g.store.file_path(&id, kind);
-        p.exists().then(|| p.to_string_lossy().to_string())
+        g.store.local_file(&id, kind).map(|p| p.to_string_lossy().to_string())
     }
 
     pub fn update_meta(&self, id: String, meta: PaperMeta) -> Result<()> {
@@ -633,14 +655,136 @@ impl Library {
         self.op(OpKind::SetStarred { paper: id, starred })
     }
 
-    /// Removes a paper and its files.
+    /// Keep Away from AI, on every device: agents (lunta-mcp) no longer see the paper at all, and
+    /// the apps send none of it to a cloud model (models on the device may still read it). For
+    /// confidential papers, such as manuscripts under review. Nothing happens for a paper not in
+    /// the library or already so.
+    pub fn set_keep_from_ai(&self, id: String, keep: bool) -> Result<()> {
+        match self.paper(id.clone()) {
+            Some(p) if p.keep_from_ai != keep => self.op(OpKind::SetKeepFromAi { paper: id, keep }),
+            _ => Ok(()),
+        }
+    }
+
+    /// The ids of the papers kept away from AI (for leaving them out of Spotlight, widgets and the like).
+    pub fn kept_from_ai(&self) -> Vec<String> {
+        let g = self.inner.lock().unwrap();
+        g.state.papers.iter().filter(|(_, p)| p.keep_from_ai).map(|(id, _)| id.clone()).collect()
+    }
+
+    /// Moves a paper to Recently Deleted, on every device: it leaves every list, count, search,
+    /// folder and smart folder, and citing, but its files stay in its folder and its highlights,
+    /// notes, tags and folders in the logs, so `restore_paper` brings it back as it was. It stays
+    /// until `delete_paper_now` deletes it for good (the apps don't call `purge_trash`).
+    /// (Versions before Recently Deleted still show it.) Nothing happens for a paper already
+    /// there or not in the library.
     pub fn delete_paper(&self, id: String) -> Result<()> {
-        self.op(OpKind::DeletePaper { paper: id.clone() })?;
-        let mut g = self.inner.lock().unwrap();
-        let _ = std::fs::remove_dir_all(g.store.paper_dir(&id));
-        let prefix = format!("papers/{id}/");
-        g.store.remote.retain(|p| !p.starts_with(&prefix));
+        if !self.inner.lock().unwrap().state.papers.contains_key(&id) {
+            return Ok(());
+        }
+        self.op(OpKind::SetTrashed { paper: id, trashed: true })?;
+        self.reindex_quick()?;
         Ok(())
+    }
+
+    /// Recently Deleted: the papers moved there and not yet deleted for good, the latest first.
+    pub fn trashed_papers(&self) -> Vec<TrashedPaper> {
+        let g = self.inner.lock().unwrap();
+        let mut v: Vec<TrashedPaper> = g
+            .state
+            .trashed
+            .iter()
+            .map(|(id, t)| {
+                let files = (g.store.has_file(id, FileKind::Pdf), g.store.has_file(id, FileKind::Epub), g.store.has_file(id, FileKind::AudioIndex));
+                TrashedPaper {
+                    paper: paper_from(&g, id, &t.paper, files, t.annotations.len() as u32),
+                    trashed_at: t.at,
+                    purge_at: t.at + TRASH_MS,
+                }
+            })
+            .collect();
+        v.sort_by(|a, b| (b.trashed_at, &b.paper.id).cmp(&(a.trashed_at, &a.paper.id)));
+        v
+    }
+
+    /// Brings a paper back from Recently Deleted on every device, with its files, highlights and
+    /// notes, tags and folders (folders deleted meanwhile aside). If another paper has taken its
+    /// citation key meanwhile, it gets a free one (the other keeps its key). Returns the paper;
+    /// one in the library already is returned as it is. NotFound when it is in neither (deleted
+    /// for good).
+    pub fn restore_paper(&self, id: String) -> Result<Paper> {
+        let (in_trash, new_key) = {
+            let g = self.inner.lock().unwrap();
+            match g.state.trashed.get(&id).map(|t| t.paper.key_claim.as_ref().map(|c| c.0.clone()).unwrap_or_default()) {
+                None => (false, None),
+                // its own key, taken by another paper while it was away
+                Some(k) if !k.is_empty() && g.state.cite_keys.values().any(|o| o.eq_ignore_ascii_case(&k)) => {
+                    let taken: std::collections::HashSet<String> = g.state.cite_keys.values().map(|k| k.to_lowercase()).collect();
+                    (true, Some(export::unique_key(&k, &taken)))
+                }
+                Some(_) => (true, None),
+            }
+        };
+        if !in_trash {
+            return self.paper(id.clone()).ok_or(CoreError::NotFound(id));
+        }
+        if let Some(key) = new_key {
+            self.op(OpKind::SetCiteKey { paper: id.clone(), key })?;
+        }
+        self.op(OpKind::SetTrashed { paper: id.clone(), trashed: false })?;
+        self.reindex()?;
+        self.paper(id.clone()).ok_or(CoreError::NotFound(id))
+    }
+
+    /// Deletes a paper for good on every device, its files too: Recently Deleted's Delete Now
+    /// (any paper: one still in the library as well). Not undoable; the apps ask first. A paper
+    /// in Recently Deleted is deleted only as it was moved there (`OpKind::DeletePaper`'s
+    /// `trashed_at`): if it was put back on another device meanwhile, it stays, files and all,
+    /// and an error says so (it is back in the library), here now if that device's log has
+    /// arrived, or on every device once it does.
+    pub fn delete_paper_now(&self, id: String) -> Result<()> {
+        let trashed_at = self.inner.lock().unwrap().state.trashed.get(&id).map(|t| t.at);
+        self.delete_for_good_from(&id, trashed_at)
+    }
+
+    /// Deletes for good the papers that have been in Recently Deleted for `TRASH_DAYS` days or
+    /// more at `now` (Unix ms; the apps pass the current time, after `refresh`). Reads every
+    /// device's log first, and checks each paper again just before deleting it, so a paper put
+    /// back on another device (and synced here) is never deleted. Does nothing while a log is
+    /// still an iCloud placeholder or a log has damaged records (either could hide a paper put
+    /// back). Returns the ids deleted; calling it again deletes nothing more.
+    ///
+    /// The apps don't call it (1.4.4): a device that hadn't yet synced a paper put back on another
+    /// would still delete it, and deleting is final. It waits for trash generations, so a put-back
+    /// wins whatever order the two arrive in.
+    pub fn purge_trash(&self, now: i64) -> Result<Vec<String>> {
+        let mut done = vec![];
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.state = g.store.replay()?;
+            let ops_dir = g.store.root.join("ops");
+            let unread_log = g.store.placeholders().iter().any(|p| std::path::Path::new(p).parent() == Some(ops_dir.as_path()));
+            if unread_log || !g.store.problems.is_empty() {
+                drop(g);
+                self.reindex_quick()?;
+                return Ok(done);
+            }
+            let due: Vec<String> = g.state.trashed.iter().filter(|(_, t)| now - t.at >= TRASH_MS).map(|(id, _)| id.clone()).collect();
+            for id in due {
+                // each write reads the logs again: what was synced meanwhile counts
+                if !g.state.trashed.get(&id).is_some_and(|t| now - t.at >= TRASH_MS) {
+                    continue;
+                }
+                let at = g.state.trashed.get(&id).map(|t| t.at);
+                g.write(OpKind::DeletePaper { paper: id.clone(), trashed_at: at })?;
+                if g.state.deleted.contains(&id) {
+                    g.remove_paper_files(&id);
+                    done.push(id);
+                }
+            }
+        }
+        self.reindex_quick()?;
+        Ok(done)
     }
 
     // ---- tags & collections ----
@@ -746,9 +890,13 @@ impl Library {
             a.kind = AnnotationKind::FigureMark;
             a.location = figmark::LOCATION.into();
         }
-        // an explanation stays one, whatever an editor made of its kind from its note
-        if !a.id.is_empty() && self.annotation(a.id.clone()).is_some_and(|old| old.kind == AnnotationKind::Explanation) {
-            a.kind = AnnotationKind::Explanation;
+        // an explanation stays one, whatever an editor made of its kind from its note, and keeps its
+        // colour: the model that wrote it (an editor's colour swatches don't change who wrote it)
+        if !a.id.is_empty() {
+            if let Some(old) = self.annotation(a.id.clone()).filter(|old| old.kind == AnnotationKind::Explanation) {
+                a.kind = AnnotationKind::Explanation;
+                a.color = old.color;
+            }
         }
         let now = now_ms();
         if a.id.is_empty() {
@@ -832,6 +980,32 @@ impl Library {
         if !a.note.is_empty() {
             a.kind = AnnotationKind::Note;
         }
+        self.save_annotation(a)
+    }
+
+    /// Highlight Sentence while listening (a button in the player, the lock screen, headphones):
+    /// highlights, in yellow, the sentence of `paragraph` (a narration item's text) being read.
+    /// `heard` and `fraction` say where the voice is (see `sentences::heard_sentence`). The
+    /// sentence is found in the reading view as `add_highlight` finds a quote, the paragraph's
+    /// words before it telling apart a sentence that occurs more than once. Asked twice for the
+    /// same sentence: the highlight already there, not a second one.
+    pub fn highlight_heard(&self, paper: String, paragraph: String, heard: String, fraction: f64) -> Result<Annotation> {
+        let chars: Vec<char> = paragraph.chars().collect();
+        let (s, e) = sentences::heard_sentence(&paragraph, &heard, fraction)
+            .ok_or_else(|| CoreError::Invalid("nothing is being read to highlight".into()))?;
+        let quote: String = chars[s..e].iter().collect();
+        let before_text: String = chars[..s].iter().collect();
+        let before_words: Vec<&str> = before_text.split_whitespace().collect();
+        let before = (!before_words.is_empty()).then(|| before_words[before_words.len().saturating_sub(6)..].join(" "));
+        let mut a = self.anchor_highlight(paper.clone(), quote, before)?;
+        if let Some(old) = self
+            .annotations(paper)
+            .into_iter()
+            .find(|o| o.location == a.location && o.position == a.position && o.quote == a.quote)
+        {
+            return Ok(old);
+        }
+        a.color = "yellow".into();
         self.save_annotation(a)
     }
 
@@ -934,8 +1108,13 @@ impl Library {
     }
 
     /// BibTeX for the papers, with their citation keys (which this fixes, if they weren't yet).
+    /// A paper's software versions come right after it (see `software`).
     pub fn export_bibtex(&self, ids: Vec<String>) -> String {
-        let _ = self.inner.lock().unwrap().fix_keys(&ids);
+        let ids = {
+            let mut g = self.inner.lock().unwrap();
+            let _ = g.fix_keys(&software::paper_ids(&ids));
+            software::with_software(&g, ids)
+        };
         let papers = self.collect(ids);
         let (options, own) = {
             let g = self.inner.lock().unwrap();
@@ -982,8 +1161,9 @@ impl Library {
     /// about to be used.
     pub fn cite_keys(&self, ids: Vec<String>) -> Vec<String> {
         let mut g = self.inner.lock().unwrap();
-        let _ = g.fix_keys(&ids);
-        ids.iter().filter_map(|id| g.state.cite_keys.get(id).cloned()).collect()
+        let _ = g.fix_keys(&software::paper_ids(&ids));
+        let entries = if ids.iter().any(|id| software::split_id(id).is_some()) { software::keys(&g.state) } else { Default::default() };
+        ids.iter().filter_map(|id| g.state.cite_keys.get(id).or_else(|| entries.get(id)).cloned()).collect()
     }
 
     /// `\cite{key1,key2}` for the papers, to paste into a LaTeX document ("" if none is known).
@@ -1012,11 +1192,25 @@ impl Library {
     }
 
     pub fn export_ris(&self, ids: Vec<String>) -> String {
+        let ids = software::with_software(&self.inner.lock().unwrap(), ids);
         export::ris(&self.collect(ids))
     }
 
     pub fn citation(&self, id: String, style: CitationStyle) -> Option<String> {
         self.paper(id).map(|p| export::citation(&p, style))
+    }
+
+    /// Copy with Citation: a passage of the paper in curly quotes with an author–year citation, and
+    /// on a second line the paper's link in the apps (`lunta://open?id=…`, with `&highlight=…` for
+    /// a saved highlight, which the Mac opens at it):
+    ///
+    ///     “Cells were washed twice.” (Smith et al., 2021)
+    ///     lunta://open?id=…&highlight=…
+    ///
+    /// `annotation`: the highlight's id, or "" for a selection. None for a paper not in the library.
+    pub fn quote_with_citation(&self, paper: String, quote: String, annotation: String) -> Option<String> {
+        let p = self.paper(paper)?;
+        Some(export::quote_with_citation(&p, &quote, &annotation))
     }
 
     /// Citations (each a list of paper ids, in document order) and the reference list in a journal
@@ -1145,11 +1339,11 @@ impl Library {
     pub fn open_epub(&self, id: String) -> Result<epub::EpubBook> {
         let (path, cache) = {
             let g = self.inner.lock().unwrap();
-            (g.store.file_path(&id, FileKind::Epub), g.cache.join("epub").join(&id))
+            (g.store.local_file(&id, FileKind::Epub), g.cache.join("epub").join(&id))
         };
-        if !path.exists() {
+        let Some(path) = path.filter(|_| store::is_paper_id(&id)) else {
             return Err(CoreError::NotFound(format!("no reading view for {id}")));
-        }
+        };
         epub::open(&path, &cache)
     }
 
@@ -1266,9 +1460,36 @@ impl Library {
         for c in old.collections.iter().filter(|c| !o.collections.contains(c)) {
             self.set_membership(c.clone(), other.clone(), true)?;
         }
-        self.delete_paper(old.id.clone())?;
+        // a paper being added, not one the user deletes: gone for good, not to Recently Deleted
+        self.delete_for_good(&old.id)?;
         self.reindex()?;
         Ok(other)
+    }
+
+    /// Writes `DeletePaper` and removes the paper's folder (the old Delete, before Recently
+    /// Deleted).
+    pub(crate) fn delete_for_good(&self, id: &str) -> Result<()> {
+        self.delete_for_good_from(id, None)
+    }
+
+    /// `delete_for_good`, of a paper in Recently Deleted from `trashed_at` (`OpKind::DeletePaper`):
+    /// its folder is removed only if the delete held once every log was read.
+    fn delete_for_good_from(&self, id: &str, trashed_at: Option<i64>) -> Result<()> {
+        let mut g = self.inner.lock().unwrap();
+        g.write(OpKind::DeletePaper { paper: id.to_string(), trashed_at })?;
+        let held = g.state.deleted.contains(id);
+        if held {
+            g.remove_paper_files(id);
+        }
+        let back = g.state.papers.get(id).map(|p| p.meta.title.clone());
+        let title = back.clone().or_else(|| g.state.trashed.get(id).map(|t| t.paper.meta.title.clone())).unwrap_or_default();
+        drop(g);
+        self.reindex_quick()?;
+        if !held {
+            let now = if back.is_some() { " It is in the library again." } else { "" };
+            return Err(CoreError::Invalid(format!("“{title}” was put back from Recently Deleted on another device meanwhile, so it wasn't deleted.{now}")));
+        }
+        Ok(())
     }
 
     /// Claims a paper's add for this process (`finish_add`): false when it is going on already.
@@ -1300,7 +1521,7 @@ impl Inner {
     /// paper's own, and keys stay as they were. (Papers without an author or year are left to
     /// get a better key once they have one.)
     fn write(&mut self, kind: OpKind) -> Result<()> {
-        let guard = matches!(kind, OpKind::SetMeta { .. } | OpKind::DeletePaper { .. } | OpKind::SetCiteKey { .. });
+        let guard = matches!(kind, OpKind::SetMeta { .. } | OpKind::DeletePaper { .. } | OpKind::SetCiteKey { .. } | OpKind::SetTrashed { .. });
         let before: Vec<(String, String)> = if guard {
             let st = &self.state;
             st.cite_keys
@@ -1323,6 +1544,27 @@ impl Inner {
             apply_local(self, &op);
         }
         Ok(())
+    }
+
+    /// Removes a paper's folder (after its `DeletePaper`), and its files from the cloud-only set.
+    /// Only papers/<id> itself: nothing for an id that isn't one, and a folder that is a link to
+    /// somewhere else loses the link, not what it points to.
+    fn remove_paper_files(&mut self, id: &str) {
+        if !store::is_paper_id(id) {
+            return;
+        }
+        let dir = self.store.root.join("papers").join(id);
+        match std::fs::symlink_metadata(&dir) {
+            Ok(m) if m.file_type().is_symlink() => {
+                let _ = std::fs::remove_file(&dir);
+            }
+            Ok(_) => {
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+            Err(_) => {}
+        }
+        let prefix = format!("papers/{id}/");
+        self.store.remote.retain(|p| !p.starts_with(&prefix));
     }
 
     /// Writes the current key of each of these papers whose key isn't fixed yet as its own (when
@@ -1377,22 +1619,29 @@ fn id_label(q: &index::QueryId) -> &'static str {
 }
 
 fn paper_of(g: &Inner, id: &str) -> Paper {
-    let p = &g.state.papers[id];
+    let files = g.files.get(id).copied().unwrap_or((false, false, false));
+    let annotation_count = g.state.annotations.get(id).map(|m| m.len() as u32).unwrap_or(0);
+    paper_from(g, id, &g.state.papers[id], files, annotation_count)
+}
+
+/// A paper from its state; `files`: (has PDF, has reading view, has narration).
+fn paper_from(g: &Inner, id: &str, p: &store::PaperState, files: (bool, bool, bool), annotation_count: u32) -> Paper {
     Paper {
         id: id.to_string(),
         meta: p.meta.clone(),
         added: p.added,
         modified: p.modified,
-        has_pdf: g.files.get(id).map(|f| f.0).unwrap_or(false),
-        has_epub: g.files.get(id).map(|f| f.1).unwrap_or(false),
-        has_audio: g.files.get(id).map(|f| f.2).unwrap_or(false),
+        has_pdf: files.0,
+        has_epub: files.1,
+        has_audio: files.2,
         read: p.read,
         starred: p.starred,
         must_read: p.must_read,
         collections: p.collections.iter().cloned().collect(),
         tags: p.tags.iter().cloned().collect(),
-        annotation_count: g.state.annotations.get(id).map(|m| m.len() as u32).unwrap_or(0),
+        annotation_count,
         cite_key: g.state.cite_keys.get(id).cloned().unwrap_or_default(),
+        keep_from_ai: p.keep_from_ai,
     }
 }
 
@@ -1408,6 +1657,11 @@ pub struct AddStart {
     /// It was in the library already: open it, nothing to look up.
     pub existing: bool,
 }
+
+/// How long a paper stays in Recently Deleted before `Library::purge_trash` deletes it for good.
+pub const TRASH_DAYS: i64 = 30;
+/// `TRASH_DAYS` in milliseconds.
+pub const TRASH_MS: i64 = TRASH_DAYS * 24 * 60 * 60 * 1000;
 
 /// An add another device started and hasn't touched for this long (10 minutes) is taken up by
 /// the next device that opens the library (`Library::adds_to_resume`).
@@ -1464,6 +1718,26 @@ pub fn family_name(name: String) -> String {
     export::split_name(&clean).0
 }
 
+impl Library {
+    /// The library as an agent sees it (lunta-mcp and its command line): the papers kept away from
+    /// AI are left out of everything, as if they weren't there (`State::hide_kept_from_ai`).
+    pub fn open_for_agent(root: String, cache_dir: String, device_id: String) -> Result<Arc<Self>> {
+        Self::open_with(root, cache_dir, device_id, true)
+    }
+
+    fn open_with(root: String, cache_dir: String, device_id: String, hide_from_ai: bool) -> Result<Arc<Self>> {
+        let mut store = Store::open(&PathBuf::from(&root), &device_id)?;
+        store.hide_from_ai = hide_from_ai;
+        let state = store.replay()?;
+        let index = index::Index::open(&PathBuf::from(&cache_dir).join("index.sqlite"))?;
+        // what names and DOIs are on OpenAlex, kept on this device (New for You asks once)
+        foryou::gather::use_cache_dir(&PathBuf::from(&cache_dir));
+        let lib = Library { inner: Mutex::new(Inner { store, state, index, cache: PathBuf::from(&cache_dir), files: Default::default(), ft_failed: Default::default() }), finishing: Default::default() };
+        lib.reindex_quick()?;
+        Ok(Arc::new(lib))
+    }
+}
+
 /// A paper that exists only as details (cited in a document, not in the library).
 fn cited_paper(id: &str, meta: PaperMeta) -> Paper {
     Paper {
@@ -1481,6 +1755,7 @@ fn cited_paper(id: &str, meta: PaperMeta) -> Paper {
         tags: vec![],
         annotation_count: 0,
         cite_key: String::new(),
+        keep_from_ai: false,
     }
 }
 

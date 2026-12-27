@@ -33,7 +33,7 @@ const voiceApi = {
   download: () => invoke<VoiceStatus>('listen_download'),
   cancel: () => invoke<void>('listen_cancel_download'),
   remove: () => invoke<VoiceStatus>('listen_remove'),
-  prepareText: (items: NarrationItem[]) => invoke<SpokenItem[]>('listen_prepare_text', { items, max: 300 }),
+  prepareText: (items: NarrationItem[], language: string) => invoke<SpokenItem[]>('listen_prepare_text', { items, max: 300, language }),
   generation: (generation: number) => invoke<void>('listen_generation', { generation }),
   warmUp: (voice: string) => invoke<void>('listen_warm_up', { voice }),
   clip: (text: string, voice: string, generation: number, before: number, after: number) =>
@@ -63,6 +63,11 @@ let paperId = '';
 let speed = Number(localStorage.getItem('narrationSpeed') || '1') || 1;
 let naturalVoice = localStorage.getItem('neuralVoice') || 'af_heart';
 let systemVoice = localStorage.getItem('narrationVoice') || '';
+/** The language the paper is read in (two letters, from its <html lang>). Not English: the system's
+ *  voice for it, never the (English) natural voice, and its own remembered voice ("narrationVoice.sv"). */
+let language = 'en';
+/** "No Swedish voice installed on this computer.": it is read in English, as before. */
+let languageNote = '';
 let link: ReaderLink | null = null;
 let note = '';
 let voiceStatus: VoiceStatus | null = null;
@@ -95,18 +100,30 @@ function changed() {
 // ---- starting and stopping ----
 
 /** Starts reading a paper: `pageItems` from the reading view (luntaNarration), `from` the id the reader is looking at. */
-export async function startNarration(id: string, paperTitle: string, pageItems: NarrationItem[], from: string, reader: ReaderLink, hasAudio: boolean) {
+export async function startNarration(id: string, paperTitle: string, pageItems: NarrationItem[], from: string, reader: ReaderLink, hasAudio: boolean, lang = '') {
   stop();
   paperId = id;
   title = paperTitle;
   link = reader;
   note = '';
   if (!pageItems.length) { status('Nothing to read aloud in this paper.', 'error'); return; }
-  // a narration made on the Mac: its audio and timing map
-  if (hasAudio && await loadRecorded(id, pageItems)) {
+  // the paper's language: read with the system's voice for it, or in English (as before) if there is none
+  const wanted = languageCode(lang);
+  language = 'en';
+  languageNote = '';
+  if (wanted !== 'en') {
+    if ((await systemVoices(wanted)).length) language = wanted;
+    else languageNote = `No ${languageName(wanted)} voice installed on this computer.`;
+  }
+  systemVoice = localStorage.getItem(voiceKey(language)) || '';
+  // a narration made on the Mac: its audio and timing map (in the English natural voice)
+  if (language === 'en' && hasAudio && await loadRecorded(id, pageItems)) {
     mode = 'recorded';
+  } else if (language !== 'en') {
+    items = (await voiceApi.prepareText(pageItems, language)).filter((i) => i.pieces.length);
+    mode = 'system';
   } else {
-    items = (await voiceApi.prepareText(pageItems)).filter((i) => i.pieces.length);
+    items = (await voiceApi.prepareText(pageItems, language)).filter((i) => i.pieces.length);
     voiceStatus = await voiceApi.status().catch(() => null);
     mode = voiceStatus?.installed ? 'natural' : 'system';
     if (mode === 'system' && !(await systemVoices()).length) {
@@ -342,13 +359,42 @@ audio.addEventListener('timeupdate', () => {
 
 // ---- the system's voice ----
 
-function systemVoices(): Promise<SpeechSynthesisVoice[]> {
+/** The language a page's <html lang> names, as two letters ("sv-SE" → "sv"); English when unknown. */
+function languageCode(tag: string): string {
+  const code = (tag || '').toLowerCase().split(/[-_]/)[0];
+  return /^[a-z]{2,3}$/.test(code) ? code : 'en';
+}
+
+/** The language's name in English ("Swedish"). */
+function languageName(code: string): string {
+  try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) || code; } catch { return code; }
+}
+
+const voiceKey = (lang: string) => (lang === 'en' ? 'narrationVoice' : `narrationVoice.${lang}`);
+
+/** The voice speaks `lang` (two letters; Norwegian Bokmål voices may say "no"). */
+function speaks(v: SpeechSynthesisVoice, lang: string): boolean {
+  const l = v.lang.toLowerCase().replace('_', '-');
+  return (lang === 'nb' ? ['nb', 'no'] : [lang]).some((p) => l === p || l.startsWith(`${p}-`));
+}
+
+/** A language's voices, those of its home region (en-US, sv-SE…) and on this computer first. */
+function voicesFor(lang: string): SpeechSynthesisVoice[] {
+  if (!('speechSynthesis' in window)) return [];
+  const home = ({ en: 'en-us', sv: 'sv-se', da: 'da-dk', nb: 'nb-no' } as Record<string, string>)[lang] || `${lang}-${lang}`;
+  const rank = (v: SpeechSynthesisVoice) => (v.lang.toLowerCase().replace('_', '-') === home ? 2 : 0) + (v.localService ? 1 : 0);
+  const vs = speechSynthesis.getVoices().filter((v) => speaks(v, lang));
+  // (English keeps its order as before: the voice picked is the same)
+  return lang === 'en' ? vs : vs.sort((a, b) => rank(b) - rank(a));
+}
+
+function systemVoices(lang = 'en'): Promise<SpeechSynthesisVoice[]> {
   if (!('speechSynthesis' in window)) return Promise.resolve([]);
-  const english = () => speechSynthesis.getVoices().filter((v) => v.lang.toLowerCase().startsWith('en'));
-  if (english().length) return Promise.resolve(english());
+  const found = () => voicesFor(lang);
+  if (found().length) return Promise.resolve(found());
   // voices arrive a little after start
   return new Promise((resolve) => {
-    const done = () => resolve(english());
+    const done = () => resolve(found());
     speechSynthesis.addEventListener('voiceschanged', done, { once: true });
     setTimeout(done, 1200);
   });
@@ -360,8 +406,16 @@ function speakPiece() {
   if (!it) return;
   if (utterance) { utterance.onend = null; speechSynthesis.cancel(); }
   const u = new SpeechSynthesisUtterance(it.pieces[piece] || '');
-  const vs = speechSynthesis.getVoices();
-  const v = vs.find((x) => x.voiceURI === systemVoice) || vs.find((x) => x.lang.toLowerCase().startsWith('en') && x.localService) || vs.find((x) => x.lang.toLowerCase().startsWith('en'));
+  let v: SpeechSynthesisVoice | undefined;
+  if (language === 'en') {
+    const vs = speechSynthesis.getVoices();
+    v = vs.find((x) => x.voiceURI === systemVoice) || vs.find((x) => x.lang.toLowerCase().startsWith('en') && x.localService) || vs.find((x) => x.lang.toLowerCase().startsWith('en'));
+  } else {
+    // only a voice of the paper's language (the one saved for it, or the best)
+    const vs = voicesFor(language);
+    v = vs.find((x) => x.voiceURI === systemVoice) || vs[0];
+    u.lang = v?.lang || language;
+  }
   if (v) u.voice = v;
   u.rate = speed;
   u.onend = () => { if (utterance === u && playing) setTimeout(advance, it.kind === 'heading' && piece === it.pieces.length - 1 ? 350 : 60); };
@@ -404,7 +458,7 @@ export async function downloadVoice() {
     voiceStatus = await voiceApi.download();
     status('The natural voice is ready');
     // switch the paper being read over to it, from the paragraph being read
-    if (items.length && mode === 'system') {
+    if (items.length && mode === 'system' && language === 'en') {
       const was = playing;
       pause();
       mode = 'natural';
@@ -476,12 +530,13 @@ function voiceMenu(x: number, y: number) {
   if (mode === 'natural') {
     for (const v of voices) list.push({ label: v.name, checked: v.id === naturalVoice, action: () => setNaturalVoice(v.id) });
   } else if (mode === 'system') {
-    for (const v of speechSynthesis.getVoices().filter((v) => v.lang.toLowerCase().startsWith('en')).slice(0, 25)) {
+    for (const v of voicesFor(language).slice(0, 25)) {
       list.push({ label: `${v.name} · ${v.lang}`, checked: v.voiceURI === systemVoice, action: () => {
-        systemVoice = v.voiceURI; localStorage.setItem('narrationVoice', systemVoice); if (playing) speakPiece(); changed();
+        systemVoice = v.voiceURI; localStorage.setItem(voiceKey(language), systemVoice); if (playing) speakPiece(); changed();
       } });
     }
-    list.push('-', { label: 'Natural Voice…', action: () => voiceDialog() });
+    // (the natural voice is English)
+    if (language === 'en') list.push('-', { label: 'Natural Voice…', action: () => voiceDialog() });
   }
   menu(x, y, list);
 }
@@ -517,6 +572,7 @@ function renderBars() {
         h('button.link', { text: `Download the natural voice (${mb(voiceStatus?.download_bytes || 0)})`, onclick: () => voiceDialog() }),
         note === 'offer' ? ' for much more natural speech.' : ' to listen.');
       else if (note) line = h('div.listen-note', { text: note });
+      const langLine = languageNote ? h('div.listen-note', { text: languageNote }) : null;
       bar.replaceChildren(
         h('progress.listen-progress', { max: 1, value: progress() }),
         h('div.listen-row', {},
@@ -534,6 +590,7 @@ function renderBars() {
             if (m) m.style.top = `${Math.max(4, r.top - m.offsetHeight - 6)}px`;
           } }),
           h('button.icon', { text: '✕', title: 'Stop listening', onclick: stop })),
+        ...(langLine ? [langLine] : []),
         ...(line ? [line] : []));
     }
   }

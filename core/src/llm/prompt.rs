@@ -10,13 +10,60 @@ pub const SUMMARY_WORDS: u32 = 1900;
 /// Tokens the summary may take (3–4 sentences are about 120–180).
 pub const SUMMARY_TOKENS: u32 = 300;
 
+/// Since 1.4.4 the Summary card is the summary evaluation's best variant (eval/summaries/README.md,
+/// "abstract + careful + greedy", core/examples/ai.rs): the 1.4.3 instructions with SUMMARY_CAREFUL after
+/// them, the abstract alone (summary_source) and temperature 0. On the 180 test papers 144 were
+/// faithful instead of 135, and overstatements fell from 44 to 27. The instructions still name all
+/// the excerpts, word for word as they were measured.
 pub const SUMMARY_INSTRUCTIONS: &str = "You summarize scientific papers for researchers. You get excerpts from one paper: its abstract, \
 the aims from the end of its introduction, and the start of its discussion and conclusion. \
 Write 3 or 4 plain sentences (60 to 110 words) on what the study did and what it found: \
 the question, the approach, and the main findings, with key numbers when the excerpts give them. \
 Use only the excerpts and the paper's own terms. Leave out background, praise and hype. \
 Start with the substance: never begin with \"This paper\", \"This study\", \"The study\", \"The authors\" or \"In this\". \
+No title, no list, no headings, no preamble. \
+Every claim must be stated exactly as the excerpts state it. \
+For a comparison, keep who was compared with whom and which way the difference goes; \
+say which group, method or measure a number belongs to, and give a number only with what it measures. \
+When unsure about a detail, leave it out rather than guess.";
+
+/// The careful wording at the end of SUMMARY_INSTRUCTIONS (the evaluation's "careful").
+pub const SUMMARY_CAREFUL: &str = "Every claim must be stated exactly as the excerpts state it. \
+For a comparison, keep who was compared with whom and which way the difference goes; \
+say which group, method or measure a number belongs to, and give a number only with what it measures. \
+When unsure about a detail, leave it out rather than guess.";
+
+/// The instructions up to 1.4.3 (all the excerpts, temperature 0.2): the evaluation's baseline
+/// ("the apps' prompt" in its first tables; `LUNTA_SUMMARY_VARIANT=v1`).
+pub const SUMMARY_INSTRUCTIONS_V1: &str = "You summarize scientific papers for researchers. You get excerpts from one paper: its abstract, \
+the aims from the end of its introduction, and the start of its discussion and conclusion. \
+Write 3 or 4 plain sentences (60 to 110 words) on what the study did and what it found: \
+the question, the approach, and the main findings, with key numbers when the excerpts give them. \
+Use only the excerpts and the paper's own terms. Leave out background, praise and hype. \
+Start with the substance: never begin with \"This paper\", \"This study\", \"The study\", \"The authors\" or \"In this\". \
 No title, no list, no headings, no preamble.";
+
+/// Temperature of the Summary card (0: always the likeliest word, the same summary every time).
+pub const SUMMARY_TEMPERATURE: f32 = 0.0;
+
+/// Which prompt a saved summary was made with, part of its key (source_hash): a summary made with
+/// another (1.4.3 and before: none) doesn't match and is made again. Raise it when the prompt changes.
+pub const SUMMARY_VERSION: u32 = 2;
+
+/// What the summary is made from, out of luntaSummarySource's text: its abstract part alone (from
+/// "Abstract:" to the next part, "From the …"), or all of it when the paper has no abstract.
+/// SummaryWriter.source in the Apple apps; the evaluation's "abstract" (core/examples/ai.rs).
+pub fn summary_source(source: &str) -> String {
+    let Some(start) = source.find("Abstract:") else { return source.to_string() };
+    let rest = &source[start..];
+    let end = rest.find("\nFrom ").unwrap_or(rest.len());
+    rest[..end].trim().to_string()
+}
+
+/// The summary was made from the abstract (the card's note says so).
+pub fn summary_from_abstract(source: &str) -> bool {
+    source.contains("Abstract:")
+}
 
 /// The user turn of a summary: the title, then what luntaSummarySource picked.
 pub fn summary_prompt(title: &str, source: &str) -> String {
@@ -25,10 +72,13 @@ pub fn summary_prompt(title: &str, source: &str) -> String {
     format!("{head}{source}\n\nSummarize this paper in 3 or 4 sentences.")
 }
 
-/// The key a saved summary is kept under (SummaryWriter.sourceHash): the first 12 bytes of the
-/// SHA-256 of the source, in hex. A remade reading view gives another text, so another summary.
+/// The key a saved summary is kept under (SummaryWriter.sourceHash), from luntaSummarySource's
+/// text: the first 12 bytes, in hex, of the SHA-256 of "summary-v<SUMMARY_VERSION>\n" and what the
+/// summary is made from (summary_source). A remade reading view with another abstract, or another
+/// prompt, gives another key, so another summary.
 pub fn source_hash(source: &str) -> String {
-    Sha256::digest(source.as_bytes()).iter().take(12).map(|b| format!("{b:02x}")).collect()
+    let keyed = format!("summary-v{SUMMARY_VERSION}\n{}", summary_source(source));
+    Sha256::digest(keyed.as_bytes()).iter().take(12).map(|b| format!("{b:02x}")).collect()
 }
 
 /// The answer without a thinking trace (an unfinished one gives "").

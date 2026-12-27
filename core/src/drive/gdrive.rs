@@ -97,6 +97,8 @@ struct Cache {
     hint: Option<String>,
     /// folder id -> path relative to the library root ("" = the root)
     folders: BTreeMap<String, String>,
+    /// The library folder adoption replaced with an app-created one (same contents).
+    replaced: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -245,7 +247,19 @@ impl GoogleDrive {
                     let status = r.status().as_u16();
                     let hdr = |n: &str| r.headers().get(n).and_then(|v| v.to_str().ok()).map(String::from);
                     let (location, range) = (hdr("location"), hdr("range"));
-                    let text = r.body_mut().read_to_string().unwrap_or_default();
+                    // a body cut off mid-read is a network error like any other (retried), never an
+                    // empty answer: an empty listing page would look like files deleted on Drive
+                    let text = match r.body_mut().read_to_string() {
+                        Ok(t) => t,
+                        Err(e) => {
+                            if attempt < 5 {
+                                attempt += 1;
+                                std::thread::sleep(self.retry_base * 2u32.pow(attempt - 1));
+                                continue;
+                            }
+                            return Err(net(e));
+                        }
+                    };
                     let resp = Resp { status, body: text, location, range };
                     if status == 401 && !refreshed {
                         refreshed = true;
@@ -275,11 +289,32 @@ impl GoogleDrive {
         }
     }
 
+    /// The JSON of a 2xx answer (`Null` for an empty one). A body that is not valid JSON (cut off,
+    /// or a proxy's error page) is an error, not an empty answer.
     fn ok(r: &Resp) -> Result<Value> {
         if (200..300).contains(&r.status) {
-            return Ok(serde_json::from_str(&r.body).unwrap_or(Value::Null));
+            if r.body.trim().is_empty() {
+                return Ok(Value::Null);
+            }
+            return serde_json::from_str(&r.body).map_err(|e| CoreError::Network(format!("Drive sent an incomplete or garbled answer (HTTP {}): {e}", r.status)));
         }
         Err(Self::err(r))
+    }
+
+    /// A 403 that is Drive's rate limit (still failing after the retries), not a lack of access.
+    fn rate_limited(r: &Resp) -> bool {
+        r.status == 403 && r.body.contains("ateLimitExceeded")
+    }
+
+    /// 404, or a 403 that is not the rate limit: Lunta may not see the item.
+    fn no_access(r: &Resp) -> bool {
+        r.status == 404 || (r.status == 403 && !Self::rate_limited(r))
+    }
+
+    /// The `files` array of a listing page; a page without one is an incomplete listing (an
+    /// empty page must never be taken for an empty folder).
+    fn files_of(v: &Value) -> Result<&Vec<Value>> {
+        v["files"].as_array().ok_or_else(|| CoreError::Network("incomplete Drive listing".into()))
     }
 
     fn err(r: &Resp) -> CoreError {
@@ -323,7 +358,7 @@ impl GoogleDrive {
         let id = match &self.root {
             DriveRoot::Id(id) => {
                 let r = self.request("GET", &self.url(&format!("/files/{id}"), &[("fields", FIELDS)]), &[], None)?;
-                if r.status == 404 || r.status == 403 {
+                if Self::no_access(&r) {
                     return Err(not_visible("the folder chosen for Lunta"));
                 }
                 let f = parse_file(&Self::ok(&r)?).ok_or_else(|| CoreError::NotFound("library folder".into()))?;
@@ -338,7 +373,7 @@ impl GoogleDrive {
                 let hint = self.cache.lock().unwrap().hint.clone();
                 if let Some(h) = hint {
                     let r = self.request("GET", &self.url(&format!("/files/{h}"), &[("fields", FIELDS)]), &[], None)?;
-                    if r.status == 404 || r.status == 403 {
+                    if Self::no_access(&r) {
                         return Err(not_visible("the folder Lunta synced with before"));
                     }
                     let f = parse_file(&Self::ok(&r)?).ok_or_else(|| CoreError::Network("bad folder metadata".into()))?;
@@ -351,7 +386,7 @@ impl GoogleDrive {
                 }
                 let q = format!("name = '{}' and 'root' in parents and mimeType = '{FOLDER_MIME}' and trashed = false", q_esc(name));
                 let v = self.get_json("/files", &[("q", &q), ("fields", &format!("files({FIELDS})")), ("orderBy", "createdTime"), ("pageSize", "10")])?;
-                match v["files"].as_array().and_then(|a| a.first()).and_then(parse_file) {
+                match Self::files_of(&v)?.first().and_then(parse_file) {
                     Some(f) => f.id,
                     None if *create => {
                         let v = self.send_json("POST", "/files", &[("fields", FIELDS)], &json!({"name": name, "mimeType": FOLDER_MIME, "parents": ["root"]}))?;
@@ -387,7 +422,7 @@ impl GoogleDrive {
     fn find_or_create_folder(&self, parent: &str, name: &str) -> Result<String> {
         let q = format!("name = '{}' and '{}' in parents and mimeType = '{FOLDER_MIME}' and trashed = false", q_esc(name), parent);
         let v = self.get_json("/files", &[("q", &q), ("fields", &format!("files({FIELDS})")), ("orderBy", "createdTime"), ("pageSize", "10")])?;
-        let found: Vec<DFile> = v["files"].as_array().into_iter().flatten().filter_map(parse_file).collect();
+        let found: Vec<DFile> = Self::files_of(&v)?.iter().filter_map(parse_file).collect();
         match found.iter().find(|f| f.app).or(found.first()) {
             Some(f) => Ok(f.id.clone()),
             None => self.create_folder(parent, name),
@@ -411,7 +446,7 @@ impl GoogleDrive {
                 qq.push(("pageToken", p));
             }
             let v = self.get_json("/files", &qq)?;
-            out.extend(v["files"].as_array().into_iter().flatten().filter_map(parse_file));
+            out.extend(Self::files_of(&v)?.iter().filter_map(parse_file));
             page = v["nextPageToken"].as_str().map(String::from);
             if page.is_none() {
                 return Ok(out);
@@ -433,7 +468,7 @@ impl GoogleDrive {
     pub fn first_folder(&self, ids: &[String]) -> Result<Option<(String, String)>> {
         for id in ids {
             let r = self.request("GET", &self.url(&format!("/files/{id}"), &[("fields", FIELDS)]), &[], None)?;
-            if r.status == 404 || r.status == 403 {
+            if Self::no_access(&r) {
                 continue;
             }
             if let Some(f) = parse_file(&Self::ok(&r)?) {
@@ -475,6 +510,7 @@ impl GoogleDrive {
                     }
                     a.folders += 1;
                     let mut c = self.cache.lock().unwrap();
+                    c.replaced = Some(root.clone());
                     c.root_id = Some(new.clone());
                     c.hint = Some(new.clone());
                     c.folders.clear();
@@ -598,7 +634,10 @@ impl GoogleDrive {
         let (notices, adopted) = if full_access { self.adopt()? } else { (vec![], false) };
         let root = self.root_id()?;
         // token first: changes made while we list are then reported by the next incremental call
-        let token = self.get_json("/changes/startPageToken", &[])?["startPageToken"].as_str().unwrap_or_default().to_string();
+        let token = match self.get_json("/changes/startPageToken", &[])?["startPageToken"].as_str() {
+            Some(t) if !t.is_empty() => t.to_string(),
+            _ => return Err(CoreError::Network("Drive gave no change token".into())),
+        };
         let mut folders: BTreeMap<String, String> = BTreeMap::new();
         folders.insert(root.clone(), String::new());
         let mut files = Vec::new();
@@ -615,8 +654,9 @@ impl GoogleDrive {
                 }
                 qq.push(("includeItemsFromAllDrives", "true"));
                 let v = self.get_json("/files", &qq)?;
-                for item in v["files"].as_array().cloned().unwrap_or_default() {
-                    let Some(f) = parse_file(&item) else { continue };
+                // every page must be whole: a file missing from a full listing is a deletion
+                for item in Self::files_of(&v)? {
+                    let Some(f) = parse_file(item) else { continue };
                     let Some(dir) = f.parents.iter().find_map(|p| folders.get(p).cloned()) else { continue };
                     let path = join(&dir, &f.name);
                     if f.mime == FOLDER_MIME {
@@ -632,9 +672,13 @@ impl GoogleDrive {
                 }
             }
         }
-        self.cache.lock().unwrap().folders = folders.clone();
-        let cursor = serde_json::to_string(&Cursor { token, root, folders, adopted }).unwrap();
-        Ok(Listing { files, removed_ids: vec![], full: true, cursor: Some(cursor), notices })
+        let replaces_root = {
+            let mut c = self.cache.lock().unwrap();
+            c.folders = folders.clone();
+            c.replaced.clone()
+        };
+        let cursor = serde_json::to_string(&Cursor { token, root: root.clone(), folders, adopted }).unwrap();
+        Ok(Listing { files, removed_ids: vec![], full: true, cursor: Some(cursor), notices, root: Some(root), replaces_root })
     }
 
     /// Path of folder `id` if it lies inside the library tree (fetching unknown ancestors).
@@ -646,7 +690,8 @@ impl GoogleDrive {
             return Ok(None);
         }
         let r = self.request("GET", &self.url(&format!("/files/{id}"), &[("fields", FIELDS)]), &[], None)?;
-        if r.status == 404 || r.status == 403 {
+        // (a rate-limited 403 is an error: taking it for "outside" would report the file removed)
+        if Self::no_access(&r) {
             outside.insert(id.to_string());
             return Ok(None);
         }
@@ -685,7 +730,8 @@ impl GoogleDrive {
                 return Ok(None);
             }
             let v = Self::ok(&r)?;
-            for ch in v["changes"].as_array().cloned().unwrap_or_default() {
+            let changes = v["changes"].as_array().ok_or_else(|| CoreError::Network("incomplete Drive change list".into()))?;
+            for ch in changes {
                 let fid = ch["fileId"].as_str().unwrap_or("").to_string();
                 let file = ch["file"].as_object().and_then(|_| parse_file(&ch["file"]));
                 let gone = ch["removed"].as_bool().unwrap_or(false) || file.as_ref().is_none_or(|f| f.trashed);
@@ -736,8 +782,9 @@ impl GoogleDrive {
             }
         };
         self.cache.lock().unwrap().folders = folders.clone();
-        let cursor = serde_json::to_string(&Cursor { token: new_token, root: cur.root, folders, adopted: cur.adopted }).unwrap();
-        Ok(Some(Listing { files: upserts.into_values().collect(), removed_ids: removed, full: false, cursor: Some(cursor), notices: vec![] }))
+        let root = cur.root;
+        let cursor = serde_json::to_string(&Cursor { token: new_token, root: root.clone(), folders, adopted: cur.adopted }).unwrap();
+        Ok(Some(Listing { files: upserts.into_values().collect(), removed_ids: removed, full: false, cursor: Some(cursor), notices: vec![], root: Some(root), replaces_root: None }))
     }
 
     // ---- uploads ----

@@ -3,6 +3,10 @@
 //! links are this install's (settings.json: paths differ per device), not the synced library's.
 //! As on the Mac (apple/Mac/BibFiles.swift): papers sorted by citation key, the file written
 //! atomically and only when its text changed.
+//!
+//! A CSL-JSON file for Pandoc and Quarto ("Keep CSL-JSON File Updated…") is kept the same way:
+//! its link is in the same map under `CSL_PREFIX` + the source (older versions skip it, as a
+//! folder they don't have).
 
 use lunta_core::Library;
 use std::collections::BTreeMap;
@@ -10,10 +14,15 @@ use std::path::Path;
 
 /// The source for the whole library; other sources are folder ids.
 pub const ALL_PAPERS: &str = "*";
+/// A link's key for a CSL-JSON file: "csl:" + the source.
+pub const CSL_PREFIX: &str = "csl:";
 
 /// The file's text, or None for an empty library (still opening or syncing: the file is left).
 /// Entries kept from a .bib imported with its keys (software, web pages) come after the papers.
 pub fn text(lib: &Library, source: &str) -> Option<String> {
+    if let Some(s) = source.strip_prefix(CSL_PREFIX) {
+        return lib.kept_csl_json((s != ALL_PAPERS).then(|| s.to_string()));
+    }
     lib.kept_bibtex((source != ALL_PAPERS).then(|| source.to_string()))
 }
 
@@ -36,7 +45,8 @@ pub fn update_all(lib: &Library, links: &BTreeMap<String, String>) -> BTreeMap<S
     let folders: Vec<String> = lib.collections().into_iter().map(|c| c.id).collect();
     let mut problems = BTreeMap::new();
     for (source, path) in links {
-        if source != ALL_PAPERS && !folders.contains(source) {
+        let folder = source.strip_prefix(CSL_PREFIX).unwrap_or(source);
+        if folder != ALL_PAPERS && !folders.iter().any(|f| f == folder) {
             continue;
         }
         if let Some(t) = text(lib, source) {
@@ -74,6 +84,15 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         assert!(!write_if_changed(&path, &t).unwrap());
         assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), m1);
+        // a CSL-JSON file beside it, for Pandoc and Quarto, with the same keys
+        let json = dir.join("out/refs.json");
+        links.insert(format!("{CSL_PREFIX}{ALL_PAPERS}"), json.display().to_string());
+        links.insert(format!("{CSL_PREFIX}gone"), dir.join("out/gone.json").display().to_string());
+        assert!(update_all(&lib, &links).is_empty());
+        let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap();
+        assert_eq!(j[0]["id"], "Adams2020ant");
+        assert_eq!(j[1]["id"], "Young2020zebra");
+        assert!(!dir.join("out/gone.json").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

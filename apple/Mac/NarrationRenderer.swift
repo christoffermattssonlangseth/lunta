@@ -175,42 +175,6 @@ private struct RenderError: LocalizedError {
 
 private func fail(_ m: String) -> Error { RenderError(message: m) }
 
-/// Loads a reading-view document in an invisible web view and runs the narration extractor,
-/// so rendered narration uses exactly the same paragraphs (and ids) as the reader.
-@MainActor
-final class PageTextExtractor: NSObject, WKNavigationDelegate {
-    private var cont: CheckedContinuation<Void, Never>?
-    private var webView: WKWebView?
-
-    static func items(of url: URL, readAccess: URL) async -> [NarrationItem] {
-        let x = PageTextExtractor()
-        return await x.run(url, readAccess)
-    }
-
-    private func run(_ url: URL, _ readAccess: URL) async -> [NarrationItem] {
-        let cfg = WKWebViewConfiguration()
-        cfg.userContentController.addUserScript(WKUserScript(source: ReaderAssets.narrationJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
-        let v = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 1000), configuration: cfg)
-        v.navigationDelegate = self
-        webView = v
-        await withCheckedContinuation { c in
-            cont = c
-            v.loadFileURL(url, allowingReadAccessTo: readAccess)
-        }
-        guard let json = try? await v.evaluateJavaScript("luntaNarration(false)") as? String,
-              let data = json.data(using: .utf8) else { return [] }
-        return (try? JSONDecoder().decode([NarrationItem].self, from: data)) ?? []
-    }
-
-    nonisolated func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
-        Task { @MainActor in self.cont?.resume(); self.cont = nil }
-    }
-
-    nonisolated func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) {
-        Task { @MainActor in self.cont?.resume(); self.cont = nil }
-    }
-}
-
 /// Live natural voice: keeps Kokoro loaded in the background and renders paragraphs on request,
 /// so any paper can be listened to in the natural voice right away (no full render first).
 @MainActor

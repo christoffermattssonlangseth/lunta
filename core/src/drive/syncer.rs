@@ -43,6 +43,7 @@ use crate::model::{now_ms, CoreError, FileKind, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -119,6 +120,10 @@ struct SyncState {
     last_sync_ms: i64,
     remote: BTreeMap<String, RemoteFile>,
     synced: BTreeMap<String, Synced>,
+    /// The remote folder `synced` describes (`Listing::root`). Missing in state files from older
+    /// versions: the folder of their next sync is taken as the one they synced with.
+    #[serde(default)]
+    remote_root: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -184,6 +189,14 @@ fn first_sync_heading(plan: &[(String, Decision)], papers: usize) -> Option<Stri
     Some(if up > down { format!("Uploading your library{n}…") } else { format!("Getting your library{n}…") })
 }
 
+#[derive(Default)]
+struct LocalScan {
+    /// path -> (size, mtime)
+    files: BTreeMap<String, (u64, i64)>,
+    /// Paths that are here only as iCloud placeholders: present, contents unknown.
+    placeholders: BTreeSet<String>,
+}
+
 enum Decision {
     Nothing,
     Upload,
@@ -217,7 +230,9 @@ impl Syncer {
 
     fn classify(&self, path: &str) -> Option<Kind> {
         let parts: Vec<&str> = path.split('/').collect();
-        if parts.iter().any(|p| p.is_empty() || p.starts_with('.') || *p == "..") {
+        // (a name from the remote with another platform's separator or a drive letter, "..\\x",
+        // "C:x", would climb out of the library on Windows)
+        if parts.iter().any(|p| !crate::store::is_plain_name(p)) {
             return None;
         }
         match parts.as_slice() {
@@ -239,7 +254,7 @@ impl Syncer {
                     Kind::ForeignPositions
                 }
             }),
-            ["papers", _, _] => Some(Kind::Paper),
+            ["papers", id, _] if crate::store::is_paper_id(id) => Some(Kind::Paper),
             [n] if n.ends_with(".json") => Some(Kind::Shared),
             _ => None,
         }
@@ -247,6 +262,17 @@ impl Syncer {
 
     fn abs(&self, rel: &str) -> PathBuf {
         rel.split('/').fold(self.root.clone(), |p, c| p.join(c))
+    }
+
+    /// Whether a folder on the way to `rel` here is a link to somewhere else (a paper's folder
+    /// made a link): nothing is written or deleted through it.
+    fn through_link(&self, rel: &str) -> bool {
+        let parts: Vec<&str> = rel.split('/').collect();
+        let mut p = self.root.clone();
+        parts[..parts.len().saturating_sub(1)].iter().any(|c| {
+            p.push(c);
+            fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink())
+        })
     }
 
     /// A progress line, "312 of 2676 · upload papers/…" while a sync works through its plan; a
@@ -269,39 +295,68 @@ impl Syncer {
         write_atomic(&self.opts.state_path, &json)
     }
 
-    fn scan_local(&self) -> BTreeMap<String, (u64, i64)> {
-        let mut out = BTreeMap::new();
-        let mut visit = |dir: PathBuf, prefix: String| {
-            if let Ok(rd) = fs::read_dir(&dir) {
-                for e in rd.flatten() {
-                    let name = e.file_name().to_string_lossy().to_string();
-                    let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
-                    if self.classify(&rel).is_some() {
-                        if let Some(sig) = file_sig(&e.path()) {
-                            out.insert(rel, sig);
-                        }
+    /// The library's files here. Any folder, entry or file that can't be read (other than one
+    /// that is gone) is an error: a file left out would be taken for one deleted here.
+    fn scan_local(&self) -> Result<LocalScan> {
+        let mut out = LocalScan::default();
+        let fail = |p: &Path, e: std::io::Error| CoreError::Io(format!("can't read {}: {e}", p.display()));
+        let read_dir = |dir: &Path| match fs::read_dir(dir) {
+            Ok(rd) => Ok(Some(rd)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(fail(dir, e)),
+        };
+        let mut visit = |dir: PathBuf, prefix: String| -> Result<()> {
+            let Some(rd) = read_dir(&dir)? else { return Ok(()) };
+            for e in rd {
+                let e = e.map_err(|e| fail(&dir, e))?;
+                let name = e.file_name().to_string_lossy().to_string();
+                let rel = |n: &str| if prefix.is_empty() { n.to_string() } else { format!("{prefix}/{n}") };
+                // iCloud's stand-in for a file not downloaded to this Mac (".paper.pdf.icloud")
+                if let Some(real) = name.strip_prefix('.').and_then(|n| n.strip_suffix(".icloud")) {
+                    if self.classify(&rel(real)).is_some() {
+                        out.placeholders.insert(rel(real));
+                    }
+                    continue;
+                }
+                let rel = rel(&name);
+                if self.classify(&rel).is_some() {
+                    if let Some(sig) = file_sig_checked(&e.path()).map_err(|err| fail(&e.path(), err))? {
+                        out.files.insert(rel, sig);
                     }
                 }
             }
+            Ok(())
         };
-        visit(self.root.clone(), String::new());
-        visit(self.root.join("ops"), "ops".into());
-        visit(self.root.join("positions"), "positions".into());
-        if let Ok(rd) = fs::read_dir(self.root.join("papers")) {
-            for e in rd.flatten() {
-                if e.path().is_dir() {
+        visit(self.root.clone(), String::new())?;
+        visit(self.root.join("ops"), "ops".into())?;
+        visit(self.root.join("positions"), "positions".into())?;
+        let papers = self.root.join("papers");
+        if let Some(rd) = read_dir(&papers)? {
+            for e in rd {
+                let e = e.map_err(|e| fail(&papers, e))?;
+                // a paper's folder that is a link to somewhere else: neither its files (not the
+                // library's) are uploaded nor, by leaving it out, deleted from the remote
+                let is_dir = match fs::symlink_metadata(e.path()) {
+                    Ok(m) if m.file_type().is_symlink() => {
+                        return Err(fail(&e.path(), std::io::Error::other("a link to somewhere else, not a paper's folder (move it out of the library)")))
+                    }
+                    Ok(m) => m.is_dir(),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+                    Err(err) => return Err(fail(&e.path(), err)),
+                };
+                if is_dir {
                     let id = e.file_name().to_string_lossy().to_string();
-                    visit(e.path(), format!("papers/{id}"));
+                    visit(e.path(), format!("papers/{id}"))?;
                 }
             }
         }
-        out
+        Ok(out)
     }
 
     /// Offline summary (no network): what the next sync would transfer.
     pub fn status(&self) -> SyncStatus {
         let st = self.state.lock().unwrap();
-        let local = self.scan_local();
+        let local = self.scan_local().map(|l| l.files).unwrap_or_default();
         let mut s = SyncStatus { remote: self.remote.describe(), last_sync_ms: st.last_sync_ms, tracked_files: st.synced.len() as u32, ..Default::default() };
         for (p, sig) in &local {
             let k = self.classify(p).unwrap();
@@ -330,8 +385,29 @@ impl Syncer {
         let mut st = self.state.lock().unwrap();
         let mut rep = SyncReport { started_ms: now_ms(), ..Default::default() };
 
+        // 0. what is here (an unreadable folder fails the sync: its files would look deleted)
+        let LocalScan { files: local, placeholders } = self.scan_local()?;
+
         // 1. what is on the remote now
-        let listing = self.remote.list(st.cursor.as_deref())?;
+        let mut listing = self.remote.list(st.cursor.as_deref())?;
+        let other_folder = match (st.remote_root.as_deref(), listing.root.as_deref()) {
+            (Some(old), Some(new)) => old != new && listing.replaces_root.as_deref() != Some(old),
+            _ => false,
+        };
+        if other_folder {
+            // another folder (picked in Drive, another account): what was synced with the old one
+            // says nothing about this one, so this run is a first sync (nothing deleted either way,
+            // files changed on both sides kept as conflict copies)
+            st.synced.clear();
+            st.remote.clear();
+            st.cursor = None;
+            if !listing.full {
+                listing = self.remote.list(None)?;
+            }
+        }
+        if listing.root.is_some() {
+            st.remote_root = listing.root.clone();
+        }
         let mut dup_notes = Vec::new();
         if listing.full {
             if listing.files.is_empty() && !st.synced.is_empty() {
@@ -365,7 +441,6 @@ impl Syncer {
 
         // 2. decide per path
         let first = st.synced.is_empty();
-        let local = self.scan_local();
         let mut paths: BTreeSet<String> = local.keys().cloned().collect();
         paths.extend(st.remote.keys().cloned());
         paths.extend(st.synced.keys().filter(|p| self.classify(p).is_some()).cloned());
@@ -384,6 +459,9 @@ impl Syncer {
 
         let mut plan: Vec<(String, Decision)> = Vec::new();
         for (_, p) in order {
+            if !local.contains_key(&p) && placeholders.contains(&p) {
+                continue; // in iCloud but not downloaded to this Mac: neither deleted nor to be replaced
+            }
             match self.decide(&mut st, &p, local.get(&p).copied(), &mut rep) {
                 Ok(Decision::Nothing) => {}
                 Ok(d) => plan.push((p, d)),
@@ -581,6 +659,9 @@ impl Syncer {
             Decision::Download => self.download(st, p, rep)?,
             Decision::DeleteLocal => {
                 self.say(&format!("delete local {p}"));
+                if self.through_link(p) {
+                    return Err(CoreError::Invalid(format!("{p}: its folder here is a link to somewhere else; not deleted")));
+                }
                 let _ = fs::remove_file(self.abs(p));
                 if let Some(dir) = self.abs(p).parent() {
                     let _ = fs::remove_dir(dir); // only if now empty
@@ -601,7 +682,8 @@ impl Syncer {
             Decision::Conflict { remote_wins } => {
                 rep.conflicts.push(p.to_string());
                 if remote_wins {
-                    self.keep_conflict_copy(p);
+                    // no copy kept, no download: this device's version is not replaced
+                    self.keep_conflict_copy(p)?;
                     self.download(st, p, rep)?;
                 } else {
                     self.upload(st, p, rep)?;
@@ -613,11 +695,10 @@ impl Syncer {
         Ok(())
     }
 
-    fn keep_conflict_copy(&self, p: &str) {
+    fn keep_conflict_copy(&self, p: &str) -> Result<()> {
         let dir = self.root.join(".lunta-sync").join("conflicts");
-        if fs::create_dir_all(&dir).is_ok() {
-            let _ = fs::copy(self.abs(p), dir.join(format!("{}-{}", now_ms(), p.replace('/', "_"))));
-        }
+        let res = fs::create_dir_all(&dir).and_then(|_| fs::copy(self.abs(p), dir.join(format!("{}-{}", now_ms(), p.replace('/', "_")))));
+        res.map(|_| ()).map_err(|e| CoreError::Io(format!("couldn't keep this device's version aside, so the newer one from the remote was not put in its place: {e}")))
     }
 
     /// Remembers that local and `r` are the same now.
@@ -642,6 +723,9 @@ impl Syncer {
 
     /// Downloads `p` next to its destination and renames it into place.
     fn fetch_to(&self, r: &RemoteFile, tmp_name: &str) -> Result<PathBuf> {
+        if self.through_link(&r.path) {
+            return Err(CoreError::Invalid(format!("{}: its folder here is a link to somewhere else; not written", r.path)));
+        }
         let dest = self.abs(&r.path);
         let tmp = dest.with_file_name(format!(".{tmp_name}.part-{}", self.device));
         if let Some(d) = dest.parent() {
@@ -688,20 +772,22 @@ impl Syncer {
         let _ = fs::remove_file(&tmp);
         let remote_text = remote_text?;
         let abs = self.abs(p);
-        let mut local_text = fs::read_to_string(&abs)?;
+        let local_text = fs::read_to_string(&abs)?;
         let have: BTreeSet<&str> = local_text.lines().collect();
         let missing: Vec<&str> = remote_text.lines().filter(|l| !l.trim().is_empty() && !have.contains(l)).collect();
         if !missing.is_empty() {
             // the remote has lines this install lost (reinstalled with the same device id, restored
-            // backup): add them back, never drop anything
+            // backup): add them back, never drop anything. Appended in one write, as the Library
+            // appends, not by rewriting the file: a line the Library appends meanwhile is kept.
+            let mut add = String::new();
             if !local_text.is_empty() && !local_text.ends_with('\n') {
-                local_text.push('\n');
+                add.push('\n');
             }
             for l in &missing {
-                local_text.push_str(l);
-                local_text.push('\n');
+                add.push_str(l);
+                add.push('\n');
             }
-            write_atomic(&abs, local_text.as_bytes())?;
+            fs::OpenOptions::new().append(true).open(&abs)?.write_all(add.as_bytes())?;
             rep.changed = true;
             if !self.opts.bridge {
                 rep.conflicts.push(format!("{p} (merged)")); // for a bridge, new remote lines are the normal case
@@ -772,7 +858,7 @@ impl Syncer {
     /// Only in lazy mode (otherwise the next sync would download them again).
     /// Returns (removed, kept, bytes freed).
     pub fn remove_download(&self, paper_id: &str) -> Result<(u32, u32, u64)> {
-        if paper_id.is_empty() || paper_id.contains('/') || paper_id.starts_with('.') {
+        if !crate::store::is_paper_id(paper_id) {
             return Err(CoreError::Invalid("bad paper id".into()));
         }
         if !self.opts.lazy {
@@ -843,7 +929,7 @@ impl Syncer {
     /// Makes sure the given kinds of a paper are on this device (all remote files if `kinds` is
     /// empty). Returns how many files were downloaded.
     pub fn fetch_paper(&self, paper_id: &str, kinds: &[FileKind]) -> Result<u32> {
-        if paper_id.is_empty() || paper_id.contains('/') || paper_id.starts_with('.') {
+        if !crate::store::is_paper_id(paper_id) {
             return Err(CoreError::Invalid("bad paper id".into()));
         }
         let want: Vec<String> = self

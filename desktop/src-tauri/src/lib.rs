@@ -18,6 +18,7 @@ mod citeserver;
 mod citesetup;
 mod claims;
 mod comments;
+mod connected;
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod devsnap;
 mod drivesync;
@@ -29,6 +30,8 @@ mod listen;
 mod positions;
 mod settings;
 mod smart;
+mod pdfmarks;
+mod statcheck;
 mod texresolve;
 mod tidy;
 mod updates;
@@ -120,6 +123,7 @@ struct PaperDto {
     annotation_count: u32,
     cite_key: String,
     has_audio: bool,
+    keep_from_ai: bool,
 }
 
 impl From<Paper> for PaperDto {
@@ -139,6 +143,7 @@ impl From<Paper> for PaperDto {
             annotation_count: p.annotation_count,
             cite_key: p.cite_key,
             has_audio: p.has_audio,
+            keep_from_ai: p.keep_from_ai,
         }
     }
 }
@@ -147,6 +152,14 @@ impl From<Paper> for PaperDto {
 struct Row {
     paper: PaperDto,
     snippet: String,
+}
+
+/// A paper in Recently Deleted: when it was deleted, and when it is deleted for good (Unix ms).
+#[derive(Serialize)]
+struct TrashedDto {
+    paper: PaperDto,
+    trashed_at: i64,
+    purge_at: i64,
 }
 
 #[derive(Serialize)]
@@ -174,6 +187,8 @@ struct Sidebar {
     starred: usize,
     must_read: usize,
     unread: usize,
+    /// Papers in Recently Deleted.
+    trashed: usize,
     folders: Vec<Folder>,
     tags: Vec<String>,
     smart: Vec<(String, String)>,
@@ -234,11 +249,23 @@ async fn choose_library(app: AppHandle, state: State<'_, AppState>, path: String
     Ok(())
 }
 
-/// Picks up changes synced from other devices. True if anything changed.
+
+/// Picks up changes synced from other devices. True if anything changed. (Recently Deleted isn't
+/// emptied by itself: a device that hadn't synced yet could delete a paper put back on another.)
 #[tauri::command]
 async fn refresh(state: State<'_, AppState>) -> R<bool> {
     let lib = state.lib()?;
-    tauri::async_runtime::spawn_blocking(move || lib.refresh().map_err(err)).await.map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || -> R<bool> {
+        lib.refresh().map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Damaged records in the library's change logs ({log, line}), as of the last refresh (core log_problems).
+#[tauri::command]
+async fn log_problems(state: State<'_, AppState>) -> R<Vec<lunta_core::model::LogProblem>> {
+    Ok(state.lib()?.log_problems())
 }
 
 #[tauri::command]
@@ -256,6 +283,7 @@ async fn sidebar(state: State<'_, AppState>) -> R<Sidebar> {
         starred: every.iter().filter(|p| p.starred).count(),
         must_read: every.iter().filter(|p| p.must_read).count(),
         unread: every.iter().filter(|p| !p.read).count(),
+        trashed: lib.trashed_papers().len(),
         folders,
         tags: lib.tags(),
         smart,
@@ -368,6 +396,13 @@ async fn set_must_read(state: State<'_, AppState>, id: String, must_read: bool) 
     state.lib()?.set_must_read(id, must_read).map_err(err)
 }
 
+/// Keep Away from AI, on every device: agents (lunta-mcp) don't see the paper at all. (The app's
+/// own model runs on this computer, so it may still read it.)
+#[tauri::command]
+async fn set_keep_from_ai(state: State<'_, AppState>, id: String, keep: bool) -> R<()> {
+    state.lib()?.set_keep_from_ai(id, keep).map_err(err)
+}
+
 /// Opening a paper marks it read but keeps it on the Must Read list.
 #[tauri::command]
 async fn mark_opened(state: State<'_, AppState>, id: String) -> R<()> {
@@ -408,10 +443,123 @@ async fn delete_folder(state: State<'_, AppState>, id: String) -> R<()> {
     state.lib()?.delete_collection(id).map_err(err)
 }
 
+/// Moves a paper to Recently Deleted (on every device), its files kept until it is deleted for good.
 #[tauri::command]
 async fn delete_paper(state: State<'_, AppState>, id: String) -> R<()> {
     state.books.lock().unwrap().remove(&id);
     state.lib()?.delete_paper(id).map_err(err)
+}
+
+/// Recently Deleted, the latest first.
+#[tauri::command]
+async fn trashed_papers(state: State<'_, AppState>) -> R<Vec<TrashedDto>> {
+    Ok(state
+        .lib()?
+        .trashed_papers()
+        .into_iter()
+        .map(|t| TrashedDto { paper: t.paper.into(), trashed_at: t.trashed_at, purge_at: t.purge_at })
+        .collect())
+}
+
+/// One change an AI agent made (Agent Changes; `lunta_core::agent_changes`).
+#[derive(Serialize)]
+struct AgentChangeDto {
+    id: String,
+    at: i64,
+    paper_id: String,
+    paper_title: String,
+    kind: String,
+    summary: String,
+    before: String,
+    after: String,
+    /// "can_undo", "undone", "changed_since", "cant_undo"
+    state: &'static str,
+}
+
+#[derive(Serialize)]
+struct AgentRunDto {
+    id: String,
+    agent: String,
+    start: i64,
+    end: i64,
+    summary: String,
+    changes: Vec<AgentChangeDto>,
+    can_undo: bool,
+}
+
+#[derive(Serialize)]
+struct AgentUndoDto {
+    undone: Vec<String>,
+    /// (summary, reason) of each change left as it is
+    skipped: Vec<(String, String)>,
+}
+
+impl From<lunta_core::agent_changes::AgentUndoResult> for AgentUndoDto {
+    fn from(r: lunta_core::agent_changes::AgentUndoResult) -> Self {
+        AgentUndoDto { undone: r.undone, skipped: r.skipped.into_iter().map(|s| (s.summary, s.reason)).collect() }
+    }
+}
+
+/// What AI agents changed in the library, in runs, the newest first.
+#[tauri::command]
+async fn agent_changes(state: State<'_, AppState>) -> R<Vec<AgentRunDto>> {
+    use lunta_core::agent_changes::AgentChangeState as S;
+    let runs = state.lib()?.agent_changes(100).map_err(err)?;
+    Ok(runs
+        .into_iter()
+        .map(|r| AgentRunDto {
+            id: r.id,
+            agent: r.agent,
+            start: r.start,
+            end: r.end,
+            summary: r.summary,
+            can_undo: r.can_undo,
+            changes: r
+                .changes
+                .into_iter()
+                .map(|c| AgentChangeDto {
+                    id: c.id,
+                    at: c.at,
+                    paper_id: c.paper_id,
+                    paper_title: c.paper_title,
+                    kind: c.kind,
+                    summary: c.summary,
+                    before: c.before,
+                    after: c.after,
+                    state: match c.state {
+                        S::CanUndo => "can_undo",
+                        S::Undone => "undone",
+                        S::ChangedSince => "changed_since",
+                        S::CantUndo => "cant_undo",
+                    },
+                })
+                .collect(),
+        })
+        .collect())
+}
+
+/// Undoes agent changes (one, or a run's), writing what was before as this device.
+#[tauri::command]
+async fn undo_agent_changes(state: State<'_, AppState>, ids: Vec<String>) -> R<AgentUndoDto> {
+    state.lib()?.undo_agent_changes(ids).map(AgentUndoDto::from).map_err(err)
+}
+
+#[tauri::command]
+async fn undo_agent_run(state: State<'_, AppState>, id: String) -> R<AgentUndoDto> {
+    state.lib()?.undo_agent_run(id).map(AgentUndoDto::from).map_err(err)
+}
+
+/// Puts a paper back from Recently Deleted, as it was.
+#[tauri::command]
+async fn restore_paper(state: State<'_, AppState>, id: String) -> R<PaperDto> {
+    state.lib()?.restore_paper(id).map(PaperDto::from).map_err(err)
+}
+
+/// Deletes a paper for good, its files too, on every device (Recently Deleted's Delete Now).
+#[tauri::command]
+async fn delete_paper_now(state: State<'_, AppState>, id: String) -> R<()> {
+    state.books.lock().unwrap().remove(&id);
+    state.lib()?.delete_paper_now(id).map_err(err)
 }
 
 /// Reference text in a citation style (CitationStyle keys: apa, harvard, …), or BibTeX / RIS, or
@@ -428,7 +576,16 @@ async fn cite(state: State<'_, AppState>, ids: Vec<String>, style: String) -> R<
     })
 }
 
-/// The .bib files kept up to date on this device: "*" (all papers) or folder id -> path.
+/// Copy with Citation: “quote” (Smith et al., 2021), and the paper's lunta:// link on the next line
+/// (with the highlight, when `annotation` is one's id; core quote_with_citation).
+#[tauri::command]
+async fn quote_with_citation(state: State<'_, AppState>, id: String, quote: String, annotation: String) -> R<String> {
+    let lib = state.lib()?;
+    lib.quote_with_citation(id, quote, annotation).ok_or_else(|| "That paper isn't in the library.".to_string())
+}
+
+/// The .bib files kept up to date on this device: "*" (all papers) or folder id -> path; CSL-JSON
+/// files under "csl:" + the source (`bibfiles::CSL_PREFIX`).
 #[tauri::command]
 async fn bib_files(state: State<'_, AppState>) -> R<std::collections::BTreeMap<String, String>> {
     Ok(state.settings.lock().unwrap().bib_files.clone())
@@ -461,6 +618,46 @@ async fn update_bib_files(state: State<'_, AppState>) -> R<std::collections::BTr
     }
     let lib = state.lib()?;
     Ok(bibfiles::update_all(&lib, &links))
+}
+
+/// The notes folder kept up to date on this device (Keep Notes Folder Updated…), if any.
+#[tauri::command]
+async fn notes_folder(state: State<'_, AppState>) -> R<Option<String>> {
+    Ok(state.settings.lock().unwrap().notes_folder.clone())
+}
+
+/// Keeps a notes folder (one Markdown file per paper, core notesfolder.rs) at `path`, or stops
+/// (no path); with a path, writes it now.
+#[tauri::command]
+async fn set_notes_folder(state: State<'_, AppState>, path: Option<String>) -> R<()> {
+    {
+        let mut s = state.settings.lock().unwrap();
+        s.notes_folder = path.clone();
+        settings::save(&state.config_dir, &s).map_err(err)?;
+    }
+    if path.is_some() {
+        let r = update_notes_folder(state).await?;
+        if !r.is_empty() {
+            return Err(r);
+        }
+    }
+    Ok(())
+}
+
+/// Rewrites the notes folder's files that changed (none when no folder is kept); returns the
+/// problem, or "" when all went well.
+#[tauri::command]
+async fn update_notes_folder(state: State<'_, AppState>) -> R<String> {
+    let Some(dir) = state.settings.lock().unwrap().notes_folder.clone() else { return Ok(String::new()) };
+    let lib = state.lib()?;
+    let r = tauri::async_runtime::spawn_blocking(move || lib.update_notes_folder(dir, None)).await.map_err(err)?;
+    Ok(if !r.problem.is_empty() {
+        r.problem
+    } else if !r.skipped.is_empty() {
+        format!("Not updated, because the “## My notes” line was taken out: {}", r.skipped.join(", "))
+    } else {
+        String::new()
+    })
 }
 
 /// Changes a paper's citation key (checked: BibTeX-safe characters, unique); returns it as stored.
@@ -754,7 +951,17 @@ async fn delete_annotation(state: State<'_, AppState>, paper: String, id: String
 
 #[tauri::command]
 async fn position_latest(state: State<'_, AppState>, id: String) -> R<Option<positions::Latest>> {
-    Ok(positions::latest(&state.root()?, &state.device(), &id))
+    Ok(positions::latest(&state.root()?, &state.device(), settings::device_label(), &id))
+}
+
+#[tauri::command]
+async fn position_page_latest(state: State<'_, AppState>, id: String) -> R<Option<positions::LatestPage>> {
+    Ok(positions::latest_page(&state.root()?, &state.device(), settings::device_label(), &id))
+}
+
+#[tauri::command]
+async fn position_page_save(state: State<'_, AppState>, id: String, page: i64) -> R<()> {
+    positions::save_page(&state.root()?, &state.device(), settings::device_label(), &id, page).map_err(err)
 }
 
 #[tauri::command]
@@ -780,12 +987,42 @@ const READER: [(&str, &str); 9] = [
 
 /// Script tags added at the end of the continuous document, in the order the apps add their
 /// user scripts (all at document end): the bridge first, so `window.webkit.messageHandlers` exists.
-fn injected() -> String {
-    let mut s = String::from("<script src=\"/reader/bridge.js\"></script>\n");
+/// Each carries the page's nonce: the only scripts that run there (`reader_csp`).
+fn injected(nonce: &str) -> String {
+    let mut s = format!("<script nonce=\"{nonce}\" src=\"/reader/bridge.js\"></script>\n");
     for (name, _) in READER.iter().filter(|(n, _)| n.ends_with(".js")) {
-        s += &format!("<script src=\"/reader/{name}\"></script>\n");
+        s += &format!("<script nonce=\"{nonce}\" src=\"/reader/{name}\"></script>\n");
     }
     s
+}
+
+/// The reading view's Content Security Policy: only Lunta's reader scripts run (they carry the
+/// nonce; the bridge's eval runs what the app sends), never a script, event attribute or
+/// javascript: link that came with the paper (an imported EPUB's, markup a converter let
+/// through), so the paper can't post to the app or change its settings. No frames, plugins,
+/// workers, forms or <base> (which would move the reader's own script tags elsewhere).
+pub(crate) fn reader_csp(nonce: &str) -> String {
+    format!(
+        "script-src 'nonce-{nonce}' 'unsafe-eval'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'"
+    )
+}
+
+/// The policy as a <meta> at the very start of the document's <head> too (before anything of the
+/// paper's), for web views that don't read it from a custom scheme's headers.
+pub(crate) fn with_csp_meta(text: &str, nonce: &str) -> String {
+    let meta = format!("<meta http-equiv=\"Content-Security-Policy\" content=\"{}\"/>", reader_csp(nonce));
+    // the <head> tag (not a <header>)
+    let lower = text.to_ascii_lowercase();
+    let b = lower.as_bytes();
+    let Some(h) = lower.match_indices("<head").map(|(i, _)| i).find(|&i| matches!(b.get(i + 5), Some(b'>' | b'/') | Some(b' ' | b'\t' | b'\n' | b'\r')))
+    else {
+        return text.to_string();
+    };
+    let Some(end) = lower[h..].find('>').map(|i| h + i + 1) else { return text.to_string() };
+    if lower[h..end].ends_with("/>") {
+        return format!("{}<head>{meta}</head>{}", &text[..h], &text[end..]);
+    }
+    format!("{}{meta}{}", &text[..end], &text[end..])
 }
 
 fn mime(path: &str) -> &'static str {
@@ -844,13 +1081,25 @@ fn serve(app: &AppHandle, path: &str) -> Response<Vec<u8>> {
             let file = parts[2..].iter().fold(dir, |acc, p| acc.join(p));
             let Ok(mut data) = std::fs::read(&file) else { return not_found() };
             let name = parts.last().unwrap();
-            if name == "all.xhtml" {
-                let text = String::from_utf8_lossy(&data).to_string();
-                if let Some(i) = text.rfind("</body>") {
-                    data = format!("{}{}{}", &text[..i], injected(), &text[i..]).into_bytes();
+            let ctype = mime(name);
+            // every page of the book (another chapter a link leads to as well): no scripts of its own
+            let nonce = uuid::Uuid::new_v4().simple().to_string();
+            if ctype == "application/xhtml+xml" || ctype == "text/html" {
+                let mut text = with_csp_meta(&String::from_utf8_lossy(&data), &nonce);
+                if name == "all.xhtml" {
+                    if let Some(i) = text.rfind("</body>") {
+                        text = format!("{}{}{}", &text[..i], injected(&nonce), &text[i..]);
+                    }
                 }
+                data = text.into_bytes();
             }
-            respond(StatusCode::OK, mime(name), data)
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, ctype)
+                .header(header::CACHE_CONTROL, "no-store")
+                .header("Content-Security-Policy", reader_csp(&nonce))
+                .body(data)
+                .unwrap()
         }
         _ => not_found(),
     }
@@ -992,6 +1241,9 @@ pub fn run() {
             bib_files,
             set_bib_file,
             update_bib_files,
+            notes_folder,
+            set_notes_folder,
+            update_notes_folder,
             app_info,
             choose_library,
             drivesync::drive_status,
@@ -1008,6 +1260,7 @@ pub fn run() {
             drivesync::storage_use_drive,
             refresh,
             sidebar,
+            log_problems,
             list,
             paper,
             smart_folders,
@@ -1019,6 +1272,7 @@ pub fn run() {
             set_read,
             set_starred,
             set_must_read,
+            set_keep_from_ai,
             mark_opened,
             set_tag,
             set_membership,
@@ -1027,7 +1281,14 @@ pub fn run() {
             move_folder,
             delete_folder,
             delete_paper,
+            trashed_papers,
+            agent_changes,
+            undo_agent_changes,
+            undo_agent_run,
+            restore_paper,
+            delete_paper_now,
             cite,
+            quote_with_citation,
             add_paper,
             retry_add,
             resume_adds,
@@ -1039,6 +1300,9 @@ pub fn run() {
             importer::import_library,
             importer::import_pdf_folder,
             importer::make_reading_views,
+            importer::zotero_locate,
+            importer::zotero_is_data_dir,
+            importer::import_zotero,
             citesetup::citations_status,
             citesetup::citations_trust,
             citesetup::citations_install_word,
@@ -1057,6 +1321,12 @@ pub fn run() {
             pdf_bytes,
             comments::comments_preview,
             comments::comments_save,
+            statcheck::check_statistics,
+            connected::paper_connections,
+            connected::collection_missing,
+            pdfmarks::pdf_marks_to_import,
+            pdfmarks::import_pdf_marks,
+            pdfmarks::pdf_marks_count,
             pdfcite::pdf_prepare_citations,
             pdfcite::pdf_reference_at,
             pdfcite::pdf_reference_for_citation,
@@ -1093,6 +1363,8 @@ pub fn run() {
             delete_annotation,
             position_latest,
             position_save,
+            position_page_latest,
+            position_page_save,
             updates::update_check,
             updates::update_install,
             updates::update_auto,
@@ -1147,6 +1419,16 @@ pub fn run() {
             foryou::foryou_highlights_run,
             foryou::foryou_highlight_dismiss,
             foryou::foryou_highlight_add,
+            foryou::foryou_sites,
+            foryou::foryou_sites_followed,
+            foryou::foryou_site_find,
+            foryou::foryou_site_follow,
+            foryou::foryou_site_unfollow,
+            foryou::foryou_sites_run,
+            foryou::foryou_site_dismiss,
+            foryou::foryou_site_added,
+            foryou::foryou_site_meta,
+            foryou::foryou_site_add,
             foryou::foryou_across,
             foryou::foryou_across_fields,
             foryou::foryou_across_set_on,

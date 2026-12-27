@@ -55,6 +55,10 @@ struct AppSettingsView: View {
             Text("System follows your Mac's light or dark mode. The reader's own themes (Paper, Quiet, Black…) are in the reader toolbar.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider().padding(.vertical, 6)
+            SpotlightSettingToggle()   // SpotlightIndex.swift
+            Text(SpotlightIndex.explanation)
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider().padding(.vertical, 6)
             SummarySettingToggle()   // Summary.swift
             Text(SummarySettingToggle.explanation)
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -66,8 +70,18 @@ struct AppSettingsView: View {
             Text(ExplainAboutMeSetting.explanation)
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider().padding(.vertical, 6)
+            LibraryAccessSetting()   // LibraryAccessViews.swift
+            Text(LibraryAccessSetting.explanation)
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider().padding(.vertical, 6)
             BibtexAuthorsSetting()   // Mac/BibFiles.swift
             Text(BibtexAuthorsSetting.explanation)
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider().padding(.vertical, 6)
+            QuickCiteSetting()   // Mac/QuickCite.swift
+            Text(QuickCiteSetting.explanation)
+            NotesFolderSetting()   // NotesFolder.swift
+            Text(NotesFolderSetting.explanation)
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider().padding(.vertical, 6)
             UpdateSettings()   // Mac/Updates.swift

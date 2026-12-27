@@ -17,6 +17,7 @@ export async function agentsDialog() {
       h('h3', { text: 'Connect AI Agents' }),
       body,
       h('div.buttons', {},
+        h('button', { text: 'Agent Changes…', onclick: () => { close(); agentChangesDialog(); } }),
         h('span', { style: 'flex:1' }),
         h('button.primary', { text: 'Done', onclick: () => close() }))));
   back.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Escape') close(); });
@@ -72,4 +73,92 @@ export async function agentsDialog() {
 
   render();
   await refresh();
+}
+
+// Agent Changes… (as on the Mac, apple/Shared/AgentChanges.swift): what agents changed, from their
+// own change logs, in runs, with Undo for one change or a run (core/src/agent_changes.rs). Undo
+// writes what was before as this computer; what was changed again since is left, and said so.
+interface AgentChange {
+  id: string; at: number; paper_id: string; paper_title: string; kind: string;
+  summary: string; before: string; after: string; state: 'can_undo' | 'undone' | 'changed_since' | 'cant_undo';
+}
+interface AgentRun { id: string; agent: string; start: number; end: number; summary: string; changes: AgentChange[]; can_undo: boolean }
+interface AgentUndo { undone: string[]; skipped: [string, string][] }
+
+let onAgentUndo: () => void = () => {};
+/** Called after an undo (the library list reloads). */
+export function setAgentUndoReload(f: () => void) { onAgentUndo = f; }
+
+export async function agentChangesDialog() {
+  let runs: AgentRun[] | null = null;
+  let message = '', isError = false, working: string | null = null;
+  const body = h('div.agent-changes');
+  const close = () => back.remove();
+  const back = h('div.modal-back', { onmousedown: (e: MouseEvent) => { if (e.target === back) close(); } },
+    h('div.modal.citations', { style: 'width:620px' },
+      h('h3', { text: 'Agent Changes' }),
+      body,
+      h('div.buttons', {},
+        h('span', { style: 'flex:1' }),
+        h('button.primary', { text: 'Done', onclick: () => close() }))));
+  back.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Escape') close(); });
+  document.body.append(back);
+
+  async function load() {
+    try { runs = await invoke<AgentRun[]>('agent_changes'); } catch (e) { message = String(e); isError = true; runs = []; }
+    render();
+  }
+
+  async function undo(cmd: string, args: Record<string, unknown>, key: string) {
+    working = key; message = ''; isError = false; render();
+    try {
+      const r = await invoke<AgentUndo>(cmd, args);
+      const n = r.undone.length;
+      message = (n ? `${n} change${n === 1 ? '' : 's'} undone.` : 'Nothing was undone.')
+        + (r.skipped.length ? ' Left as they are: ' + r.skipped.map(([s, why]) => (s ? `${s} (${why.toLowerCase()})` : why)).join('; ') + '.' : '');
+      if (n) onAgentUndo();
+    } catch (e) { message = String(e); isError = true; }
+    working = null;
+    await load();
+  }
+
+  const time = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const day = (ms: number) => new Date(ms).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+
+  function change(c: AgentChange) {
+    const ba = !c.before && !c.after ? ''
+      : !c.before ? c.after
+      : !c.after ? `Was: ${c.before}`
+      : (c.before.includes('\n') || c.after.includes('\n')) ? `Before: ${c.before}\nAfter: ${c.after}`
+      : `${c.before} → ${c.after}`;
+    const right = c.state === 'can_undo'
+      ? (working === c.id ? h('span.spinner') : h('button', { text: 'Undo', disabled: !!working, onclick: () => undo('undo_agent_changes', { ids: [c.id] }, c.id) }))
+      : h('span', { style: 'color:var(--dim)', text: c.state === 'undone' ? 'Undone' : c.state === 'changed_since' ? 'Changed since' : 'Can’t be undone',
+          title: c.state === 'changed_since' ? 'This was changed again after the agent changed it, so Undo leaves it as it is.' : '' });
+    return h('div.cite-step', {},
+      h('div.cite-text', {},
+        h('div', { text: c.summary, style: c.state === 'undone' ? 'text-decoration:line-through' : '' }),
+        ba ? h('div', { style: 'color:var(--dim);font-size:12px;white-space:pre-wrap', text: ba }) : '',
+        h('div', { style: 'color:var(--dim);font-size:11px', text: time(c.at) })),
+      h('div.cite-actions', {}, right));
+  }
+
+  function render() {
+    if (!runs) { fill(body, h('p', { text: 'Looking…' })); return; }
+    fill(body,
+      runs.length ? '' : h('p.cite-text', { text: 'No agent has changed this library yet. Changes an agent makes (tags, folders, notes, details, papers added) are listed here, with Undo.' }),
+      h('div', { style: 'max-height:60vh;overflow:auto' }, ...runs.map((r) =>
+        h('div', { style: 'margin-bottom:14px' },
+          h('div', { style: 'display:flex;align-items:baseline;gap:8px' },
+            h('strong', { text: day(r.start) + (r.end - r.start >= 60000 ? ` – ${time(r.end)}` : '') }),
+            h('span', { style: 'flex:1;color:var(--dim);font-size:12px', text: r.summary }),
+            r.changes.length > 1
+              ? (working === r.id ? h('span.spinner') : h('button', { text: 'Undo All', disabled: !r.can_undo || !!working, onclick: () => undo('undo_agent_run', { id: r.id }, r.id) }))
+              : ''),
+          ...r.changes.map(change)))),
+      message ? h(isError ? 'p.cite-problem' : 'p.cite-message', { text: message }) : '');
+  }
+
+  render();
+  await load();
 }

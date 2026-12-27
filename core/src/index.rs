@@ -30,7 +30,11 @@ impl Index {
              CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(
                  paper_id UNINDEXED, title, authors, abstract, journal, notes, fulltext,
                  tokenize = 'unicode61 remove_diacritics 2');
-             CREATE TABLE IF NOT EXISTS indexed(paper_id TEXT PRIMARY KEY, sig TEXT NOT NULL);",
+             CREATE TABLE IF NOT EXISTS indexed(paper_id TEXT PRIMARY KEY, sig TEXT NOT NULL);
+             CREATE VIRTUAL TABLE IF NOT EXISTS figures USING fts5(
+                 paper_id UNINDEXED, kind UNINDEXED, ord UNINDEXED, image UNINDEXED, label, caption,
+                 tokenize = 'unicode61 remove_diacritics 2');
+             CREATE TABLE IF NOT EXISTS figures_indexed(paper_id TEXT PRIMARY KEY, sig TEXT NOT NULL);",
         )?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version < 1 {
@@ -117,6 +121,85 @@ impl Index {
         Ok(ranked
             .into_iter()
             .map(|(rowid, id, score)| (id, snippets.remove(&rowid).unwrap_or_default(), score))
+            .collect())
+    }
+}
+
+impl Index {
+    // ---- figures and tables of the reading views (figures.rs) ----
+
+    /// What the paper's figures were read from (its reading view's size and date), if they were.
+    pub fn figures_signature(&self, id: &str) -> Result<Option<String>> {
+        Ok(self.db.query_row("SELECT sig FROM figures_indexed WHERE paper_id = ?1", [id], |r| r.get(0)).optional()?)
+    }
+
+    /// Replaces the paper's figures; `sig` "" with none: forgets them.
+    pub fn set_figures(&mut self, id: &str, figs: &[crate::figures::PaperFigure], sig: &str) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM figures WHERE paper_id = ?1", [id])?;
+        for f in figs {
+            tx.execute(
+                "INSERT INTO figures(paper_id, kind, ord, image, label, caption) VALUES (?1,?2,?3,?4,?5,?6)",
+                params![id, f.kind.as_str(), f.order, f.image, f.label, f.caption],
+            )?;
+        }
+        if sig.is_empty() {
+            tx.execute("DELETE FROM figures_indexed WHERE paper_id = ?1", [id])?;
+        } else {
+            tx.execute("INSERT OR REPLACE INTO figures_indexed(paper_id, sig) VALUES (?1, ?2)", params![id, sig])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn remove_missing_figures(&mut self, keep: &std::collections::BTreeSet<String>) -> Result<()> {
+        let ids: Vec<String> = {
+            let mut st = self.db.prepare("SELECT paper_id FROM figures_indexed")?;
+            let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
+        for id in ids.into_iter().filter(|i| !keep.contains(i)) {
+            self.set_figures(&id, &[], "")?;
+        }
+        Ok(())
+    }
+
+    fn figure_row(r: &rusqlite::Row) -> rusqlite::Result<crate::figures::PaperFigure> {
+        Ok(crate::figures::PaperFigure {
+            paper_id: r.get(0)?,
+            kind: crate::figures::FigureKind::parse(&r.get::<_, String>(1)?),
+            order: r.get::<_, i64>(2)? as u32,
+            image: r.get(3)?,
+            label: r.get(4)?,
+            caption: r.get(5)?,
+        })
+    }
+
+    /// The paper's figures in reading order.
+    pub fn figures_of(&self, id: &str) -> Result<Vec<crate::figures::PaperFigure>> {
+        let mut st = self.db.prepare("SELECT paper_id, kind, ord, image, label, caption FROM figures WHERE paper_id = ?1 ORDER BY CAST(ord AS INTEGER)")?;
+        let rows = st.query_map([id], Self::figure_row)?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    /// Figures whose label or caption match, best first (label weighs more), among the papers
+    /// `keep` allows: (figure, snippet of the caption, score).
+    pub fn search_figures(&self, query: &str, limit: u32, keep: &dyn Fn(&str) -> bool) -> Result<Vec<(crate::figures::PaperFigure, String, f64)>> {
+        let q = fts_query(query);
+        if q.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut st = self.db.prepare(
+            "SELECT paper_id, kind, ord, image, label, caption, bm25(figures, 0.0, 0.0, 0.0, 0.0, 4.0, 1.0),
+                    snippet(figures, 5, '[', ']', '…', 16)
+             FROM figures WHERE figures MATCH ?1 ORDER BY 7",
+        )?;
+        let rows = st.query_map(params![q], |r| Ok((Self::figure_row(r)?, r.get::<_, f64>(6)?, r.get::<_, String>(7)?)))?;
+        Ok(rows
+            .filter_map(|r| r.ok())
+            .filter(|(f, _, _)| keep(&f.paper_id))
+            .take(limit as usize)
+            .map(|(f, score, snippet)| (f, snippet, -score))
             .collect())
     }
 }

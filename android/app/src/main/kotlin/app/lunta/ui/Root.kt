@@ -56,6 +56,18 @@ fun LuntaRoot(model: AppModel) {
                     model.push(Screen.Reader(id, false))
                 }
             }
+            // a PDF just added has highlights from another app: review them? (PdfMarks.kt)
+            var reviewing by remember { mutableStateOf<String?>(null) }
+            model.pdfMarksOffer?.let { (id, n) ->
+                AlertDialog(
+                    onDismissRequest = { model.pdfMarksOffer = null },
+                    title = { Text("Highlights in the PDF") },
+                    text = { Text("This PDF has ${if (n == 1) "a highlight or note" else "$n highlights and notes"} made in another app. You can choose which to add to the paper's highlights.") },
+                    confirmButton = { TextButton({ model.pdfMarksOffer = null; reviewing = id }) { Text("Import Highlights…") } },
+                    dismissButton = { TextButton({ model.pdfMarksOffer = null }) { Text("Not Now") } },
+                )
+            }
+            reviewing?.let { id -> ImportPdfMarksSheet(model, id, onDone = { reviewing = null }) { reviewing = null } }
             model.info?.let { e ->
                 AlertDialog(
                     onDismissRequest = { model.info = null },
@@ -82,6 +94,8 @@ private fun AppNav(model: AppModel) {
         when (s) {
             Screen.Home -> HomeScreen(model)
             is Screen.Papers -> if (s.place == Place.ForYou) app.lunta.foryou.ForYouScreen(model) else PapersScreen(model, s.place)
+            Screen.Trash -> TrashScreen(model)
+            Screen.AgentChanges -> AgentChangesScreen(model)
             is Screen.ForYouFind -> app.lunta.foryou.ForYouFindScreen(model, s.key)
             is Screen.Info -> InfoScreen(model, s.id)
             is Screen.Reader -> ReaderScreen(model, s.id, s.pdf)
@@ -90,4 +104,4 @@ private fun AppNav(model: AppModel) {
     }
 }
 
-private fun depth(s: Screen) = when (s) { Screen.Home -> 0; is Screen.Papers -> 1; is Screen.Info -> 2; is Screen.Reader -> 3; is Screen.Journal -> 4; is Screen.ForYouFind -> 2 }
+private fun depth(s: Screen) = when (s) { Screen.Home -> 0; is Screen.Papers -> 1; Screen.Trash -> 1; Screen.AgentChanges -> 1; is Screen.Info -> 2; is Screen.Reader -> 3; is Screen.Journal -> 4; is Screen.ForYouFind -> 2 }

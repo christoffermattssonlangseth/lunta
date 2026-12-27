@@ -54,6 +54,8 @@ final class ReaderController: ObservableObject {
     var onPencil: ((ReaderMenuAction, PageSelection) -> Void)?
     /// An explanation being written, or one just added (ExplainingBanner).
     @Published var explainStatus: ExplainStatus?
+    /// A passage to translate, from Translate in the selection menu (Translate.swift).
+    @Published var translation: TranslationRequest?
     /// The explanation shown in its sheet (an explained passage tapped, or Show).
     @Published var shownExplanation: Annotation?
     /// A summary of the whole paper being written, or one just added (PaperSummary.swift).
@@ -130,6 +132,12 @@ final class ReaderController: ObservableObject {
         return (try? JSONDecoder().decode([NarrationItem].self, from: data)) ?? []
     }
 
+    /// The reading view's language, as its `<html lang>` says ("sv"; reading views made before
+    /// 1.4.3 say "en" or nothing).
+    func pageLanguage() async -> String? {
+        (try? await webView?.evaluateJavaScript("document.documentElement.lang || ''")) as? String
+    }
+
     func firstVisibleID() async -> String? {
         (try? await webView?.evaluateJavaScript("luntaFirstVisible()")) as? String
     }
@@ -159,6 +167,7 @@ final class ReaderController: ObservableObject {
 final class NarrationMessageHandler: NSObject, WKScriptMessageHandler {
     weak var controller: ReaderController?
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+        guard m.fromReaderPage else { return }   // never a frame inside the paper
         guard let id = m.body as? String else { return }
         Task { @MainActor in self.controller?.onTapParagraph?(id) }
     }
@@ -178,6 +187,7 @@ final class DrawnMessageHandler: NSObject, WKScriptMessageHandler {
     })();
     """
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+        guard m.fromReaderPage else { return }   // never a frame inside the paper
         Task { @MainActor in self.controller?.pageWasDrawn() }
     }
 }
