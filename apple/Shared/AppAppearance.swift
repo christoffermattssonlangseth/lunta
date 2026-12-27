@@ -78,6 +78,10 @@ struct AppSettingsView: View {
             Text(BibtexAuthorsSetting.explanation)
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider().padding(.vertical, 6)
+            ExtensionPairingSetting()   // Mac/ExtensionPairing.swift
+            Text(ExtensionPairingSetting.explanation)
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider().padding(.vertical, 6)
             QuickCiteSetting()   // Mac/QuickCite.swift
             Text(QuickCiteSetting.explanation)
             NotesFolderSetting()   // NotesFolder.swift
