@@ -9,7 +9,9 @@
 //! full text" does; `--images <dir>`: the figure images the browser would send (matched by file
 //! name; an optional `urls.tsv` of "file<TAB>address" lines adds the addresses). A Safari
 //! `.webarchive` is converted as a page with its images. `--fulltext <file>` writes the plain
-//! full text (what Lunta stores as the paper's fulltext.txt).
+//! full text (what Lunta stores as the paper's fulltext.txt). `--recognized <file.json>`: a scanned
+//! PDF's recognized text, `{"<page index>": {"width", "height", "lines": [{"text", "x0", "y0", "x1",
+//! "y1"}]}}` (what the apps' Recognize Text makes; points from each page's top left).
 
 use lunta_core::convert::{self, Options};
 use std::path::{Path, PathBuf};
@@ -32,12 +34,28 @@ fn main() {
     let fulltext = take("--fulltext");
     // --type <work type>: the type the library knows for the item ("book", "journal-article"…)
     let work_type = take("--type");
+    let recognized = take("--recognized");
     let Some(input) = args.first().cloned() else {
         eprintln!("usage: paper2epub [--offline] <DOI|PMCID|arXiv id|link|file.pdf|file.xml> [output-dir]");
         std::process::exit(2);
     };
     let out = args.get(1).map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap());
-    let opts = Options { log: Some(Box::new(|m| eprintln!("{m}"))), offline, doi: None, work_type };
+    #[allow(unused_mut)]
+    let mut opts = Options { log: Some(Box::new(|m| eprintln!("{m}"))), offline, doi: None, work_type, ..Default::default() };
+    #[cfg(feature = "pdf")]
+    if let Some(f) = recognized {
+        let pages: std::collections::HashMap<String, convert::pdf::recognized::RecognizedPage> =
+            match std::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string())) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("--recognized {f}: {e}");
+                    std::process::exit(2);
+                }
+            };
+        opts.recognized = pages.into_iter().filter_map(|(k, v)| Some((k.parse().ok()?, v))).collect();
+    }
+    #[cfg(not(feature = "pdf"))]
+    let _ = recognized;
     let r = if input.to_lowercase().ends_with(".webarchive") {
         match std::fs::read(&input) {
             Ok(d) => convert::convert_webarchive_with(&d, &out, &opts),

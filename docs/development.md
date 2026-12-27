@@ -157,6 +157,25 @@ the summary's model gets the caption's start too, the only text besides the note
 mark may be checked against. Markdown gives the label, the caption's start and the note (no image).
 The MCP's `list_highlights` lists marks (kind `figure_mark`, figure, region, caption), read-only.
 
+### Scanned PDFs: Recognize Text
+
+A PDF with no text layer (`Paper2Epub.needsTextRecognition`: fewer than 40 letters and digits a page on its first 12
+pages) has nothing for a reading view. The Mac reader's "No reading view" offers **Recognize Text** in place of Make
+Reading View; on iPhone and iPad it is in the reader's ⋯ menu (and Make Reading View failing says so). It reads each
+page without text of its own on the device with Apple's Vision (`TextRecognizer` in Paper2EpubKit:
+`VNRecognizeTextRequest`, accurate, language correction, the language detected, Swedish and English asked for where the
+device's Vision has them; the page drawn as shown at about 300 dpi), page by page with progress ("Recognizing text: page
+3 of 12…"), then makes the reading view as usual (an open XML version by DOI still comes first) with the lines in
+`Paper2Epub.recognizedText` (page → `RecognizedPage`: its size as read, lines with boxes in points from the top left).
+`PDFAnalyzer.extract` reads such a page from them (`PDFRecognized.swift`): one `PLine` per line, type sizes from the
+line heights (lines within a quarter of the typical height share the body size; rounded to half a point), no figures
+(the page is one picture). The rest of the pipeline (columns, headings, paragraphs, references) is unchanged, so the
+reading view, search (its fulltext.txt) and Listen work. Nothing is uploaded or downloaded; the PDF is not changed
+(its own view stays unsearchable). `p2e --recognize scan.pdf out/` does the same from the command line.
+
+The Rust converter takes the same input (`Options::recognized`, `core/src/convert/pdf/recognized.rs`;
+`paper2epub --recognized lines.json scan.pdf out/`) for the desktop and Android apps, which don't recognize text yet.
+
 ### Books and theses as PDFs
 
 Before laying out a PDF, both converters decide whether it is a **paper** or a **book** (a thesis is

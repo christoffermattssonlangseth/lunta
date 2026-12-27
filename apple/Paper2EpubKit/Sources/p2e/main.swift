@@ -26,6 +26,10 @@ var fulltextPath: String?
 if let i = argv.firstIndex(of: "--fulltext"), i + 1 < argv.count { fulltextPath = argv[i + 1]; argv.removeSubrange(i...(i + 1)) }
 var readerTextPath: String?
 if let i = argv.firstIndex(of: "--reader-text"), i + 1 < argv.count { readerTextPath = argv[i + 1]; argv.removeSubrange(i...(i + 1)) }
+// --recognize: a scanned PDF (no text layer) is read with on-device text recognition first, as
+// the apps' Recognize Text does
+let recognize = argv.contains("--recognize")
+argv.removeAll { $0 == "--recognize" }
 let args = argv[...]
 guard let input = args.first else {
     FileHandle.standardError.write(Data("usage: p2e <link|DOI|PMCID|file> [output-dir]\n".utf8))
@@ -64,11 +68,17 @@ do {
     } else if let pdfPath {
         r = try await Paper2Epub.convert(jats: URL(fileURLWithPath: input), pdf: URL(fileURLWithPath: pdfPath), into: outDir, log: log)
     } else if FileManager.default.fileExists(atPath: input) {
-        r = try await Paper2Epub.$offline.withValue(offline) {
-            try await Paper2Epub.$knownType.withValue(knownType) {
-                try await Paper2Epub.convert(file: URL(fileURLWithPath: input), into: outDir, log: log)
-            }
+        let file = URL(fileURLWithPath: input)
+        var recognized: [Int: RecognizedPage] = [:]
+        if recognize, file.pathExtension.lowercased() == "pdf", Paper2Epub.needsTextRecognition(pdf: file) {
+            recognized = try await TextRecognizer.recognize(file) { done, n in log("Recognized page \(done) of \(n)") }
+            log("Recognized \(recognized.values.map(\.lines.count).reduce(0, +)) lines")
         }
+        r = try await Paper2Epub.$recognizedText.withValue(recognized) { try await Paper2Epub.$offline.withValue(offline) {
+            try await Paper2Epub.$knownType.withValue(knownType) {
+                try await Paper2Epub.convert(file: file, into: outDir, log: log)
+            }
+        } }
     } else {
         r = try await Paper2Epub.convert(input, into: outDir, log: log)
     }

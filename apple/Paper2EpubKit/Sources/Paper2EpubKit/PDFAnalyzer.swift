@@ -258,11 +258,36 @@ final class PDFAnalyzer {
 
     func extract() {
         var sizes: [CGFloat: Int] = [:]
+        // a scanned PDF's text, recognized in the app (Recognize Text): the type sizes from the line
+        // heights of all its pages together
+        let recognized = Paper2Epub.recognizedText
+        var recognizedSizes: [Int: [CGFloat]] = [:]
+        if !recognized.isEmpty {
+            let order = recognized.keys.sorted()
+            let all = Self.recognizedSizes(order.flatMap { k in recognized[k]!.lines.map { $0.y1 - $0.y0 } })
+            var i = 0
+            for k in order {
+                let n = recognized[k]!.lines.count
+                recognizedSizes[k] = Array(all[i..<i + n])
+                i += n
+            }
+            log("Reading the recognized text of \(recognized.count) page(s)")
+        }
         for pno in 0..<doc.pageCount {
             // (PDFKit's selections and attributed strings of a page are autoreleased: let them go page by page)
             autoreleasepool {
                 guard let page = doc.page(at: pno) else { pagesLines.append([]); graphics.append(PageGraphics()); boxes.append(.zero); return }
                 let mb = page.bounds(for: .mediaBox)
+                // a scanned page: its recognized lines, on the page as it was read (no figures: the
+                // page is one image of itself)
+                if let r = recognized[pno], !r.lines.isEmpty, Self.lacksText(page) {
+                    boxes.append(CGRect(x: 0, y: 0, width: r.width, height: r.height))
+                    graphics.append(PageGraphics())
+                    let lines = Self.recognizedLines(r, sizes: recognizedSizes[pno] ?? [], pno: pno)
+                    Self.stripLineNumbers(lines)
+                    pagesLines.append(lines)
+                    return
+                }
                 boxes.append(mb)
                 if Self.isCoverSheet(page) {
                     pagesLines.append([]); graphics.append(PageGraphics()); return

@@ -124,6 +124,8 @@ struct ReaderView: View {
     @State private var remakeRequest: RemakeRequest?
     @State private var remaking: String?
     @State private var remakeNote: String?
+    /// The PDF is a scanned image (no text layer) and there is no reading view: Recognize Text is offered.
+    @State private var scannedPDF = false
     /// The reading view was made while the PDF was being read (a paper just added): offered, the
     /// PDF stays where it is until Switch.
     @State private var readingViewReady = false
@@ -367,6 +369,11 @@ struct ReaderView: View {
                     Button { organizing = true } label: { Label("Folders & Tags…", systemImage: "folder") }
                     Button { editing = true } label: { Label("Edit Details…", systemImage: "pencil") }
                     Button { sharing = true } label: { Label("Share…", systemImage: "square.and.arrow.up") }
+                    if scannedPDF {
+                        // a scanned PDF: its pages read on this device, then its reading view made from them
+                        Button { recognizeText() } label: { Label("Recognize Text", systemImage: "text.viewfinder") }
+                            .disabled(remaking != nil)
+                    }
                     if let paper, paper.hasEpub || paper.hasPdf || !paper.meta.pmcid.isEmpty || !paper.meta.doi.isEmpty || !paper.meta.arxiv.isEmpty {
                         // "Remake Reading View…" asks first (it replaces the one there is)
                         Button { askRemake() } label: { Label(RemakeReadingView.title([paperID], model: model), systemImage: "wand.and.stars") }
@@ -421,6 +428,9 @@ struct ReaderView: View {
             .presentationDetents([.medium, .large])
         }
         .onChange(of: paper?.annotationCount) { refreshHighlights() }
+        .task(id: "\(pdfURL?.path ?? "")|\(paper?.hasEpub == true)") {
+            if let pdfURL, paper?.hasEpub != true { scannedPDF = await TextRecognition.isScanned(pdfURL) } else { scannedPDF = false }
+        }
         .sheet(isPresented: $organizing) { OrganizeView(ids: [paperID]).environmentObject(model).environment(\.libraryUndo, undoManager) }
         .sheet(isPresented: $editing) { MetadataEditor(paperID: paperID).environmentObject(model).environment(\.libraryUndo, undoManager) }
         .sheet(isPresented: $showContents) {
@@ -1134,7 +1144,28 @@ struct ReaderView: View {
             model.reload()
             remaking = nil
             let note = ok ? (had ? "Reading view remade." : "Reading view ready.")
-                : had ? "Couldn’t make the reading view again; the current one is kept." : "No open full text found for this paper."
+                : had ? "Couldn’t make the reading view again; the current one is kept."
+                : scannedPDF ? "This PDF is a scanned image with no text. Choose Recognize Text in the ⋯ menu to read its pages on this iPhone or iPad."
+                : "No open full text found for this paper."
+            remakeNote = note
+            try? await Task.sleep(for: .seconds(scannedPDF && !ok ? 10 : 6))
+            if remakeNote == note { remakeNote = nil }
+        }
+    }
+
+    /// Recognize Text: the scanned PDF's pages read on this device (Vision), page by page, then
+    /// its reading view made from the text; it is shown when it's there (`luntaReadingViewMade`).
+    private func recognizeText() {
+        remakeNote = nil
+        chromeHidden = false
+        remaking = "Recognizing text…"
+        Task {
+            let ok = await model.recognizeText(paperID) { done, pages in
+                remaking = done < pages ? "Recognizing text: page \(done) of \(pages)…" : "Making the reading view…"
+            }
+            model.reload()
+            remaking = nil
+            let note = ok ? "Reading view ready, made from the recognized text." : "Couldn’t recognize text in this PDF."
             remakeNote = note
             try? await Task.sleep(for: .seconds(6))
             if remakeNote == note { remakeNote = nil }
