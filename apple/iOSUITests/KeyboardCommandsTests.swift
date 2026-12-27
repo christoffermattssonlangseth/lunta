@@ -145,6 +145,10 @@ final class KeyboardCommandsTests: XCTestCase {
         launch()
         waitForReader()
         XCTAssertTrue(probe.waitForExistence(timeout: 5), "no scene probe")
+        // (the paper opened counts as read once its page is touched)
+        let before0 = Int(field("read")) ?? -1
+        app.webViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        expect("read", "\(before0 + 1)", "a touch on the page didn't mark the paper being read read")
         let read = Int(field("read")) ?? -1, starred = Int(field("starred")) ?? -1
         XCTAssertGreaterThanOrEqual(read, 0, "the probe doesn't count papers read: “\(probe.label)”")
 
