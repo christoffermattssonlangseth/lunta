@@ -58,6 +58,8 @@ final class PDFHighlighter: ObservableObject {
     /// Right-click ▸ Change Color (Mac): the highlight's current colour (nil: unknown), and the change.
     var currentColor: (String) -> HighlightColor? = { _ in nil }
     var onRecolor: (String, HighlightColor) -> Void = { _, _ in }
+    /// Right-click ▸ Translate (Mac): the selected text and where it is in the view (top left 0, 0).
+    var onTranslate: ((String, CGRect?) -> Void)?
 
     /// The highlight drawn at a point in the view (its id).
     func highlightID(at point: CGPoint) -> String? {
@@ -234,9 +236,9 @@ private final class ClickablePDFView: PDFView {
     private var swallowUp = false
     weak var highlighter: PDFHighlighter?
 
-    /// Right-click on a highlight: Change Color for it.
+    /// Right-click on a highlight: Change Color for it. On selected text: Translate.
     override func menu(for event: NSEvent) -> NSMenu? {
-        let menu = super.menu(for: event)
+        let menu = addTranslate(to: super.menu(for: event))
         guard let h = highlighter, let id = MainActor.assumeIsolated({ h.highlightID(at: convert(event.locationInWindow, from: nil)) }) else { return menu }
         let menu2 = menu ?? NSMenu()
         let current = MainActor.assumeIsolated { h.currentColor(id) }
@@ -258,6 +260,29 @@ private final class ClickablePDFView: PDFView {
     @objc private func recolor(_ sender: NSMenuItem) {
         guard let p = sender.representedObject as? [String], p.count == 2, let c = HighlightColor(rawValue: p[1]) else { return }
         MainActor.assumeIsolated { highlighter?.onRecolor(p[0], c) }
+    }
+
+    /// Translate for the selected text, on the device (Translate.swift); the system's own item goes.
+    private func addTranslate(to menu: NSMenu?) -> NSMenu? {
+        let text = currentSelection?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !text.isEmpty, MainActor.assumeIsolated({ highlighter?.onTranslate != nil }) else { return menu }
+        let m = menu ?? NSMenu()
+        removeSystemTranslate(from: m)
+        let item = NSMenuItem(title: "Translate", action: #selector(translateSelection), keyEquivalent: "")
+        item.target = self; item.identifier = luntaTranslateItem
+        m.insertItem(.separator(), at: 0)
+        m.insertItem(item, at: 0)
+        return m
+    }
+
+    @objc private func translateSelection() {
+        guard let sel = currentSelection, let text = sel.string else { return }
+        var rect: CGRect?
+        if let page = sel.pages.first {
+            let r = convert(sel.bounds(for: page), from: page).intersection(bounds)
+            if !r.isNull, !r.isEmpty { rect = isFlipped ? r : CGRect(x: r.minX, y: bounds.height - r.maxY, width: r.width, height: r.height) }
+        }
+        MainActor.assumeIsolated { highlighter?.onTranslate?(text, rect) }
     }
 
     private var trackingSelection = false

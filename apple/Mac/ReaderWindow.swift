@@ -135,6 +135,7 @@ struct ReaderWindow: View {
                         HStack(spacing: 0) {
                             EpubWebView(url: chapters?.url ?? URL(fileURLWithPath: book.combined), readAccess: URL(fileURLWithPath: book.dir),
                                         fontScale: fontScale, theme: theme, paged: paged, findBar: find.shown, scrollRequest: scrollRequest, controller: controller) { id in current = id }
+                                .readerTranslation(controller)   // Translate in the selection menu (Translate.swift)
                                 .safeAreaInset(edge: .bottom) {
                                     if listening { NarrationBar(narrator: narrator) { stopListening() } }
                                 }
@@ -353,6 +354,10 @@ struct ReaderWindow: View {
             ask.selection = { [weak controller] in await controller?.selectedText() }
             wireAskToPaper(ask, controller, inReadingView: mode == .reading)
             pdfFinder.highlighter = pdfHighlights
+            pdfHighlights.onTranslate = { text, rect in
+                guard let t = TranslationRequest.trimmed(text) else { return }
+                controller.translation = TranslationRequest(text: t, source: .pdf, rect: rect)
+            }
             position.onSettled = { [weak find] in find?.pageSettled() }
             // warm up the natural voice so Listen starts right away
             if KokoroLive.shared.installed { Task { _ = await KokoroLive.shared.start() } }
@@ -405,6 +410,7 @@ struct ReaderWindow: View {
             PDFReader(url: url, paperID: paperID, highlighter: pdfHighlights, onEdit: { editingAnnotation = $0 }, onNote: { noteDraft = $0 },
                       highlightModeColor: highlightMode ? hlColor : nil, onExitHighlightMode: { highlightMode = false })
                 .id(pdfArrived)
+                .readerTranslation(controller, source: .pdf)   // Translate in the PDF's menu (Translate.swift)
         } else if model.paper(paperID)?.hasPdf == true, let pdfProblem {
             ContentUnavailableView {
                 Label("PDF Not Downloaded", systemImage: "icloud.slash")

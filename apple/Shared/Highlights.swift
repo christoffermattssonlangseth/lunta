@@ -1411,7 +1411,12 @@ final class ReaderWebView: WKWebView {
         explain.target = self
         let cited = NSMenuItem(title: "Copy with Citation", action: #selector(copyWithCitation), keyEquivalent: "")
         cited.target = self
+        // on the device, in Apple's translation popover (Translate.swift); the system's own item goes
+        removeSystemTranslate(from: menu)
+        let translate = NSMenuItem(title: "Translate", action: #selector(translateSelection), keyEquivalent: "")
+        translate.target = self; translate.identifier = luntaTranslateItem
         menu.insertItem(.separator(), at: 0)
+        menu.insertItem(translate, at: 0)
         menu.insertItem(cited, at: 0)
         menu.insertItem(explain, at: 0)
         menu.insertItem(note, at: 0)
@@ -1448,6 +1453,7 @@ final class ReaderWebView: WKWebView {
     @objc private func addNote() { controller?.onMenu?(.note) }
     @objc private func explainSelection() { controller?.onMenu?(.explain) }
     @objc private func copyWithCitation() { controller?.copySelectionWithCitation() }
+    @objc private func translateSelection() { controller?.translateSelection() }
 }
 #else
 final class ReaderWebView: WKWebView {
@@ -1505,7 +1511,17 @@ final class ReaderWebView: WKWebView {
         let cited = UIAction(title: "Copy with Citation", image: UIImage(systemName: "quote.opening")) { [weak self] _ in
             self?.controller?.copySelectionWithCitation()
         }
-        var items: [UIMenuElement] = [hl, note, explain, colors, cited]
+        // on the device, in Apple's translation popover (Translate.swift); the system's own Translate goes
+        let translate = UIAction(title: "Translate", image: UIImage(systemName: "translate")) { [weak self] _ in
+            self?.controller?.translateSelection()
+        }
+        builder.replaceChildren(ofMenu: .lookup) { children in
+            children.filter { e in
+                let sel = (e as? UICommand).map { NSStringFromSelector($0.action).lowercased() } ?? ""
+                return !sel.contains("translate") && !((e as? UIMenu)?.title ?? (e as? UIAction)?.title ?? (e as? UICommand)?.title ?? "").hasPrefix("Translate")
+            }
+        }
+        var items: [UIMenuElement] = [hl, note, explain, colors, cited, translate]
         // a passage running over the page's end: highlight from here to the word tapped next
         if controller?.onHighlightTo != nil {
             items.append(UIAction(title: "Highlight to…", image: UIImage(systemName: "arrow.right.to.line")) { [weak self] _ in
