@@ -547,7 +547,8 @@ final class StyrmanPinner: NSObject, URLSessionTaskDelegate, @unchecked Sendable
 
 /// The app token: this device only, readable after the first unlock (so a reconnect works with the screen locked).
 enum StyrmanKeychain {
-    private static let service = "com.cmlangseth.lunta.styrman"
+    /// Lunta's item; a test driver sets its own before anything else, so it never touches the app's pairing
+    nonisolated(unsafe) static var service = "com.cmlangseth.lunta.styrman"
     private static let account = "app-token"
 
     private static func base(_ dataProtection: Bool) -> [String: Any] {
