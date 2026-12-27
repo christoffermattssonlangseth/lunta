@@ -363,6 +363,7 @@ struct ListMoreMenu: View {
             }
             Button("Outline from Highlights…", systemImage: "list.bullet.indent") { model.outlineOfList() }
                 .disabled(model.papers.isEmpty)
+            Button("Selected Publications…", systemImage: "list.number") { SelectedPublicationsUI.shared.open() }
         } label: { Label("More", systemImage: "ellipsis.circle") }
         .accessibilityIdentifier("library.more")
     }

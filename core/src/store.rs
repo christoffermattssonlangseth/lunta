@@ -62,6 +62,10 @@ pub enum OpKind {
     /// wins. Older versions skip this op (they show the paper as before); deleting it for good
     /// is `DeletePaper`, which they know.
     SetTrashed { paper: String, trashed: bool },
+    /// The researcher's contribution to a paper of theirs, for selected-publications lists
+    /// ("I designed the study and wrote the first draft"; `selected`). Empty: none. The latest
+    /// wins; older versions skip this op.
+    SetContribution { paper: String, text: String },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -124,6 +128,8 @@ pub struct State {
     /// (nor their annotations in `annotations`, nor their checks, BibTeX fields or citation
     /// keys), so every list, count, search, folder, export and lookup leaves them out.
     pub trashed: BTreeMap<String, TrashedState>,
+    /// Paper id -> the researcher's contribution statement (`SetContribution`).
+    pub contributions: BTreeMap<String, String>,
 }
 
 impl State {
@@ -151,6 +157,7 @@ impl State {
                 self.annotations.remove(paper);
                 self.updates.remove(paper);
                 self.bib_fields.remove(paper);
+                self.contributions.remove(paper);
                 self.deleted.insert(paper.clone());
             }
             OpKind::SetRead { paper, read } => {
@@ -254,6 +261,16 @@ impl State {
                     p.trashed = if *trashed { Some(op.at) } else { None };
                 }
             }
+            OpKind::SetContribution { paper, text } => {
+                if !self.papers.contains_key(paper) {
+                    return;
+                }
+                if text.trim().is_empty() {
+                    self.contributions.remove(paper);
+                } else {
+                    self.contributions.insert(paper.clone(), text.clone());
+                }
+            }
         }
     }
 
@@ -273,6 +290,7 @@ impl State {
             let annotations = self.annotations.remove(&id).unwrap_or_default();
             self.updates.remove(&id);
             self.bib_fields.remove(&id);
+            self.contributions.remove(&id);
             self.trashed.insert(id, TrashedState { paper, at, annotations });
         }
         self.assign_cite_keys();

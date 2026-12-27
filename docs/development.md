@@ -829,6 +829,34 @@ edits and deletes, user keys, two library instances syncing through copied logs)
 `cargo test bibtex_long_author_lists` and `cargo test proceedings_titles` in `core` (types, capitals,
 subtitles, braces, author lists, the .bib import with stand-in lookups: DOI, given names and own fields kept).
 
+### Selected publications (grants, CVs)
+
+**Selected Publications…** (Mac: File menu and a paper's menu; iPhone, iPad: the list's ⋯ menu and a
+selection's menu) makes the numbered list a grant application asks for: up to N of your papers (N set
+in the sheet, 5 to start), in the order you give, in a built-in citation style, your name in bold, and
+an optional contribution statement under each. Copy (formatted text: RTF and HTML with plain text
+beside them), Copy as Markdown, Copy as Plain Text, or Save for Word… (an .html file Word, Pages and
+Google Docs open as a numbered list). The core makes all three (`core/src/selected.rs`,
+`selected_publications`, `Library::selected_publications`); the apps only show and copy them.
+
+- **Your name** is kept in the device's settings (user defaults `selectedPublicationsName`), never
+  in the library, not synced and never sent anywhere; other forms of it go after a semicolon
+  ("Anna Svensson; A. K. Svensson"). An author is you when the last word of the family name is the
+  same (accents, case and hyphens aside: "Müller-Lüdenscheidt", "Mattsson Langseth") and, where both
+  have given names, the first initial. **Add One of Your Papers** lists the library's papers by that
+  name (`Library::papers_by_author`), newest first.
+- **Bold.** The citation is formatted twice, the second time with a stand-in for you; where the two
+  differ is your name as that style writes it ("Langseth, C. M.", "Langseth CM", "C. M. Langseth"),
+  so every style works without knowing its name forms. A style that shortens the list past you ("et
+  al.") gets "[**Christoffer M. Langseth**, author 12 of 30]" after it. Papers whose authors don't
+  include the name are reported (`not_found`) and shown without bold.
+- **Contribution statements** are kept per paper in the log (op `set_contribution`, the latest
+  wins, empty: none; older versions skip it), so they sync and are there for the next application;
+  they go with the paper to Recently Deleted and back.
+
+Tests: `cargo test selected` in `core` (bold in all 12 styles, accents and variants, a name cut by
+et al., statements, HTML escaping, syncing). Not yet on Windows, Linux or Android.
+
 ## Checks against the published record
 
 Lunta proposes, the researcher decides: these checks report and suggest; the library changes only

@@ -377,6 +377,7 @@ struct LuntaCommands: Commands {
             Button("Make Missing Reading Views") { Task { await model?.makeReadingViews() } }
             Divider()
             Button("Outline from Highlights…") { model?.outlineOfList() }
+            Button("Selected Publications…") { SelectedPublicationsUI.shared.open() }
         }
     }
 
