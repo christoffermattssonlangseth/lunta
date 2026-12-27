@@ -695,6 +695,7 @@ struct PaperDetail: View {
                 actions
                 if let note { Text(note).font(.callout).foregroundStyle(.secondary) }
                 FreeToReadNote(paper: paper)
+                LibraryAccessRow(paper: paper)   // LibraryAccessViews.swift
                 if !paper.meta.abstractText.isEmpty {
                     Card(title: "Abstract") {
                         Text(paper.meta.abstractText).textSelection(.enabled).lineSpacing(4)
