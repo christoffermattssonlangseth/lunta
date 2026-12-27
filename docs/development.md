@@ -533,33 +533,57 @@ Keychain, the WebSocket) and `apple/Shared/AgentPanel.swift` (the panel, the pai
 Pairing, once per device: Connect to Your Mac… makes a PKCE verifier (32 random bytes, base64url) and opens
 `styrman://pair-app?app=lunta&dir=<folder>&challenge=<base64url(SHA-256(verifier))>&callback=lunta://styrman-paired`
 (every value percent-encoded; `dir` is the folder's absolute path on the Mac, `~/Lunta Agent` on iPhone and iPad,
-which Styrman's daemon expands on the Mac). Styrman asks the owner to allow it and opens
-`lunta://styrman-paired?code=…&mac=…&pin=…&dir=…`. Lunta takes that link only while it is waiting for one (ten minutes,
+which Styrman's daemon expands against its own home on the Mac; Lunta never expands it, and makes no link for a bare
+`~`, `~user` or a relative path). Styrman asks the owner to allow it and opens
+`lunta://styrman-paired?code=…&mac=…&pin=…&dir=…` (`dir`: the canonical absolute folder; `dir_display` is read too if
+a link has it). Lunta takes that link only while it is waiting for one (ten minutes,
 once), POSTs `{code, verifier}` to `<mac>/v1/app/pair` and keeps the token it gets in the Keychain (this device only,
-after first unlock); the Mac's address, the certificate pin and the folder go in UserDefaults (`styrmanMac`,
-`styrmanPin`, `styrmanDir`, `styrmanHost`). The token is never in a URL or a log. Disconnect (in the panel's menu, in
-Set Up with Styrman… on the Mac, in Viewer Options on iPhone and iPad) forgets it; the Mac lists Lunta under Styrman's
-devices until it is revoked there (`styr devices revoke`).
+after first unlock); the Mac's address, the certificate pin, the folder, the pairing's id and the agents it may run
+go in UserDefaults (`styrmanMac`, `styrmanPin`, `styrmanDir`, `styrmanHost`, `styrmanDirShown`, `styrmanPairingID`,
+`styrmanAgents`). The token is never in a URL or a log. A failed exchange says why in plain words: 403, the code
+expired (2 minutes) or was used; 400, the folder no longer qualifies; 429, pairing paused for a minute. Disconnect (in
+the panel's menu, in Set Up with Styrman… on the Mac, in Viewer Options on iPhone and iPad) forgets it; an app can't
+revoke its own token, so the dialog says the Mac lists Lunta (app) · ~/Lunta Agent with Styrman's devices until it is
+revoked there (`styr devices revoke <end of the id>`).
 
 Connection: `GET <mac>/v1/app/ws` with `Authorization: Bearer <token>`, `hello {api: 1}` first, then `list`, `start`,
-`send`, `answer`, `stop`, `subscribe {after_seq}`. It is open while a panel is on screen (and 45 seconds after),
+`send`, `answer` (a question's answers: the chosen label, or a list of labels for a multiple choice), `stop`,
+`subscribe {after_seq}`, `unsubscribe`. The agent picker offers only the agents in the pairing's (and hello's)
+`agents`. An `unsubscribed {session, message}` (the agent left the folder, the session isn't shared, rights changed)
+says so in the panel and stops resubscribing that session until a `list` shows it again, then it resumes from the last
+seq. A `session` update without a title keeps the title it had. A `queued` start says it waits for usage. It is open while a panel is on screen (and 45 seconds after),
 reconnects with backoff (1 to 30 s) and subscribes the open session again after the last seq it has, so nothing shows
 twice. The Mac's address is plain `http://<mac>.<tailnet>.ts.net:<port>` over Tailscale (hence the ATS exception for
 `ts.net` in project.yml); when Styrman sends a `pin` (SHA-256, hex, of a TLS listener's certificate, as Styrman's own
 app computes it), a self-signed certificate with exactly that fingerprint is trusted on that host, and anything else
-gets the system's checks. A 401 or 403 means the pairing was removed: the panel offers to connect again.
+gets the system's checks. Revoking (Styrman's devices, `styr devices revoke`, or in team mode the person who allowed it
+losing access) closes the socket and the reconnect gets 401 or 403: Lunta forgets the pairing at once (the Keychain item
+too), the Agent items go away, and a panel still open says the pairing was removed there, with Connect to Your Mac…. A
+429 waits at least 10 seconds before the next try. A socket closed for a team change reconnects as usual.
+
+Only once paired are there Agent items (the readers' menus, Window › Agent), so there is never an empty panel. Without
+a pairing, where Styrman is installed, the short checklist and Connect to Your Mac… are only in Set Up with Styrman…
+(Mac) and Viewer Options › Agent on Your Mac (iPhone and iPad); without Styrman, nothing mentions it. A paper kept away
+from AI opens the panel without naming the paper in the composer.
 
 What it can reach: Styrman binds the token to that one folder and to Claude and Codex. Lunta can list, read, start,
 steer, answer and stop sessions there (including ones started from the Styrman app in that folder), and nothing else
 of Styrman (other folders, jobs, settings, files). The agents themselves have only what the folder allows: Lunta's
 tools through lunta-mcp, as in the table above. Tool events arrive as one-line summaries; approvals and questions
-come as cards (they also still go to the Styrman app). In replies, `lunta://open?id=…[&highlight=…]` opens the paper
+come as cards (they also still go to the Styrman app); an approval with no `choices` (mail access, a goal's review
+reserve) says to answer it on the phone. Images and PDFs the agent showed (`file` events) open in Quick Look, fetched
+with the token from `/v1/app/file/…` on the paired Mac only. Error codes (`denied`, `not_found`, `bad_request`,
+`rate_limited`, `storage_full`, `failed`, `unsupported_api`) become one plain line. In replies, `lunta://open?id=…[&highlight=…]` opens the paper
 (in the reader, at the highlight); web links open in the browser; other links are not followed.
 
 Tests: `node --test apple/styrman-tests/` also compiles `StyrmanWire.swift` with a Swift driver
 (`apple/styrman-tests/swift/StyrmanWireTests.swift`): the PKCE challenge for RFC 7636's verifier, the pairing link's
 encoding, the callback, every client message, sample server messages (unknown types and kinds ignored) and the
-transcript (deltas, a finalising message, tool rows updated in place, events seen before dropped on resume).
+transcript (deltas, a finalising message, tool rows updated in place, events seen before dropped on resume). It also
+reads `apple/styrman-tests/fixtures/apps-v1.json`, every JSON example in Styrman's `docs/apps.md` as written: Lunta's
+messages must equal the doc's, every server message must decode to something Lunta knows, and the doc's events must
+make the expected conversation; plus revoke, 429, pairing failures, `unsubscribed` and the file URL guard.
+
 ### Keep Away from AI
 
 For confidential papers, such as a manuscript under review: **Keep Away from AI** in a paper's menu (Mac: the library's

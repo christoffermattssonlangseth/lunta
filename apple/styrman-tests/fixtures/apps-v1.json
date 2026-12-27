@@ -1,0 +1,312 @@
+{
+"source": "Styrman docs/apps.md (branch styrman/batch1227, 3eccd7a0, 26 Dec 2026): every JSON example, as written, in order",
+"messages": [
+{
+"code": "K7M2Q9X4RT",
+"verifier": "<verifier>"
+},
+{
+"token": "sa1.01JH…",
+"api": 1,
+"app": "lunta",
+"dir": "/Users/me/Lunta Agent",
+"agents": [
+"claude",
+"codex"
+],
+"id": "01JH…"
+},
+{
+"type": "approve_app_pairing",
+"app": "lunta",
+"dir": "~/Lunta Agent",
+"challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+"callback": "lunta://styrman-paired"
+},
+{
+"type": "app_pairing_code",
+"app": "lunta",
+"code": "K7M2Q9X4RT",
+"mac_url": "http://my-mac.tail1234.ts.net:4719",
+"pin": "ab12…",
+"dir": "/Users/me/Lunta Agent",
+"dir_display": "~/Lunta Agent",
+"callback_url": "lunta://styrman-paired?code=K7M2Q9X4RT&mac=…&pin=…&dir=…",
+"expires_ms": 1798300000000,
+"host": "my-mac"
+},
+{
+"type": "list_apps"
+},
+{
+"type": "revoke_app",
+"id": "01JH…"
+},
+{
+"type": "apps",
+"apps": [
+{
+"id": "01JH…",
+"name": "Lunta (app) · ~/Lunta Agent",
+"created_ms": 1798300000000,
+"last_seen_ms": 1798300500000
+}
+]
+},
+{
+"type": "hello",
+"api": 1
+},
+{
+"type": "list"
+},
+{
+"type": "subscribe",
+"session": "01JH…",
+"after_seq": 42
+},
+{
+"type": "unsubscribe",
+"session": "01JH…"
+},
+{
+"type": "start",
+"agent": "claude",
+"prompt": "Summarize the new papers",
+"attachments": [],
+"id": "s1"
+},
+{
+"type": "send",
+"session": "01JH…",
+"text": "Use the PDF too",
+"attachments": [
+{
+"upload": "20261226-101500-paper.pdf"
+}
+],
+"id": "m1"
+},
+{
+"type": "answer",
+"request": "01JR…",
+"decision": "allow",
+"id": "a1"
+},
+{
+"type": "answer",
+"request": "01JR…",
+"decision": "deny",
+"note": "Don't touch the bibliography"
+},
+{
+"type": "answer",
+"request": "01JR…",
+"decision": "allow",
+"answers": {
+"Which paper?": "Lee 2021"
+}
+},
+{
+"type": "stop",
+"session": "01JH…"
+},
+{
+"type": "hello",
+"api": 1,
+"features": [
+"list",
+"start",
+"send",
+"answer",
+"stop",
+"subscribe",
+"attachments",
+"files"
+],
+"app": "lunta",
+"dir": "/Users/me/Lunta Agent",
+"agents": [
+"claude",
+"codex"
+],
+"host": "my-mac"
+},
+{
+"type": "sessions",
+"sessions": [
+{
+"id": "01JH…",
+"agent": "claude",
+"title": "Summarize papers",
+"status": "waiting",
+"updated": 1798300000000,
+"last_seq": 57
+}
+]
+},
+{
+"type": "session",
+"session": {
+"id": "01JH…",
+"agent": "claude",
+"status": "working",
+"updated": 1798300001000,
+"last_seq": 58
+}
+},
+{
+"type": "subscribed",
+"session": "01JH…",
+"last_seq": 57
+},
+{
+"type": "unsubscribed",
+"session": "01JH…",
+"message": "Not allowed: that session isn't in this app's folder."
+},
+{
+"type": "started",
+"session": "01JH…",
+"id": "s1"
+},
+{
+"type": "queued",
+"message": "Claude is out of usage until 14:00",
+"id": "s1"
+},
+{
+"type": "sent",
+"session": "01JH…",
+"queued": false,
+"id": "m1"
+},
+{
+"type": "answered",
+"request": "01JR…",
+"id": "a1"
+},
+{
+"type": "stopped",
+"session": "01JH…"
+},
+{
+"type": "error",
+"code": "denied",
+"message": "Not allowed: that session isn't in this app's folder.",
+"id": "m1"
+},
+{
+"type": "event",
+"session": "01JH…",
+"seq": 58,
+"at_ms": 1798300001000,
+"kind": "status",
+"status": "working"
+},
+{
+"type": "event",
+"session": "01JH…",
+"seq": 59,
+"at_ms": 1798300001100,
+"kind": "text_delta",
+"message": "msg_1",
+"text": "Reading "
+},
+{
+"type": "event",
+"session": "01JH…",
+"seq": 60,
+"at_ms": 1798300001200,
+"kind": "message",
+"role": "assistant",
+"text": "Reading the PDFs.",
+"message": "msg_1"
+},
+{
+"type": "event",
+"session": "01JH…",
+"seq": 61,
+"at_ms": 1798300001300,
+"kind": "tool",
+"call": "toolu_1",
+"title": "Run `ls papers`",
+"status": "running"
+},
+{
+"type": "event",
+"session": "01JH…",
+"seq": 62,
+"at_ms": 1798300001400,
+"kind": "approval",
+"request": "01JR…",
+"title": "Run `rm draft.tex`",
+"detail": "rm draft.tex",
+"choices": [
+{
+"decision": "allow",
+"label": "Yes"
+},
+{
+"decision": "deny",
+"label": "No"
+}
+]
+},
+{
+"type": "event",
+"session": "01JH…",
+"seq": 63,
+"at_ms": 1798300001500,
+"kind": "question",
+"request": "01JS…",
+"title": "Which paper?",
+"questions": [
+{
+"question": "Which paper?",
+"header": "Paper",
+"multiSelect": false,
+"options": [
+{
+"label": "Smith 2020",
+"description": ""
+},
+{
+"label": "Lee 2021",
+"description": ""
+}
+]
+}
+]
+},
+{
+"type": "event",
+"session": "01JH…",
+"seq": 64,
+"at_ms": 1798300001600,
+"kind": "resolved",
+"request": "01JR…",
+"outcome": "allow"
+},
+{
+"type": "event",
+"session": "01JH…",
+"seq": 65,
+"at_ms": 1798300001700,
+"kind": "file",
+"file": "a1b2.png",
+"name": "plot.png",
+"mime": "image/png",
+"url": "/v1/app/file/01JH…/a1b2.png"
+},
+{
+"type": "event",
+"session": "01JH…",
+"seq": 66,
+"at_ms": 1798300001800,
+"kind": "turn_end",
+"reason": "end_turn",
+"last_message": "Done."
+}
+]
+}

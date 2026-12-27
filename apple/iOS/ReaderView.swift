@@ -104,6 +104,8 @@ struct ReaderView: View {
     @State private var scrollRequest = ScrollRequest()
     @StateObject private var narrator = Narrator()
     @ObservedObject private var nowPlaying = NowPlaying.shared
+    /// the Agent item comes and goes with the Styrman pairing (AgentAvailability)
+    @ObservedObject private var styrman = StyrmanClient.shared
     @StateObject private var controller = ReaderController()
     @StateObject private var position = PositionKeeper()
     @StateObject private var summary = SummaryMaker()
@@ -476,7 +478,8 @@ struct ReaderView: View {
             .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
         .sheet(isPresented: $agentShown) {
-            AgentPanel(paper: AgentPaper(id: paperID, title: paper?.meta.title ?? "")) { id, highlight in
+            // a paper kept away from AI isn't named to the agent (its title can itself be confidential)
+            AgentPanel(paper: paper?.keepFromAi == true ? nil : AgentPaper(id: paperID, title: paper?.meta.title ?? "")) { id, highlight in
                 agentShown = false
                 if id == paperID {
                     // this paper: the highlight shows here

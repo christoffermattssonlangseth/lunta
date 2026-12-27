@@ -44,9 +44,18 @@ enum StyrmanLinks {
     }
 
     /// `styrman://pair-app?app=lunta&dir=…&challenge=…&callback=lunta://styrman-paired`. `dir` is an absolute path,
-    /// or `~/…` (iPhone and iPad: Styrman's daemon expands it on the Mac).
+    /// or starts with exactly `~/` (iPhone and iPad: Styrman's daemon expands it against its own home on the Mac;
+    /// Lunta never expands it). Nil for a dir Styrman refuses: a bare `~`, `~user`, a relative path.
     static func pairApp(dir: String, challenge: String) -> URL? {
-        URL(string: "styrman://pair-app?app=lunta&dir=\(encode(dir))&challenge=\(encode(challenge))&callback=\(encode(callback))")
+        guard validPairDir(dir) else { return nil }
+        return URL(string: "styrman://pair-app?app=lunta&dir=\(encode(dir))&challenge=\(encode(challenge))&callback=\(encode(callback))")
+    }
+
+    /// docs/apps.md: `dir` is absolute or starts with exactly `~/` (not `~`, not `~user/…`), with a folder after it.
+    static func validPairDir(_ dir: String) -> Bool {
+        if dir.hasPrefix("/") { return dir.count > 1 }
+        if dir.hasPrefix("~/") { return dir.count > 2 }
+        return false
     }
 
     struct Callback: Equatable {
@@ -55,8 +64,10 @@ enum StyrmanLinks {
         var mac: URL
         /// SHA-256 (hex) of the certificate a TLS listener presents, when there is one
         var pin: String?
-        /// The canonical folder the pairing is for
+        /// The canonical folder the pairing is for (absolute, on the Mac)
         var dir: String?
+        /// The folder as Styrman shows it (`~/Lunta Agent`), when the link has it
+        var dirDisplay: String?
     }
 
     /// Reads `lunta://styrman-paired?code=…&mac=…&pin=…&dir=…`; nil for anything else or anything malformed.
@@ -71,7 +82,9 @@ enum StyrmanLinks {
               let scheme = mac.scheme?.lowercased(), ["http", "https", "ws", "wss"].contains(scheme),
               let host = mac.host, !host.isEmpty, mac.user == nil, mac.password == nil
         else { return nil }
-        return Callback(code: code, mac: mac, pin: value("pin")?.lowercased(), dir: value("dir"))
+        // dir must be absolute when present (the daemon's canonical path); anything else is ignored
+        let dir = value("dir").flatMap { $0.hasPrefix("/") ? $0 : nil }
+        return Callback(code: code, mac: mac, pin: value("pin")?.lowercased(), dir: dir, dirDisplay: value("dir_display"))
     }
 
     /// The Mac's HTTP base (for POST /v1/app/pair): ws → http, wss → https, no path.
@@ -96,6 +109,17 @@ enum StyrmanLinks {
     }
 
     static func pairURL(_ mac: URL) -> URL? { httpBase(mac)?.appendingPathComponent("v1/app/pair") }
+
+    /// A `file` event's `url` (`/v1/app/file/<session>/<file>`) on the paired Mac. Nil for anything else: an absolute
+    /// URL to another host or a path outside /v1/app/file/ never gets the token.
+    static func fileURL(_ mac: URL, _ url: String) -> URL? {
+        guard let base = httpBase(mac), url.hasPrefix("/v1/app/file/"), !url.contains(".."), !url.contains("//"),
+              var c = URLComponents(url: base, resolvingAgainstBaseURL: false),
+              let p = URLComponents(string: url) else { return nil }
+        c.percentEncodedPath = p.percentEncodedPath
+        c.query = nil
+        return c.url
+    }
 
     /// `lunta://open?id=<paper>`
     static func paper(_ id: String) -> String { "lunta://open?id=\(encode(id))" }
@@ -134,12 +158,68 @@ struct StyrmanPairRequest: Codable, Equatable {
     var verifier: String
 }
 
+/// `POST /v1/app/pair`'s answer: `{token, api, app, dir, agents, id}`. `id` is the pairing as Styrman lists it with
+/// its devices (`styr devices revoke <id>`).
 struct StyrmanPairResponse: Codable, Equatable {
     var token: String
     var api: Int
     var dir: String?
     var app: String?
+    var agents: [String]?
     var id: String?
+}
+
+/// What Lunta says when `POST /v1/app/pair` fails (docs/apps.md: 403 for a wrong, used or expired code or a
+/// verifier that doesn't match, which uses the code up; 400 when the folder stopped qualifying; 429 after too many
+/// wrong codes, for a minute). Plain words; the server's own message only where it says more than the status.
+enum StyrmanPairFailure {
+    static func message(status: Int, body: Data?) -> String {
+        let server = body.flatMap(StyrmanErrorBody.message)
+        switch status {
+        case 403:
+            return "Styrman's pairing code had expired or was already used (it lasts 2 minutes). Choose Connect to Your Mac… again."
+        case 400:
+            return "Your Mac no longer accepts the agent folder" + (server.map { ": \($0)" } ?? ".")
+                + " On the Mac, open Lunta › Set Up with Styrman… and check the folder, then connect again."
+        case 429:
+            return "Styrman is pausing pairings for a minute after too many tries. Wait a minute, then connect again."
+        case 401:
+            return "Your Mac refused the pairing. Choose Connect to Your Mac… again."
+        default:
+            if let server { return server }
+            return status == 0 ? "Your Mac didn't answer. Try again." : "Your Mac refused the pairing (\(status)). Try again."
+        }
+    }
+}
+
+/// An error body from Styrman: `{message}` (or `{error}`); the phone protocol's `{type: error, id: app-pairing,
+/// message}` reads the same way.
+enum StyrmanErrorBody {
+    static func message(_ data: Data) -> String? {
+        guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        let m = (o["message"] as? String) ?? (o["error"] as? String)
+        return m?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? m : nil
+    }
+}
+
+/// What a failed or closed connection means. docs/apps.md: a revoked token stops working at once and its sockets
+/// close, so the reconnect is refused (401, or 403 when, in team mode, the person who allowed the pairing lost
+/// access): Lunta unpairs. A socket closed because people, roles or workspaces changed reconnects as usual.
+enum StyrmanSocketFailure: Equatable {
+    /// Revoked (or the person's access is gone): forget the pairing.
+    case revoked
+    /// 429: wait longer before the next try.
+    case rateLimited
+    /// Anything else (Mac asleep, network, a closed socket): reconnect with backoff.
+    case retry
+
+    static func classify(httpStatus: Int?) -> StyrmanSocketFailure {
+        switch httpStatus {
+        case 401, 403: return .revoked
+        case 429: return .rateLimited
+        default: return .retry
+        }
+    }
 }
 
 // MARK: messages to the Mac
@@ -155,7 +235,7 @@ enum StyrmanClientMessage {
     case list
     case start(agent: AgentKind, prompt: String, id: String?)
     case send(session: String, text: String, id: String?)
-    case answer(request: String, decision: AgentDecision, note: String?, answers: [String: String]?, session: String?)
+    case answer(request: String, decision: AgentDecision, note: String?, answers: [String: AgentAnswer]?, session: String?)
     case stop(session: String)
     case subscribe(session: String, afterSeq: UInt64?)
     case unsubscribe(session: String)
@@ -177,7 +257,7 @@ enum StyrmanClientMessage {
         case let .answer(request, decision, note, answers, session):
             var o: [String: Any] = ["type": "answer", "request": request, "decision": decision.rawValue]
             if let note, !note.isEmpty { o["note"] = note }
-            if let answers, !answers.isEmpty { o["answers"] = answers }
+            if let answers, !answers.isEmpty { o["answers"] = answers.mapValues(\.json) }
             if let session { o["session"] = session }
             return o
         case let .stop(session): return ["type": "stop", "session": session]
@@ -198,6 +278,18 @@ enum StyrmanClientMessage {
 
 enum AgentDecision: String, Codable { case allow, deny }
 
+/// An answer to one of the agent's questions: the chosen label, or a list of labels (a multiple choice).
+enum AgentAnswer: Equatable {
+    case label(String)
+    case labels([String])
+    var json: Any {
+        switch self {
+        case .label(let l): return l
+        case .labels(let ls): return ls
+        }
+    }
+}
+
 // MARK: messages from the Mac
 
 struct AgentSession: Identifiable, Equatable {
@@ -212,6 +304,14 @@ struct AgentSession: Identifiable, Equatable {
     var lastSeq: UInt64
 
     var agentName: String { AgentKind(rawValue: agent)?.name ?? agent.capitalized }
+
+    /// A `session` update (docs/apps.md: it may leave out the title): what it leaves out keeps its old value.
+    func updated(with new: AgentSession) -> AgentSession {
+        var s = new
+        if s.title == nil { s.title = title }
+        if s.lastSeq < lastSeq { s.lastSeq = lastSeq }
+        return s
+    }
     var isRunning: Bool { status == "working" || status == "needs_approval" }
     var updatedDate: Date { Date(timeIntervalSince1970: TimeInterval(updated) / 1000) }
 }
@@ -219,6 +319,23 @@ struct AgentSession: Identifiable, Equatable {
 struct AgentChoice: Equatable {
     var decision: AgentDecision
     var label: String
+}
+
+/// The panel's words for Styrman's error codes (docs/apps.md: denied, not_found, bad_request, rate_limited,
+/// storage_full, failed, unsupported_api); the server's message where it is the clearer one.
+enum StyrmanErrorText {
+    static func text(_ code: String, _ message: String) -> String {
+        let m = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch code {
+        case "denied": return m.isEmpty ? "Styrman didn't allow that for Lunta." : m
+        case "not_found": return "That session or request is gone (it may have ended, or been answered elsewhere)."
+        case "rate_limited": return "Too many at once. Try again in a minute."
+        case "storage_full": return "Styrman's space for Lunta's files is full. Old files are removed after a week; try again later."
+        case "unsupported_api": return "This Lunta is too old for Styrman on your Mac. Update Lunta."
+        case "bad_request": return m.isEmpty ? "Styrman couldn't read Lunta's request. Update Lunta." : m
+        default: return m.isEmpty ? "Something went wrong on your Mac." : m
+        }
+    }
 }
 
 /// One of the agent's questions (Claude's AskUserQuestion).
@@ -245,18 +362,22 @@ struct AgentEvent: Equatable {
         case resolved(request: String, outcome: String)
         case turnEnd(reason: String, lastMessage: String?)
         case status(String)
-        case file(name: String, mime: String, url: String)
+        /// An image or PDF the agent showed (`styr show`): fetch `url` with the token.
+        case file(file: String, name: String, mime: String, url: String)
         /// a kind this Lunta doesn't know: ignored
         case unknown(String)
     }
 }
 
 enum StyrmanServerMessage: Equatable {
-    case hello(api: Int, features: [String], host: String?, dir: String?)
+    case hello(api: Int, features: [String], host: String?, dir: String?, agents: [String]?)
     case sessions([AgentSession])
     case session(AgentSession)
     case event(AgentEvent)
     case subscribed(session: String, lastSeq: UInt64)
+    /// The app may no longer read the session (its agent left the folder, it isn't shared, rights changed):
+    /// subscribe again from the last seq once `list` shows it.
+    case unsubscribed(session: String, message: String)
     case started(session: String, id: String?)
     case queued(message: String, id: String?)
     case sent(session: String, queued: Bool, id: String?)
@@ -275,7 +396,7 @@ enum StyrmanServerMessage: Equatable {
         switch type {
         case "hello":
             return .hello(api: int(o["api"]) ?? 0, features: (o["features"] as? [String]) ?? [],
-                          host: o["host"] as? String, dir: o["dir"] as? String)
+                          host: o["host"] as? String, dir: o["dir"] as? String, agents: o["agents"] as? [String])
         case "sessions":
             return .sessions(((o["sessions"] as? [Any]) ?? []).compactMap { session($0) })
         case "session":
@@ -285,6 +406,9 @@ enum StyrmanServerMessage: Equatable {
         case "subscribed":
             guard let s = o["session"] as? String else { return nil }
             return .subscribed(session: s, lastSeq: uint(o["last_seq"]) ?? 0)
+        case "unsubscribed":
+            guard let s = o["session"] as? String else { return nil }
+            return .unsubscribed(session: s, message: (o["message"] as? String) ?? "")
         case "started":
             guard let s = o["session"] as? String else { return nil }
             return .started(session: s, id: o["id"] as? String)
@@ -343,7 +467,7 @@ enum StyrmanServerMessage: Equatable {
         case "status":
             k = .status(s("status") ?? "")
         case "file":
-            k = .file(name: s("name") ?? "file", mime: s("mime") ?? "", url: s("url") ?? "")
+            k = .file(file: s("file") ?? "", name: s("name") ?? "file", mime: s("mime") ?? "", url: s("url") ?? "")
         default:
             k = .unknown(kind)
         }
@@ -372,6 +496,32 @@ enum StyrmanServerMessage: Equatable {
     }
 }
 
+// MARK: following sessions
+
+/// The sessions a panel follows, and those Styrman stopped sending (`unsubscribed`: the agent left the folder, the
+/// session isn't shared, rights changed). docs/apps.md: subscribe again from the last seq once `list` shows it.
+struct AgentFollowing: Equatable {
+    private(set) var watched: Set<String> = []
+    private(set) var outOfReach: Set<String> = []
+
+    mutating func watch(_ s: String) { watched.insert(s) }
+    /// false when it wasn't watched
+    @discardableResult mutating func unwatch(_ s: String) -> Bool { outOfReach.remove(s); return watched.remove(s) != nil }
+    mutating func lost(_ s: String) { outOfReach.insert(s) }
+    /// Watched and not out of reach: subscribed again after a reconnect.
+    var following: [String] { watched.subtracting(outOfReach).sorted() }
+
+    /// A `sessions` list came: the watched sessions it shows again, to subscribe to (no longer out of reach).
+    mutating func back(in list: [AgentSession]) -> [String] {
+        let ids = Set(list.map(\.id))
+        let back = outOfReach.filter { watched.contains($0) && ids.contains($0) }
+        outOfReach.subtract(back)
+        return back.sorted()
+    }
+
+    mutating func reset() { watched = []; outOfReach = [] }
+}
+
 // MARK: a session's conversation
 
 /// What the chat shows for one session, built from its events in order. Events at or below the last seq seen are
@@ -383,13 +533,13 @@ struct AgentTranscript: Equatable {
         case tool(id: String, title: String, status: String)
         case approval(id: String, title: String, detail: String?, choices: [AgentChoice], outcome: String?)
         case question(id: String, title: String, questions: [AgentQuestion], outcome: String?)
-        case file(id: String, name: String)
+        case file(id: String, name: String, mime: String, url: String)
         case notice(id: String, text: String)
 
         var id: String {
             switch self {
             case .user(let id, _, _), .assistant(let id, _, _), .tool(let id, _, _), .approval(let id, _, _, _, _),
-                 .question(let id, _, _, _), .file(let id, _), .notice(let id, _): return id
+                 .question(let id, _, _, _), .file(let id, _, _, _), .notice(let id, _): return id
             }
         }
     }
@@ -453,8 +603,8 @@ struct AgentTranscript: Equatable {
         case .status(let s):
             if s == "working" || s == "started" { running = true }
             if s == "ended" { running = false }
-        case let .file(name, _, _):
-            items.append(.file(id: "f:\(e.seq)", name: name))
+        case let .file(_, name, mime, url):
+            items.append(.file(id: "f:\(e.seq)", name: name, mime: mime, url: url))
         case .unknown:
             return false
         }

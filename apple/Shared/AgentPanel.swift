@@ -1,13 +1,19 @@
 import SwiftUI
+import QuickLook
 #if os(macOS)
 import AppKit
 #endif
 
-/// Whether Lunta shows the Agent panel at all: only where Styrman is installed, or once this device is paired
-/// with a Mac. Lunta is complete without Styrman (Ask is its own assistant), so without it there is no Agent
-/// item, window or settings row: nothing points at an app the owner doesn't use.
+/// Whether Lunta shows the Agent panel at all. Lunta is complete without Styrman (Ask is its own assistant), so the
+/// Agent items (the readers' menus, Window › Agent) are there only once this device is paired with a Mac: never an
+/// empty panel. Where Styrman is installed but not paired, the way to connect is only where one looks for it (the
+/// Mac's Set Up with Styrman…, the iPhone and iPad's Viewer Options): a short checklist and Connect to Your Mac….
+/// Without Styrman, nothing points at it.
 enum AgentAvailability {
-    @MainActor static var available: Bool { StyrmanClient.shared.pairing != nil || AgentPairingView.hasStyrman() }
+    /// The Agent panel's items: paired with a Mac.
+    @MainActor static var available: Bool { StyrmanClient.shared.pairing != nil }
+    /// The settings row (connect or disconnect): paired, or Styrman is on this device.
+    @MainActor static var offered: Bool { available || AgentPairingView.hasStyrman() }
 }
 
 /// The paper an Agent panel was opened from: its composer starts with a link to it.
@@ -31,7 +37,11 @@ struct AgentPanel: View {
     @State private var confirmingDisconnect = false
     @FocusState private var focused: Bool
 
-    private var agent: AgentKind { AgentKind(rawValue: agentRaw) ?? .claude }
+    private var agent: AgentKind {
+        let allowed = client.pairing?.allowedAgents ?? AgentKind.allCases
+        if let a = AgentKind(rawValue: agentRaw), allowed.contains(a) { return a }
+        return allowed.first ?? .claude
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -66,7 +76,7 @@ struct AgentPanel: View {
         .confirmationDialog("Disconnect from \(client.pairing?.host ?? "your Mac")?", isPresented: $confirmingDisconnect) {
             Button("Disconnect", role: .destructive) { client.unpair() }
         } message: {
-            Text("Lunta forgets this pairing. To use the Agent panel again, connect again and allow it in Styrman.")
+            Text(AgentConnectionSettings.disconnectMessage(client.pairing))
         }
     }
 
@@ -113,7 +123,6 @@ struct AgentPanel: View {
         case .connected: return "\(p.host) · \(p.displayDir)"
         case .connecting, .off: return "Connecting to \(p.host)…"
         case .failed: return "Not connected"
-        case .refused: return "No longer paired"
         }
     }
 
@@ -129,8 +138,6 @@ struct AgentPanel: View {
         switch client.connection {
         case .failed(let why):
             banner(why, button: "Try Again") { client.retry() }
-        case .refused:
-            banner("Your Mac no longer accepts this Lunta (the pairing was removed in Styrman).", button: "Connect Again") { client.unpair() }
         default:
             EmptyView()
         }
@@ -229,12 +236,16 @@ struct AgentPanel: View {
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
             if selected == nil {
-                Picker("Agent", selection: $agentRaw) {
-                    ForEach(AgentKind.allCases) { Text($0.name).tag($0.rawValue) }
+                // only the agents Styrman lets this pairing run
+                let agents = client.pairing?.allowedAgents ?? AgentKind.allCases
+                if agents.count > 1 {
+                    Picker("Agent", selection: $agentRaw) {
+                        ForEach(agents) { Text($0.name).tag($0.rawValue) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .accessibilityLabel("Agent for a new session")
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .accessibilityLabel("Agent for a new session")
             }
             HStack(alignment: .bottom, spacing: 8) {
                 TextField(placeholder, text: $draft, axis: .vertical)
@@ -374,8 +385,8 @@ private struct AgentItemView: View {
             ApprovalCard(request: String(id.dropFirst(2)), session: session, title: title, detail: detail, choices: choices, outcome: outcome)
         case let .question(id, title, questions, outcome):
             QuestionCard(request: String(id.dropFirst(2)), session: session, title: title, questions: questions, outcome: outcome)
-        case let .file(_, name):
-            Label("Showed \(name) (open it in Styrman)", systemImage: "doc.richtext").font(.caption).foregroundStyle(.secondary)
+        case let .file(_, name, mime, url):
+            FileRow(name: name, mime: mime, url: url)
         case let .notice(_, text):
             Label(text, systemImage: "info.circle").font(.caption).foregroundStyle(Color.luntaCopper)
         }
@@ -422,6 +433,9 @@ private struct ApprovalCard: View {
             }
             if let outcome {
                 Text(AgentOutcome.text(outcome)).font(.caption).foregroundStyle(.secondary)
+            } else if choices.isEmpty {
+                // mail access and a goal's review reserve: Styrman takes those answers only on the phone
+                Label("Answer this in Styrman on your phone.", systemImage: "iphone").font(.caption).foregroundStyle(.secondary)
             } else {
                 HStack {
                     ForEach(choices, id: \.label) { c in
@@ -513,14 +527,49 @@ private struct QuestionCard: View {
     }
 
     private func submit() {
-        // question → chosen label (several joined by ", ", as Claude's AskUserQuestion takes them)
-        var answers: [String: String] = [:]
+        // question → the chosen label, or the list of labels for a multiple choice (docs/apps.md)
+        var answers: [String: AgentAnswer] = [:]
         for q in questions {
             let chosen = q.options.map(\.label).filter { picked[q.question]?.contains($0) == true }
-            answers[q.question] = chosen.joined(separator: ", ")
+            answers[q.question] = q.multiSelect ? .labels(chosen) : .label(chosen.first ?? "")
         }
         sent = true
         client.answer(request, in: session, .allow, answers: answers)
+    }
+}
+
+/// An image or PDF the agent showed: fetched from the Mac with the token, then shown in Quick Look.
+private struct FileRow: View {
+    let name: String
+    let mime: String
+    let url: String
+    @ObservedObject private var client = StyrmanClient.shared
+    @State private var preview: URL?
+    @State private var loading = false
+    @State private var failed: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button { open() } label: {
+                HStack(spacing: 6) {
+                    Label("Showed \(name)", systemImage: mime == "application/pdf" ? "doc.richtext" : "photo")
+                    if loading { ProgressView().controlSize(.mini) }
+                }
+            }
+            .buttonStyle(.borderless).font(.caption)
+            .disabled(loading || url.isEmpty || (!client.features.isEmpty && !client.features.contains("files")))
+            .accessibilityHint("Opens the file")
+            if let failed { Text(failed).font(.caption2).foregroundStyle(Color.luntaCopper) }
+        }
+        .quickLookPreview($preview)
+    }
+
+    private func open() {
+        loading = true; failed = nil
+        Task {
+            do { preview = try await client.download(url, name: name) } catch { failed = error.localizedDescription }
+            loading = false
+        }
     }
 }
 
@@ -538,8 +587,10 @@ private enum AgentOutcome {
 
 // MARK: pairing
 
-/// Not paired: what the panel is, and Connect to Your Mac… (opens Styrman's Allow sheet).
+/// Not paired: what the panel is, and Connect to Your Mac… (opens Styrman's Allow sheet). `compact`: the short
+/// checklist for a settings row, without the panel's introduction.
 struct AgentPairingView: View {
+    var compact = false
     @ObservedObject private var client = StyrmanClient.shared
     @Environment(\.openURL) private var openURL
     #if os(macOS)
@@ -549,12 +600,21 @@ struct AgentPairingView: View {
     @State private var needsFolder = false
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Image(systemName: "terminal").font(.system(size: 34)).foregroundStyle(Color.luntaTeal)
-                Text("Claude and Codex on your Mac").font(.title3.weight(.semibold))
-                Text("Chat with Claude or Codex running on your Mac, in your Lunta agent folder. They work on your library with Lunta's tools: they search and read your papers, add notes and tags, and link the papers they mention. Styrman connects Lunta to your Mac.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if compact {
+            content
+        } else {
+            ScrollView { content.padding(20) }.frame(maxHeight: .infinity)
+        }
+    }
+
+    private var content: some View {
+            VStack(alignment: .leading, spacing: compact ? 10 : 14) {
+                if !compact {
+                    Image(systemName: "terminal").font(.system(size: 34)).foregroundStyle(Color.luntaTeal)
+                    Text("Claude and Codex on your Mac").font(.title3.weight(.semibold))
+                    Text("Chat with Claude or Codex running on your Mac, in your Lunta agent folder. They work on your library with Lunta's tools: they search and read your papers, add notes and tags, and link the papers they mention. Styrman connects Lunta to your Mac.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 Text("Lunta can only start and follow sessions in that one folder; Styrman asks you to allow it first, and you can remove it there at any time.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if !styrmanInstalled {
@@ -589,7 +649,6 @@ struct AgentPairingView: View {
                     Text(Self.needs).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(20)
             .onAppear { styrmanInstalled = Self.hasStyrman() }
             #if os(iOS)
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in styrmanInstalled = Self.hasStyrman() }
@@ -597,8 +656,6 @@ struct AgentPairingView: View {
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in styrmanInstalled = Self.hasStyrman() }
             #endif
             .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .frame(maxHeight: .infinity)
     }
 
     @State private var styrmanInstalled = true
@@ -638,7 +695,7 @@ struct AgentPairingView: View {
                 Link(destination: site) { Label("Get Styrman", systemImage: "arrow.up.forward.app") }
                     .buttonStyle(.borderedProminent).tint(.luntaTealFill)
             }
-            Text("No Mac, or rather not? Ask about this Paper (in the same menu) answers with Lunta's own model, or Claude or ChatGPT with your API key.")
+            Text("No Mac, or rather not? Ask about this Paper answers with Lunta's own model, or Claude or ChatGPT with your API key.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -705,16 +762,17 @@ struct AgentConnectionSettings: View {
             .confirmationDialog("Disconnect from \(p.host)?", isPresented: $confirming) {
                 Button("Disconnect", role: .destructive) { client.unpair() }
             } message: {
-                Text("Lunta forgets this pairing. To use the Agent panel again, connect again and allow it in Styrman.")
+                Text(Self.disconnectMessage(p))
             }
         } else {
-            #if os(macOS)
-            Label("The Agent panel (Window › Agent) isn't connected yet.", systemImage: "terminal")
-                .foregroundStyle(.secondary)
-            #else
-            Label("The Agent panel isn't connected to a Mac. Connect from Agent in a paper's ⋯ menu.", systemImage: "terminal")
-                .foregroundStyle(.secondary)
-            #endif
+            // not paired (Styrman is on this device, or this row isn't shown): the checklist and Connect
+            AgentPairingView(compact: true)
         }
+    }
+
+    /// An app can't revoke its own token, so Disconnect forgets it here and says how to remove it on the Mac.
+    static func disconnectMessage(_ p: StyrmanClient.Pairing?) -> String {
+        let id = p?.id.map { " " + $0.suffix(8) } ?? ""
+        return "Lunta forgets this pairing. Styrman on your Mac lists Lunta (app) · \(p?.displayDir ?? "~/Lunta Agent") with its devices until you revoke it there (styr devices revoke\(id)). To use the Agent panel again, connect again and allow it in Styrman."
     }
 }

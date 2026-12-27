@@ -17,14 +17,23 @@ final class StyrmanClient: ObservableObject {
         var dir: String
         /// The Mac's name (from hello; until then from its address)
         var host: String
-        var displayDir: String { StyrmanLinks.displayDir(dir) }
+        /// The folder as Styrman shows it, when it said (`dir_display`)
+        var dirShown: String? = nil
+        /// The pairing's id with Styrman's devices (`styr devices revoke <id>`)
+        var id: String? = nil
+        /// The agents the token may run (pair response, then hello); empty: not said, both
+        var agents: [String] = []
+        var displayDir: String { dirShown ?? StyrmanLinks.displayDir(dir) }
+        /// Claude and/or Codex, as the token allows
+        var allowedAgents: [AgentKind] {
+            let a = AgentKind.allCases.filter { agents.isEmpty || agents.contains($0.rawValue) }
+            return a.isEmpty ? AgentKind.allCases : a
+        }
     }
 
     enum Connection: Equatable {
         case off, connecting, connected
         case failed(String)
-        /// The Mac refused the token (revoked in Styrman's devices, or Styrman reinstalled): pair again.
-        case refused
     }
 
     @Published private(set) var pairing: Pairing?
@@ -43,6 +52,7 @@ final class StyrmanClient: ObservableObject {
 
     // UserDefaults keys (the token is in the Keychain only)
     private static let macKey = "styrmanMac", pinKey = "styrmanPin", dirKey = "styrmanDir", hostKey = "styrmanHost"
+    private static let dirShownKey = "styrmanDirShown", idKey = "styrmanPairingID", agentsKey = "styrmanAgents"
     private static let verifierKey = "styrmanPairVerifier", pairStartedKey = "styrmanPairStarted"
     /// How long a pairing started here waits for Styrman's answer.
     private static let pairingWindow: TimeInterval = 10 * 60
@@ -57,17 +67,22 @@ final class StyrmanClient: ObservableObject {
     private var pinging: Task<Void, Never>?
     /// Panels on screen: the connection is kept while there are any.
     private var users = 0
-    /// Sessions open in a panel: subscribed again (after their last seq) on every reconnect.
-    private var watched: Set<String> = []
-    /// A start's echo id → its prompt, until `started` (or `error`) comes back
+    /// Sessions open in a panel (subscribed again after their last seq on every reconnect), and those Styrman
+    /// stopped sending until `list` shows them again
+    private var following = AgentFollowing()
+    /// A start's echo id → its prompt, until `started` (or `error`) comes back; a `queued` start keeps waiting
     private var pendingStarts: [String: String] = [:]
+    /// What this Mac's Styrman offers (hello's `features`)
+    @Published private(set) var features: Set<String> = []
 
     private init() {
         let d = UserDefaults.standard
         if let mac = d.string(forKey: Self.macKey).flatMap(URL.init(string:)), let dir = d.string(forKey: Self.dirKey),
            StyrmanKeychain.load() != nil {
             pairing = Pairing(mac: mac, pin: d.string(forKey: Self.pinKey), dir: dir,
-                              host: d.string(forKey: Self.hostKey) ?? Self.shortHost(mac))
+                              host: d.string(forKey: Self.hostKey) ?? Self.shortHost(mac),
+                              dirShown: d.string(forKey: Self.dirShownKey), id: d.string(forKey: Self.idKey),
+                              agents: d.stringArray(forKey: Self.agentsKey) ?? [])
         }
     }
 
@@ -80,8 +95,12 @@ final class StyrmanClient: ObservableObject {
         let d = UserDefaults.standard
         d.set(verifier, forKey: Self.verifierKey)
         d.set(Date().timeIntervalSince1970, forKey: Self.pairStartedKey)
+        guard let link = StyrmanLinks.pairApp(dir: dir, challenge: StyrmanPKCE.challenge(for: verifier)) else {
+            pairingFailed("The agent folder must be a full path on your Mac. Choose it again in Set Up with Styrman….")
+            return nil
+        }
         pairingState = .waitingForStyrman
-        return StyrmanLinks.pairApp(dir: dir, challenge: StyrmanPKCE.challenge(for: verifier))
+        return link
     }
 
     func cancelPairing() {
@@ -130,15 +149,21 @@ final class StyrmanClient: ObservableObject {
             let (data, response) = try await session.data(for: req)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard status == 200, let r = try? JSONDecoder().decode(StyrmanPairResponse.self, from: data), !r.token.isEmpty else {
-                pairingState = .failed(Self.serverMessage(data) ?? "Your Mac refused the pairing (\(status)). Try again.")
+                pairingState = .failed(StyrmanPairFailure.message(status: status == 200 ? 0 : status, body: data))
+                return
+            }
+            guard r.api == StyrmanClientMessage.api else {
+                pairingState = .failed("Styrman on your Mac speaks a different version of its app API (\(r.api)). Update Lunta and Styrman.")
                 return
             }
             guard StyrmanKeychain.save(r.token) else {
                 pairingState = .failed("Lunta couldn't keep the pairing in the Keychain.")
                 return
             }
+            // the daemon's canonical path; `~/Lunta Agent` only if neither the answer nor the link said
             let dir = r.dir ?? cb.dir ?? "~/Lunta Agent"
-            let p = Pairing(mac: cb.mac, pin: cb.pin, dir: dir, host: Self.shortHost(cb.mac))
+            let p = Pairing(mac: cb.mac, pin: cb.pin, dir: dir, host: Self.shortHost(cb.mac),
+                            dirShown: cb.dirDisplay, id: r.id, agents: r.agents ?? [])
             store(p)
             pairingState = .idle
             connect()
@@ -153,6 +178,9 @@ final class StyrmanClient: ObservableObject {
         d.set(p.pin, forKey: Self.pinKey)
         d.set(p.dir, forKey: Self.dirKey)
         d.set(p.host, forKey: Self.hostKey)
+        d.set(p.dirShown, forKey: Self.dirShownKey)
+        d.set(p.id, forKey: Self.idKey)
+        d.set(p.agents, forKey: Self.agentsKey)
         pairing = p
     }
 
@@ -162,15 +190,24 @@ final class StyrmanClient: ObservableObject {
         close()
         StyrmanKeychain.delete()
         let d = UserDefaults.standard
-        for k in [Self.macKey, Self.pinKey, Self.dirKey, Self.hostKey] { d.removeObject(forKey: k) }
+        for k in [Self.macKey, Self.pinKey, Self.dirKey, Self.hostKey, Self.dirShownKey, Self.idKey, Self.agentsKey] { d.removeObject(forKey: k) }
         cancelPairing()
         pairing = nil
         sessions = []
         transcripts = [:]
-        watched = []
+        following.reset()
         pendingStarts = [:]
+        features = []
         notice = nil
         connection = .off
+    }
+
+    /// The Mac refused the token: it was revoked in Styrman (or, in team mode, the person who allowed it lost
+    /// access). Lunta forgets the pairing, so the Agent items go away, and an open panel says why.
+    private func revoked() {
+        let host = pairing?.host ?? "your Mac"
+        unpair()
+        pairingState = .failed("Styrman on \(host) no longer lets this Lunta in: the pairing was removed there. Connect again to use the Agent panel.")
     }
 
     // MARK: connection
@@ -178,7 +215,7 @@ final class StyrmanClient: ObservableObject {
     /// A panel appeared: connect if not connected.
     func appeared() {
         users += 1
-        if pairing != nil, connection != .connected, connection != .connecting, connection != .refused { connect() }
+        if pairing != nil, connection != .connected, connection != .connecting { connect() }
         else if connection == .connected { send(.list) }
     }
 
@@ -249,11 +286,14 @@ final class StyrmanClient: ObservableObject {
     private func lost(_ t: URLSessionWebSocketTask, _ error: Error) {
         let status = (t.response as? HTTPURLResponse)?.statusCode
         close()
-        if status == 401 || status == 403 {
-            connection = .refused
-            return
+        let failure = StyrmanSocketFailure.classify(httpStatus: status)
+        if failure == .revoked { revoked(); return }
+        if failure == .rateLimited {
+            connection = .failed("Styrman is holding Lunta back for a moment (too many requests).")
+            backoff = max(backoff, 10)
+        } else {
+            connection = .failed(Self.describe(error))
         }
-        connection = .failed(Self.describe(error))
         guard users > 0 else { return }
         let wait = backoff
         backoff = min(backoff * 2, 30)
@@ -280,7 +320,7 @@ final class StyrmanClient: ObservableObject {
     private func send(_ m: StyrmanClientMessage) {
         guard helloDone, let task else {
             outbox.append(m)
-            if pairing != nil, connection != .connecting, connection != .refused { connect() }
+            if pairing != nil, connection != .connecting { connect() }
             return
         }
         let gen = generation
@@ -294,7 +334,7 @@ final class StyrmanClient: ObservableObject {
 
     private func handle(_ m: StyrmanServerMessage) {
         switch m {
-        case let .hello(api, _, host, dir):
+        case let .hello(api, feats, host, dir, agents):
             guard api == StyrmanClientMessage.api else {
                 connection = .failed("This Styrman speaks a newer version of its app API (\(api)). Update Lunta.")
                 close()
@@ -306,19 +346,29 @@ final class StyrmanClient: ObservableObject {
             if var p = pairing {
                 if let host, !host.isEmpty { p.host = host }
                 if let dir, !dir.isEmpty { p.dir = dir }
+                if let agents { p.agents = agents }
                 if p != pairing { store(p) }
             }
+            features = Set(feats)
             if let task { keepAlive(task, generation) }
             send(.list)
-            for s in watched { send(.subscribe(session: s, afterSeq: transcripts[s]?.lastSeq)) }
+            for s in following.following { send(.subscribe(session: s, afterSeq: transcripts[s]?.lastSeq)) }
             let queued = outbox
             outbox = []
             for q in queued { send(q) }
         case .sessions(let list):
             sessions = list.sorted { $0.updated > $1.updated }
+            // back in the folder: follow it again from where it left off
+            for s in following.back(in: list) { send(.subscribe(session: s, afterSeq: transcripts[s]?.lastSeq)) }
         case .session(let s):
-            if let i = sessions.firstIndex(where: { $0.id == s.id }) { sessions[i] = s } else { sessions.append(s) }
+            if let i = sessions.firstIndex(where: { $0.id == s.id }) { sessions[i] = sessions[i].updated(with: s) } else { sessions.append(s) }
             sessions.sort { $0.updated > $1.updated }
+        case let .unsubscribed(session, message):
+            following.lost(session)
+            sessions.removeAll { $0.id == session }
+            notice = "Lunta can't follow this session for now" + (message.isEmpty ? "." : ": \(message)")
+                + " It comes back when the agent is in \(pairing?.displayDir ?? "the folder") again."
+            send(.list)
         case .event(let e):
             var t = transcripts[e.session] ?? AgentTranscript()
             if t.apply(e) { transcripts[e.session] = t }
@@ -333,16 +383,17 @@ final class StyrmanClient: ObservableObject {
                 startedSession = StartedSession(echo: id, session: session)
             }
             send(.list)
-        case let .queued(message, id):
-            if let id { pendingStarts[id] = nil; transcripts[Self.pendingKey(id)] = nil }
-            notice = message.isEmpty ? "The session starts when your Mac has usage for it." : message
+        case let .queued(message, _):
+            // the start waits in Styrman's usage queue; its `started` (if it comes on this connection) still opens it
+            notice = (message.isEmpty ? "The session starts when your Mac has usage for it." : message)
+                + " Styrman starts it then; it shows under Sessions."
         case let .sent(_, queued, _):
             if queued { notice = "The agent gets it when it finishes what it is doing." }
         case .answered, .stopped:
             break
         case let .error(code, message, id):
             if let id, pendingStarts.removeValue(forKey: id) != nil { transcripts[Self.pendingKey(id)] = nil }
-            notice = Self.errorText(code, message)
+            notice = StyrmanErrorText.text(code, message)
         case .unknown:
             break
         }
@@ -371,7 +422,7 @@ final class StyrmanClient: ObservableObject {
         send(.send(session: session, text: text, id: nil))
     }
 
-    func answer(_ request: String, in session: String, _ decision: AgentDecision, answers: [String: String]? = nil, note: String? = nil) {
+    func answer(_ request: String, in session: String, _ decision: AgentDecision, answers: [String: AgentAnswer]? = nil, note: String? = nil) {
         send(.answer(request: request, decision: decision, note: note, answers: answers, session: session))
     }
 
@@ -379,16 +430,40 @@ final class StyrmanClient: ObservableObject {
 
     /// The panel shows this session: its events (after the last one seen), then live.
     func watch(_ session: String) {
-        watched.insert(session)
+        following.watch(session)
         send(.subscribe(session: session, afterSeq: transcripts[session]?.lastSeq))
     }
 
     func unwatch(_ session: String) {
-        guard watched.remove(session) != nil else { return }
+        guard following.unwatch(session) else { return }
         if helloDone { send(.unsubscribe(session: session)) }
     }
 
     func refresh() { send(.list) }
+
+    /// An image or PDF the agent showed (`file` event), fetched with the token into a temporary file for Quick Look.
+    func download(_ url: String, name: String) async throws -> URL {
+        guard let pairing, let token = StyrmanKeychain.load(), let u = StyrmanLinks.fileURL(pairing.mac, url) else {
+            throw StyrmanFileError.message("Lunta couldn't find that file on your Mac.")
+        }
+        var req = URLRequest(url: u, timeoutInterval: 60)
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let s = URLSession(configuration: .ephemeral, delegate: StyrmanPinner(host: pairing.mac.host ?? "", pin: pairing.pin), delegateQueue: nil)
+        defer { s.finishTasksAndInvalidate() }
+        let (data, response) = try await s.data(for: req)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 401 { revoked() }   // the token is gone (a 403 here is a session out of reach)
+        guard status == 200 else {
+            throw StyrmanFileError.message(status == 404 ? "The file is gone from your Mac (Styrman keeps them a week)."
+                                                         : "Your Mac didn't send the file (\(status)).")
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("styrman-files", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let safe = (name as NSString).lastPathComponent.replacingOccurrences(of: ":", with: "-")
+        let file = dir.appendingPathComponent(safe.isEmpty ? "file" : safe)
+        try data.write(to: file, options: .atomic)
+        return file
+    }
 
     func isRunning(_ session: String) -> Bool {
         transcripts[session]?.running ?? false || sessions.first(where: { $0.id == session })?.isRunning == true
@@ -403,10 +478,6 @@ final class StyrmanClient: ObservableObject {
         return String(host.split(separator: ".").first ?? Substring(host))
     }
 
-    private static func serverMessage(_ data: Data) -> String? {
-        guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
-        return (o["message"] as? String) ?? (o["error"] as? String)
-    }
 
     private static func describe(_ error: Error) -> String {
         let e = error as NSError
@@ -423,14 +494,11 @@ final class StyrmanClient: ObservableObject {
         return e.localizedDescription
     }
 
-    private static func errorText(_ code: String, _ message: String) -> String {
-        switch code {
-        case "denied": return message.isEmpty ? "Styrman didn't allow that for Lunta." : message
-        case "rate_limited": return "Too many at once. Try again in a minute."
-        case "unsupported_api": return "This Lunta is too old for Styrman on your Mac. Update Lunta."
-        default: return message.isEmpty ? "Something went wrong on your Mac (\(code))." : message
-        }
-    }
+}
+
+enum StyrmanFileError: LocalizedError {
+    case message(String)
+    var errorDescription: String? { if case .message(let m) = self { return m }; return nil }
 }
 
 // MARK: TLS

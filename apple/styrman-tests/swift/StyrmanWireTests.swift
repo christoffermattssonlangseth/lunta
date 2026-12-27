@@ -68,7 +68,7 @@ struct Main {
         check(StyrmanClientMessage.send(session: "S", text: "go", id: nil).encoded, #"{"session":"S","text":"go","type":"send"}"#, "send")
         check(StyrmanClientMessage.answer(request: "R", decision: .deny, note: "no", answers: nil, session: "S").encoded,
               #"{"decision":"deny","note":"no","request":"R","session":"S","type":"answer"}"#, "answer deny")
-        check(StyrmanClientMessage.answer(request: "R", decision: .allow, note: nil, answers: ["Which?": "A"], session: nil).encoded,
+        check(StyrmanClientMessage.answer(request: "R", decision: .allow, note: nil, answers: ["Which?": .label("A")], session: nil).encoded,
               #"{"answers":{"Which?":"A"},"decision":"allow","request":"R","type":"answer"}"#, "answer a question")
         check(StyrmanClientMessage.stop(session: "S").encoded, #"{"session":"S","type":"stop"}"#, "stop")
         check(StyrmanClientMessage.subscribe(session: "S", afterSeq: 12).encoded, #"{"after_seq":12,"session":"S","type":"subscribe"}"#, "subscribe after seq")
@@ -76,7 +76,7 @@ struct Main {
 
         // server messages
         check(StyrmanServerMessage.decode(#"{"type":"hello","api":1,"features":["list","start"],"app":"lunta","dir":"/Users/me/Lunta Agent","agents":["claude","codex"],"host":"Studio","later":true}"#),
-              .hello(api: 1, features: ["list", "start"], host: "Studio", dir: "/Users/me/Lunta Agent"), "hello (unknown field ignored)")
+              .hello(api: 1, features: ["list", "start"], host: "Studio", dir: "/Users/me/Lunta Agent", agents: ["claude", "codex"]), "hello (unknown field ignored)")
         check(StyrmanServerMessage.decode(#"{"type":"sessions","sessions":[{"id":"S1","agent":"claude","title":"Reading list","status":"working","updated":1798286377006,"last_seq":9},{"id":"S2","agent":"codex","status":"done","updated":5},{"agent":"claude"}]}"#),
               .sessions([AgentSession(id: "S1", agent: "claude", title: "Reading list", status: "working", updated: 1798286377006, lastSeq: 9),
                          AgentSession(id: "S2", agent: "codex", title: nil, status: "done", updated: 5, lastSeq: 0)]),
@@ -136,7 +136,149 @@ struct Main {
         s.apply(event(#"{"type":"event","session":"S","seq":2,"at_ms":1,"kind":"turn_end","reason":"interrupted"}"#)!)
         check(s.items, [.assistant(id: "m:M", text: "half", final: true), .notice(id: "n:2", text: "Stopped.")], "interrupted: the partial text kept, said so")
 
+        finalAPI()
         if failures > 0 { print("\(failures) failed"); exit(1) }
         print("all passed")
     }
+}
+
+/// The final API (Styrman docs/apps.md on styrman/batch1227): its own examples, recorded in fixtures/apps-v1.json,
+/// and what changed from the first spec.
+func finalAPI() {
+    let args = CommandLine.arguments
+    guard args.count > 1, let data = FileManager.default.contents(atPath: args[1]),
+          let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          let all = root["messages"] as? [[String: Any]] else { print("FAIL no fixture"); failures += 1; return }
+    func text(_ o: [String: Any]) -> String {
+        String(decoding: try! JSONSerialization.data(withJSONObject: o, options: [.sortedKeys]), as: UTF8.self)
+    }
+    func same(_ a: String, _ b: [String: Any]) -> Bool {
+        guard let x = (try? JSONSerialization.jsonObject(with: Data(a.utf8))) as? NSDictionary else { return false }
+        return x.isEqual(to: b)
+    }
+    func doc(_ type: String, _ nth: Int = 0, kind: String? = nil) -> [String: Any] {
+        all.filter { ($0["type"] as? String) == type && (kind == nil || ($0["kind"] as? String) == kind) }[nth]
+    }
+
+    // the pairing exchange: the request and the answer as the doc writes them
+    let pairReq = all[0], pairResp = all[1]
+    check(same(String(decoding: try! JSONEncoder().encode(StyrmanPairRequest(code: "K7M2Q9X4RT", verifier: "<verifier>")), as: UTF8.self), pairReq),
+          true, "doc: POST /v1/app/pair body")
+    let r = try? JSONDecoder().decode(StyrmanPairResponse.self, from: Data(text(pairResp).utf8))
+    check(r?.token, "sa1.01JH…", "doc: pair answer token")
+    check(r?.dir, "/Users/me/Lunta Agent", "doc: pair answer dir")
+    check(r?.agents, ["claude", "codex"], "doc: pair answer agents")
+    check(r?.id, "01JH…", "doc: pair answer id (for styr devices revoke)")
+    check(r?.app, "lunta", "doc: pair answer app")
+
+    // the callback, exactly as the doc writes it, and the shape app_pairing_code's callback_url has
+    let cb = StyrmanLinks.parseCallback(URL(string: "lunta://styrman-paired?code=K7M2Q9X4RT&mac=http%3A%2F%2Fmy-mac.tail1234.ts.net%3A4719&pin=<sha256>".replacingOccurrences(of: "<sha256>", with: "ab12") + "&dir=%2FUsers%2Fme%2FLunta%20Agent")!)
+    check(cb?.dir, "/Users/me/Lunta Agent", "doc: callback dir (canonical, absolute)")
+    check(cb?.mac.absoluteString, "http://my-mac.tail1234.ts.net:4719", "doc: callback mac")
+    check(StyrmanLinks.parseCallback(URL(string: "lunta://styrman-paired?code=K&mac=http%3A%2F%2Fh%3A1&dir=~%2FLunta%20Agent&dir_display=~%2FLunta%20Agent")!)?.dir, nil,
+          "a callback dir that isn't absolute is ignored")
+    check(StyrmanLinks.parseCallback(URL(string: "lunta://styrman-paired?code=K&mac=http%3A%2F%2Fh%3A1&dir_display=~%2FLunta%20Agent")!)?.dirDisplay, "~/Lunta Agent",
+          "dir_display read when the link has it")
+
+    // dir: absolute, or exactly ~/ (the daemon expands it; a bare ~ and ~user are refused)
+    check(StyrmanLinks.validPairDir("~/Lunta Agent"), true, "dir ~/Lunta Agent")
+    check(StyrmanLinks.validPairDir("/Users/me/Lunta Agent"), true, "dir absolute")
+    check(StyrmanLinks.validPairDir("~"), false, "dir bare ~ refused")
+    check(StyrmanLinks.validPairDir("~/"), false, "dir ~/ alone refused")
+    check(StyrmanLinks.validPairDir("~me/Lunta Agent"), false, "dir ~user refused")
+    check(StyrmanLinks.validPairDir("Lunta Agent"), false, "dir relative refused")
+    check(StyrmanLinks.pairApp(dir: "~", challenge: "x"), nil, "no pair-app link for a bare ~")
+
+    // every app → Styrman example, as Lunta encodes it
+    check(same(StyrmanClientMessage.hello.encoded, doc("hello", 0)), true, "doc: hello")
+    check(same(StyrmanClientMessage.list.encoded, doc("list")), true, "doc: list")
+    check(same(StyrmanClientMessage.subscribe(session: "01JH…", afterSeq: 42).encoded, doc("subscribe")), true, "doc: subscribe")
+    check(same(StyrmanClientMessage.unsubscribe(session: "01JH…").encoded, doc("unsubscribe")), true, "doc: unsubscribe")
+    var start = doc("start"); start["attachments"] = nil   // Lunta sends none (an empty list is the same)
+    check(same(StyrmanClientMessage.start(agent: .claude, prompt: "Summarize the new papers", id: "s1").encoded, start), true, "doc: start")
+    check(same(StyrmanClientMessage.answer(request: "01JR…", decision: .allow, note: nil, answers: nil, session: nil).encoded.replacingOccurrences(of: "}", with: #","id":"a1"}"#), doc("answer", 0)),
+          true, "doc: answer allow (with the doc's echo id)")
+    check(same(StyrmanClientMessage.answer(request: "01JR…", decision: .deny, note: "Don't touch the bibliography", answers: nil, session: nil).encoded, doc("answer", 1)), true, "doc: answer deny with a note")
+    check(same(StyrmanClientMessage.answer(request: "01JR…", decision: .allow, note: nil, answers: ["Which paper?": .label("Lee 2021")], session: nil).encoded, doc("answer", 2)), true, "doc: answer a question")
+    check(StyrmanClientMessage.answer(request: "R", decision: .allow, note: nil, answers: ["Which?": .labels(["A", "B"])], session: nil).encoded,
+          #"{"answers":{"Which?":["A","B"]},"decision":"allow","request":"R","type":"answer"}"#, "a multiple choice answers with a list of labels")
+    check(same(StyrmanClientMessage.stop(session: "01JH…").encoded, doc("stop")), true, "doc: stop")
+
+    // every Styrman → app example decodes to what Lunta knows (none ignored as unknown)
+    let helloAt = all.lastIndex { ($0["type"] as? String) == "hello" }!
+    for o in all[helloAt...] {
+        let m = StyrmanServerMessage.decode(text(o))
+        var known = m != nil
+        if case .unknown? = m { known = false }
+        if case .event(let e)? = m, case .unknown = e.kind { known = false }
+        check(known, true, "doc: decodes \(o["type"]!)\(o["kind"].map { " " + String(describing: $0) } ?? "")")
+    }
+    check(StyrmanServerMessage.decode(text(all[helloAt])), .hello(api: 1, features: ["list", "start", "send", "answer", "stop", "subscribe", "attachments", "files"],
+                                                                   host: "my-mac", dir: "/Users/me/Lunta Agent", agents: ["claude", "codex"]), "doc: hello from Styrman")
+    check(StyrmanServerMessage.decode(text(doc("unsubscribed"))), .unsubscribed(session: "01JH…", message: "Not allowed: that session isn't in this app's folder."), "doc: unsubscribed")
+    check(StyrmanServerMessage.decode(text(doc("error"))), .error(code: "denied", message: "Not allowed: that session isn't in this app's folder.", id: "m1"), "doc: error")
+    check(StyrmanServerMessage.decode(text(doc("event", kind: "file"))), .event(AgentEvent(session: "01JH…", seq: 65, atMs: 1798300001700,
+          kind: .file(file: "a1b2.png", name: "plot.png", mime: "image/png", url: "/v1/app/file/01JH…/a1b2.png"))), "doc: file event")
+    // the phone protocol's pairing error reads as an error, its message kept
+    check(StyrmanServerMessage.decode(#"{"type":"error","id":"app-pairing","message":"Unknown app."}"#), .error(code: "failed", message: "Unknown app.", id: "app-pairing"),
+          "pairing error shape {type:error,id:app-pairing,message}")
+    check(StyrmanErrorBody.message(Data(#"{"type":"error","id":"app-pairing","message":"Unknown app."}"#.utf8)), "Unknown app.", "pairing error message")
+
+    // the whole conversation from the doc's events
+    var t = AgentTranscript()
+    for o in all where (o["type"] as? String) == "event" { if case .event(let e)? = StyrmanServerMessage.decode(text(o)) { t.apply(e) } }
+    check(t.items.map(\.id), ["m:msg_1", "t:toolu_1", "r:01JR…", "r:01JS…", "f:65"], "doc events: message, tool, approval, question, file")
+    check(t.items[0], .assistant(id: "m:msg_1", text: "Reading the PDFs.", final: true), "doc events: the message replaces its delta")
+    check(t.openRequests, ["01JS…"], "doc events: the approval resolved, the question open")
+    check(t.running, false, "doc events: turn_end")
+
+    // an approval with no choices: answered only on the phone
+    check(event(#"{"type":"event","session":"S","seq":1,"at_ms":1,"kind":"approval","request":"R","title":"Read your mail"}"#)?.kind,
+          .approval(request: "R", title: "Read your mail", detail: nil, choices: []), "approval without choices (phone only)")
+
+    // a session update that leaves out the title keeps it
+    let old = AgentSession(id: "S", agent: "claude", title: "Summarize papers", status: "waiting", updated: 1, lastSeq: 57)
+    if case .session(let s)? = StyrmanServerMessage.decode(text(doc("session"))) {
+        let merged = old.updated(with: AgentSession(id: "S", agent: s.agent, title: s.title, status: s.status, updated: s.updated, lastSeq: s.lastSeq))
+        check(merged.title, "Summarize papers", "session update keeps the title")
+        check(merged.status, "working", "session update takes the status")
+        check(merged.lastSeq, 58, "session update takes the newer seq")
+    } else { check(false, true, "doc: session decodes") }
+
+    // unsubscribed, then back once list shows it
+    var f = AgentFollowing()
+    f.watch("S1"); f.watch("S2")
+    f.lost("S1")
+    check(f.following, ["S2"], "an unsubscribed session isn't resubscribed on reconnect")
+    check(f.back(in: [AgentSession(id: "S2", agent: "claude", title: nil, status: "working", updated: 1, lastSeq: 0)]), [], "list without it: still out of reach")
+    check(f.back(in: [AgentSession(id: "S1", agent: "claude", title: nil, status: "working", updated: 1, lastSeq: 0)]), ["S1"], "list shows it: subscribe again")
+    check(f.following, ["S1", "S2"], "followed again")
+    f.lost("S2"); f.unwatch("S2")
+    check(f.back(in: [AgentSession(id: "S2", agent: "claude", title: nil, status: "working", updated: 1, lastSeq: 0)]), [], "closed in the panel: not resubscribed")
+
+    // revoke and limits: what a refused socket means
+    check(StyrmanSocketFailure.classify(httpStatus: 401), .revoked, "401: revoked, unpair")
+    check(StyrmanSocketFailure.classify(httpStatus: 403), .revoked, "403: access gone, unpair")
+    check(StyrmanSocketFailure.classify(httpStatus: 429), .rateLimited, "429: rate limited, wait")
+    check(StyrmanSocketFailure.classify(httpStatus: 101), .retry, "a socket closed after the upgrade: reconnect")
+    check(StyrmanSocketFailure.classify(httpStatus: nil), .retry, "no answer: reconnect")
+
+    // pairing failures in plain words
+    check(StyrmanPairFailure.message(status: 403, body: nil).contains("expired or was already used"), true, "pair 403")
+    check(StyrmanPairFailure.message(status: 400, body: Data(#"{"message":"not a git checkout"}"#.utf8)).contains("not a git checkout"), true, "pair 400 keeps the reason")
+    check(StyrmanPairFailure.message(status: 429, body: nil).contains("a minute"), true, "pair 429")
+    check(StyrmanPairFailure.message(status: 500, body: Data(#"{"message":"disk full"}"#.utf8)), "disk full", "pair other: the server's message")
+
+    // error codes
+    for code in ["denied", "not_found", "bad_request", "rate_limited", "storage_full", "failed", "unsupported_api"] {
+        check(StyrmanErrorText.text(code, "").isEmpty, false, "error text for \(code)")
+    }
+    check(StyrmanErrorText.text("denied", "Not allowed: viewer"), "Not allowed: viewer", "denied keeps Styrman's reason (team mode)")
+
+    // files: only /v1/app/file/ on the paired Mac gets the token
+    let mac = URL(string: "http://my-mac.tail1234.ts.net:4719")!
+    check(StyrmanLinks.fileURL(mac, "/v1/app/file/01JH/a1b2.png")?.absoluteString, "http://my-mac.tail1234.ts.net:4719/v1/app/file/01JH/a1b2.png", "file URL on the Mac")
+    check(StyrmanLinks.fileURL(mac, "https://elsewhere.example/v1/app/file/x"), nil, "file URL on another host: refused")
+    check(StyrmanLinks.fileURL(mac, "/v1/app/ws"), nil, "another path: refused")
+    check(StyrmanLinks.fileURL(mac, "/v1/app/file/../ws"), nil, "dot-dot: refused")
 }

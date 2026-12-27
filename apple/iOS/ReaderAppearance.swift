@@ -8,6 +8,7 @@ struct ReaderAppearanceSheet: View {
     @Binding var themeRaw: String
     @AppStorage(FigureSetting.key) private var cards = true
     @ObservedObject private var voice = PhoneVoice.shared
+    @ObservedObject private var styrman = StyrmanClient.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -83,7 +84,8 @@ struct ReaderAppearanceSheet: View {
                 } footer: {
                     Text(ExplainModelSetting.explanation + "\n\n" + ExplainAboutMeSetting.explanation)
                 }
-                if AgentAvailability.available { Section {
+                // paired: the Mac and Disconnect; Styrman here but not paired: the short checklist and Connect
+                if AgentAvailability.offered { Section {
                     AgentConnectionSettings()   // AgentPanel.swift
                 } header: {
                     Text("Agent on Your Mac")

@@ -6,6 +6,8 @@ import LuntaCore
 /// One paper, two views: the reflowable reading view (converted EPUB) and the original PDF.
 struct ReaderWindow: View {
     @EnvironmentObject var model: LibraryModel
+    /// the Agent item comes and goes with the Styrman pairing (AgentAvailability)
+    @ObservedObject private var styrman = StyrmanClient.shared
     let paperID: String
     @State private var mode: Mode = .reading
     @State private var book: EpubBook?
@@ -317,7 +319,8 @@ struct ReaderWindow: View {
             .inspector(isPresented: Binding(get: { asking || agentShown }, set: { if !$0 { asking = false; agentShown = false } })) {
                 Group {
                     if agentShown {
-                        AgentPanel(paper: AgentPaper(id: paperID, title: paper?.meta.title ?? ""))
+                        // a paper kept away from AI isn't named to the agent (its title can itself be confidential)
+                        AgentPanel(paper: paper?.keepFromAi == true ? nil : AgentPaper(id: paperID, title: paper?.meta.title ?? ""))
                     } else {
                         AssistantPanel(engine: ask, onPassage: { id in mode = .reading; controller.flash(id) },
                                        onPaper: { id in openWindow(value: id) })

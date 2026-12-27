@@ -1,5 +1,6 @@
 // The Agent panel's side of Styrman's app API (apple/Shared/StyrmanWire.swift): PKCE (RFC 7636's test vector), the
-// pairing link and its callback, client and server messages (unknown types and kinds ignored) and the transcript.
+// pairing link and its callback, client and server messages (unknown types and kinds ignored) and the transcript,
+// checked against every JSON example in Styrman's docs/apps.md (recorded in fixtures/apps-v1.json).
 // Compiled with a Swift test driver; needs the Swift compiler (macOS with Xcode), skipped elsewhere.
 // Run: node --test apple/styrman-tests/
 const test = require('node:test');
@@ -18,7 +19,7 @@ test('Styrman app API: PKCE, links, messages, transcript', { skip: !swiftc && 'n
   const built = spawnSync('xcrun', ['swiftc', '-Onone', '-parse-as-library', '-o', bin,
     path.join(ROOT, 'apple', 'Shared', 'StyrmanWire.swift'), path.join(__dirname, 'swift', 'StyrmanWireTests.swift')], { encoding: 'utf8' });
   assert.equal(built.status, 0, built.stderr);
-  const run = spawnSync(bin, [], { encoding: 'utf8' });
+  const run = spawnSync(bin, [path.join(__dirname, 'fixtures', 'apps-v1.json')], { encoding: 'utf8' });
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.match(run.stdout, /all passed/);
 });

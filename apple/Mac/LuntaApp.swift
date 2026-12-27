@@ -353,6 +353,8 @@ final class ModelHolder: ObservableObject {
 struct LuntaCommands: Commands {
     let model: LibraryModel?
     @Environment(\.openWindow) private var openWindow
+    /// Window › Agent comes and goes with the Styrman pairing (AgentAvailability)
+    @ObservedObject private var styrman = StyrmanClient.shared
 
     var body: some Commands {
         CommandGroup(after: .appInfo) {
