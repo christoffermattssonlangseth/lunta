@@ -85,7 +85,21 @@ fn open_at(root: &std::path::Path) -> Result<Arc<Library>, String> {
     };
     let lib = Library::open(root.display().to_string(), cache.display().to_string(), device).map_err(|e| e.to_string())?;
     apply_remote_files(&lib, root);
+    use_openalex_key(root);
     Ok(lib)
+}
+
+/// The OpenAlex API key the user gave in New for You's settings (foryou.json, every device), so the
+/// agent's OpenAlex requests come out of their own allowance too.
+fn use_openalex_key(root: &std::path::Path) {
+    let key = std::fs::read_to_string(root.join("foryou.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|j| j["openalexKey"].as_str().map(|k| k.trim().to_string()))
+        .unwrap_or_default();
+    if !key.is_empty() {
+        lunta_core::metadata::set_openalex_key(&key);
+    }
 }
 
 /// A Mac whose library is in Google Drive and downloads papers when they're opened: the app lists
@@ -757,7 +771,7 @@ fn tools() -> Value {
             "name": name,
             "description": desc,
             "inputSchema": {"type": "object", "properties": props, "required": required},
-            "annotations": {"readOnlyHint": read_only, "openWorldHint": name == "find_new_papers" || name == "add_paper" || name == "find_pdf" || name == "resolve_citations" || name == "check_references"},
+            "annotations": {"readOnlyHint": read_only, "openWorldHint": name == "find_new_papers" || name == "connected_papers" || name == "add_paper" || name == "find_pdf" || name == "resolve_citations" || name == "check_references"},
         })
     }
     let ids = json!({"type": "array", "items": {"type": "string"}, "description": "Paper ids"});
@@ -785,6 +799,12 @@ fn tools() -> Value {
         t("library_overview", "Size of the library, its tags and collections.", json!({}), &[], true),
         t("find_new_papers", "Search published literature beyond the library (OpenAlex). Marks results already in the library.",
           json!({"query": {"type": "string"}, "limit": {"type": "integer", "default": 10}}), &["query"], true),
+        t("connected_papers", "A library paper's connections on OpenAlex: the works citing it (cited_by, most cited first), its references, and similar papers (OpenAlex's related works), each marked with in_library (the id) when the user already has it. Looked up by the paper's DOI, else PubMed ID, else arXiv id. With `collection` instead of `id`: the papers that collection is missing (works several of its papers cite or that cite several of them, not in the collection). Read-only: offer what's missing and add only what the user picks (add_paper with the DOI).",
+          json!({"id": {"type": "string", "description": "Paper id"},
+                 "collection": {"type": "string", "description": "Collection name or id (instead of id)"},
+                 "which": {"type": "string", "enum": ["all", "cited_by", "references", "similar"], "default": "all"},
+                 "missing_only": {"type": "boolean", "default": false, "description": "Leave out papers already in the library"},
+                 "limit": {"type": "integer", "default": 15, "description": "Papers per list"}}), &[], true),
         t("add_paper", "Add a paper to the library by DOI, PubMed ID, PMCID, arXiv id or URL. Fetches its metadata and, when legally available, its open-access PDF. The Lunta app makes the reading view. A link to a web page or blog post without a DOI (e.g. https://karpathy.github.io/2019/04/25/recipe/) is added as a web page (type webpage or post-weblog) with the page's title, authors, date, site, address and today's date as the access date, and a reading view of its text; cite it like any paper.",
           json!({"identifier": {"type": "string"}, "fetch_pdf": {"type": "boolean", "default": true}}), &["identifier"], false),
         t("find_pdf", "Find and attach a legal open-access PDF for a paper in the library. When the paper is free to read on a site that doesn't let apps download its PDF (PubMed Central), says where (free_to_read_at): tell the user to open it there and save the PDF into Lunta.", json!({"id": {"type": "string"}}), &["id"], false),
@@ -1018,6 +1038,50 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
                 "abstract": h.meta.abstract_text.chars().take(600).collect::<String>(),
                 "in_library": h.in_library,
             })).collect::<Vec<_>>()))
+        }
+        "connected_papers" => {
+            let limit = arg_u(a, "limit", 15).clamp(1, 100) as usize;
+            let missing_only = arg_bool(a, "missing_only").unwrap_or(false);
+            let hit = |h: &lunta_core::metadata::DiscoverHit| json!({
+                "title": h.meta.title, "authors": short_authors(&h.meta.authors), "year": h.meta.year(),
+                "journal": h.meta.journal, "doi": h.meta.doi, "cited_by": h.cited_by, "open_access": h.open_access,
+                "in_library": h.in_library,
+            });
+            if let Some(c) = arg_str(a, "collection").filter(|_| arg_str(a, "id").is_none()) {
+                let cid = collection_id(lib, &c, false)?;
+                let m = lib.collection_missing(cid).map_err(|e| e.to_string())?;
+                let list: Vec<Value> = m.missing.iter().filter(|x| !missing_only || x.hit.in_library.is_none()).take(limit).map(|x| {
+                    let mut v = hit(&x.hit);
+                    v["cited_by_these"] = json!(x.cited_by_these);
+                    v["cites_these"] = json!(x.cites_these);
+                    v["shared_with"] = json!(x.shared_with);
+                    v
+                }).collect();
+                return Ok(json!({"collection_papers_on_openalex": m.papers, "missing": list, "problem": m.problem}));
+            }
+            let id = arg_str(a, "id").ok_or("id (a paper) or collection is required")?;
+            need(&id)?;
+            let c = lib.paper_connections(id, false).map_err(|e| e.to_string())?;
+            if c.openalex.is_empty() {
+                return Ok(json!({"on_openalex": false, "note": "OpenAlex doesn't have this paper (yet)."}));
+            }
+            let which = arg_str(a, "which").unwrap_or_else(|| "all".into());
+            let list = |v: &[lunta_core::metadata::DiscoverHit]| -> Vec<Value> { v.iter().filter(|h| !missing_only || h.in_library.is_none()).take(limit).map(hit).collect() };
+            let mut out = json!({"openalex": c.openalex, "cited_by_count": c.cited_by_count, "references_count": c.references_count});
+            if which == "all" || which == "cited_by" {
+                out["cited_by"] = json!(list(&c.cited_by));
+            }
+            if which == "all" || which == "references" {
+                out["references"] = json!(list(&c.references));
+                out["references_in_library"] = json!(c.references.iter().filter(|h| h.in_library.is_some()).count());
+            }
+            if which == "all" || which == "similar" {
+                out["similar"] = json!(list(&c.similar));
+            }
+            if let Some(p) = c.problem {
+                out["problem"] = json!(p);
+            }
+            Ok(out)
         }
         "add_paper" => {
             let ident = arg_str(a, "identifier").ok_or("identifier is required")?;
@@ -1677,6 +1741,13 @@ mod tests {
         let r = call(&lib, "check_statistics", &json!({"text": "z = 3.00, p < .001"})).unwrap();
         assert_eq!(r["results"][0]["verdict"], json!("inconsistent"));
         assert!(call(&lib, "check_statistics", &json!({})).unwrap_err().contains("id or text"));
+        // connected_papers: a paper or a collection, asked of OpenAlex (open world, read-only)
+        assert!(call(&lib, "connected_papers", &json!({})).unwrap_err().contains("id (a paper) or collection"));
+        assert!(call(&lib, "connected_papers", &json!({"id": "nope"})).unwrap_err().contains("no paper with id nope"));
+        assert!(call(&lib, "connected_papers", &json!({"collection": "No such"})).unwrap_err().contains("no collection called"));
+        assert!(call(&lib, "connected_papers", &json!({"id": p.id})).unwrap_err().contains("no DOI, PubMed ID or arXiv id"));
+        let t = tools().as_array().unwrap().iter().find(|t| t["name"] == "connected_papers").cloned().unwrap();
+        assert_eq!((t["annotations"]["readOnlyHint"].as_bool(), t["annotations"]["openWorldHint"].as_bool()), (Some(true), Some(true)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

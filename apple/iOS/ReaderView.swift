@@ -47,6 +47,7 @@ struct ReaderView: View {
     @State private var outline: OutlineRequest?
     /// Check Statistics (⋯): the reported p-values recomputed (CheckStatistics.swift).
     @State private var checkingStatistics = false
+    @State private var connected = false
     @AppStorage("readerFontScale") private var fontScale = 1.0
     @AppStorage("readerPaged") private var paged = false
     @AppStorage("readerTheme") private var themeRaw = ReaderTheme.automatic.rawValue
@@ -367,6 +368,10 @@ struct ReaderView: View {
                         }
                     }
                     Button { organizing = true } label: { Label("Folders & Tags…", systemImage: "folder") }
+                    // Cited By, References, Similar from OpenAlex (ConnectedPapers.swift)
+                    if let p = model.paper(paperID), canConnect(p) {
+                        Button { connected = true } label: { Label("Citations & Similar Papers…", systemImage: "point.3.connected.trianglepath.dotted") }
+                    }
                     Button { editing = true } label: { Label("Edit Details…", systemImage: "pencil") }
                     Button { sharing = true } label: { Label("Share…", systemImage: "square.and.arrow.up") }
                     if scannedPDF {
@@ -431,6 +436,7 @@ struct ReaderView: View {
         .task(id: "\(pdfURL?.path ?? "")|\(paper?.hasEpub == true)") {
             if let pdfURL, paper?.hasEpub != true { scannedPDF = await TextRecognition.isScanned(pdfURL) } else { scannedPDF = false }
         }
+        .sheet(isPresented: $connected) { ConnectedSheet(paperID: paperID).environmentObject(model) }
         .sheet(isPresented: $organizing) { OrganizeView(ids: [paperID]).environmentObject(model).environment(\.libraryUndo, undoManager) }
         .sheet(isPresented: $editing) { MetadataEditor(paperID: paperID).environmentObject(model).environment(\.libraryUndo, undoManager) }
         .sheet(isPresented: $showContents) {
@@ -837,7 +843,7 @@ struct ReaderView: View {
     /// A sheet is open over the reader (the keys go back to where they were when it closes).
     private var sheetShown: Bool {
         editingAnnotation != nil || noteDraft != nil || showHighlights || organizing || editing || showContents
-            || showReferences || asking || sharing || showAppearance || showInfo || outline != nil || showFigures
+            || showReferences || asking || sharing || showAppearance || showInfo || outline != nil || showFigures || connected
     }
 
     /// The next page (1) or the one before (-1): Go › Next Page / Previous Page. The reading view

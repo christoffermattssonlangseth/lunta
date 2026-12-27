@@ -309,6 +309,9 @@ struct LibraryHome: View {
                         Button("Figures…", systemImage: "photo.on.rectangle.angled") {
                             FiguresUI.shared.open(model.outlineIDs(folder: item.folder.id), scope: "“\(item.folder.name)”")
                         }
+                        Button("Find Missing Papers…", systemImage: "rectangle.stack.badge.plus") {
+                            MissingPapersUI.shared.open(folder: item.folder.id, name: item.folder.name)
+                        }
                         Button("Delete Folder", systemImage: "trash", role: .destructive) { model.deleteFolder(item.folder.id) }
                     }
             }

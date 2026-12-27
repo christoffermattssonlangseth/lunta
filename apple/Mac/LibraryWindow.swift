@@ -140,6 +140,7 @@ struct LibraryWindow: View {
         .referenceChecks()   // Check a Reference List, retractions, published versions (Checks.swift)
         .outlineSheet()   // Outline from Highlights (Outline.swift)
         .figuresSheet()   // Figures and Find by Figure (FigureSearch.swift)
+        .missingPapersSheet()   // a folder's Find Missing Papers… (ConnectedPapers.swift)
         .selectedPublicationsSheet()   // Selected Publications (SelectedPublications.swift)
         .modifier(EditSheet(editing: $editing))
         .followsMovedPapers($selection)   // a paper just added that was in the library already
@@ -399,6 +400,7 @@ struct Sidebar: View {
                 Button("Summarize with Ask") { NotificationCenter.default.post(name: .luntaAskFolder, object: c.id) }
                 Button("Outline from Highlights…") { OutlineUI.shared.open(model.outlineIDs(folder: c.id), scope: "“\(c.name)”") }
                 Button("Figures…") { FiguresUI.shared.open(model.outlineIDs(folder: c.id), scope: "“\(c.name)”") }
+                Button("Find Missing Papers…") { MissingPapersUI.shared.open(folder: c.id, name: c.name) }
                 Divider()
                 Button("New Subfolder…") { newFolder(parent: c) }
                 Button("Rename…") {
@@ -719,6 +721,8 @@ struct PaperDetail: View {
                 PaperSummarySection(paperID: paper.id)
                 // its highlights' links to findings in other papers (LinkedFindings.swift)
                 PaperLinksSection(paperID: paper.id)
+                // Cited By, References, Similar from OpenAlex, when opened (ConnectedPapers.swift)
+                ConnectedCard(paper: paper)
                 Card(title: "Folders & Tags") {
                     PaperFolders(paper: paper)
                     FlowTags(paper: paper, newTag: $newTag)

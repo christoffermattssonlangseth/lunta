@@ -22,6 +22,8 @@ pub mod claims;
 pub mod citeimport;
 /// Export Comments…: a paper's highlights and notes as a document (Markdown, PDF) with their pages and lines.
 pub mod comments;
+/// Connected papers: cited by, references and similar papers (OpenAlex), and what a collection is missing.
+pub mod connected;
 pub mod csl;
 #[cfg(feature = "convert")]
 pub mod convert;

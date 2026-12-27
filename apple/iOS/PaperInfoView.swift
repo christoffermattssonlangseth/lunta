@@ -65,6 +65,8 @@ struct PaperInfoView: View {
                     PaperSummarySection(paperID: p.id)
                     // its highlights' links to findings in other papers (LinkedFindings.swift)
                     PaperLinksSection(paperID: p.id)
+                    // Cited By, References, Similar from OpenAlex, when opened (ConnectedPapers.swift)
+                    ConnectedCard(paper: p)
                     Card(title: "Folders & Tags") {
                         PaperFolders(paper: p)
                         if !p.tags.isEmpty {

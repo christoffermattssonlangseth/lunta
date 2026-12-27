@@ -18,6 +18,7 @@ mod citeserver;
 mod citesetup;
 mod claims;
 mod comments;
+mod connected;
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod devsnap;
 mod drivesync;
@@ -1268,6 +1269,8 @@ pub fn run() {
             comments::comments_preview,
             comments::comments_save,
             statcheck::check_statistics,
+            connected::paper_connections,
+            connected::collection_missing,
             pdfcite::pdf_prepare_citations,
             pdfcite::pdf_reference_at,
             pdfcite::pdf_reference_for_citation,
