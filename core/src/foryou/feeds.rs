@@ -14,8 +14,9 @@
 //!   without one is added as a web page (the reading view), by its link.
 //! - **When:** at the morning time each day (a phone leaves the first two hours to a computer),
 //!   and again when the last look is [`REFRESH`] old; Look Now any time. Each request is
-//!   conditional (ETag / Last-Modified kept per site): a feed that hasn't changed answers 304 and
-//!   nothing is downloaded. A site that is slow or fails is asked once more after a short pause,
+//!   conditional (ETag / Last-Modified kept per site on this device, not synced, and given only
+//!   to the site they came from): a feed that hasn't changed answers 304 and nothing is
+//!   downloaded. A site that is slow or fails is asked once more after a short pause,
 //!   given longer (as journals.rs asks Crossref); only a site that fails twice is said.
 //! - **Which posts:** posted in the last [`WINDOW_DAYS`] days (a site's first look also shows its
 //!   latest [`FIRST_LOOK`] whatever their date, so a new follow shows something), at most
@@ -29,7 +30,7 @@
 //!
 //! All apps use it through UniFFI ([`SiteFeeds`]); the desktop app's Rust directly.
 
-use super::state::{write_atomic, Files};
+use super::state::{write_atomic, FeedValidators, Files, LocalState};
 use super::text;
 use super::time::{self, iso};
 use crate::convert::xml::Node;
@@ -103,10 +104,11 @@ pub struct FollowedSite {
     pub feed_url: String,
     #[serde(with = "iso")]
     pub added: i64,
-    /// the validators of the last answer (conditional requests)
-    #[serde(skip_serializing_if = "String::is_empty")]
+    /// the validators of the last answer, as an earlier build kept them here: read once and no
+    /// longer written (they are kept on this device, `LocalState::feed_validators`)
+    #[serde(skip_serializing)]
     pub etag: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing)]
     pub last_modified: String,
     #[serde(with = "iso::opt", skip_serializing_if = "Option::is_none")]
     pub last_fetched: Option<i64>,
@@ -411,7 +413,7 @@ fn entry(n: Node, base: &str, atom: bool) -> FeedEntry {
     } else {
         link
     };
-    let link = if link.is_empty() { link } else { join_url(base, &link) };
+    let link = web_link(base, &link);
     let dates: &[&str] = if atom { &["published", "issued", "created", "updated", "modified"][..] } else { &["pubDate", "date", "published", "issued", "publicationDate", "coverDate", "updated"][..] };
     let mut published = None;
     for d in dates {
@@ -430,6 +432,25 @@ fn entry(n: Node, base: &str, atom: bool) -> FeedEntry {
         authors: authors_of(n),
         summary: excerpt(&summary_html),
     }
+}
+
+/// Whether an address is a web page's (http or https): the only links a post or site opens.
+pub fn is_web_link(url: &str) -> bool {
+    let l = url.trim_start().to_ascii_lowercase();
+    l.starts_with("https://") || l.starts_with("http://")
+}
+
+/// A link in a feed joined to the feed's address, "" when it is anything but a web page's
+/// (mailto:, data:, javascript:, file:, another app's lunta:// or styrman://): Open in Browser
+/// and Add only ever open http(s).
+fn web_link(base: &str, href: &str) -> String {
+    let h = href.trim();
+    let has_scheme = h.split_once(':').is_some_and(|(sc, _)| !sc.is_empty() && sc.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && sc.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)));
+    if h.is_empty() || (has_scheme && !is_web_link(h)) {
+        return String::new();
+    }
+    let joined = join_url(base, h);
+    if is_web_link(&joined) { joined } else { String::new() }
 }
 
 /// Reads RSS 2.0, RSS 1.0 (RDF) or Atom; None when it isn't a feed (a page, a broken file).
@@ -463,7 +484,10 @@ pub fn parse_feed(body: &[u8], feed_url: &str) -> Option<ParsedFeed> {
     let mut entries: Vec<FeedEntry> = entries.into_iter().filter(|e| !e.title.is_empty() && !e.link.is_empty()).collect();
     // newest first; a post without a date keeps its place after the dated ones
     entries.sort_by(|a, b| b.published.unwrap_or(i64::MIN).cmp(&a.published.unwrap_or(i64::MIN)));
-    let site_url = if site.is_empty() { origin(feed_url) } else { join_url(feed_url, &site) };
+    let site_url = match web_link(feed_url, &site) {
+        l if l.is_empty() => origin(feed_url),
+        l => l,
+    };
     Some(ParsedFeed { title, site_url, entries })
 }
 
@@ -737,14 +761,29 @@ fn merge(s: &mut FeedsState, add: Vec<SiteItem>, now: i64) -> u32 {
 
 /// Follows the feed at an address (found as [`find`] finds it); its posts are in the list at
 /// once. What was followed (`followed` true: it was already).
-/// Whether an address carries a login: a user name or password before the host, or a query
-/// parameter named like a key or token (Substack's and Patreon's private feeds, ?token=…). Followed
+/// Whether an address carries a login: a user name or password before the host, a query
+/// parameter named like a key or token (Patreon's private feeds, ?auth=…), or a key in the path
+/// (Substack's private podcast feeds, …/private/<key>.rss; a segment of 32 or more letters and
+/// digits, as a UUID or a hex token is). Followed
 /// sites are kept in the library folder, which syncs to every device, so such an address isn't
 /// followed.
 pub fn has_credentials(url: &str) -> bool {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     if authority.contains('@') {
+        return true;
+    }
+    let path = rest[authority.len()..].split(['?', '#']).next().unwrap_or("");
+    let segments: Vec<&str> = path.split('/').filter(|x| !x.is_empty()).collect();
+    let secret_dir = segments.iter().rev().skip(1).any(|x| matches!(x.to_ascii_lowercase().as_str(), "private" | "secret" | "token" | "tokens"));
+    // a UUID, or 32 or more letters and digits in one (a hex or base64 key; not a post's slug)
+    let token_like = |x: &str| {
+        let x = x.split('.').next().unwrap_or(x);
+        let uuid = x.len() == 36 && x.split('-').map(str::len).eq([8, 4, 4, 4, 12]) && x.chars().all(|c| c == '-' || c.is_ascii_hexdigit());
+        let key = x.len() >= 32 && x.chars().all(|c| c.is_ascii_alphanumeric()) && x.chars().any(|c| c.is_ascii_digit()) && x.chars().any(|c| c.is_ascii_alphabetic());
+        uuid || key
+    };
+    if secret_dir || segments.iter().any(|x| token_like(x)) {
         return true;
     }
     let Some((_, query)) = rest.split_once('?') else { return false };
@@ -776,8 +815,8 @@ pub fn follow(lib: Option<&Library>, files: &Files, fetcher: &dyn Fetcher, addre
         site_url: f.feed.site_url.clone(),
         feed_url: f.feed_url.clone(),
         added: now / 1000 * 1000,
-        etag: f.page.etag.clone(),
-        last_modified: f.page.last_modified.clone(),
+        etag: String::new(),
+        last_modified: String::new(),
         last_fetched: Some(now / 1000 * 1000),
         extra: Map::new(),
     };
@@ -785,22 +824,27 @@ pub fn follow(lib: Option<&Library>, files: &Files, fetcher: &dyn Fetcher, addre
     let shown: HashSet<String> = s.shown.iter().cloned().collect();
     let have: HashSet<String> = s.items.iter().map(|r| r.key.clone()).collect();
     let items = new_items(lib, &site, &f.feed, &shown, &have, true, now);
-    change(files, |s| {
+    let id = site.id.clone();
+    let sites = change(files, |s| {
         if !s.sites.iter().any(|x| webmeta::url_key(&x.feed_url) == key) {
             s.sites.push(site);
         }
         merge(s, items, now);
+        s.sites.clone()
     })
     .map_err(|e| e.to_string())?;
+    keep_validators(files, &sites, HashMap::from([(id, (f.page.etag.clone(), f.page.last_modified.clone()))])).map_err(|e| e.to_string())?;
     Ok(preview(&f, false))
 }
 
 /// Stops following a site; its posts leave the list.
 pub fn unfollow(files: &Files, id: &str) -> Result<()> {
-    change(files, |s| {
+    let sites = change(files, |s| {
         s.sites.retain(|x| x.id != id);
         s.items.retain(|r| r.site_id != id);
-    })
+        s.sites.clone()
+    })?;
+    keep_validators(files, &sites, HashMap::new())
 }
 
 /// What a look did.
@@ -823,8 +867,38 @@ enum Answer {
     Failed(String),
 }
 
-fn fetch_site(fetcher: &dyn Fetcher, site: &FollowedSite) -> Answer {
-    let once = |limit| fetcher.fetch(&site.feed_url, &site.etag, &site.last_modified, limit);
+/// The validators to ask a site with: this device's from its last answer, else ones an earlier
+/// build kept in the synced file.
+fn validators(local: &LocalState, site: &FollowedSite) -> (String, String) {
+    match local.feed_validators.get(&site.id) {
+        Some(v) if v.url == site.feed_url => (v.etag.clone(), v.last_modified.clone()),
+        Some(_) => (String::new(), String::new()),
+        None => (site.etag.clone(), site.last_modified.clone()),
+    }
+}
+
+/// Keeps the sites' validators on this device (and forgets those of sites no longer followed).
+fn keep_validators(files: &Files, sites: &[FollowedSite], fresh: HashMap<String, (String, String)>) -> Result<()> {
+    let mut l = files.local();
+    let before = l.feed_validators.clone();
+    l.feed_validators.retain(|id, _| sites.iter().any(|x| &x.id == id));
+    for (id, (etag, last_modified)) in fresh {
+        let Some(site) = sites.iter().find(|x| x.id == id) else { continue };
+        if etag.is_empty() && last_modified.is_empty() {
+            l.feed_validators.remove(&id);
+        } else {
+            l.feed_validators.insert(id, FeedValidators { url: site.feed_url.clone(), etag, last_modified });
+        }
+    }
+    if l.feed_validators == before {
+        return Ok(());
+    }
+    files.save_local(&l)
+}
+
+fn fetch_site(fetcher: &dyn Fetcher, site: &FollowedSite, local: &LocalState) -> Answer {
+    let (etag, last_modified) = validators(local, site);
+    let once = |limit| fetcher.fetch(&site.feed_url, &etag, &last_modified, limit);
     // (a site that was slow or didn't answer is asked once more, given longer)
     let page = once(FEED_LIMIT).or_else(|_| {
         std::thread::sleep(FEED_RETRY_PAUSE);
@@ -849,8 +923,10 @@ pub fn run(lib: Option<&Library>, files: &Files, fetcher: &dyn Fetcher, now: i64
     if s.sites.is_empty() {
         return Ok(SiteFeedsReport::default());
     }
+    let local = files.local();
+    let local = &local;
     let answers: Vec<Answer> = std::thread::scope(|sc| {
-        let asked: Vec<_> = s.sites.iter().map(|site| sc.spawn(move || fetch_site(fetcher, site))).collect();
+        let asked: Vec<_> = s.sites.iter().map(|site| sc.spawn(move || fetch_site(fetcher, site, local))).collect();
         asked.into_iter().map(|h| h.join().unwrap_or_else(|_| Answer::Failed("the look failed".into()))).collect()
     });
     let shown: HashSet<String> = s.shown.iter().cloned().collect();
@@ -880,18 +956,17 @@ pub fn run(lib: Option<&Library>, files: &Files, fetcher: &dyn Fetcher, now: i64
         note_problem(files, &why)?;
         return Ok(SiteFeedsReport { ran: true, found: 0, problem: Some(why), failed: true });
     }
-    let found = change(files, |h| {
+    let (found, sites) = change(files, |h| {
         for site in h.sites.iter_mut() {
-            if let Some((etag, modified)) = fresh.remove(&site.id) {
-                site.etag = etag;
-                site.last_modified = modified;
+            if fresh.contains_key(&site.id) {
                 site.last_fetched = Some(now / 1000 * 1000);
             }
         }
         let n = merge(h, items, now);
         h.last_run = Some(now / 1000 * 1000);
-        n
+        (n, h.sites.clone())
     })?;
+    keep_validators(files, &sites, fresh)?;
     let problem = problems.join(" ");
     note_problem(files, &problem)?;
     Ok(SiteFeedsReport { ran: true, found, problem: (!problem.is_empty()).then_some(problem), failed: false })
@@ -992,7 +1067,7 @@ pub fn site_view(x: &FollowedSite) -> FollowedSiteView {
     FollowedSiteView {
         id: x.id.clone(),
         title: x.title.clone(),
-        site_url: x.site_url.clone(),
+        site_url: if is_web_link(&x.site_url) { x.site_url.clone() } else { String::new() },
         feed_url: x.feed_url.clone(),
         host: host_of(if x.site_url.is_empty() { &x.feed_url } else { &x.site_url }),
         last_fetched: x.last_fetched,
@@ -1032,7 +1107,8 @@ pub fn view(s: &FeedsState, local_problem: Option<&str>, now: i64, tz_min: i32) 
                 title: r.title.clone(),
                 site: r.site.clone(),
                 site_id: r.site_id.clone(),
-                link: r.link.clone(),
+                // (an older build kept any link a feed gave)
+                link: if is_web_link(&r.link) { r.link.clone() } else { String::new() },
                 published: if local_date.is_empty() { None } else { time::published_label(&local_date, now, tz_min) },
                 date: local_date,
                 authors: r.authors.clone(),
@@ -1178,10 +1254,15 @@ mod tests {
     #[test]
     fn private_feeds_are_not_followed() {
         for private in ["https://example.substack.com/feed?token=abc123", "https://user:pw@blog.example.org/rss",
-                        "https://www.patreon.com/rss/lab?auth=xyz", "https://a.org/feed.xml?x=1&api_key=k", "https://a.org/f?access_token=t"] {
+                        "https://www.patreon.com/rss/lab?auth=xyz", "https://a.org/feed.xml?x=1&api_key=k", "https://a.org/f?access_token=t",
+                        "https://api.substack.com/feed/podcast/1234567/private/0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b.rss",
+                        "https://feeds.example.fm/members/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"] {
             assert!(super::has_credentials(private), "{private}");
         }
-        for public in ["https://www.nature.com/nature.rss", "https://a.org/feed?page=2&format=rss", "https://a.org/@lab/feed", "https://keyword.org/rss"] {
+        for public in ["https://www.nature.com/nature.rss", "https://a.org/feed?page=2&format=rss", "https://a.org/@lab/feed", "https://keyword.org/rss",
+                       "https://feeds.acast.com/public/shows/5e7b5c2f8e3a1b0012345678", "https://blog.example.org/private-practice/feed",
+                       "https://a.org/2026/12/a-very-long-post-title-about-microglia-and-sleep/feed",
+                       "https://a.org/category/2026-the-year-in-neuroscience-research-reviewed/feed"] {
             assert!(!super::has_credentials(public), "{public}");
         }
     }
@@ -1211,6 +1292,8 @@ mod tests {
         pages: Mutex<HashMap<String, (String, String)>>,
         fail: Mutex<HashMap<String, u32>>,
         calls: Mutex<Vec<String>>,
+        /// the ETags asked with, by address
+        given: Mutex<Vec<(String, String)>>,
     }
 
     impl Net {
@@ -1227,7 +1310,7 @@ mod tests {
             ] {
                 pages.insert(u.to_string(), (body.to_string(), format!("\"{}-v1\"", u.len())));
             }
-            Net { pages: Mutex::new(pages), fail: Mutex::new(HashMap::new()), calls: Mutex::new(vec![]) }
+            Net { pages: Mutex::new(pages), fail: Mutex::new(HashMap::new()), calls: Mutex::new(vec![]), given: Mutex::new(vec![]) }
         }
 
         fn set(&self, url: &str, body: &str, etag: &str) {
@@ -1242,6 +1325,7 @@ mod tests {
     impl Fetcher for Net {
         fn fetch(&self, url: &str, etag: &str, _last_modified: &str, _limit: Duration) -> Result<ConditionalPage> {
             self.calls.lock().unwrap().push(url.to_string());
+            self.given.lock().unwrap().push((url.to_string(), etag.to_string()));
             if let Some(n) = self.fail.lock().unwrap().get_mut(url) {
                 if *n > 0 {
                     *n -= 1;
@@ -1402,7 +1486,7 @@ mod tests {
         assert!(h.follow_with(&net, LAB, NOW).unwrap().followed);
         let s = h.state();
         assert_eq!(s.sites.len(), 1);
-        assert_eq!(s.sites[0].etag, format!("\"{}-v1\"", LAB.len()));
+        assert_eq!(files.local().feed_validators.values().next().unwrap().etag, format!("\"{}-v1\"", LAB.len()));
         // the week's two and, on the first look, the latest older one; not the oldest
         let titles: Vec<&str> = s.items.iter().map(|r| r.title.as_str()).collect();
         assert_eq!(titles, ["A new way to clear tissue", "Notes on a preprint about microglia", "Our lab retreat"]);
@@ -1446,7 +1530,7 @@ mod tests {
         assert_eq!(s.items[0].title, "Christmas at the lab");
         assert!(!s.items.iter().any(|r| r.key == "10.1126/science.zdu3tv8"));
         assert_eq!(s.items.iter().find(|r| r.key == "url:labnotes.example.org/2026/12/22/clearing").unwrap().in_library.as_deref(), Some("P1"));
-        assert_eq!(s.sites[0].etag, "\"v2\"");
+        assert_eq!(files.local().feed_validators[&s.sites[0].id].etag, "\"v2\"");
 
         // a week on: past the window (the first look's too)
         let r = h.run_with(&net, NOW + 8 * time::DAY_MS).unwrap();
@@ -1457,6 +1541,66 @@ mod tests {
         let id = h.followed_feeds()[0].id.clone();
         h.unfollow_feed(id).unwrap();
         assert_eq!(h.followed_feeds().len(), 1);
+    }
+
+    #[test]
+    fn validators_are_kept_on_this_device() {
+        let (h, files) = setup();
+        let net = Net::new();
+        h.follow_with(&net, LAB, NOW).unwrap();
+        let tag = format!("\"{}-v1\"", LAB.len());
+        // not in the synced file
+        let synced = std::fs::read_to_string(files.library.join(FILE)).unwrap();
+        assert!(!synced.contains(&tag) && !synced.contains("etag") && !synced.contains("lastModified"), "{synced}");
+        // and still asked with: the feed answers 304
+        net.given.lock().unwrap().clear();
+        h.run_with(&net, NOW + 60_000).unwrap();
+        assert_eq!(net.given.lock().unwrap().as_slice(), [(LAB.to_string(), tag.clone())]);
+        // another device has none of this one's
+        let elsewhere = Files::new(&files.library, files.library.join("other-device"));
+        assert!(elsewhere.local().feed_validators.is_empty());
+
+        // a file an earlier build wrote, with the validators in it: used, then out of the file
+        let id = h.state().sites[0].id.clone();
+        let mut l = files.local();
+        l.feed_validators.clear();
+        files.save_local(&l).unwrap();
+        let old = synced.replacen(&format!("\"id\": \"{id}\","), &format!("\"id\": \"{id}\", \"etag\": \"\\\"old\\\"\", \"lastModified\": \"Fri, 25 Dec 2026 10:00:00 GMT\","), 1);
+        assert_ne!(old, synced);
+        std::fs::write(files.library.join(FILE), &old).unwrap();
+        assert_eq!(h.state().sites[0].etag, "\"old\"");
+        net.given.lock().unwrap().clear();
+        h.run_with(&net, NOW + REFRESH).unwrap();
+        assert_eq!(net.given.lock().unwrap()[0].1, "\"old\"");
+        let synced = std::fs::read_to_string(files.library.join(FILE)).unwrap();
+        assert!(!synced.contains("old") && !synced.contains("etag"), "{synced}");
+        assert_eq!(files.local().feed_validators[&id].etag, tag);
+        // unfollowed: forgotten here too
+        h.unfollow_feed(id).unwrap();
+        assert!(files.local().feed_validators.is_empty());
+    }
+
+    #[test]
+    fn only_web_links_are_opened() {
+        let feed = r#"<rss><channel><title>X</title><link>javascript:alert(1)</link>
+            <item><title>A</title><link>mailto:lab@x.org</link></item>
+            <item><title>B</title><link>data:text/html,&lt;script&gt;alert(1)&lt;/script&gt;</link></item>
+            <item><title>C</title><link>lunta://open?id=1</link></item>
+            <item><title>D</title><link>file:///etc/passwd</link></item>
+            <item><title>E</title><link>/posts/e</link></item>
+            <item><title>F</title><link>HTTPS://x.org/posts/f</link></item></channel></rss>"#;
+        let f = parse_feed(feed.as_bytes(), "https://x.org/feed").unwrap();
+        let got: Vec<(&str, &str)> = f.entries.iter().map(|e| (e.title.as_str(), e.link.as_str())).collect();
+        assert_eq!(got, [("E", "https://x.org/posts/e"), ("F", "HTTPS://x.org/posts/f")]);
+        assert_eq!(f.site_url, "https://x.org");
+        // a post kept by an earlier build: shown, not opened
+        let s = FeedsState {
+            sites: vec![FollowedSite { id: "S".into(), title: "X".into(), site_url: "javascript:alert(1)".into(), feed_url: "https://x.org/feed".into(), ..Default::default() }],
+            items: vec![SiteItem { key: "url:a".into(), site_id: "S".into(), title: "A".into(), link: "data:text/html,hi".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let v = view(&s, None, NOW, CET);
+        assert_eq!((v.items[0].link.as_str(), v.sites[0].site_url.as_str()), ("", ""));
     }
 
     #[test]
