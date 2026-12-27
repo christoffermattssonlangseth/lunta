@@ -69,6 +69,12 @@ button.link { all: unset; cursor: pointer; color: var(--teal); font-size: 12px; 
 .orow { display: flex; gap: 5px; margin: 4px 0; }
 .orow input, .orow select { flex: 1; min-width: 0; padding: 4px 6px; border: 1px solid #9995; border-radius: 6px; }
 .orow select.olabel { flex: 0 0 auto; }
+/* reference and length limits (common.js showLimits, limitsForm) */
+.limits { font-size: 12px; margin: 8px 0 2px; cursor: pointer; font-variant-numeric: tabular-nums; }
+.limits .over { color: #c0392b; font-weight: 600; }
+.limits-form .olabel-t { flex: 0 0 auto; align-self: center; font-size: 12px; min-width: 6.5em; }
+.limits-form .ocheck { font-size: 12px; display: flex; align-items: center; gap: 4px; }
+.limits-form .ocheck[hidden] { display: none; }
 .cv-sum { font-weight: 600; margin: 4px 0; }
 .cv-h { font-size: 12px; color: var(--teal); margin: 8px 0 2px; }
 .cv-row { display: flex; gap: 6px; align-items: flex-start; font-size: 12px; padding: 3px 0; }

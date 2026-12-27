@@ -307,6 +307,48 @@ var LuntaDocs = (function () {
   }
 
   /**
+   * The text the limits count (common.js measure): {paragraphs: the text of every paragraph of every
+   * tab's body (tables included; footnotes, headers and footers not), bibliography: the paragraphs
+   * among them that are the bibliography (linked to it at their start or end, as read() finds it)}.
+   */
+  function textParagraphs(doc) {
+    var paragraphs = [], bibliography = [];
+    tabsOf(doc).forEach(function (tab) {
+      (function walk(list) {
+        (list || []).forEach(function (el) {
+          if (el.paragraph) {
+            var text = '', first = null, last = null, any = false;
+            (el.paragraph.elements || []).forEach(function (pe) {
+              if (!pe.textRun) return;
+              var t = pe.textRun.content || '';
+              if (t.charAt(t.length - 1) === '\n') t = t.slice(0, -1);
+              if (!t) return;
+              if (!any) { first = linkOf(pe.textRun); any = true; }
+              last = linkOf(pe.textRun);
+              text += t;
+            });
+            paragraphs.push(text);
+            if (text && (first === BIB || last === BIB)) bibliography.push(text);
+          } else if (el.table) {
+            (el.table.tableRows || []).forEach(function (row) { (row.tableCells || []).forEach(function (c) { walk(c.content); }); });
+          }
+        });
+      })((tab.documentTab.body || {}).content);
+    });
+    return { paragraphs: paragraphs, bibliography: bibliography };
+  }
+
+  /** The requests that put the store (`names`, from storeNames) over the first tab's text in place of the old one; [] if that tab is empty. */
+  function storeRequests(parsed, names) {
+    var requests = [];
+    unique(parsed.storeNames).forEach(function (name) { requests.push({ deleteNamedRange: { name: name } }); });
+    var end = parsed.firstTab.bodyEnd - 1;
+    if (end > 1) names.forEach(function (name) { requests.push({ createNamedRange: { name: name, range: range(parsed.firstTab.tabId, undefined, 1, end) } }); });
+    else return [];
+    return requests;
+  }
+
+  /**
    * The requests that make a placeholder at [start, end) a citation of `ids`: its text deleted,
    * "(…)" linked as the citation (Update All writes its text) and the parts left as written after it.
    */
@@ -640,7 +682,7 @@ var LuntaDocs = (function () {
     read: read, storePart: storePart, storeGenerations: storeGenerations, storeNames: storeNames, newGeneration: newGeneration,
     sameStore: sameStore, planRequests: planRequests, plainSegments: plainSegments, placeholderRequests: placeholderRequests, claimParagraphs: claimParagraphs,
     optionsCode: optionsCode, optionNames: optionNames, optionRequests: optionRequests, zoteroRequests: zoteroRequests, ZOTERO: ZOTERO,
-    plainRequests: plainRequests
+    plainRequests: plainRequests, textParagraphs: textParagraphs, storeRequests: storeRequests
   };
 })();
 if (typeof module !== 'undefined') module.exports = LuntaDocs;
