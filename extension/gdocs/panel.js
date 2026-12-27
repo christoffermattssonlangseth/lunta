@@ -90,6 +90,10 @@
       .orow { display: flex; gap: 5px; margin: 4px 0; }
       .orow input, .orow select { flex: 1; min-width: 0; }
       .orow select.olabel { flex: 0 0 auto; }
+      .limits { font-size: 12px; margin: 8px 0 2px; cursor: pointer; font-variant-numeric: tabular-nums; }
+      .limits .over { color: #b3261e; font-weight: 600; }
+      .limits-form .olabel-t { flex: 0 0 auto; align-self: center; font-size: 12px; min-width: 6.5em; }
+      .limits-form .ocheck { font-size: 12px; display: flex; align-items: center; gap: 4px; }
       .cv-sum { font-weight: 600; margin: 4px 0; }
       .cv-h { font-size: 12px; color: #2a6478; margin: 8px 0 2px; }
       .cv-row { display: flex; gap: 6px; align-items: flex-start; font-size: 12px; padding: 3px 0; }
@@ -123,7 +127,7 @@
         .card, .tab { background: #2a2a2c; color: #eee; } header strong { color: #9ec9d8; }
         select, input { background: #1f1f21; border-color: #48484a; }
         .hit:hover { background: #343437; } .hit.on { background: #233b44; border-color: #3f7486; } .hit .m, .note { color: #a1a1a6; }
-        .status { color: #c7c7cc; } .status.err { color: #ff8a80; } button.btn { background: #3d3127; color: #f2b45a; }
+        .status { color: #c7c7cc; } .status.err { color: #ff8a80; } .limits .over { color: #ff8a80; } button.btn { background: #3d3127; color: #f2b45a; }
         .picked, button.link { color: #9ec9d8; } .box { border-color: #3a3a3c; }
       }
     </style>
@@ -152,11 +156,18 @@
           <div class="buttons"><button class="btn primary insert" disabled>Insert Citation</button></div>
           <div class="buttons"><button class="btn bib" disabled>Insert Bibliography</button><button class="btn refresh" disabled>Update All</button></div>
           <div class="buttons"><button class="btn edit" disabled>Edit Citation…</button><button class="btn resolve" disabled title="Turn placeholders typed while writing, like (Langseth et al. 2025) or [Smith 2019 cortex], into citations: you confirm each one">Resolve Citations…</button></div>
+          <p class="limits" title="" hidden></p>
           <p class="morerow"><button class="link moreBtn" aria-expanded="false">More ▾</button></p>
           <div class="more" hidden>
             <div class="buttons"><button class="btn convert" disabled title="Make citations inserted with Zotero Lunta citations: you review the papers first, nothing changes until you click Convert">Convert Citations from Zotero…</button></div>
             <div class="buttons"><button class="btn plain" disabled title="For the version you submit: every Lunta citation and the bibliography become ordinary text, as they look now. Do it on a copy of the document.">Convert Citations to Plain Text…</button></div>
+            <div class="buttons"><button class="btn limitsBtn" disabled title="A grant’s or a journal’s limits on references and length: Lunta shows the count against them above. Kept in this document.">Reference and Length Limits…</button></div>
             <div class="buttons"><button class="btn claims" disabled title="Does each cited paper plausibly support its sentence? Lunta shows the best-matching passages (and, with an on-device model, a suggested verdict). Nothing in the document changes.">Check Citations…</button></div>
+          </div>
+          <div class="limbox box" hidden>
+            <div class="row"><strong>Reference and Length Limits</strong><button class="link limclose">Close</button></div>
+            <p class="note">For a grant or a journal: the most references (distinct papers cited) and the longest text (the document’s body, not footnotes). Kept in this document.</p>
+            <div class="limform"></div>
           </div>
           <div class="plainbox box" hidden>
             <div class="row"><strong>Convert Citations to Plain Text</strong><button class="link plainclose">Close</button></div>
@@ -229,6 +240,7 @@
     $(".convert").disabled = !can || needsStyle;
     $(".plain").disabled = $(".plaingo").disabled = !can || needsStyle;
     $(".claims").disabled = !ready || checking;
+    $(".limitsBtn").disabled = !can;
     $(".cadd").disabled = !can || !current || !picked.length;
   }
   /** The Docs API's answer for a document never given to Lunta (flow.js), not one given before and lost. */
@@ -565,7 +577,39 @@
     done(r);
   }
 
+  // ---- reference and length limits (kept in the document's store; flow.js setLimits) ----
+  let limits = null;
+  function showUsage(r) {
+    if (!r || !("limits" in r)) return;
+    limits = r.limits || null;
+    LuntaCite.showLimits(document, $(".limits"), limits, r.usage);
+  }
+  async function refreshLimits() {
+    if (!limits || !ready) return;
+    const r = await send({ op: "limits", docId: docId() });
+    if (!r.error) showUsage(r);
+  }
+  function closeLimits() { $(".limbox").hidden = true; $(".limform").innerHTML = ""; }
+  function openLimits() {
+    const host = $(".limform");
+    host.innerHTML = "";
+    const form = LuntaCite.limitsForm(document, limits, (l) => exclusive(async () => {
+      closeLimits();
+      status("Saving the limits…");
+      const r = check(await send({ op: "setLimits", docId: docId(), limits: l }));
+      showUsage(r);
+      status(l ? "Limits saved in this document." : "Limits removed from this document.");
+    }), closeLimits);
+    host.appendChild(form);
+    $(".limbox").hidden = false;
+    form.focusFirst();
+  }
+  $(".limitsBtn").onclick = openLimits;
+  $(".limclose").onclick = closeLimits;
+  $(".limits").onclick = () => { refreshLimits(); };
+
   function done(r) {
+    showUsage(r);
     style = r.style || style; styleTitle = r.styleTitle || ""; styleSaved = true; needsStyle = false;
     fillStyles();
     status(r.summary || "");
@@ -873,6 +917,7 @@
       return;
     }
     styleSaved = !!st.style;
+    showUsage(st);
     needsStyle = !st.style && st.citations.length > 0;
     style = LuntaCite.isStyle(st.style) ? st.style : "apa";
     styleTitle = st.styleTitle || "";
@@ -937,7 +982,7 @@
     card.classList.toggle("open");
     if (card.classList.contains("open")) {
       if (savedPos) requestAnimationFrame(() => placeCard(savedPos));
-      if (!opened || !ready) { opened = true; load(); }
+      if (!opened || !ready) { opened = true; load(); } else refreshLimits();
       setTimeout(() => $(".q").focus(), 0);
     }
   });

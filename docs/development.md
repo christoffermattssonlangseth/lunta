@@ -474,6 +474,15 @@ built by `LuntaCite.optionsForm` (kind of locator, number, prefix, suffix, autho
   (`Code.gs` 3, and the extension as released before this change) don't see the ranges; when they rewrite a citation's text, Docs drops the
   ranges with the old text and that citation's options are lost (its papers aren't). `Sidebar.html` 4 asks for
   `Code.gs` 4.
+- **Reference and length limits** (Word panel and extension panel, More › Reference and Length Limits…): the
+  most references and the longest text, in characters (with or without spaces) or words, the reference list
+  left out or counted. Kept in the document, so they travel with it: Word in `state.limits` (the custom XML
+  part), Google Docs in the store's `limits` (named ranges; `flow.js` `setLimits`, ops `limits` and `setLimits`;
+  `Code.gs` keeps them when it writes the store). The panel's line, "32/30 references · 4,218/4,000
+  characters", red where over, is `common.js` `measure`/`limitsReport`/`showLimits`; the form is `limitsForm`.
+  References are the distinct papers cited; the text is the body's paragraphs (tables in, footnotes, headers
+  and footers out), the bibliography's paragraphs taken off when left out. Measured on load, after every update,
+  when the panel is shown again and on a click on the line (not while typing).
 - **Formatting.** Built-in styles in `common.js` `format(style, citations, entries, store, options)`: author–date
   "(see Smith, 2020, p. 12)", Chicago and MLA without "p." ("(Smith 2020, 12)", "(Smith 12)"), works with
   options not merged into "Smith, 2020a, 2020b"; numbered "[see 1, p. 12]", "[1–3; 4, p. 2]" (ranges only

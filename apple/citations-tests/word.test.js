@@ -1083,3 +1083,36 @@ test('Word not saying the selection changed (after a save): the cursor looked at
   assert.equal(p.calls.syncs, syncs);
   p.ctx.POLL_MS = 0;
 });
+
+test('reference and length limits: kept in the document, the line red where over, measured again after Update All', async () => {
+  const limits = { references: 1, length: 30, unit: 'characters', spaces: true, excludeBibliography: true };
+  const p = await panel({
+    parts: ['<lunta xmlns="https://lunta.app/ns/word-citations/1">' + JSON.stringify({ style: 'apa', papers: {}, limits }) + '</lunta>'],
+    paras: [['Cells differ ', ['margins:a', '(Smith, 2020a)'], ' and ', ['margins:a,b', '(Smith, 2020a, 2020b)'], '.'], [['margins-bib', 'Smith (2020a). Alpha.']]],
+    setup: (ctx, doc) => { const bib = doc.ccs.find((c) => c.tag === 'margins-bib'); bib.paras = [{ text: 'Smith (2020a). Alpha.' }]; }
+  });
+  await settle();
+  const line = p.els.limits;
+  assert.equal(line.hidden, false);
+  const shown = () => line.children.map((c) => c.textContent).join('');
+  // the body's text without the bibliography: "Cells differ (Smith, 2020a) and (Smith, 2020a, 2020b)." is 54 characters
+  assert.equal(shown(), '2/1 references · 54/30 characters');
+  assert.deepEqual(line.children.filter((c) => c.className === 'over').map((c) => c.textContent), ['2/1 references', '54/30 characters']);
+  assert.match(line.title, /Characters with spaces, the reference list left out/);
+  // new limits from the form: words, saved with the document's papers
+  p.ctx.openLimits();
+  await p.ctx.saveLimits(p.ctx.LuntaCite.cleanLimits({ references: '30', length: '4,000', unit: 'words', excludeBibliography: false }));
+  assert.equal(shown(), '2/30 references · 11/4,000 words');
+  assert.equal(line.children.some((c) => c.className === 'over'), false);
+  const saved = JSON.parse(p.store.parts[p.store.parts.length - 1].xml.replace(/^<[^>]+>|<\/[^>]+>$/g, ''));
+  assert.deepEqual(saved.limits, { references: 30, length: 4000, unit: 'words', spaces: true, excludeBibliography: false });
+  // Update All keeps them and measures again
+  await p.ctx.updateAll();
+  await settle();
+  assert.match(shown(), /^2\/30 references · \d+\/4,000 words$/);
+  const after = JSON.parse(p.store.parts[p.store.parts.length - 1].xml.replace(/^<[^>]+>|<\/[^>]+>$/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'));
+  assert.equal(after.limits.length, 4000);
+  // removed: the line goes
+  await p.ctx.saveLimits(null);
+  assert.equal(line.hidden, true);
+});

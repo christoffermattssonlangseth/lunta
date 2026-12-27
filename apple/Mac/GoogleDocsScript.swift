@@ -98,7 +98,7 @@ final class GoogleDocsSafari {
             await account.disconnect()
             return ["connected": false]
         case "state", "update", "prepareInsert", "finishInsert", "details", "editCitation", "scanPlaceholders", "writePlaceholder",
-             "scanZotero", "convertZotero", "claimSites", "plainText":
+             "scanZotero", "convertZotero", "claimSites", "plainText", "limits", "setLimits":
             guard account.configured else { return ["error": Self.setupMessage, "kind": "setup"] }
             guard account.connected else { return ["error": "Connect your Google account to cite in this document.", "kind": "auth"] }
             let out: [String: Any]

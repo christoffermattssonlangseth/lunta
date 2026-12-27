@@ -285,6 +285,9 @@ function writeDocStore_(doc, store) {
   try { old = host.getNamedRanges(); } catch (e) { return false; }
   var cur = readDocStore_(doc);
   var next = { v: 1, at: Date.now(), style: store.style || '', styleTitle: store.styleTitle || '', bibStyle: store.bibStyle || '', papers: store.papers || {} };
+  // the reference and length limits the extension's panel sets: kept
+  var limits = store.limits || (cur && cur.limits);
+  if (limits) next.limits = limits;
   if (sameStore_(cur, next)) return true;
   var encode = function (x) {
     return Utilities.base64EncodeWebSafe(Utilities.gzip(Utilities.newBlob(JSON.stringify(x), 'application/json')).getBytes());

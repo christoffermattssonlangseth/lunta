@@ -687,6 +687,170 @@ var LuntaCite = (function () {
     return s;
   }
 
+  // ---- reference and length limits (a grant or a journal's) ----
+  // The writer sets them per document; the document keeps them with its papers (Word: the custom XML
+  // part, Google Docs: the store's named ranges), so they travel with it. The panels measure the text
+  // (paragraph by paragraph, the bibliography's apart) and show "32/30 references · 4,218/4,000
+  // characters", what is over the limit in red. References: the distinct papers cited.
+
+  var LIMIT_UNITS = ['characters', 'words'];
+
+  /** {references, length (or null), unit: "characters" | "words", spaces (count them), excludeBibliography}, or null: no limits. */
+  function cleanLimits(l) {
+    if (!l || typeof l !== 'object') return null;
+    var num = function (v) {
+      var n = parseInt(String(v == null ? '' : v).replace(/[\s,.’']/g, ''), 10);
+      return isFinite(n) && n > 0 ? Math.min(n, 100000000) : null;
+    };
+    var out = {
+      references: num(l.references), length: num(l.length),
+      unit: LIMIT_UNITS.indexOf(l.unit) >= 0 ? l.unit : 'characters',
+      spaces: l.spaces !== false, excludeBibliography: l.excludeBibliography !== false
+    };
+    return out.references || out.length ? out : null;
+  }
+
+  /** What one text counts: {characters, noSpaces, words}. Zero-width characters and paragraph marks don't count. */
+  function countText(text) {
+    var t = String(text || '').replace(/[\u200B-\u200D\u2060\uFEFF\r\n\u000B\u000C\u2028\u2029]/g, '');
+    var chars = 0, noSpaces = 0;
+    for (var i = 0; i < t.length; i++) {
+      var c = t.charCodeAt(i);
+      if (c >= 0xDC00 && c <= 0xDFFF && i > 0) { var p = t.charCodeAt(i - 1); if (p >= 0xD800 && p <= 0xDBFF) continue; }   // a pair: one character
+      chars++;
+      if (!/\s/.test(t.charAt(i))) noSpaces++;
+    }
+    var words = (t.match(/\S+/g) || []).filter(function (w) { return /[0-9A-Za-z\u00C0-\uFFFF]/.test(w); }).length;
+    return { characters: chars, noSpaces: noSpaces, words: words };
+  }
+
+  /** The counts of paragraphs together. */
+  function countParagraphs(list) {
+    var out = { characters: 0, noSpaces: 0, words: 0 };
+    (list || []).forEach(function (p) {
+      var c = countText(p);
+      out.characters += c.characters; out.noSpaces += c.noSpaces; out.words += c.words;
+    });
+    return out;
+  }
+
+  /**
+   * What the panels measure: {references: distinct papers cited, text: counts of the whole text (the
+   * bibliography's paragraphs in it), bibliography: counts of the bibliography's paragraphs}.
+   */
+  function measure(citations, paragraphs, bibParagraphs) {
+    return { references: citedIds(citations).length, text: countParagraphs(paragraphs), bibliography: countParagraphs(bibParagraphs) };
+  }
+
+  /** 4218 → "4,218". */
+  function thousands(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+
+  /**
+   * The limits against what was measured: {parts: [{text, over}], over (any), text} ("32/30 references ·
+   * 4,218/4,000 characters"), or null without limits.
+   */
+  function limitsReport(limits, m) {
+    limits = cleanLimits(limits);
+    if (!limits || !m) return null;
+    var parts = [];
+    if (limits.references) {
+      parts.push({ text: thousands(m.references) + '/' + thousands(limits.references) + ' references',
+        over: m.references > limits.references });
+    }
+    if (limits.length) {
+      var key = limits.unit === 'words' ? 'words' : limits.spaces ? 'characters' : 'noSpaces';
+      var bib = m.bibliography || {}, n = (m.text || {})[key] || 0;
+      if (limits.excludeBibliography) n = Math.max(0, n - (bib[key] || 0));
+      parts.push({ text: thousands(n) + '/' + thousands(limits.length) + ' ' + (limits.unit === 'words' ? 'words' : 'characters'), over: n > limits.length });
+    }
+    return { parts: parts, over: parts.some(function (p) { return p.over; }), text: parts.map(function (p) { return p.text; }).join(' · ') };
+  }
+
+  /** How the limits are counted, for the line's tooltip: "Characters with spaces, the reference list left out". */
+  function limitsHow(limits) {
+    limits = cleanLimits(limits);
+    if (!limits || !limits.length) return '';
+    return (limits.unit === 'words' ? 'Words' : limits.spaces ? 'Characters with spaces' : 'Characters without spaces') +
+      (limits.excludeBibliography ? ', the reference list left out' : ', the reference list counted');
+  }
+
+  /** The limits line in `el` (emptied and hidden without limits); what is over the limit has the class "over". */
+  function showLimits(doc, el, limits, m) {
+    if (!el) return;
+    var r = limitsReport(limits, m);
+    el.innerHTML = '';
+    el.hidden = !r;
+    if (!r) return;
+    r.parts.forEach(function (p, i) {
+      if (i) { var dot = doc.createElement('span'); dot.textContent = ' · '; el.appendChild(dot); }
+      var s = doc.createElement('span');
+      if (p.over) s.className = 'over';
+      s.textContent = p.text;
+      el.appendChild(s);
+    });
+    el.title = limitsHow(limits);
+  }
+
+  /**
+   * A form for the document's limits: references, length (characters or words), whether spaces count
+   * and whether the reference list does. Save calls `save(limits or null)`, Remove Limits `save(null)`,
+   * Escape or Cancel `cancel()`.
+   */
+  function limitsForm(doc, limits, save, cancel) {
+    var l = cleanLimits(limits) || { references: null, length: null, unit: 'characters', spaces: true, excludeBibliography: true };
+    var box = doc.createElement('div');
+    box.className = 'opts limits-form';
+    var el = function (tag, cls, attrs) {
+      var e = doc.createElement(tag);
+      if (cls) e.className = cls;
+      Object.keys(attrs || {}).forEach(function (k) { e.setAttribute ? e.setAttribute(k, attrs[k]) : (e[k] = attrs[k]); });
+      return e;
+    };
+    var row = function () { var r = el('div', 'orow'); box.appendChild(r); return r; };
+    var check = function (cls, label, on) {
+      var lab = el('label', 'ocheck'), c = el('input', cls, { type: 'checkbox' });
+      c.checked = !!on;
+      var t = doc.createElement('span'); t.textContent = ' ' + label;
+      lab.appendChild(c); lab.appendChild(t);
+      return { label: lab, input: c };
+    };
+    var r1 = row();
+    var refs = el('input', 'lrefs', { type: 'text', inputmode: 'numeric', placeholder: 'No limit', 'aria-label': 'Most references', autocomplete: 'off' });
+    refs.value = l.references || '';
+    var t1 = el('span', 'olabel-t'); t1.textContent = 'References';
+    r1.appendChild(t1); r1.appendChild(refs);
+    var r2 = row();
+    var len = el('input', 'llen', { type: 'text', inputmode: 'numeric', placeholder: 'No limit', 'aria-label': 'Longest length', autocomplete: 'off' });
+    len.value = l.length || '';
+    var unit = el('select', 'lunit', { title: 'Count', 'aria-label': 'Count' });
+    [['characters', 'Characters'], ['words', 'Words']].forEach(function (u) { var op = doc.createElement('option'); op.value = u[0]; op.textContent = u[1]; unit.appendChild(op); });
+    unit.value = l.unit;
+    r2.appendChild(len); r2.appendChild(unit);
+    var spaces = check('lspaces', 'Count spaces', l.spaces);
+    row().appendChild(spaces.label);
+    var bib = check('lbib', 'Leave out the reference list', l.excludeBibliography);
+    row().appendChild(bib.label);
+    var sync = function () { spaces.label.hidden = unit.value === 'words'; };
+    unit.onchange = sync; sync();
+    var r5 = row();
+    var ok = el('button', 'lsave primary btn'), clear = el('button', 'lclear btn'), no = el('button', 'lcancel btn');
+    ok.textContent = 'Save'; clear.textContent = 'Remove Limits'; no.textContent = 'Cancel';
+    [ok, clear, no].forEach(function (b) { b.type = 'button'; r5.appendChild(b); });
+    var value = function () {
+      return cleanLimits({ references: refs.value, length: len.value, unit: unit.value, spaces: spaces.input.checked, excludeBibliography: bib.input.checked });
+    };
+    ok.onclick = function () { save(value()); };
+    clear.onclick = function () { save(null); };
+    no.onclick = function () { if (cancel) cancel(); };
+    if (box.addEventListener) box.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') { e.preventDefault(); save(value()); }
+      else if (e.key === 'Escape') { e.preventDefault(); if (cancel) cancel(); }
+    });
+    box.focusFirst = function () { try { refs.focus(); } catch (e) {} };
+    box.value = value;
+    return box;
+  }
+
   // ---- the options form (the panels' Edit Citation: one per paper) ----
 
   /**
@@ -1495,7 +1659,9 @@ var LuntaCite = (function () {
     rememberJournal: rememberJournal, hitMeta: hitMeta, pickedLabel: pickedLabel, citeWarning: citeWarning, togglePick: togglePick, useStorage: useStorage,
     claimSites: claimSites, claimBody: claimBody, claimKey: claimKey, claimDecisions: claimDecisions, rememberClaim: rememberClaim, runClaims: runClaims,
     claimVerdict: claimVerdict, claimCounts: claimCounts, claimSummary: claimSummary, claimsReview: claimsReview, parseOpenLink: parseOpenLink,
-    CLAIM_PRIVACY: CLAIM_PRIVACY, strayText: strayText, strayNote: strayNote, PLAIN_WARNING: PLAIN_WARNING, plainDone: plainDone
+    CLAIM_PRIVACY: CLAIM_PRIVACY, strayText: strayText, strayNote: strayNote, PLAIN_WARNING: PLAIN_WARNING, plainDone: plainDone,
+    cleanLimits: cleanLimits, countText: countText, countParagraphs: countParagraphs, measure: measure, thousands: thousands,
+    limitsReport: limitsReport, limitsHow: limitsHow, showLimits: showLimits, limitsForm: limitsForm
   };
 })();
 if (typeof module !== 'undefined') module.exports = LuntaCite;
