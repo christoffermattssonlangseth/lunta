@@ -563,6 +563,7 @@ struct PaperMenuItems: View {
             Button("Figures…", systemImage: "photo.on.rectangle.angled") {
                 FiguresUI.shared.open(ids, scope: one != nil ? "this paper" : "the \(ids.count) papers selected")
             }
+            Button("Selected Publications…", systemImage: "list.number") { SelectedPublicationsUI.shared.open(ids) }
             FolderMenu(ids: ids) {
                 prompt = NameRequest(title: "New Folder", action: "Create") { model.newFolder($0, with: ids, undo: undo) }
             }

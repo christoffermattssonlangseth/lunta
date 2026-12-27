@@ -80,6 +80,10 @@ pub enum OpKind {
     /// the day it was used…), each citable next to it. Empty: none. The latest wins; older
     /// versions skip this op.
     SetSoftware { paper: String, entries: Vec<crate::software::SoftwareVersion> },
+    /// The researcher's contribution to a paper of theirs, for selected-publications lists
+    /// ("I designed the study and wrote the first draft"; `selected`). Empty: none. The latest
+    /// wins; older versions skip this op.
+    SetContribution { paper: String, text: String },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -149,6 +153,8 @@ pub struct State {
     pub links: BTreeMap<String, crate::links::FindingLink>,
     /// Paper id -> its software versions (`SetSoftware`).
     pub software: BTreeMap<String, Vec<crate::software::SoftwareVersion>>,
+    /// Paper id -> the researcher's contribution statement (`SetContribution`).
+    pub contributions: BTreeMap<String, String>,
 }
 
 impl State {
@@ -177,6 +183,7 @@ impl State {
                 self.updates.remove(paper);
                 self.bib_fields.remove(paper);
                 self.software.remove(paper);
+                self.contributions.remove(paper);
                 self.deleted.insert(paper.clone());
             }
             OpKind::SetRead { paper, read } => {
@@ -304,6 +311,16 @@ impl State {
                 self.links.remove(id);
             }
             OpKind::AgentUndone { .. } => {}
+            OpKind::SetContribution { paper, text } => {
+                if !self.papers.contains_key(paper) {
+                    return;
+                }
+                if text.trim().is_empty() {
+                    self.contributions.remove(paper);
+                } else {
+                    self.contributions.insert(paper.clone(), text.clone());
+                }
+            }
         }
     }
 
@@ -324,6 +341,7 @@ impl State {
             self.updates.remove(&id);
             self.bib_fields.remove(&id);
             self.software.remove(&id);
+            self.contributions.remove(&id);
             self.trashed.insert(id, TrashedState { paper, at, annotations });
         }
         self.assign_cite_keys();

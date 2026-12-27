@@ -390,6 +390,7 @@ struct LuntaCommands: Commands {
             Divider()
             Button("Outline from Highlights…") { model?.outlineOfList() }
             Button("Find by Figure…") { model?.figuresOfList() }
+            Button("Selected Publications…") { SelectedPublicationsUI.shared.open() }
         }
     }
 

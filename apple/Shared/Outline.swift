@@ -365,6 +365,7 @@ struct ListMoreMenu: View {
                 .disabled(model.papers.isEmpty)
             Button("Find by Figure…", systemImage: "photo.on.rectangle.angled") { model.figuresOfList() }
                 .disabled(model.papers.isEmpty)
+            Button("Selected Publications…", systemImage: "list.number") { SelectedPublicationsUI.shared.open() }
         } label: { Label("More", systemImage: "ellipsis.circle") }
         .accessibilityIdentifier("library.more")
     }

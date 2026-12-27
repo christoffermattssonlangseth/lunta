@@ -75,6 +75,7 @@ pub mod placeholders;
 pub mod quickcite;
 pub mod refcite;
 pub mod review;
+pub mod selected;
 #[cfg(feature = "convert")]
 pub mod pagetext;
 pub mod store;

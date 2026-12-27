@@ -140,6 +140,7 @@ struct LibraryWindow: View {
         .referenceChecks()   // Check a Reference List, retractions, published versions (Checks.swift)
         .outlineSheet()   // Outline from Highlights (Outline.swift)
         .figuresSheet()   // Figures and Find by Figure (FigureSearch.swift)
+        .selectedPublicationsSheet()   // Selected Publications (SelectedPublications.swift)
         .modifier(EditSheet(editing: $editing))
         .followsMovedPapers($selection)   // a paper just added that was in the library already
         .onReceive(NotificationCenter.default.publisher(for: .luntaAddPaper)) { _ in addingPaper = true }
@@ -639,6 +640,7 @@ struct PaperMenu: View {
             OutlineUI.shared.open(ids, scope: ids.count == 1 ? "this paper" : "the \(ids.count) papers selected")
         }
         Button("Figures…") { FiguresUI.shared.open(Array(ids), scope: ids.count == 1 ? "this paper" : "the \(ids.count) papers selected") }
+        Button("Selected Publications…") { SelectedPublicationsUI.shared.open(Array(ids)) }
         if ids.count == 1, let p = model.paper(ids[0]), p.hasEpub || p.hasPdf {
             Button("Check This Paper's References") { Task { await model.checkPaperReferences(p.id) } }
         }

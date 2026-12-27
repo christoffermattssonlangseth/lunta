@@ -24,6 +24,7 @@ struct AdaptiveLibrary: View {
         .referenceChecks()   // Check a Reference List, retractions, published versions (Checks.swift)
         .outlineSheet()   // Outline from Highlights (Outline.swift)
         .figuresSheet()   // Figures and Find by Figure (FigureSearch.swift)
+        .selectedPublicationsSheet()   // Selected Publications (SelectedPublications.swift)
     }
 }
 
