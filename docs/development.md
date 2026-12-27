@@ -1821,6 +1821,29 @@ import (Papers, BibTeX, RIS), Discover,
 Clean Up, Ask's proposals (tag, add…) and the MCP server; Make Natural Narration (no AAC encoder
 everywhere: a narration made on the Mac or Android plays).
 
+## Listen: Highlight Sentence, Up Next, sleep timer
+
+- **Highlight Sentence** (the highlighter in the player and the Now Playing bar, Listen › Highlight Sentence ⌥⌘B on
+  the Mac, the lock screen's bookmark command where it shows one, Android's media notification): the sentence being
+  read is highlighted in yellow in the paper (reading view, PDF, every device, through the op log as any highlight).
+  `Library::highlight_heard(paper, paragraph, heard, fraction)` (core/src/lib.rs, `core/src/sentences.rs`): the
+  paragraph is the narration item's text; `heard` what the voice has said of it (Apple's system voice:
+  `willSpeakRangeOfSpeechString`; Android's: `onRangeStart`, and the pieces before), `fraction` how far through it
+  (the natural voice: the audio's time). The last words heard are found in the paragraph (once: that's where the
+  voice is; otherwise the fraction says), and the sentence there is quoted with the paragraph's words before it
+  (for a sentence the paper has twice). Asked within the first two words of a sentence (or a sixth of a short one),
+  the sentence just finished is meant. Twice for one sentence: the same highlight. **Next Track Highlights
+  Sentence** (player menu; off by default): headphones' next-track (AirPods: double press) highlights instead of
+  going to the next paragraph. The sentence splitter (`sentences::spans`) is the voice's (`tts::text::sentences`).
+- **Up Next** (Apple; device-local, `UserDefaults` "listenQueue"): **Listen Next** / **Listen Later** in a paper's
+  menu (one or several papers with a reading view). At a paper's end (`NowPlaying.paperEnded`; a book's last
+  chapter) the next is opened without a reader (`ListenQueue`: `PageTextExtractor`, an invisible web view running
+  `narration.js`, so the paragraphs and ids are the reader's) and read from its start, in the voice its reader would
+  use. The next paper's paragraphs are read ahead while the app is in front. The player's menu lists Up Next (Play
+  Now, Remove, Clear). Nothing plays: Listen Next starts at once.
+- **Sleep Timer** (player menu, every Apple player and Android's): 15, 30, 45 or 60 minutes, or End of Paper; the
+  minutes left show beside the title. It pauses (End of Paper: stays at the end; Up Next doesn't go on).
+
 ## Listen on Windows, Linux and Android
 
 As in the Apple apps (`apple/Shared/Narrator.swift`): the reading view's narration items (`narration.js`) are read in

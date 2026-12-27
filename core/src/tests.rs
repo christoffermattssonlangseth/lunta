@@ -1053,6 +1053,27 @@ fn highlights_by_quote() {
 }
 
 #[test]
+fn highlight_heard_marks_the_sentence_being_read() {
+    let root = tmp().join("lib");
+    let lib = open(&root, "mac");
+    let ft = lib.add_paper(PaperMeta { title: "Listening".into(), doi: "10.1/listen".into(), ..Default::default() }, None, None,
+        Some("Methods. Cells were washed twice. They were imaged at 4 h.\nResults. Cells were washed twice. Growth slowed.\n".into())).unwrap();
+    let para = "Results. Cells were washed twice. Growth slowed.";
+    // the voice is two words into "Growth slowed.": the sentence just heard is meant
+    let a = lib.highlight_heard(ft.id.clone(), para.into(), "Results. Cells were washed twice. Growth".into(), 0.0).unwrap();
+    assert_eq!((a.quote.as_str(), a.color.as_str()), ("Cells were washed twice.", "yellow"));
+    // twice in the paper: the paragraph's words before it pick the second
+    assert!(a.prefix.ends_with("Results. "), "{}", a.prefix);
+    // asked again: the same highlight, not a second
+    let again = lib.highlight_heard(ft.id.clone(), para.into(), "".into(), 0.5).unwrap();
+    assert_eq!(again.id, a.id);
+    assert_eq!(lib.annotations(ft.id.clone()).len(), 1);
+    let b = lib.highlight_heard(ft.id.clone(), para.into(), "".into(), 1.0).unwrap();
+    assert_eq!(b.quote, "Growth slowed.");
+    assert!(lib.highlight_heard(ft.id, "   ".into(), "".into(), 0.5).is_err());
+}
+
+#[test]
 fn dom_text_like_the_page() {
     let x = "<html><head><title>x</title></head><body class=\"c\"><p a=\"1>2\">A<!-- no --><b>B</b>&lt;&#x41;&unknown;</p><style>s{}</style><br/>C</body></html>";
     assert_eq!(highlight::dom_text(x), "AB<A&unknown;C");

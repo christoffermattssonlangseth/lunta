@@ -83,6 +83,19 @@ object Narrator {
     /** Make Natural Narration: (paper, items done, items) while it runs. */
     var rendering by mutableStateOf<Triple<String, Int, Int>?>(null); private set
 
+    /** The library, for Highlight Sentence (set by the reader that starts Listen). */
+    internal var library: Library? = null
+    /** Counts the sentences highlighted while listening: the reader shows its highlights again. */
+    var highlightsMade by mutableIntStateOf(0); private set
+    /** "Highlighted: …" under the player for a moment after Highlight Sentence. */
+    var highlighted by mutableStateOf<String?>(null); private set
+    /** The headset's next button (and the notification's) highlights the sentence being read instead. */
+    var nextHighlights by mutableStateOf(false); private set
+    /** Sleep timer: Listen pauses at this time (System.currentTimeMillis), or at the end of the paper. */
+    var sleepAt by mutableStateOf<Long?>(null); private set
+    var sleepEndOfPaper by mutableStateOf(false); private set
+    private var sleepTick by mutableIntStateOf(0)
+
     val speeds = listOf(0.8f, 1.0f, 1.15f, 1.3f, 1.5f, 1.75f, 2.0f)
     val voices: List<VoiceInfo> by lazy { ttsVoices() }
 
@@ -102,6 +115,7 @@ object Narrator {
         val p = prefs()
         speed = p.getFloat("narrationSpeed", 1f)
         voice = p.getString("neuralVoice", "af_heart")!!
+        nextHighlights = p.getBoolean("listenNextHighlights", false)
         natural = NaturalVoice(File(app.noBackupFilesDir, "voice").path)
         // sherpa-onnx comes with the app on Android (scripts/fetch-sherpa-onnx-android.sh)
         natural.setLibraryDir(app.applicationInfo.nativeLibraryDir)
@@ -301,6 +315,97 @@ object Narrator {
         if (mode == Mode.Natural && items.isNotEmpty() && playing) play(index)
     }
 
+    // ---- Highlight Sentence, sleep timer (as the Apple apps: Narrator.swift, NowPlaying.swift) ----
+
+    fun changeNextHighlights(on: Boolean) {
+        nextHighlights = on
+        prefs().edit { putBoolean("listenNextHighlights", on) }
+    }
+
+    /** Where the voice is in the paragraph being read: its text, what has been said of it (the
+     *  spoken form, to its last whole word) and how far through it the voice is (0–1). */
+    private fun heardPosition(): Triple<String, String, Double>? {
+        val it = items.getOrNull(index) ?: return null
+        fun said(k: Int, upTo: Int): Triple<String, String, Double> {
+            val cur = it.pieces.getOrElse(k) { "" }
+            val part = cur.take(upTo.coerceIn(0, cur.length)).let { p -> if (upTo >= cur.length) p else p.substringBeforeLast(' ', "") }
+            val heard = (it.pieces.take(k) + part).joinToString(" ").trim()
+            val total = it.pieces.sumOf { p -> p.length + 1 }.coerceAtLeast(1)
+            return Triple(it.text, heard, heard.length.toDouble() / total)
+        }
+        return when (mode) {
+            Mode.Recorded -> {
+                val (s, e) = times.getOrNull(index) ?: return Triple(it.text, "", 0.0)
+                val now = (recorder?.currentPosition ?: 0) / 1000.0
+                Triple(it.text, "", if (e > s) (now - s) / (e - s) else 0.0)
+            }
+            Mode.System -> said(piece, saidInPiece)
+            Mode.Natural -> {
+                val t = track ?: return Triple(it.text, "", 0.0)
+                val head = t.playbackHeadPosition.toLong() and 0xffffffffL
+                val all = marks.toList()
+                val mine = all.withIndex().filter { m -> m.value.item == index }
+                val k = mine.indexOfLast { m -> m.value.frame <= head }
+                if (k < 0) return Triple(it.text, "", 0.0)
+                val start = mine[k].value.frame
+                val end = all.getOrNull(mine[k].index + 1)?.frame ?: written.get()
+                val f = if (end > start) ((head - start).toDouble() / (end - start)).coerceIn(0.0, 1.0) else 0.0
+                said(k, (it.pieces.getOrElse(k) { "" }.length * f).toInt())
+            }
+        }
+    }
+
+    private var highlightedClear: Job? = null
+
+    /** Highlights the sentence being read (or the one just finished, a word or two into the next), in the paper. */
+    fun highlightSentence() {
+        val lib = library ?: return
+        val (para, heard, f) = heardPosition() ?: return
+        val id = paperId
+        main.launch {
+            val a = withContext(Dispatchers.IO) { runCatching { lib.highlightHeard(id, para, heard, f) }.getOrNull() }
+            if (a != null) highlightsMade++
+            highlighted = a?.let { "Highlighted: “${it.quote.trim().split(Regex("\\s+")).joinToString(" ")}”" } ?: "Couldn't highlight that sentence."
+            highlightedClear?.cancel()
+            highlightedClear = main.launch { delay(4000); highlighted = null }
+        }
+    }
+
+    fun sleep(minutes: Int) {
+        val at = System.currentTimeMillis() + minutes * 60_000L
+        sleepEndOfPaper = false
+        sleepAt = at
+        sleepJob?.cancel()
+        sleepJob = main.launch {
+            while (true) {
+                val left = at - System.currentTimeMillis()
+                if (left <= 0) break
+                delay(minOf(left, 30_000L))
+                sleepTick++
+            }
+            sleepAt = null
+            if (playing) pause()
+        }
+    }
+
+    fun sleepAtEndOfPaper() { sleepJob?.cancel(); sleepAt = null; sleepEndOfPaper = true }
+    fun cancelSleep() { sleepJob?.cancel(); sleepAt = null; sleepEndOfPaper = false }
+    private var sleepJob: Job? = null
+
+    /** "12 min" left, "End of paper", or null with no timer. */
+    val sleepLabel: String? get() {
+        sleepTick.let { }
+        val at = sleepAt
+        return when {
+            sleepEndOfPaper -> "End of paper"
+            at != null -> "${maxOf(1L, (at - System.currentTimeMillis() + 59_999L) / 60_000L)} min"
+            else -> null
+        }
+    }
+
+    /** The paper has been read to its end: a sleep timer set for the end of the paper is done. */
+    private fun paperEnded() { if (sleepEndOfPaper) sleepEndOfPaper = false }
+
     // ---- the natural voice: pieces made ahead, streamed into one AudioTrack ----
 
     private const val AHEAD = 3
@@ -395,6 +500,7 @@ object Narrator {
                     playing = false
                     waiting = false
                     unfocus(keep = false)
+                    paperEnded()
                     refresh()
                     break
                 }
@@ -441,6 +547,8 @@ object Narrator {
     private var tts: TextToSpeech? = null
     private var ttsState = 0          // 0 starting, 1 ready, -1 none
     private var piece = 0
+    /** How much of the piece being said the phone's voice has said (characters), for Highlight Sentence. */
+    private var saidInPiece = 0
     private var utterance: String? = null
     private var utteranceSeq = 0
 
@@ -455,6 +563,7 @@ object Narrator {
                     t.setAudioAttributes(attributes)
                     t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(id: String?) {}
+                        override fun onRangeStart(id: String?, start: Int, end: Int, frame: Int) { main.launch { if (id == utterance) saidInPiece = end } }
                         override fun onDone(id: String?) { main.launch { if (id == utterance && playing) advanceSystem() } }
                         @Deprecated("Deprecated in Java")
                         override fun onError(id: String?) { main.launch { if (id == utterance && playing) advanceSystem() } }
@@ -520,6 +629,7 @@ object Narrator {
         t.setSpeechRate(speed)
         val id = "u${++utteranceSeq}"
         utterance = id
+        saidInPiece = 0
         t.speak(it.pieces.getOrElse(piece) { "" }, TextToSpeech.QUEUE_FLUSH, Bundle(), id)
         refresh()
     }
@@ -535,6 +645,7 @@ object Narrator {
         } else {
             playing = false
             unfocus(keep = false)
+            paperEnded()
             refresh()
             return
         }
@@ -565,7 +676,7 @@ object Narrator {
         val mp = MediaPlayer()
         mp.setAudioAttributes(attributes)
         withContext(Dispatchers.IO) { mp.setDataSource(files.first); mp.prepare() }
-        mp.setOnCompletionListener { playing = false; unfocus(keep = false); refresh() }
+        mp.setOnCompletionListener { playing = false; unfocus(keep = false); paperEnded(); refresh() }
         recorder = mp
         items = list
         times = t

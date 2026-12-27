@@ -68,6 +68,8 @@ pub mod placeholders;
 pub mod refcite;
 #[cfg(feature = "convert")]
 pub mod pagetext;
+/// Sentences of a paragraph (the voice's pieces, Highlight Sentence while listening).
+pub mod sentences;
 pub mod store;
 /// A summary of a whole paper, written by a language model and kept in the paper.
 pub mod summary;
@@ -935,6 +937,32 @@ impl Library {
         if !a.note.is_empty() {
             a.kind = AnnotationKind::Note;
         }
+        self.save_annotation(a)
+    }
+
+    /// Highlight Sentence while listening (a button in the player, the lock screen, headphones):
+    /// highlights, in yellow, the sentence of `paragraph` (a narration item's text) being read.
+    /// `heard` and `fraction` say where the voice is (see `sentences::heard_sentence`). The
+    /// sentence is found in the reading view as `add_highlight` finds a quote, the paragraph's
+    /// words before it telling apart a sentence that occurs more than once. Asked twice for the
+    /// same sentence: the highlight already there, not a second one.
+    pub fn highlight_heard(&self, paper: String, paragraph: String, heard: String, fraction: f64) -> Result<Annotation> {
+        let chars: Vec<char> = paragraph.chars().collect();
+        let (s, e) = sentences::heard_sentence(&paragraph, &heard, fraction)
+            .ok_or_else(|| CoreError::Invalid("nothing is being read to highlight".into()))?;
+        let quote: String = chars[s..e].iter().collect();
+        let before_text: String = chars[..s].iter().collect();
+        let before_words: Vec<&str> = before_text.split_whitespace().collect();
+        let before = (!before_words.is_empty()).then(|| before_words[before_words.len().saturating_sub(6)..].join(" "));
+        let mut a = self.anchor_highlight(paper.clone(), quote, before)?;
+        if let Some(old) = self
+            .annotations(paper)
+            .into_iter()
+            .find(|o| o.location == a.location && o.position == a.position && o.quote == a.quote)
+        {
+            return Ok(old);
+        }
+        a.color = "yellow".into();
         self.save_annotation(a)
     }
 
