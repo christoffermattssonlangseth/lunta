@@ -39,6 +39,7 @@ fun InfoScreen(model: AppModel, id: String) {
     var organizing by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var remaking by remember { mutableStateOf(false) }
+    var connected by remember { mutableStateOf(false) }
     var citation by remember { mutableStateOf<Pair<String, String>?>(null) }
     // a citation of a retracted paper, waiting for Cite Anyway: (label, text, the warning)
     var askCite by remember { mutableStateOf<Triple<String, String, String>?>(null) }
@@ -151,6 +152,10 @@ fun InfoScreen(model: AppModel, id: String) {
                 } else {
                     TextButton({ pickPdf.launch(arrayOf("application/pdf")) }) { Text("Replace PDF…") }
                 }
+                // cited by, references and similar papers, from OpenAlex when tapped (Connected.kt)
+                if (canConnect(p)) {
+                    OutlinedButton({ connected = true }) { Icon(Icons.Outlined.Hub, null); Spacer(Modifier.width(6.dp)); Text("Citations") }
+                }
             }
             // Find PDF: free to read on a site that doesn't let apps download its PDFs (PubMed Central)
             val free = model.freeToRead[p.id]
@@ -233,6 +238,7 @@ fun InfoScreen(model: AppModel, id: String) {
         )
     }
     if (organizing) OrganizeSheet(model, p.id) { organizing = false }
+    if (connected) ConnectedSheet(model, p.id) { connected = false }
     if (remaking) AlertDialog(
         onDismissRequest = { remaking = false },
         title = { Text("Remake the reading view?") },

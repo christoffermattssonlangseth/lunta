@@ -54,7 +54,7 @@ const SMALL_LIBRARY: usize = 15;
 const SELECT: &str = "id,doi,title,authorships,publication_date,primary_location,ids,cited_by_count,open_access,abstract_inverted_index,biblio,type,type_crossref";
 /// OpenAlex's types of works that are papers (and books): the rest (editorials, errata, letters,
 /// datasets, paratext…) aren't recommended.
-const PAPER_TYPES: &[&str] = &["article", "review", "preprint", "book", "book-chapter", "dissertation"];
+pub(crate) const PAPER_TYPES: &[&str] = &["article", "review", "preprint", "book", "book-chapter", "dissertation"];
 
 // ---- the file ----
 

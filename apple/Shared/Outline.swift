@@ -365,6 +365,11 @@ struct ListMoreMenu: View {
                 .disabled(model.papers.isEmpty)
             Button("Find by Figure…", systemImage: "photo.on.rectangle.angled") { model.figuresOfList() }
                 .disabled(model.papers.isEmpty)
+            // a folder: what its papers cite, or are cited by, that it lacks (ConnectedPapers.swift)
+            if case .collection(let id) = model.source, let c = model.collections.first(where: { $0.id == id }) {
+                Button("Find Missing Papers…", systemImage: "rectangle.stack.badge.plus") { MissingPapersUI.shared.open(folder: id, name: c.name) }
+                    .disabled(model.papers.isEmpty)
+            }
             Button("Selected Publications…", systemImage: "list.number") { SelectedPublicationsUI.shared.open() }
         } label: { Label("More", systemImage: "ellipsis.circle") }
         .accessibilityIdentifier("library.more")

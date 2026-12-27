@@ -48,6 +48,7 @@ struct ReaderWindow: View {
     @State private var exportingComments = false
     /// Check Statistics (⋯): the reported p-values recomputed (CheckStatistics.swift).
     @State private var checkingStatistics = false
+    @State private var connected = false
     @State private var pdfFinder = PDFFinder()
     @State private var showHighlights = false
     @State private var sideTab: SideTab = .contents
@@ -287,6 +288,9 @@ struct ReaderWindow: View {
                         // the reported p-values recomputed from their test statistics (in the reading view's text)
                         Button("Check Statistics") { checkingStatistics = true }
                             .disabled(paper?.hasEpub != true)
+                        // Cited By, References, Similar from OpenAlex (ConnectedPapers.swift)
+                        Button("Citations & Similar Papers…") { connected = true }
+                            .disabled(paper.map(canConnect) != true)
                     } label: { Image(systemName: "ellipsis.circle") }
                     .menuIndicator(.hidden)
                     .help("More")
@@ -306,6 +310,7 @@ struct ReaderWindow: View {
             AnnotationEditor(annotation: d.annotation, draft: d) { refreshHighlights() }.environment(\.highlightUndo, undo)
         }
         .sheet(isPresented: $exportingComments) { ExportCommentsSheet(paperID: paperID).environmentObject(model) }
+        .sheet(isPresented: $connected) { ConnectedSheet(paperID: paperID).environmentObject(model) }
         .sheet(isPresented: $checkingStatistics) {
             NavigationStack {
                 CheckStatisticsList(paperID: paperID) { text, n in

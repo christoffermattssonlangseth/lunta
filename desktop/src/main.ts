@@ -22,6 +22,7 @@ import { outlineDialog, setOutlineOpener } from './outline';
 import { citationsDialog } from './citations';
 import { agentsDialog, agentChangesDialog, setAgentUndoReload } from './agents';
 import { checkStatistics } from './statcheck';
+import { openConnected, openMissing, setConnectedHooks, canConnect } from './connected';
 import { startDrive, syncLine, cloudMark, paperDriveItems, storageDialog } from './drive';
 import { showWelcome, checklistAfterStart } from './welcome';
 
@@ -62,6 +63,11 @@ async function showLibrary() {
     await reload(); select(id);
   } });
   startForYou();
+  // Citations & Similar Papers, Find Missing Papers… (connected.ts)
+  setConnectedHooks({ libraryChanged: () => { reload(); }, openPaper: async (id) => {
+    source = { kind: 'all' }; query = ''; $<HTMLInputElement>('#search').value = '';
+    await reload(); select(id);
+  }, follow: (doi) => { watchItems({ meta: { doi, title: '', authors: [] } })[0]?.action(); } });
   // a library in Google Drive: synced through the API in the background; reload when it brought changes
   startDrive(() => { reload(); });
   // changes synced from other devices (their op logs) show up within ten seconds
@@ -322,7 +328,8 @@ function folderMenu(e: MouseEvent, f: Folder) {
     { label: 'Rename…', action: async () => { const n = await prompt('Rename folder', f.name, '', 'Rename'); if (n) after(api.renameFolder(f.id, n)); } },
   ];
   if (f.parent) items.push({ label: 'Move to Top Level', action: () => after(api.moveFolder(f.id, null)) });
-  items.push('-', ...bibItems(f.id, f.name), folderCheckItem(f.id, f.name), outlineItem({ kind: 'folder', id: f.id }, `“${f.name}”`));
+  items.push('-', ...bibItems(f.id, f.name), folderCheckItem(f.id, f.name), outlineItem({ kind: 'folder', id: f.id }, `“${f.name}”`),
+    { label: 'Find Missing Papers…', action: () => openMissing(f) });
   const others = side!.folders.filter((x) => x.id !== f.id && x.id !== f.parent);
   if (others.length) items.push('-', ...others.map((o) => ({ label: `Move into “${o.name}”`, action: () => after(api.moveFolder(f.id, o.id)) })));
   items.push('-', {
@@ -454,6 +461,7 @@ function paperMenu(e: MouseEvent, p: Paper) {
     { label: p.has_epub ? 'Remake Reading View…' : 'Make Reading View', action: () => makeReadingView(p) },
     '-',
     ...watchItems(p),
+    { label: 'Citations & Similar Papers…', action: () => openConnected(p), disabled: !canConnect(p) },
     '-',
     ...paperCheckItems(p),
     { label: 'Check Statistics', action: () => checkStatistics(p, openAtPassage), disabled: !p.has_epub },
@@ -540,6 +548,7 @@ function renderDetail() {
       p.has_pdf ? null : h('button', { text: 'Find PDF', onclick: () => findPdf(p) }),
       citeBtn,
       h('button', { text: 'Edit…', title: 'Edit title, authors, journal, date, DOI, abstract', onclick: () => editPaper(p) }),
+      canConnect(p) ? h('button', { text: 'Citations', title: 'Cited By, References and Similar papers, from OpenAlex', onclick: () => openConnected(p) }) : null,
       h('div.spacer'),
       h('button.icon' + (p.starred ? '.starred' : ''), { text: p.starred ? '★' : '☆', title: p.starred ? 'Unstar' : 'Star', onclick: () => after(api.setStarred(p.id, !p.starred)) }),
       h('button.icon' + (p.must_read ? '.starred' : ''), { text: '🔖', title: p.must_read ? 'Remove from Must Read' : 'Must Read: to read soon', style: p.must_read ? '' : 'opacity:.35', onclick: () => after(api.setMustRead(p.id, !p.must_read)) }),
