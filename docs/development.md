@@ -450,6 +450,10 @@ versions skip that op). A change is only undone while what it wrote is still the
 left it, the same detail fields unchanged; other fields edited since are kept): otherwise it is "Changed since" and Undo
 leaves it, saying why. Each check is made after the newer changes are undone, so a run that changed one thing twice goes
 back to before the run. A paper the agent added goes to Recently Deleted; a folder it made is deleted only while empty.
+Links between findings are listed too (kind "link"): a link the agent made is taken away, one it changed or deleted is put
+back whole (its relation, direction, note and dates, from the logs), only while the link is as the agent left it (not
+changed by the user since, nor moved by merging duplicates; for a deleted one, the pair not linked again) and both
+highlights of the link to put back are still there.
 Mac: Lunta › Agent Changes… (also in Connect AI Agents); iPhone and iPad: Agent Changes… in the library's last section,
 once the library has an agent log. Not yet on Windows, Linux and Android.
 
@@ -508,7 +512,10 @@ other, with a note saying why (`core/src/links.rs`). A link is its own op (`Link
 skip them; a relation added later is skipped by this version the same way), naming its two highlights by id, so it syncs
 like a highlight. It shows only while both highlights are in the library: deleting a highlight hides its links, a paper in
 Recently Deleted hides them until it is put back, and merging duplicates (Tidy) moves the links with the highlights. One
-link per pair: linking the pair again changes it. `add_link`, `update_link`, `delete_link`; `links_for(highlight)`,
+link per pair: linking the pair again changes it, and linking it again the same way (disagrees and agrees either way
+round; an empty note keeps the note) changes nothing. `plan_link` says what linking would do without writing (`LinkPlan`:
+New, Same, or Replace with the link before and after), and `apply_link_plan` writes it only while the library is as
+planned (both highlights there, the pair unlinked or linked exactly as before). `add_link`, `update_link`, `delete_link`; `links_for(highlight)`,
 `paper_links(paper)` and `all_links()` give each link seen from one side (`LinkedFinding`: the other highlight, its paper's
 author–year and title, and `relation_label`: "Disagrees with", "Agrees with", "Extends", "Extended by").
 
@@ -516,7 +523,10 @@ Mac, iPhone and iPad: the highlight's editor (the card a tap on a highlight open
 linked findings (relation, the other paper and quote, the note; Open goes to the other highlight, the menu changes the
 relation or removes the link) and **Link to Finding…** picks another highlight from the library (search by words, paper
 or note), then the relation and a note. The paper's info lists its linked findings. Windows, Linux and Android: not yet
-(the core API is there). MCP: `list_linked_findings`, `add_link`.
+(the core API is there). MCP: `list_linked_findings`, `add_link` (status linked, unchanged or changed). An agent's
+`add_link` never replaces a link without the user's approval of the old and the new: until a client can ask the user
+(`approve_link_replacement` in lunta-mcp), it is refused, with the link there now. Links to a paper kept away from AI are
+not in the agent's view at all.
 
 ## Citations in Word and Google Docs
 

@@ -12,7 +12,7 @@
 //! so it can work while the apps are open, and its changes sync everywhere.
 
 use lunta_core::model::*;
-use lunta_core::links::LinkRelation;
+use lunta_core::links::{LinkPlan, LinkRelation};
 use lunta_core::refcite::TextLine;
 use lunta_core::{comments, export, placeholders, Library};
 use serde_json::{json, Value};
@@ -256,6 +256,30 @@ fn highlight_json(a: &Annotation, title: Option<&str>) -> Value {
         v["paper_title"] = json!(t);
     }
     v
+}
+
+/// Before an agent's add_link replaces a link that is there (another relation, direction or
+/// note): the user approves it, seeing the old and the new, or it isn't done. On this branch no
+/// client can ask the user, so it is refused, and the agent gets the link there now. When asking
+/// the user through the client (MCP elicitation) or proposing it for approval in the app is in
+/// this build, this asks there instead.
+fn approve_link_replacement(question: &str) -> Result<(), String> {
+    Err(format!(
+        "Not changed: these two highlights are linked already, and Lunta asks the user before an agent replaces a link          (“{question}”), which this client can't do. Don't look for another way to do it: tell the user what you would          change and why, and let them change the link in Lunta."
+    ))
+}
+
+/// "Change the link …: “old” to “new”?", for the user to approve a replacement.
+fn link_question(lib: &Library, before: &lunta_core::links::FindingLink, after: &lunta_core::links::FindingLink) -> String {
+    let side = |l: &lunta_core::links::FindingLink| {
+        let quote = |h: &str| lib.annotation(h.to_string()).map(|a| format!("“{}”", clip(if a.quote.trim().is_empty() { &a.note } else { &a.quote }, 60))).unwrap_or_default();
+        let mut s = format!("{} {} {}", quote(&l.from_highlight), lunta_core::links::link_relation_label(l.relation, true).to_lowercase(), quote(&l.to_highlight));
+        if !l.note.trim().is_empty() {
+            s.push_str(&format!(" ({})", clip(&l.note, 120)));
+        }
+        s
+    };
+    format!("Change the link between these findings from {} to {}?", side(before), side(after))
 }
 
 /// A linked finding for the agent: the link, and both highlights with their papers, `from` the
@@ -838,7 +862,7 @@ fn tools() -> Value {
           json!({"paper_id": {"type": "string"}, "highlight_id": {"type": "string"},
                  "relation": {"type": "string", "enum": ["disagrees", "agrees", "extends"]},
                  "limit": {"type": "integer", "default": 25}, "offset": {"type": "integer", "default": 0}}), &[], true),
-        t("add_link", "Link two highlights (ids from list_highlights or add_highlight; from any papers) as findings that disagree, agree, or where `from` extends `to`, with a note saying why (e.g. \"different assay; the cohort is older\"). Shows on both highlights in Lunta on every device. Linking a pair that is linked already changes that link. Only link findings the user asked you to, or that you have read in both papers.",
+        t("add_link", "Link two highlights (ids from list_highlights or add_highlight; from any papers) as findings that disagree, agree, or where `from` extends `to`, with a note saying why (e.g. \"different assay; the cohort is older\"). Shows on both highlights in Lunta on every device. Linking a pair again the same way changes nothing (status unchanged); a pair the user linked otherwise (another relation, direction or note) is not changed without the user's approval, and you get the link there now. No note keeps the note there. Only link findings the user asked you to, or that you have read in both papers.",
           json!({"from_highlight_id": {"type": "string"}, "to_highlight_id": {"type": "string"},
                  "relation": {"type": "string", "enum": ["disagrees", "agrees", "extends"]},
                  "note": {"type": "string", "description": "Why they are linked"}}), &["from_highlight_id", "to_highlight_id", "relation"], false),
@@ -1266,9 +1290,23 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
             let to = arg_str(a, "to_highlight_id").ok_or("to_highlight_id is required")?;
             let r = arg_str(a, "relation").ok_or("relation is required")?;
             let relation = LinkRelation::from_key(&r).ok_or(format!("unknown relation {r}: use disagrees, agrees or extends"))?;
-            let link = lib.add_link(from.clone(), to, relation, arg_str(a, "note").unwrap_or_default()).map_err(|e| e.to_string())?;
-            let shown = lib.links_for(from).into_iter().find(|l| l.link.id == link.id).ok_or("the link was saved but can't be read back")?;
-            Ok(linked_json(&shown))
+            let plan = lib.plan_link(from.clone(), to, relation, arg_str(a, "note").unwrap_or_default()).map_err(|e| e.to_string())?;
+            let shown = |id: &str| lib.links_for(from.clone()).into_iter().find(|l| l.link.id == id);
+            let status = match &plan {
+                LinkPlan::Same(_) => "unchanged",
+                LinkPlan::New(_) => "linked",
+                LinkPlan::Replace { before, after } => {
+                    let now = shown(&before.id).ok_or("the link there now can't be read")?;
+                    approve_link_replacement(&link_question(lib, before, after)).map_err(|why| {
+                        format!("{why}\nThe link there now (unchanged):\n{}", serde_json::to_string_pretty(&linked_json(&now)).unwrap_or_default())
+                    })?;
+                    "changed"
+                }
+            };
+            let link = lib.apply_link_plan(&plan).map_err(|e| e.to_string())?;
+            let mut v = linked_json(&shown(&link.id).ok_or("the link was saved but can't be read back")?);
+            v["status"] = json!(status);
+            Ok(v)
         }
         "update_paper" => {
             let id = arg_str(a, "id").ok_or("id is required")?;
@@ -1846,6 +1884,60 @@ mod tests {
         let _ = agent.refresh();
         assert_eq!(agent.paper(secret.id.clone()).unwrap().meta.title, "Confidential zebrafish regrowth manuscript");
         assert_eq!(agent.find_annotations(Default::default()).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// add_link as an agent calls it: a new link, the same link again (nothing written), and a
+    /// link the user made, which it can't replace without the user: refused, with the link there
+    /// now. Links to a paper kept away from AI aren't there for it.
+    #[test]
+    fn agent_links_dont_replace_the_users() {
+        let dir = std::env::temp_dir().join(format!("lunta-mcp-links-{}", uuid_like()));
+        let root = dir.join("lib").display().to_string();
+        let mac = Library::open(root.clone(), dir.join("mac").display().to_string(), "mac".into()).unwrap();
+        let add = |title: &str, text: &str| {
+            mac.add_paper(PaperMeta { title: title.into(), authors: vec!["Ann Smith".into()], date: "2021".into(), ..Default::default() }, None, None, Some(text.into())).unwrap().id
+        };
+        let p1 = add("Lactate rises", "Results\nLactate rose threefold after injury.\n");
+        let p2 = add("Lactate does not rise", "Results\nThere was no change in lactate at 24 h.\n");
+        let p3 = add("Lactate and outcome", "Results\nHigh lactate predicted a poor outcome.\n");
+        let secret = add("Confidential lactate manuscript", "Results\nLactate fell in the treated group.\n");
+        let hl = |p: &str, q: &str| mac.add_highlight(p.to_string(), q.into(), None, "yellow".into(), String::new()).unwrap().id;
+        let (a, b, c, s) = (hl(&p1, "Lactate rose threefold"), hl(&p2, "no change in lactate"), hl(&p3, "High lactate predicted"), hl(&secret, "Lactate fell"));
+        let mine = mac.add_link(a.clone(), b.clone(), LinkRelation::Disagrees, "different assays".into()).unwrap();
+        mac.add_link(s.clone(), c.clone(), LinkRelation::Agrees, "a reviewer's link".into()).unwrap();
+        mac.set_keep_from_ai(secret.clone(), true).unwrap();
+
+        let agent = Library::open_for_agent(root.clone(), dir.join("agent").display().to_string(), "agent-t".into()).unwrap();
+        let log = || std::fs::read_to_string(dir.join("lib/ops/agent-t.jsonl")).unwrap_or_default().lines().filter(|l| l.contains("link_upsert")).count();
+        // a new link, then the same again: written once
+        let r = call(&agent, "add_link", &json!({"from_highlight_id": c, "to_highlight_id": a, "relation": "extends", "note": "outcome"})).unwrap();
+        assert_eq!(r["status"], json!("linked"), "{r}");
+        let r = call(&agent, "add_link", &json!({"from_highlight_id": c, "to_highlight_id": a, "relation": "extends"})).unwrap();
+        assert_eq!((r["status"].as_str(), r["note"].as_str()), (Some("unchanged"), Some("outcome")), "{r}");
+        assert_eq!(log(), 1);
+        // the user's link: the same (either way round) is fine, another relation or note is refused
+        let r = call(&agent, "add_link", &json!({"from_highlight_id": b, "to_highlight_id": a, "relation": "disagrees", "note": "different assays"})).unwrap();
+        assert_eq!(r["status"], json!("unchanged"));
+        for args in [
+            json!({"from_highlight_id": a, "to_highlight_id": b, "relation": "agrees"}),
+            json!({"from_highlight_id": a, "to_highlight_id": b, "relation": "disagrees", "note": "the agent's reason"}),
+            json!({"from_highlight_id": a, "to_highlight_id": b, "relation": "extends", "note": "different assays"}),
+        ] {
+            let e = call(&agent, "add_link", &args).unwrap_err();
+            assert!(e.starts_with("Not changed") && e.contains("different assays") && e.contains(&mine.id), "{e}");
+        }
+        assert_eq!(log(), 1);
+        mac.refresh().unwrap();
+        let now = mac.links_for(a.clone()).into_iter().find(|l| l.link.id == mine.id).unwrap().link;
+        assert_eq!(now, mine, "the user's link is as it was");
+        // kept away from AI: its link isn't listed, and its highlight can't be linked
+        let r = call(&agent, "list_linked_findings", &json!({})).unwrap();
+        assert_eq!(r["total"], json!(2), "{r}");
+        assert!(!r.to_string().contains("reviewer") && !r.to_string().contains(secret.as_str()), "{r}");
+        let e = call(&agent, "add_link", &json!({"from_highlight_id": s, "to_highlight_id": c, "relation": "agrees"})).unwrap_err();
+        assert!(e.contains("no highlight"), "{e}");
+        assert!(!e.contains("reviewer"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
