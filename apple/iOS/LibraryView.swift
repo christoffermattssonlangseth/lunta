@@ -126,15 +126,16 @@ struct LibraryView: View {
                 if model.source == .discover { DiscoverListIOS() }
                 else if model.source == .alerts { WatchInbox(selection: .constant(nil)).listStyle(.insetGrouped) }
                 else if model.source == .trash { RecentlyDeletedScreen() }
+                else if model.source == .review { ReviewScreen() }
                 else { libraryList }
             }
             .navigationTitle(model.sourceTitle)
             // from the destination, not model.source: toggling .searchable after the push left an empty
             // search capsule at the bottom of New for You
-            .modifier(LibrarySearch(enabled: item != .alerts && item != .trash))
+            .modifier(LibrarySearch(enabled: item != .alerts && item != .trash && item != .review))
             .onSubmit(of: .search) { if model.source == .discover { Task { await model.discover(model.query) } } }
             .toolbar {
-                if model.source != .alerts && model.source != .discover && model.source != .trash {
+                if model.source != .alerts && model.source != .discover && model.source != .trash && model.source != .review {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Picker("Sort", selection: $model.sort) {
@@ -269,6 +270,8 @@ struct LibraryHome: View {
             place(.starred, "Starred", "star", count: model.counts.starred)
             place(.mustRead, "Must Read", "bookmark", count: model.counts.mustRead)
             place(.unread, "Unread", "smallcircle.filled.circle", count: model.counts.unread)
+            place(.review, "Review", "arrow.triangle.2.circlepath", count: model.reviewCount, badge: true)
+                .accessibilityHint("A few of your older highlights to read again each day")
             // only while it has papers (or is shown)
             if !model.trashed.isEmpty || model.source == .trash {
                 place(.trash, "Recently Deleted", "trash", count: model.trashed.count)

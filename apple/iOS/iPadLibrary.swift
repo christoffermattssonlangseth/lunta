@@ -214,15 +214,16 @@ struct iPadLibrary: View {
             if model.source == .discover { DiscoverListIOS() }
             else if model.source == .alerts { WatchInbox(selection: .constant(nil)).listStyle(.insetGrouped) }
             else if model.source == .trash { RecentlyDeletedScreen() }
+            else if model.source == .review { ReviewScreen() }
             else { paperList }
         }
         .navigationTitle(model.sourceTitle)
         .navigationBarTitleDisplayMode(.inline)
-        .modifier(LibrarySearch(enabled: model.source != .alerts && model.source != .trash))
+        .modifier(LibrarySearch(enabled: model.source != .alerts && model.source != .trash && model.source != .review))
         .searchFocused($searching)
         .onSubmit(of: .search) { if model.source == .discover { Task { await model.discover(model.query) } } }
         .toolbar {
-            if model.source != .alerts && model.source != .discover && model.source != .trash {
+            if model.source != .alerts && model.source != .discover && model.source != .trash && model.source != .review {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Picker("Sort", selection: $model.sort) {
@@ -367,7 +368,7 @@ struct iPadLibrary: View {
     // MARK: - Selection, Select and the menu bar
 
     /// The list of papers is showing (not New for You, Discover or Recently Deleted).
-    private var listShown: Bool { model.source != .alerts && model.source != .discover && model.source != .trash }
+    private var listShown: Bool { model.source != .alerts && model.source != .discover && model.source != .trash && model.source != .review }
 
     /// The list's selection changed: a click (or the arrow keys) on one paper opens it in the reader;
     /// ⌘- and ⇧-click pick papers for an action, and the paper being read stays.
@@ -456,7 +457,7 @@ struct iPadLibrary: View {
 
     /// Opens a paper in the reader, from All Papers if it isn't in the place being shown.
     private func open(_ id: String, reveal r: Bool = false) {
-        if model.source == .discover || model.source == .alerts || model.source == .trash || !model.papers.contains(where: { $0.id == id }) {
+        if model.source == .discover || model.source == .alerts || model.source == .trash || (model.source != .review && !model.papers.contains(where: { $0.id == id })) {
             model.query = ""
             model.source = .all
         }

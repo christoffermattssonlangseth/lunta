@@ -17,6 +17,8 @@ enum SidebarItem: Hashable {
     case alerts
     /// Recently Deleted: deleted papers, to put back or delete for good (RecentlyDeleted.swift).
     case trash
+    /// Review: a few older highlights a day to read again (Review.swift).
+    case review
     case collection(String)
     case tag(String)
     case smart(String)
@@ -65,6 +67,8 @@ final class LibraryModel: ObservableObject {
     @Published var counts = (all: 0, starred: 0, mustRead: 0, unread: 0)
     /// Recently Deleted, the latest first (RecentlyDeleted.swift).
     @Published var trashed: [TrashedPaper] = []
+    /// Highlights left to review today (Review.swift).
+    @Published var reviewCount = 0
     // Discover: searching beyond the library (OpenAlex)
     @Published var discoverQuery = ""
     @Published var discoverResults: [DiscoverHit] = []
@@ -211,6 +215,7 @@ final class LibraryModel: ObservableObject {
         let every = lib.papers(filter: PaperFilter(collection: nil, tag: nil, starredOnly: false, unreadOnly: false), sort: .added)
         counts = (every.count, every.filter(\.starred).count, every.filter(\.mustRead).count, every.filter { !$0.read }.count)
         trashed = lib.trashedPapers()
+        updateReviewCount()
         #if os(iOS)
         publishSafariIndex()   // what the Safari extension answers "in your library?" from
         publishWidgetLibrary() // what a Home Screen widget shows (WidgetPublish.swift)
@@ -226,6 +231,7 @@ final class LibraryModel: ObservableObject {
     func annotationsChanged() {
         objectWillChange.send()   // the readers and highlight lists ask for annotations afresh
         reloadList()
+        updateReviewCount()
         #if os(iOS)
         widgetPublish?.cancel()
         widgetPublish = Task { [weak self] in
@@ -251,7 +257,7 @@ final class LibraryModel: ObservableObject {
     /// Only the paper list (cheap): used for sidebar selection, sorting and search.
     func reloadList() {
         searchTask?.cancel()
-        if source == .discover || source == .alerts || source == .trash { return }
+        if source == .discover || source == .alerts || source == .trash || source == .review { return }
         let filter = currentFilter()
         let q = query.trimmingCharacters(in: .whitespaces)
         let lib = self.lib
@@ -294,7 +300,7 @@ final class LibraryModel: ObservableObject {
         case .starred: filter.starredOnly = true
         case .mustRead: filter.mustReadOnly = true
         case .unread: filter.unreadOnly = true
-        case .discover, .alerts, .trash: break
+        case .discover, .alerts, .trash, .review: break
         case .collection(let id): filter.collection = id
         case .tag(let t): filter.tag = t
         case .smart: break
@@ -311,6 +317,7 @@ final class LibraryModel: ObservableObject {
         case .discover: return "Discover"
         case .alerts: return "New for You"
         case .trash: return "Recently Deleted"
+        case .review: return "Review"
         case .collection(let id): return collections.first { $0.id == id }?.name ?? "Collection"
         case .tag(let t): return "#\(t)"
         case .smart(let id): return smartFolder(id)?.name ?? "Smart Folder"
