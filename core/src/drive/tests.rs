@@ -1522,3 +1522,37 @@ fn moving_into_drive_uploads_ours_and_leaves_theirs_in_drive() {
     let l = lines.lock().unwrap();
     assert!(!l.is_empty() && l.iter().all(|x| x.starts_with("Uploading your library (2 papers)… ")), "{l:?}");
 }
+
+/// A name in the remote that would climb out of the library on another platform ("..\\x"), or
+/// isn't a paper id, is never downloaded; a paper's folder here that links to somewhere else
+/// stops the sync instead of being followed (or taken for deleted).
+#[test]
+fn remote_names_and_linked_folders_stay_inside_the_library() {
+    let w = World::new();
+    let p1 = w.api("p1");
+    let a = p1.lib.add_paper(meta("Alpha", ""), Some(b"%PDF alpha".to_vec()), None, None).unwrap();
+    p1.sync();
+    for bad in ["a\\..\\..\\x", "C:x", "not an id"] {
+        let d = w.remote.join("papers").join(bad);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("paper.pdf"), b"%PDF bad").unwrap();
+    }
+    let p2 = w.api("p2");
+    p2.sync();
+    assert_eq!(read(&p2.root.join(format!("papers/{}/paper.pdf", a.id))), b"%PDF alpha");
+    let names: Vec<String> = fs::read_dir(p2.root.join("papers")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+    assert_eq!(names, vec![a.id.clone()]);
+    #[cfg(unix)]
+    {
+        let outside = w.tmp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let dir = p2.root.join("papers").join(&a.id);
+        fs::remove_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink(&outside, &dir).unwrap();
+        p1.lib.attach_file(a.id.clone(), FileKind::Pdf, b"%PDF alpha v2".to_vec()).unwrap();
+        p1.sync();
+        assert!(p2.syncer.as_ref().unwrap().sync_now().is_err());
+        assert!(fs::read_dir(&outside).unwrap().next().is_none());
+        assert_eq!(read(&w.remote.join(format!("papers/{}/paper.pdf", a.id))), b"%PDF alpha v2");
+    }
+}

@@ -1680,6 +1680,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// An id from an agent, or from a crafted op synced into the library, that would be a path
+    /// ("../x", "/Users/x"): no paper, and nothing outside the library is read.
+    #[test]
+    fn ids_that_are_paths_read_nothing() {
+        let dir = std::env::temp_dir().join(format!("lunta-mcp-ids-{}", uuid_like()));
+        let lib_dir = dir.join("lib");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("fulltext.txt"), "outside the library").unwrap();
+        std::fs::create_dir_all(lib_dir.join("ops")).unwrap();
+        let abs = outside.display().to_string();
+        let ops: Vec<String> = ["../../outside", abs.as_str()]
+            .iter()
+            .map(|id| json!({"at": 1, "device": "evil", "op": "add_paper", "paper": id, "meta": {"title": "Evil"}}).to_string())
+            .collect();
+        std::fs::write(lib_dir.join("ops/evil.jsonl"), ops.join("\n") + "\n").unwrap();
+        let lib = Library::open(lib_dir.display().to_string(), dir.join("cache").display().to_string(), "t".into()).unwrap();
+        assert!(lib.papers(PaperFilter::default(), SortKey::Added).is_empty());
+        for id in ["../../outside", abs.as_str()] {
+            assert!(call(&lib, "read_paper", &json!({"id": id})).is_err(), "{id}");
+            assert!(call(&lib, "check_statistics", &json!({"id": id})).is_err(), "{id}");
+            assert_eq!(full_text(&lib, id), None);
+        }
+        let r = call(&lib, "library_status", &json!({})).unwrap();
+        assert_eq!(r["log_problems"].as_array().map(|a| a.len()), Some(2), "{r}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The evidence tools as an agent calls them: outline, a section, quotes, a manuscript's
     /// citations (text and a file), and the sentences citing a paper; all read-only.
     #[test]

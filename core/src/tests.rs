@@ -2689,3 +2689,97 @@ fn copy_with_citation_quotes_the_passage_cites_it_and_links_the_paper() {
     assert_eq!(export::in_text_citation(&two), "(Smith & Lee, 2019)");
     assert_eq!(export::in_text_citation(&PaperMeta { title: "Atlas".into(), ..Default::default() }), "(“Atlas”, n.d.)");
 }
+
+#[test]
+fn synced_ops_with_unsafe_paper_ids_never_reach_the_filesystem() {
+    use crate::store::OpKind;
+    let base = tmp();
+    let root = base.join("lib");
+    let mac = open(&root, "mac");
+    mac.add_paper(sample(), None, None, None).unwrap();
+    // folders outside the library that a crafted (synced) op names as a paper's
+    let outside = base.join("victim");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("fulltext.txt"), "outside the library").unwrap();
+    let absolute = base.join("absolute");
+    std::fs::create_dir_all(&absolute).unwrap();
+    std::fs::write(absolute.join("fulltext.txt"), "outside the library").unwrap();
+    let bad = ["../../victim".to_string(), absolute.to_string_lossy().to_string(), "a\\..\\..".to_string(), ".".to_string(), String::new()];
+    for (i, id) in bad.iter().enumerate() {
+        write_op(&root, "evil", 10 + i as i64, OpKind::AddPaper { paper: id.clone(), meta: sample_doi(&format!("10.1/x{i}")) });
+        write_op(&root, "evil", 20 + i as i64, OpKind::SetTrashed { paper: id.clone(), trashed: true });
+    }
+    assert!(mac.refresh().unwrap());
+    // the ops are skipped: no paper, nothing in Recently Deleted, and reported like damaged records
+    assert_eq!(mac.papers(PaperFilter::default(), SortKey::Added).len(), 1);
+    assert!(mac.trashed_papers().is_empty());
+    let problems = mac.log_problems();
+    assert_eq!(problems.len(), 2 * bad.len(), "{problems:?}");
+    assert!(problems.iter().all(|p| p.log == "evil.jsonl"));
+    // asked for by such an id (an agent, a link): nothing outside the library is read or deleted
+    for id in &bad {
+        assert_eq!(mac.file_path(id.clone(), FileKind::Fulltext), None, "{id}");
+        assert_eq!(mac.file_status(id.clone(), FileKind::Fulltext), FileStatus::Missing);
+        let _ = mac.delete_paper_now(id.clone());
+        assert!(mac.attach_file(id.clone(), FileKind::Fulltext, b"x".to_vec()).is_err(), "{id}");
+    }
+    assert!(outside.join("fulltext.txt").exists());
+    assert!(absolute.join("fulltext.txt").exists());
+    // and this device never writes an op with such an id
+    let before = std::fs::read_to_string(root.join("ops").join("mac.jsonl")).unwrap();
+    assert!(mac.set_read("../../victim".into(), true).is_err());
+    assert_eq!(std::fs::read_to_string(root.join("ops").join("mac.jsonl")).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_paper_folder_is_not_followed() {
+    let base = tmp();
+    let root = base.join("lib");
+    let mac = open(&root, "mac");
+    let p = mac.add_paper(sample(), None, None, Some("the paper's own text".into())).unwrap();
+    let outside = base.join("elsewhere");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("fulltext.txt"), "outside the library").unwrap();
+    let dir = root.join("papers").join(&p.id);
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink(&outside, &dir).unwrap();
+    assert_eq!(mac.file_path(p.id.clone(), FileKind::Fulltext), None);
+    assert!(mac.attach_file(p.id.clone(), FileKind::Pdf, b"%PDF-1.4".to_vec()).is_err());
+    assert!(!outside.join("paper.pdf").exists());
+    mac.delete_paper_now(p.id.clone()).unwrap();
+    assert!(outside.join("fulltext.txt").exists());
+}
+
+#[test]
+fn an_append_after_a_cut_short_last_record_starts_a_new_line() {
+    let root = tmp().join("lib");
+    let mac = open(&root, "mac");
+    mac.add_paper(sample(), None, None, None).unwrap();
+    let log = root.join("ops").join("mac.jsonl");
+    // an append cut short (the app quit mid-write)
+    let good = std::fs::read_to_string(&log).unwrap();
+    std::fs::write(&log, format!("{good}{{\"at\":1, \"devi")).unwrap();
+    let mac = open(&root, "mac");
+    let second = mac.add_paper(sample_doi("10.1/second"), None, None, None).unwrap();
+    // the new record is whole and replayed; the cut-short one is reported, and kept aside
+    let phone = open(&root, "phone");
+    assert!(phone.paper(second.id.clone()).is_some());
+    assert_eq!(phone.log_problems(), vec![LogProblem { log: "mac.jsonl".into(), line: good.lines().count() as u32 + 1 }]);
+    let kept: Vec<String> = std::fs::read_dir(root.join("ops"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.starts_with(".mac.jsonl.cut-short-"))
+        .collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(std::fs::read_to_string(root.join("ops").join(&kept[0])).unwrap(), "{\"at\":1, \"devi");
+    // a whole last record that only lacks its line end is not damaged: it's completed
+    let text = std::fs::read_to_string(&log).unwrap();
+    std::fs::write(&log, text.trim_end_matches('\n')).unwrap();
+    let mac = open(&root, "mac");
+    let third = mac.add_paper(sample_doi("10.1/third"), None, None, None).unwrap();
+    let phone = open(&root, "phone");
+    assert!(phone.paper(second.id.clone()).is_some() && phone.paper(third.id).is_some());
+    assert_eq!(phone.log_problems().len(), 1);
+}

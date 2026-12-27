@@ -100,6 +100,10 @@ pub struct ZoteroAttachment {
     /// Where its file is on this computer (None: a link, or a linked file under a base folder
     /// that isn't known). It may not exist (not synced, moved, no access).
     pub path: Option<PathBuf>,
+    /// The folder `path` must be inside, with no link on the way (`read_pdf_file`): storage/ for a
+    /// stored file, the base folder for one linked under it. None for a linked file at its own
+    /// absolute path, the one the user picked in Zotero.
+    pub within: Option<PathBuf>,
     pub is_pdf: bool,
     pub annotations: Vec<ZoteroAnnotation>,
 }
@@ -466,10 +470,10 @@ fn read_db(db: &Connection, data_dir: &Path, o: &ReadOptions) -> Result<ZoteroLi
             let link_mode = int(&r[2]).unwrap_or(-1);
             let content_type = text(&r[3]);
             let raw = text(&r[4]);
-            let path = attachment_path(data_dir, o.base_dir.as_deref(), &row.key, link_mode, &raw);
+            let (path, within) = attachment_path(data_dir, o.base_dir.as_deref(), &row.key, link_mode, &raw).unzip();
             let is_pdf = matches!(link_mode, 0 | 1 | 2)
                 && (content_type.eq_ignore_ascii_case("application/pdf") || raw.to_lowercase().ends_with(".pdf"));
-            let a = ZoteroAttachment { key: row.key.clone(), link_mode, content_type, path, is_pdf, annotations: annotations.remove(&id).unwrap_or_default() };
+            let a = ZoteroAttachment { key: row.key.clone(), link_mode, content_type, path, within: within.flatten(), is_pdf, annotations: annotations.remove(&id).unwrap_or_default() };
             match int(&r[1]) {
                 Some(p) if ref_set.contains(&p) => attachments.entry(p).or_default().push(a),
                 Some(_) => {}
@@ -501,12 +505,47 @@ fn read_db(db: &Connection, data_dir: &Path, o: &ReadOptions) -> Result<ZoteroLi
 const MAX_PDF_BYTES: u64 = 512 * 1024 * 1024;
 
 /// An attachment's bytes, only if it is a real PDF: a regular file (not a link to somewhere
-/// else), at most `MAX_PDF_BYTES`, beginning as a PDF does. Zotero's database says where its
-/// files are and what they are; this keeps an odd entry from bringing any other file into the
-/// library (and on to every device it syncs to).
-fn read_pdf_file(p: &Path) -> std::io::Result<Vec<u8>> {
+/// else), at most `MAX_PDF_BYTES`, beginning as a PDF does, and inside `within` (Zotero's
+/// storage folder, the base folder of linked files) with no link to somewhere else on the way
+/// there. Zotero's database says where its files are and what they are; this keeps an odd entry
+/// from bringing any other file into the library (and on to every device it syncs to). The file
+/// is opened without following a link, and what was opened is what is checked and read.
+fn read_pdf_file(p: &Path, within: Option<&Path>) -> std::io::Result<Vec<u8>> {
     use std::io::{Error, ErrorKind, Read};
-    let m = fs::symlink_metadata(p)?;
+    if let Some(root) = within {
+        // every folder between root and the file is a plain one (not storage/<key> -> elsewhere);
+        // root itself may be anywhere, as Zotero's settings say
+        let parent = p.parent().ok_or_else(|| Error::new(ErrorKind::InvalidInput, "no folder"))?;
+        let rel = parent.strip_prefix(root).map_err(|_| Error::new(ErrorKind::InvalidInput, "not inside Zotero's folder"))?;
+        let mut at = root.to_path_buf();
+        for c in rel.components() {
+            let std::path::Component::Normal(c) = c else {
+                return Err(Error::new(ErrorKind::InvalidInput, "not inside Zotero's folder"));
+            };
+            at.push(c);
+            if !fs::symlink_metadata(&at)?.file_type().is_dir() {
+                return Err(Error::new(ErrorKind::InvalidInput, "its folder is a link to somewhere else"));
+            }
+        }
+    }
+    if fs::symlink_metadata(p)?.file_type().is_symlink() {
+        return Err(Error::new(ErrorKind::InvalidInput, "not a plain file"));
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: a link is opened as itself, and refused below
+        opts.custom_flags(0x0020_0000);
+    }
+    let f = opts.open(p)?;
+    let m = f.metadata()?;
     if !m.file_type().is_file() {
         return Err(Error::new(ErrorKind::InvalidInput, "not a plain file"));
     }
@@ -514,7 +553,7 @@ fn read_pdf_file(p: &Path) -> std::io::Result<Vec<u8>> {
         return Err(Error::new(ErrorKind::InvalidInput, "larger than 512 MB"));
     }
     let mut d = Vec::with_capacity(m.len() as usize);
-    fs::File::open(p)?.take(MAX_PDF_BYTES + 1).read_to_end(&mut d)?;
+    f.take(MAX_PDF_BYTES + 1).read_to_end(&mut d)?;
     // "%PDF-" in the first KB, as PDF readers allow
     if !d.windows(5).take(1024).any(|w| w == b"%PDF-") {
         return Err(Error::new(ErrorKind::InvalidData, "not a PDF"));
@@ -522,9 +561,11 @@ fn read_pdf_file(p: &Path) -> std::io::Result<Vec<u8>> {
     Ok(d)
 }
 
-/// Where an attachment's file is: a stored file ("storage:paper.pdf") in `storage/<key>/`, a
-/// linked file at its path or ("attachments:Papers/x.pdf") under the base folder of linked files.
-fn attachment_path(data_dir: &Path, base: Option<&Path>, key: &str, link_mode: i64, raw: &str) -> Option<PathBuf> {
+/// Where an attachment's file is, and the folder it must stay inside (`read_pdf_file`): a stored
+/// file ("storage:paper.pdf") in `storage/<key>/`, a linked file ("attachments:Papers/x.pdf")
+/// under the base folder of linked files, or one at its absolute path (no "..": the path the
+/// user picked in Zotero, as it is).
+fn attachment_path(data_dir: &Path, base: Option<&Path>, key: &str, link_mode: i64, raw: &str) -> Option<(PathBuf, Option<PathBuf>)> {
     let raw = raw.trim();
     if raw.is_empty() {
         return None;
@@ -538,11 +579,22 @@ fn attachment_path(data_dir: &Path, base: Option<&Path>, key: &str, link_mode: i
             if !plain(name) || !plain(key) || !key.chars().all(|c| c.is_ascii_alphanumeric()) {
                 return None;
             }
-            Some(data_dir.join("storage").join(key).join(name))
+            let storage = data_dir.join("storage");
+            Some((storage.join(key).join(name), Some(storage)))
         }
         2 => match raw.strip_prefix("attachments:") {
-            Some(rel) => base.map(|b| rel.split(['/', '\\']).filter(|p| !p.is_empty()).fold(b.to_path_buf(), |p, part| p.join(part))),
-            None => Some(PathBuf::from(raw)),
+            Some(rel) => {
+                let parts: Vec<&str> = rel.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
+                if parts.is_empty() || parts.iter().any(|p| *p == "." || *p == ".." || p.contains(['\0', ':'])) {
+                    return None;
+                }
+                base.map(|b| (parts.iter().fold(b.to_path_buf(), |p, part| p.join(part)), Some(b.to_path_buf())))
+            }
+            None => {
+                let p = PathBuf::from(raw);
+                let plain = p.components().all(|c| !matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir));
+                (p.is_absolute() && plain).then_some((p, None))
+            }
         },
         _ => None,
     }
@@ -1154,7 +1206,7 @@ impl Library {
         let first = pdfs.iter().find(|a| present(a)).copied();
         let read = |a: &ZoteroAttachment, rep: &mut ZoteroImportReport| -> Option<Vec<u8>> {
             let p = a.path.as_ref()?;
-            match read_pdf_file(p) {
+            match read_pdf_file(p, a.within.as_deref()) {
                 Ok(d) => Some(d),
                 Err(e) => {
                     rep.problems.push(format!("{}: couldn't read {}: {e}", it.meta.title, p.display()));
@@ -1295,19 +1347,60 @@ mod tests {
         // a stored file can't climb out of storage/<key>/
         assert!(super::attachment_path(dir, None, "ABCD1234", 1, "storage:../../secret.pdf").is_none());
         assert!(super::attachment_path(dir, None, "../x", 1, "storage:a.pdf").is_none());
-        assert_eq!(super::attachment_path(dir, None, "ABCD1234", 1, "storage:a.pdf"), Some(dir.join("storage/ABCD1234/a.pdf")));
+        assert_eq!(super::attachment_path(dir, None, "ABCD1234", 1, "storage:a.pdf"), Some((dir.join("storage/ABCD1234/a.pdf"), Some(dir.join("storage")))));
         // a PDF is read; another file, or a link, isn't
         let pdf = dir.join("a.pdf");
         std::fs::write(&pdf, b"%PDF-1.7\n...").unwrap();
-        assert!(super::read_pdf_file(&pdf).is_ok());
+        assert!(super::read_pdf_file(&pdf, None).is_ok());
         let other = dir.join("notes.pdf");
         std::fs::write(&other, b"secret").unwrap();
-        assert!(super::read_pdf_file(&other).is_err());
+        assert!(super::read_pdf_file(&other, None).is_err());
         #[cfg(unix)]
         {
             let link = dir.join("link.pdf");
             std::os::unix::fs::symlink(&pdf, &link).unwrap();
-            assert!(super::read_pdf_file(&link).is_err());
+            assert!(super::read_pdf_file(&link, None).is_err());
+        }
+    }
+
+    #[test]
+    fn attachments_stay_inside_zoteros_folders() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("Zotero");
+        let base = d.path().join("Papers");
+        let outside = d.path().join("outside");
+        for f in [&dir, &base, &outside] {
+            std::fs::create_dir_all(f).unwrap();
+        }
+        let pdf = b"%PDF-1.7\n...".to_vec();
+        std::fs::write(outside.join("secret.pdf"), &pdf).unwrap();
+        // a relative linked file can't climb out of the base folder; one that isn't absolute is no path
+        assert!(super::attachment_path(&dir, Some(&base), "ABCD1234", 2, "attachments:../outside/secret.pdf").is_none());
+        assert!(super::attachment_path(&dir, Some(&base), "ABCD1234", 2, "attachments:a\\..\\..\\outside\\secret.pdf").is_none());
+        assert!(super::attachment_path(&dir, None, "ABCD1234", 2, "outside/secret.pdf").is_none());
+        let abs = outside.join("..").join("outside").join("secret.pdf");
+        assert!(super::attachment_path(&dir, None, "ABCD1234", 2, &abs.to_string_lossy()).is_none());
+        // an ordinary linked PDF, picked in Zotero wherever it is, still comes in
+        let linked = outside.join("secret.pdf");
+        let (p, within) = super::attachment_path(&dir, None, "ABCD1234", 2, &linked.to_string_lossy()).unwrap();
+        assert_eq!(super::read_pdf_file(&p, within.as_deref()).unwrap(), pdf);
+        std::fs::create_dir_all(base.join("Sub")).unwrap();
+        std::fs::write(base.join("Sub/b.pdf"), &pdf).unwrap();
+        let (p, within) = super::attachment_path(&dir, Some(&base), "ABCD1234", 2, "attachments:Sub/b.pdf").unwrap();
+        assert_eq!(super::read_pdf_file(&p, within.as_deref()).unwrap(), pdf);
+        std::fs::create_dir_all(dir.join("storage/GOODGOOD")).unwrap();
+        std::fs::write(dir.join("storage/GOODGOOD/c.pdf"), &pdf).unwrap();
+        let (p, within) = super::attachment_path(&dir, None, "GOODGOOD", 0, "storage:c.pdf").unwrap();
+        assert_eq!(super::read_pdf_file(&p, within.as_deref()).unwrap(), pdf);
+        #[cfg(unix)]
+        {
+            // a stored file's folder, or a folder under the base folder, that links elsewhere isn't followed
+            std::os::unix::fs::symlink(&outside, dir.join("storage/LINKLINK")).unwrap();
+            let (p, within) = super::attachment_path(&dir, None, "LINKLINK", 0, "storage:secret.pdf").unwrap();
+            assert!(super::read_pdf_file(&p, within.as_deref()).is_err());
+            std::os::unix::fs::symlink(&outside, base.join("Linked")).unwrap();
+            let (p, within) = super::attachment_path(&dir, Some(&base), "ABCD1234", 2, "attachments:Linked/secret.pdf").unwrap();
+            assert!(super::read_pdf_file(&p, within.as_deref()).is_err());
         }
     }
 
@@ -1631,10 +1724,10 @@ mod tests {
         assert_eq!(locate(&t2.path().join("nobody"), Some(t2.path().join("none"))), ZoteroLocation::default());
 
         // a linked file under the base folder
-        let p = attachment_path(Path::new("/z"), Some(Path::new("/base")), "KEY", 2, "attachments:Sub/paper.pdf").unwrap();
-        assert_eq!(p, Path::new("/base").join("Sub").join("paper.pdf"));
+        let (p, within) = attachment_path(Path::new("/z"), Some(Path::new("/base")), "KEY", 2, "attachments:Sub/paper.pdf").unwrap();
+        assert_eq!((p, within), (Path::new("/base").join("Sub").join("paper.pdf"), Some(Path::new("/base").to_path_buf())));
         assert_eq!(attachment_path(Path::new("/z"), None, "KEY", 2, "attachments:Sub/paper.pdf"), None);
-        assert_eq!(attachment_path(Path::new("/z"), None, "KEY", 0, "storage:a.pdf").unwrap(), Path::new("/z").join("storage").join("KEY").join("a.pdf"));
+        assert_eq!(attachment_path(Path::new("/z"), None, "KEY", 0, "storage:a.pdf").unwrap().0, Path::new("/z").join("storage").join("KEY").join("a.pdf"));
         assert_eq!(attachment_path(Path::new("/z"), None, "KEY", 3, "https://example.org"), None);
     }
 }

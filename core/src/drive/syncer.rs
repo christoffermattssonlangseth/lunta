@@ -230,7 +230,9 @@ impl Syncer {
 
     fn classify(&self, path: &str) -> Option<Kind> {
         let parts: Vec<&str> = path.split('/').collect();
-        if parts.iter().any(|p| p.is_empty() || p.starts_with('.') || *p == "..") {
+        // (a name from the remote with another platform's separator or a drive letter, "..\\x",
+        // "C:x", would climb out of the library on Windows)
+        if parts.iter().any(|p| !crate::store::is_plain_name(p)) {
             return None;
         }
         match parts.as_slice() {
@@ -252,7 +254,7 @@ impl Syncer {
                     Kind::ForeignPositions
                 }
             }),
-            ["papers", _, _] => Some(Kind::Paper),
+            ["papers", id, _] if crate::store::is_paper_id(id) => Some(Kind::Paper),
             [n] if n.ends_with(".json") => Some(Kind::Shared),
             _ => None,
         }
@@ -260,6 +262,17 @@ impl Syncer {
 
     fn abs(&self, rel: &str) -> PathBuf {
         rel.split('/').fold(self.root.clone(), |p, c| p.join(c))
+    }
+
+    /// Whether a folder on the way to `rel` here is a link to somewhere else (a paper's folder
+    /// made a link): nothing is written or deleted through it.
+    fn through_link(&self, rel: &str) -> bool {
+        let parts: Vec<&str> = rel.split('/').collect();
+        let mut p = self.root.clone();
+        parts[..parts.len().saturating_sub(1)].iter().any(|c| {
+            p.push(c);
+            fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink())
+        })
     }
 
     /// A progress line, "312 of 2676 · upload papers/…" while a sync works through its plan; a
@@ -321,7 +334,12 @@ impl Syncer {
         if let Some(rd) = read_dir(&papers)? {
             for e in rd {
                 let e = e.map_err(|e| fail(&papers, e))?;
-                let is_dir = match fs::metadata(e.path()) {
+                // a paper's folder that is a link to somewhere else: neither its files (not the
+                // library's) are uploaded nor, by leaving it out, deleted from the remote
+                let is_dir = match fs::symlink_metadata(e.path()) {
+                    Ok(m) if m.file_type().is_symlink() => {
+                        return Err(fail(&e.path(), std::io::Error::other("a link to somewhere else, not a paper's folder (move it out of the library)")))
+                    }
                     Ok(m) => m.is_dir(),
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
                     Err(err) => return Err(fail(&e.path(), err)),
@@ -641,6 +659,9 @@ impl Syncer {
             Decision::Download => self.download(st, p, rep)?,
             Decision::DeleteLocal => {
                 self.say(&format!("delete local {p}"));
+                if self.through_link(p) {
+                    return Err(CoreError::Invalid(format!("{p}: its folder here is a link to somewhere else; not deleted")));
+                }
                 let _ = fs::remove_file(self.abs(p));
                 if let Some(dir) = self.abs(p).parent() {
                     let _ = fs::remove_dir(dir); // only if now empty
@@ -702,6 +723,9 @@ impl Syncer {
 
     /// Downloads `p` next to its destination and renames it into place.
     fn fetch_to(&self, r: &RemoteFile, tmp_name: &str) -> Result<PathBuf> {
+        if self.through_link(&r.path) {
+            return Err(CoreError::Invalid(format!("{}: its folder here is a link to somewhere else; not written", r.path)));
+        }
         let dest = self.abs(&r.path);
         let tmp = dest.with_file_name(format!(".{tmp_name}.part-{}", self.device));
         if let Some(d) = dest.parent() {
@@ -834,7 +858,7 @@ impl Syncer {
     /// Only in lazy mode (otherwise the next sync would download them again).
     /// Returns (removed, kept, bytes freed).
     pub fn remove_download(&self, paper_id: &str) -> Result<(u32, u32, u64)> {
-        if paper_id.is_empty() || paper_id.contains('/') || paper_id.starts_with('.') {
+        if !crate::store::is_paper_id(paper_id) {
             return Err(CoreError::Invalid("bad paper id".into()));
         }
         if !self.opts.lazy {
@@ -905,7 +929,7 @@ impl Syncer {
     /// Makes sure the given kinds of a paper are on this device (all remote files if `kinds` is
     /// empty). Returns how many files were downloaded.
     pub fn fetch_paper(&self, paper_id: &str, kinds: &[FileKind]) -> Result<u32> {
-        if paper_id.is_empty() || paper_id.contains('/') || paper_id.starts_with('.') {
+        if !crate::store::is_paper_id(paper_id) {
             return Err(CoreError::Invalid("bad paper id".into()));
         }
         let want: Vec<String> = self

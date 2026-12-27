@@ -586,7 +586,7 @@ impl Library {
     /// narration flags changed (reload the list).
     pub fn set_remote_files(&self, paths: Vec<String>) -> bool {
         let mut g = self.inner.lock().unwrap();
-        g.store.remote = paths.into_iter().filter(|p| p.starts_with("papers/") && !p.contains("..")).collect();
+        g.store.remote = paths.into_iter().filter(|p| store::is_paper_file_path(p)).collect();
         let ids: Vec<String> = g.state.papers.keys().cloned().collect();
         let files: std::collections::HashMap<String, (bool, bool, bool)> = ids
             .iter()
@@ -601,7 +601,7 @@ impl Library {
     /// folder of a library synced on demand; not downloaded yet), or nowhere.
     pub fn file_status(&self, id: String, kind: FileKind) -> FileStatus {
         let g = self.inner.lock().unwrap();
-        if g.store.file_path(&id, kind).exists() {
+        if g.store.local_file(&id, kind).is_some() {
             FileStatus::Local
         } else if g.store.has_file(&id, kind) {
             FileStatus::InCloud
@@ -618,8 +618,7 @@ impl Library {
     /// Absolute path of a paper's file, if it is on this device.
     pub fn file_path(&self, id: String, kind: FileKind) -> Option<String> {
         let g = self.inner.lock().unwrap();
-        let p = g.store.file_path(&id, kind);
-        p.exists().then(|| p.to_string_lossy().to_string())
+        g.store.local_file(&id, kind).map(|p| p.to_string_lossy().to_string())
     }
 
     pub fn update_meta(&self, id: String, meta: PaperMeta) -> Result<()> {
@@ -1315,11 +1314,11 @@ impl Library {
     pub fn open_epub(&self, id: String) -> Result<epub::EpubBook> {
         let (path, cache) = {
             let g = self.inner.lock().unwrap();
-            (g.store.file_path(&id, FileKind::Epub), g.cache.join("epub").join(&id))
+            (g.store.local_file(&id, FileKind::Epub), g.cache.join("epub").join(&id))
         };
-        if !path.exists() {
+        let Some(path) = path.filter(|_| store::is_paper_id(&id)) else {
             return Err(CoreError::NotFound(format!("no reading view for {id}")));
-        }
+        };
         epub::open(&path, &cache)
     }
 
@@ -1508,8 +1507,22 @@ impl Inner {
     }
 
     /// Removes a paper's folder (after its `DeletePaper`), and its files from the cloud-only set.
+    /// Only papers/<id> itself: nothing for an id that isn't one, and a folder that is a link to
+    /// somewhere else loses the link, not what it points to.
     fn remove_paper_files(&mut self, id: &str) {
-        let _ = std::fs::remove_dir_all(self.store.paper_dir(id));
+        if !store::is_paper_id(id) {
+            return;
+        }
+        let dir = self.store.root.join("papers").join(id);
+        match std::fs::symlink_metadata(&dir) {
+            Ok(m) if m.file_type().is_symlink() => {
+                let _ = std::fs::remove_file(&dir);
+            }
+            Ok(_) => {
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+            Err(_) => {}
+        }
         let prefix = format!("papers/{id}/");
         self.store.remote.retain(|p| !p.starts_with(&prefix));
     }
