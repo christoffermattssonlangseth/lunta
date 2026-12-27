@@ -346,39 +346,63 @@ private sealed interface Got {
     data object Failed : Got
 }
 
-/** A figure with the page's cookies (the same access as the page), as an image or nothing. */
-private fun download(url: String, userAgent: String, referer: String): Got {
-    if (!url.startsWith("https://") && !url.startsWith("http://")) return Got.Failed
-    return try {
-        val c = URL(url).openConnection() as HttpURLConnection
-        try {
-            c.connectTimeout = 15_000
-            c.readTimeout = 30_000
-            c.instanceFollowRedirects = true
-            c.setRequestProperty("User-Agent", userAgent)
-            c.setRequestProperty("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
-            if (referer.isNotEmpty()) c.setRequestProperty("Referer", referer)
-            CookieManager.getInstance().getCookie(url)?.let { c.setRequestProperty("Cookie", it) }
-            if (c.responseCode !in 200..299) return Got.Failed
-            if (c.contentLengthLong > MAX_IMAGE_BYTES) return Got.TooLarge
-            val out = java.io.ByteArrayOutputStream()
-            val buf = ByteArray(64 * 1024)
-            c.inputStream.use { input ->
-                while (true) {
-                    val k = input.read(buf)
-                    if (k < 0) break
-                    out.write(buf, 0, k)
-                    if (out.size() > MAX_IMAGE_BYTES) return Got.TooLarge
-                }
-            }
-            val data = out.toByteArray()
-            if (looksImage(data, c.contentType)) Got.Bytes(data) else Got.Failed
-        } finally {
-            c.disconnect()
+/**
+ * A figure with the page's cookies when it is on the page's own site (the same access as the
+ * page), as an image or nothing. Redirects are followed here, each asked with the headers that
+ * suit it (FigureRequest): another site gets neither the journal's cookies nor the page's address.
+ */
+private fun download(url: String, userAgent: String, page: String): Got {
+    if (FigureRequest.origin(url) == null) return Got.Failed
+    var at = url
+    repeat(FigureRequest.MAX_REDIRECTS + 1) {
+        val r = try { downloadOnce(at, userAgent, page) } catch (e: Exception) { return Got.Failed }
+        when (r) {
+            is Hop.To -> at = r.url
+            is Hop.Done -> return r.got
         }
-    } catch (e: Exception) {
-        Got.Failed
     }
+    return Got.Failed
+}
+
+private sealed interface Hop {
+    class To(val url: String) : Hop
+    class Done(val got: Got) : Hop
+}
+
+private fun downloadOnce(url: String, userAgent: String, page: String): Hop {
+    val c = URL(url).openConnection() as HttpURLConnection
+    try {
+        c.connectTimeout = 15_000
+        c.readTimeout = 30_000
+        c.instanceFollowRedirects = false
+        c.setRequestProperty("User-Agent", userAgent)
+        c.setRequestProperty("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+        FigureRequest.headers(url, page) { CookieManager.getInstance().getCookie(it) }.forEach { (k, v) -> c.setRequestProperty(k, v) }
+        val code = c.responseCode
+        if (code in listOf(301, 302, 303, 307, 308)) {
+            return FigureRequest.next(url, c.getHeaderField("Location"))?.let { Hop.To(it) } ?: Hop.Done(Got.Failed)
+        }
+        return Hop.Done(read(c))
+    } finally {
+        c.disconnect()
+    }
+}
+
+private fun read(c: HttpURLConnection): Got {
+    if (c.responseCode !in 200..299) return Got.Failed
+    if (c.contentLengthLong > MAX_IMAGE_BYTES) return Got.TooLarge
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(64 * 1024)
+    c.inputStream.use { input ->
+        while (true) {
+            val k = input.read(buf)
+            if (k < 0) break
+            out.write(buf, 0, k)
+            if (out.size() > MAX_IMAGE_BYTES) return Got.TooLarge
+        }
+    }
+    val data = out.toByteArray()
+    return if (looksImage(data, c.contentType)) Got.Bytes(data) else Got.Failed
 }
 
 /** A figure fetched by the page itself (requests only the page's own site would answer). */
