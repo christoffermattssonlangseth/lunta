@@ -415,6 +415,9 @@ h4 .mini { margin-left: auto; }
 .check-list { overflow: auto; min-height: 0; flex: 1; }
 .check-section h4 { margin: 12px 0 4px; }
 .check-item { padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; display: flex; flex-direction: column; gap: 2px; }
+/* Import Highlights from PDF (pdfmarks.ts): each mark with its colour at its side */
+.check-item.mark-yellow, .check-item.mark-green, .check-item.mark-blue, .check-item.mark-pink { border-left: 4px solid var(--yellow); padding-left: 8px; }
+.check-item.mark-green { border-left-color: var(--green); } .check-item.mark-blue { border-left-color: var(--blue); } .check-item.mark-pink { border-left-color: var(--pink); }
 .check-key { font-family: ui-monospace, monospace; color: var(--dim); display: flex; gap: 6px; align-items: center; }
 .check-red { color: #b91c1c; font-weight: 600; }
 .check-links { display: flex; gap: 12px; font-size: 12px; }

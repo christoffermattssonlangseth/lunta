@@ -30,6 +30,7 @@ mod listen;
 mod positions;
 mod settings;
 mod smart;
+mod pdfmarks;
 mod statcheck;
 mod texresolve;
 mod tidy;
@@ -1313,6 +1314,9 @@ pub fn run() {
             statcheck::check_statistics,
             connected::paper_connections,
             connected::collection_missing,
+            pdfmarks::pdf_marks_to_import,
+            pdfmarks::import_pdf_marks,
+            pdfmarks::pdf_marks_count,
             pdfcite::pdf_prepare_citations,
             pdfcite::pdf_reference_at,
             pdfcite::pdf_reference_for_citation,

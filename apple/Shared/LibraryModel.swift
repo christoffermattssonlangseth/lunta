@@ -1068,6 +1068,8 @@ final class LibraryModel: ObservableObject {
         let kind: Kind
         let paperID: String?
         let title: String
+        /// Highlights and notes from other apps in the PDF (Import Highlights from PDF, PDFMarks.swift).
+        var marks = 0
 
         /// The results card's headline for these outcomes.
         static func headline(_ list: [AddOutcome]) -> String {
@@ -1082,6 +1084,12 @@ final class LibraryModel: ObservableObject {
         }
     }
     @Published var addOutcomes: [AddOutcome] = []
+    /// A paper whose PDF's highlights from other apps are being reviewed for import (the Mac
+    /// library window's sheet, from the Added card).
+    @Published var pdfMarksRequest: PDFMarksRequest?
+    /// A PDF just added on the iPhone or iPad with highlights from another app: the library asks
+    /// whether to review them (PDFMarksOfferAlert).
+    @Published var pdfMarksOffer: PDFMarksOffer?
 
     @discardableResult
     func addPDFs(_ urls: [URL], privately: Bool = false) async -> [AddOutcome] {
@@ -1107,7 +1115,9 @@ final class LibraryModel: ObservableObject {
                 continue
             }
             if let p = await addPDF(data, name: name, privately: privately, doi: .some(doi)) {
-                out.append(AddOutcome(file: name, kind: p.added >= started ? .added : .attached, paperID: p.id, title: p.meta.title))
+                // highlights made in another app: offered on the Added card, never imported unasked
+                let marks = await Task.detached(priority: .utility) { Self.otherAppsMarks(in: data) }.value
+                out.append(AddOutcome(file: name, kind: p.added >= started ? .added : .attached, paperID: p.id, title: p.meta.title, marks: marks))
             } else {
                 out.append(AddOutcome(file: name, kind: .failed, paperID: nil, title: "Couldn't add this PDF"))
             }
@@ -1116,6 +1126,12 @@ final class LibraryModel: ObservableObject {
         status = nil
         reload()
         addOutcomes = out
+        #if os(iOS)
+        // (the Mac's Added card offers them; on the iPhone and iPad the library asks, PDFMarks.swift)
+        if let o = out.first(where: { $0.marks > 0 && $0.paperID != nil }) {
+            pdfMarksOffer = PDFMarksOffer(paperID: o.paperID!, title: o.title, count: o.marks)
+        }
+        #endif
         return out
     }
 

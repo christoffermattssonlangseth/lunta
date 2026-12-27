@@ -82,6 +82,10 @@ pub mod review;
 pub mod selected;
 #[cfg(feature = "convert")]
 pub mod pagetext;
+/// Import Highlights from PDF: other apps' highlights and notes in a PDF, made Lunta highlights.
+pub mod pdfmarks;
+#[cfg(feature = "pdf")]
+pub mod pdfmarks_read;
 /// Sentences of a paragraph (the voice's pieces, Highlight Sentence while listening).
 pub mod sentences;
 pub mod store;

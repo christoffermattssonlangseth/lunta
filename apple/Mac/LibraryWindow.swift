@@ -229,6 +229,8 @@ struct LibraryWindow: View {
             Button("OK") { model.errorMessage = nil }
         } message: { Text(model.errorMessage ?? "") }
         .modifier(LibraryRemakeAlert())
+        // Import Highlights… on the Added card: the PDF's highlights from another app, to choose from
+        .sheet(item: $model.pdfMarksRequest) { r in ImportPDFMarksSheet(paperID: r.paperID).environmentObject(model) }
         .tint(.luntaTeal)
     }
 
@@ -927,8 +929,15 @@ struct AddedCard: View {
                         Text(o.title).lineLimit(2).font(.callout)
                         Text(o.kind == .attached ? "PDF attached to a paper you already had" : o.kind == .alreadyInLibrary ? "Already in your library" : o.kind == .added ? "Added · \(o.file)" : o.file)
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        if o.marks > 0 {
+                            Text(o.marks == 1 ? "Has a highlight or note from another app" : "Has \(o.marks) highlights and notes from another app")
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
                     }
                     Spacer(minLength: 6)
+                    if let id = o.paperID, o.marks > 0 {
+                        Button("Import Highlights…") { model.pdfMarksRequest = PDFMarksRequest(paperID: id) }.controlSize(.small)
+                    }
                     if let id = o.paperID {
                         Button("Read") { openWindow(value: id) }.controlSize(.small)
                         Button("Show") { selection = [id] }.controlSize(.small)
@@ -944,7 +953,8 @@ struct AddedCard: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
         .shadow(color: .black.opacity(0.15), radius: 12, y: 4)
         .task(id: model.addOutcomes) {
-            try? await Task.sleep(for: .seconds(12))
+            // longer when there are highlights to import
+            try? await Task.sleep(for: .seconds(model.addOutcomes.contains { $0.marks > 0 } ? 30 : 12))
             model.addOutcomes = []
         }
     }

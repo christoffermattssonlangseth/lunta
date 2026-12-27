@@ -94,6 +94,10 @@ pub enum OpKind {
     /// ("I designed the study and wrote the first draft"; `selected`). Empty: none. The latest
     /// wins; older versions skip this op.
     SetContribution { paper: String, text: String },
+    /// Marks of the paper's PDF (other apps' highlights and notes) imported as highlights
+    /// (`pdfmarks`): each mark's key, the highlight it became and who made it. Added to those
+    /// imported before; never offered again. Older versions skip this op.
+    PdfMarksImported { paper: String, marks: Vec<crate::pdfmarks::ImportedMark> },
 }
 
 impl OpKind {
@@ -103,7 +107,7 @@ impl OpKind {
         match self {
             AddPaper { paper, .. }
             | SetMeta { paper, .. }
-            | DeletePaper { paper }
+            | DeletePaper { paper, .. }
             | SetRead { paper, .. }
             | SetStarred { paper, .. }
             | SetMustRead { paper, .. }
@@ -117,7 +121,8 @@ impl OpKind {
             | SetTrashed { paper, .. }
             | SetReview { paper, .. }
             | SetSoftware { paper, .. }
-            | SetContribution { paper, .. } => vec![paper.as_str()],
+            | SetContribution { paper, .. }
+            | PdfMarksImported { paper, .. } => vec![paper.as_str()],
             AnnotationUpsert { annotation } => vec![annotation.paper_id.as_str()],
             LinkUpsert { link } => vec![link.from_paper.as_str(), link.to_paper.as_str()],
             CollectionUpsert { .. } | CollectionDelete { .. } | CollectionBib { .. } | SetBibtexOptions { .. } | LinkDelete { .. } | AgentUndone { .. } => vec![],
@@ -232,6 +237,8 @@ pub struct State {
     /// `DeletePaper`s of a paper in Recently Deleted from a time (paper, that time), decided once
     /// every op is applied (`finish`).
     delete_if_still_trashed: Vec<(String, i64)>,
+    /// Paper id -> the marks of its PDF imported (`PdfMarksImported`), by their keys.
+    pub pdf_marks: BTreeMap<String, BTreeMap<String, crate::pdfmarks::ImportedMark>>,
 }
 
 impl State {
@@ -381,6 +388,12 @@ impl State {
                 self.links.remove(id);
             }
             OpKind::AgentUndone { .. } => {}
+            OpKind::PdfMarksImported { paper, marks } => {
+                let m = self.pdf_marks.entry(paper.clone()).or_default();
+                for x in marks {
+                    m.insert(x.key.clone(), x.clone());
+                }
+            }
             OpKind::SetContribution { paper, text } => {
                 if !self.papers.contains_key(paper) {
                     return;
@@ -430,6 +443,7 @@ impl State {
         self.bib_fields.remove(paper);
         self.software.remove(paper);
         self.contributions.remove(paper);
+        self.pdf_marks.remove(paper);
         self.deleted.insert(paper.to_string());
     }
 
