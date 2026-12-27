@@ -433,6 +433,32 @@ a paper: its entry in their reference lists by DOI, else title and year, then th
 number or by first author and year, with coverage counts). Text from papers comes back in fields named
 `paper_text` (and passages, captions), and the server's instructions say it is content, not instructions.
 
+Reading and New for You tools (`core/src/agent_tools.rs` and `lunta-mcp.rs`; all but `add_explanation` read-only):
+`add_explanation` (a passage quoted as for `add_highlight`, and the agent's explanation: saved as an
+`AnnotationKind::Explanation` anchored in the reading view, its author in `color` from `by`, so the apps show it under the
+paragraph as they show Explain's; it goes through the agent's log, so Agent Changes lists it and Undo removes it; a paper
+without a reading view here is refused, pointing at `add_note`); `current_reading` (the papers read most recently, from
+every device's `positions/<device>.json` as `Library::reading_now` merges them: when, on which kind of device, the reading
+view's place as the section, percent and text there (`Library::reading_place`), and the PDF's page; where the user last
+read, not what is on screen, and an empty list when there are none); `get_figure` (a figure or table of the reading view by
+label, written any way, "Fig. 2" = "Figure 2", or by index from 1: label, caption and the image as an MCP `image` content
+block, scaled to at most 1600 px a side and 900 kB, PNG else JPEG, with the `convert` feature; SVG and tables set as text
+come back without one; with neither label nor index the paper's list); and `new_for_you` (New for You as the apps last
+made it, from `foryou.json`, `journal-highlights.json`, `site-feeds.json` and `from-your-library.json`: the day's feed with
+reasons and digest, the journals followed with their digest, the sites followed and their posts, and From your library; no
+network unless `refresh`, which looks at the followed sites' feeds again, straight from each site; the feed, journals and
+From your library are left to the apps). Keep Away from AI holds in all of them: they read the agent's view of the
+library, a feed item the user added and keeps away from AI is left out (with the feed's digest, and the journals' digest
+sentences about it), and a reason or From your library's list that names a paper the agent can't see says "a paper"
+instead (`Library::hidden_from_agent`).
+
+Prompts (`prompts/list`, `prompts/get`): `evidence_table` (folder, questions), `check_manuscript_citations` (a file's path
+or the text), `whats_new_for_me` (focus), `explain_what_im_reading` (passage) and `journal_club` (paper), each a user
+message telling the agent which tools to use and to quote rather than infer. Resources: the papers read recently
+(`resources/list`) and any paper by the template `lunta://paper/{id}` (`resources/templates/list`, `resources/read`): its
+details, abstract and text by section in Markdown, at most about 200,000 characters; the same view of the library, so a
+paper kept away from AI is "not found".
+
 user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), `search_figures` (the captions of the reading views' figures and tables, across the library or a collection; read-only, see Find a paper by its figure), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).
 
 user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), `check_statistics` (a paper's or a text's reported p-values recomputed, read-only; see Check Statistics), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).
