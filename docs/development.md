@@ -225,6 +225,18 @@ Now (`apple/Shared/ChapterReader.swift`, `core/src/epub.rs`):
 Windows, Linux and Android get the lazy images (they show the continuous view the core makes); they
 don't read books chapter by chapter yet.
 
+### Several search results at once (browser extension)
+
+On a PubMed search page (not an article's own page, whose Similar Articles look the same) and on Google
+Scholar's results, the extension shows a bar instead of the article panel: **Save Selected to Lunta**
+(PubMed's own checkboxes; on Scholar, a box Lunta puts beside each title) and **Save All on This Page**.
+`luntaResults` in `extension/content.js` reads each result (PubMed: PMID, title, authors, journal, date and
+DOI from the citation line; Scholar: title, the authors and venue Scholar didn't cut off with "…", the
+year, a DOI in the link), asks `/status` for each (marked "✓ In Lunta", a few at a time, once per result,
+nothing leaves the computer) and saves the others one by one through `/save` (with `findPdf`, as the article
+panel does), then says "Saved 7, 3 already in your library". Results PubMed adds later (Show More) are
+picked up. Tests: `apple/citations-tests/extension-results.test.js` with saved pages in `results-pages/`.
+
 ### Web pages and blog posts
 
 A link with no DOI, PubMed ID, PMCID or arXiv id in it (`webmeta::is_web_link`) is a web page: the
