@@ -21,6 +21,7 @@ import { openTidy, setTidyReload } from './tidy';
 import { outlineDialog, setOutlineOpener } from './outline';
 import { citationsDialog } from './citations';
 import { agentsDialog } from './agents';
+import { checkStatistics } from './statcheck';
 import { startDrive, syncLine, cloudMark, paperDriveItems, storageDialog } from './drive';
 import { showWelcome, checklistAfterStart } from './welcome';
 
@@ -400,6 +401,7 @@ function paperMenu(e: MouseEvent, p: Paper) {
     ...watchItems(p),
     '-',
     ...paperCheckItems(p),
+    { label: 'Check Statistics', action: () => checkStatistics(p, openAtPassage), disabled: !p.has_epub },
     ...paperDriveItems([p]),
     '-',
     { label: 'Delete', danger: true, action: () => deletePaper(p) },

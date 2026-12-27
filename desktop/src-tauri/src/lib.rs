@@ -29,6 +29,7 @@ mod listen;
 mod positions;
 mod settings;
 mod smart;
+mod statcheck;
 mod texresolve;
 mod tidy;
 mod updates;
@@ -1131,6 +1132,7 @@ pub fn run() {
             pdf_bytes,
             comments::comments_preview,
             comments::comments_save,
+            statcheck::check_statistics,
             pdfcite::pdf_prepare_citations,
             pdfcite::pdf_reference_at,
             pdfcite::pdf_reference_for_citation,

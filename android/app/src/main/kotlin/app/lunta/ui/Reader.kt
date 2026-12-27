@@ -110,6 +110,7 @@ private fun EpubReader(model: AppModel, paper: Paper) {
     var showToc by remember { mutableStateOf(false) }
     var showList by remember { mutableStateOf(false) }
     var exportingComments by remember { mutableStateOf(false) }
+    var checkingStatistics by remember { mutableStateOf(false) }
     var showRefs by remember { mutableStateOf(false) }
     var showAppearance by remember { mutableStateOf(false) }
     var overflow by remember { mutableStateOf(false) }
@@ -522,6 +523,8 @@ private fun EpubReader(model: AppModel, paper: Paper) {
                             DropdownMenuItem({ Text(if (annotations.isEmpty()) "Highlights & Notes" else "Highlights & Notes (${annotations.size})") },
                                 { overflow = false; showList = true; scope.launch { refreshHighlights() } },
                                 leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Notes, null) })
+                            DropdownMenuItem({ Text("Check Statistics") }, { overflow = false; checkingStatistics = true },
+                                leadingIcon = { Icon(Icons.Outlined.Functions, null) })
                             HorizontalDivider()
                             if (paper.hasPdf || model.librarySync?.paperFiles(id)?.any { it.name == "paper.pdf" } == true) {
                                 DropdownMenuItem({ Text("Open the PDF") }, {
@@ -690,6 +693,11 @@ private fun EpubReader(model: AppModel, paper: Paper) {
     }
 
     if (exportingComments) ExportCommentsSheet(model, paper.id) { exportingComments = false }
+    if (checkingStatistics) CheckStatisticsSheet(model, paper.id, onShow = { text ->
+        checkingStatistics = false
+        openFind()
+        findQuery = text
+    }) { checkingStatistics = false }
 
     // Viewer Options (ReaderAppearanceSheet on the iPhone): how the paper looks, in one sheet, live
     if (showAppearance) ModalBottomSheet({ showAppearance = false }) {
