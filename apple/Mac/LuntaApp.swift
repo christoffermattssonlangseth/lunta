@@ -61,6 +61,9 @@ struct LuntaApp: App {
         .handlesExternalEvents(matching: ["library"])
 
         Window("Connect AI Agents", id: "agents") { AgentConnectView().tint(.luntaTeal) }
+        Window("Agent Changes", id: "agent-changes") {
+            if let model = holder.model { NavigationStack { AgentChangesView() }.environmentObject(model).tint(.luntaTeal) }
+        }
         Window("Citations in Word & Google Docs", id: "citations") { CitationsView().tint(.luntaTeal) }
         Window("Also Sync with Google Drive", id: "drive") { DriveBridgeView().tint(.luntaTeal) }
             .windowResizability(.contentSize)
@@ -354,6 +357,7 @@ struct LuntaCommands: Commands {
         }
         CommandGroup(after: .appSettings) {
             Button("Connect AI Agents…") { openWindow(id: "agents") }
+            Button("Agent Changes…") { openWindow(id: "agent-changes") }
             Button("Citations in Word & Google Docs…") { openWindow(id: "citations") }
             Button("Library Storage…") { openWindow(id: "storage") }
             Button("Also Sync with Google Drive…") { openWindow(id: "drive") }

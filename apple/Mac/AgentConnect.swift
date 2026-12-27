@@ -8,6 +8,7 @@ struct AgentConnectView: View {
     @State private var cliInstalled = false
     @State private var message: String?
     @State private var working: Client?
+    @Environment(\.openWindow) private var openWindow
 
     enum Client: String, CaseIterable, Identifiable {
         case claudeCode = "Claude Code", claudeDesktop = "Claude Desktop", codex = "Codex", cursor = "Cursor"
@@ -62,6 +63,12 @@ struct AgentConnectView: View {
                 .padding(.top, 6)
             }
             if let message { Text(message).font(.callout).foregroundStyle(Color.luntaCopper) }
+            HStack {
+                Text("What agents change is kept in their own change log: see it, and undo it, in Agent Changes.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Agent Changes…") { openWindow(id: "agent-changes") }
+            }
             Text("Agents run on this Mac and reach the library only through Lunta' server. What they read is sent to the AI service you use, as with anything you share with it.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }

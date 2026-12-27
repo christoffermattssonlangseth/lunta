@@ -72,6 +72,10 @@ pub enum OpKind {
     LinkUpsert { link: crate::links::FindingLink },
     /// Removes a link. Older versions skip this op.
     LinkDelete { id: String },
+    /// Agent changes the user undid (`agent_changes`): the ids ("<device>@<at>.<n>") of changes in
+    /// an agent's log that the ops written just before this one put back. Changes nothing itself;
+    /// it is how every device lists those changes as undone. Older versions skip this op.
+    AgentUndone { changes: Vec<String> },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -142,7 +146,7 @@ pub struct State {
 }
 
 impl State {
-    fn apply(&mut self, op: &Op) {
+    pub(crate) fn apply(&mut self, op: &Op) {
         match &op.kind {
             OpKind::AddPaper { paper, meta } => {
                 if self.deleted.contains(paper) {
@@ -282,6 +286,7 @@ impl State {
             OpKind::LinkDelete { id } => {
                 self.links.remove(id);
             }
+            OpKind::AgentUndone { .. } => {}
         }
     }
 
@@ -487,10 +492,25 @@ impl Store {
 
     /// Replays every device log into a fresh state.
     pub fn replay(&mut self) -> Result<State> {
+        let mut ops = self.read_ops(true)?;
+        ops.sort_by(|a, b| (a.at, &a.device).cmp(&(b.at, &b.device)));
+        let mut st = State::default();
+        for op in &ops {
+            st.apply(op);
+        }
+        st.finish();
+        Ok(st)
+    }
+
+    /// Every op in every log, in the order of the logs (not of time). `remember`: note the logs
+    /// as seen and their damaged records (`replay`).
+    pub(crate) fn read_ops(&mut self, remember: bool) -> Result<Vec<Op>> {
         let (logs, _) = self.logs()?;
-        let mut ops: Vec<Op> = Vec::new();
-        self.seen.clear();
-        self.problems.clear();
+        let mut ops = Vec::new();
+        if remember {
+            self.seen.clear();
+            self.problems.clear();
+        }
         for p in logs {
             let text = fs::read_to_string(&p)?;
             let lines: Vec<&str> = text.lines().collect();
@@ -505,23 +525,20 @@ impl Store {
                     // written by a newer version (an op or a kind this one doesn't know): skipped
                     // quietly, as every version skips what was added after it
                     Err(e) if written_by_newer(&e) => {}
-                    Err(_) => {
+                    Err(_) if remember => {
                         let name = p.file_name().map_or(String::new(), |n| n.to_string_lossy().to_string());
                         self.problems.push((name, i as u32 + 1));
                     }
+                    Err(_) => {}
                 }
             }
-            if let Some(sig) = file_sig(&p) {
-                self.seen.insert(p, sig);
+            if remember {
+                if let Some(sig) = file_sig(&p) {
+                    self.seen.insert(p, sig);
+                }
             }
         }
-        ops.sort_by(|a, b| (a.at, &a.device).cmp(&(b.at, &b.device)));
-        let mut st = State::default();
-        for op in &ops {
-            st.apply(op);
-        }
-        st.finish();
-        Ok(st)
+        Ok(ops)
     }
 
     /// iCloud placeholders (".name.icloud") for files that have not been downloaded yet.

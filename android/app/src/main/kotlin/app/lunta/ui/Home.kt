@@ -62,6 +62,10 @@ fun HomeScreen(model: AppModel) {
                             DropdownMenuItem({ Text("Check a reference list…") }, { menu = false; model.checks.asking = true }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.FactCheck, null) })
                             DropdownMenuItem({ Text("Check for retractions and published versions") }, { menu = false; model.checks.checkLibrary() }, leadingIcon = { Icon(Icons.Filled.Report, null) })
                             DropdownMenuItem({ Text("Tidy library…") }, { menu = false; model.tidy.show() }, leadingIcon = { Icon(Icons.Filled.CleaningServices, null) })
+                            // what agents on a computer (Claude, Codex…) changed, synced here: once there is some
+                            if (model.library?.hasAgentChanges() == true) {
+                                DropdownMenuItem({ Text("Agent changes…") }, { menu = false; model.push(Screen.AgentChanges) }, leadingIcon = { Icon(Icons.Filled.AutoAwesome, null) })
+                            }
                         }
                     }
                     IconButton({ settings = true }) { Icon(Icons.Filled.Settings, "Settings") }
