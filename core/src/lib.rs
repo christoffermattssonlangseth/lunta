@@ -41,6 +41,8 @@ pub(crate) mod convert {
 #[cfg(feature = "drive")]
 pub mod drive;
 pub mod epub;
+/// Evidence tools for agents: sections, quotes, a manuscript's citations, citing sentences.
+pub mod evidence;
 pub mod explain;
 pub mod export;
 /// New for You on Windows, Linux and Android (the Apple apps' feed, same files).

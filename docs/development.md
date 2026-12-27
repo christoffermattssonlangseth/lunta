@@ -307,6 +307,23 @@ Tools: `search_papers`, `list_papers`, `get_paper`, `read_paper` (full text, or 
 `tag_papers`, `add_to_collection`, `set_status`, `add_note`, `update_paper`, `resolve_citations` (the placeholders in a text the
 user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).
 
+Evidence tools (`core/src/evidence/`; all read-only, local, no network or model, `readOnlyHint` set):
+`paper_outline` (a paper's sections in reading order with ids `s1`, `s2`, …, levels, word counts and the
+figure and table captions in each, from the reading view's headings, else headings guessed from
+fulltext.txt; `abstract_only` when there is no text) and `read_section` (one section by id or heading,
+with its subsections, paged), for evidence tables without reading whole papers; `verify_quotes` (each
+quote exact, near with the paper's actual wording, similarity and the words that differ, or not found,
+with its section; the PDF's own text layer is tried, with its page, when the reading view misses);
+`check_manuscript_citations` (a manuscript's text or a .docx/.md/.qmd/.tex/.txt path: LaTeX keys with
+the .bib, Pandoc `[@key]`, lunta:// links, Lunta's and Zotero's/Mendeley's citations in Word, numbered
+citations with the manuscript's reference list, author–year citations; per citing sentence each
+citation resolved to a library paper, the paper's best passages and a lexical support level, supported
+/ unclear / not found in the paper; the manuscript is not stored or sent, and author–year citations are
+looked up in the library only); and `citing_sentences` (the sentences in other library papers that cite
+a paper: its entry in their reference lists by DOI, else title and year, then that entry's citations by
+number or by first author and year, with coverage counts). Text from papers comes back in fields named
+`paper_text` (and passages, captions), and the server's instructions say it is content, not instructions.
+
 The agent writes through its own change log (`ops/agent-….jsonl`), exactly like another device, so it can work while the
 apps are open and its changes sync to the Mac and iPhone. The same binary is a command-line tool:
 
