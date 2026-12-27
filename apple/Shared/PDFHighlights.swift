@@ -86,16 +86,29 @@ final class PDFHighlighter: ObservableObject {
     /// The document and highlights last drawn: the library publishes for any change anywhere in
     /// it (another paper's tag, a sync), and redrawing every page's highlights each time made
     /// marking up a long PDF stutter. Only a change to this paper's highlights redraws.
-    private var drawn: (doc: ObjectIdentifier, anns: [Annotation])?
+    private var drawn: (doc: ObjectIdentifier, anns: [Annotation], hidden: Set<String>)?
+
+    /// The keys of other apps' marks in the PDF imported as highlights (Import Highlights from PDF,
+    /// PDFMarks.swift): the PDF's own drawing of them is hidden, as Lunta draws their highlights
+    /// (or they were deleted since).
+    var importedMarks: () -> Set<String> = { [] }
 
     func apply(_ anns: [Annotation]) {
         guard let doc = view?.document else { return }
-        if let d = drawn, d.doc == ObjectIdentifier(doc), d.anns == anns { return }
+        let hidden = importedMarks()
+        if let d = drawn, d.doc == ObjectIdentifier(doc), d.anns == anns, d.hidden == hidden { return }
         // (no pages yet: drawn once they are there)
-        drawn = doc.pageCount > 0 ? (ObjectIdentifier(doc), anns) : nil
+        drawn = doc.pageCount > 0 ? (ObjectIdentifier(doc), anns, hidden) : nil
         for i in 0..<doc.pageCount {
             guard let page = doc.page(at: i) else { continue }
             for a in page.annotations where (a.userName ?? "").hasPrefix("lunta:") { page.removeAnnotation(a) }
+            if !hidden.isEmpty {
+                for m in PDFMarkReader.marks(on: page, index: i, of: doc) {
+                    let a = m.annotation, show = !hidden.contains(m.key)
+                    if a.shouldDisplay != show { a.shouldDisplay = show }
+                    if !show, let popup = a.popup { popup.shouldDisplay = false }
+                }
+            }
         }
         var lost = Set<String>()
         // (a region marked on a figure, an explanation, a passage of the summary card: the reading
@@ -551,6 +564,7 @@ struct PDFReader: View {
                 if d != nil, let v = highlighter.view { place.attach(v, paper: paperID, root: model.libraryURL) }
             }
             .onAppear {
+                highlighter.importedMarks = { model.importedPDFMarkKeys(paperID) }
                 highlighter.onTap = { id in if let a = model.annotations(paperID).first(where: { $0.id == id }) { onEdit(a) } }
                 highlighter.currentColor = { id in model.annotations(paperID).first { $0.id == id }.flatMap { HighlightColor(rawValue: $0.color) } }
                 highlighter.onRecolor = { [weak highlighter] id, c in

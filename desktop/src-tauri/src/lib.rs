@@ -29,6 +29,7 @@ mod listen;
 mod positions;
 mod settings;
 mod smart;
+mod pdfmarks;
 mod statcheck;
 mod texresolve;
 mod tidy;
@@ -1268,6 +1269,8 @@ pub fn run() {
             comments::comments_preview,
             comments::comments_save,
             statcheck::check_statistics,
+            pdfmarks::pdf_marks_to_import,
+            pdfmarks::import_pdf_marks,
             pdfcite::pdf_prepare_citations,
             pdfcite::pdf_reference_at,
             pdfcite::pdf_reference_for_citation,

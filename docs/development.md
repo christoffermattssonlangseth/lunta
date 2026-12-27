@@ -313,6 +313,33 @@ paper after all and is added by that DOI.
   web pages as its extra entries, as before. In Word and Google Docs, Zotero's "Web Page" and "Blog
   Post" items keep their type and access date when converted (`cslMeta` in apple/citations/common.js).
 
+### Import Highlights from PDF
+
+Highlights and notes made in another app (Preview, Acrobat, Mendeley, Zotero's export, GoodNotes…) that are
+in a paper's PDF become Lunta highlights, so they are listed, searched, outlined, cited and synced. **Import
+Highlights from PDF…** in the reader's More menu (Mac, iPhone, iPad, Android) and the paper's right-click menu
+(Windows, Linux); on the Mac the Added card says when an added PDF has some and offers **Import Highlights…**.
+Never silently: the marks are listed first (page, kind, author, date, words and comment), all chosen, to
+untick (a review manuscript's PDF can carry an editor's comments); the PDF isn't changed. The apps read the
+annotations: PDFKit on Apple (`apple/Shared/PDFMarkReader.swift`: each Highlight, Underline, StrikeOut and
+Squiggly with the words whose characters' centres are inside its quadrilaterals, so a loose mark doesn't take
+in the line above or the next column; Text and FreeText notes; replies by `/IRT`), PDFium elsewhere
+(`core/src/pdfmarks_read.rs`, `read_pdf_marks`; no replies: PDFium's API doesn't give `/IRT`). The core
+(`core/src/pdfmarks.rs`) makes them highlights: `pdf_marks_to_import` (the review list) and
+`import_pdf_marks` (the chosen keys). A text mark is found in the reading view as `anchor_highlight` finds a
+quote (the words before it choosing between two places) and is a reading-view highlight there, shown on every
+platform; not found (or no reading view on the device), it is a PDF highlight (`location` "pdf"), found by its
+quote. Either way it keeps the mark's `spans` (Apple), so the PDF draws it where it was, and gets the nearest
+of the four colours by hue, its comment as the note (replies after it, "Author: text") and its date as when it
+was made. A note with no words under it is a note on
+the whole paper beginning "Page N:", as from Zotero. A mark's key (`mark_key`: the page and its `/NM`, or its
+kind and `/Rect`) is the same on every platform; the keys imported are kept in the op log
+(`PdfMarksImported`, older versions skip it), so a mark is never offered twice (even once its highlight is
+deleted), nor one whose words are a highlight already, and the PDF view (Apple) and Export Annotated PDF hide
+or leave out the PDF's own drawing of the marks imported. Lunta's own drawn highlights ("lunta:") are never
+read. Not yet: on Windows, Linux and Android a mark not found in the reading view is listed but not drawn (as
+any PDF highlight there), and their PDF views show the PDF's own marks.
+
 ### Review: older highlights a day
 
 **Review** (Mac sidebar; the iPhone's and iPad's places, with today's count) brings back a few older highlights a

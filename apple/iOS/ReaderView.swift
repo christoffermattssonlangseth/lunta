@@ -47,6 +47,7 @@ struct ReaderView: View {
     @State private var outline: OutlineRequest?
     /// Check Statistics (⋯): the reported p-values recomputed (CheckStatistics.swift).
     @State private var checkingStatistics = false
+    @State private var importingMarks = false
     @AppStorage("readerFontScale") private var fontScale = 1.0
     @AppStorage("readerPaged") private var paged = false
     @AppStorage("readerTheme") private var themeRaw = ReaderTheme.automatic.rawValue
@@ -380,6 +381,10 @@ struct ReaderView: View {
                             .disabled(remaking != nil)
                     }
                     Button { outline = OutlineRequest(ids: [paperID], scope: "this paper", inReader: true) } label: { Label("Outline from Highlights…", systemImage: "list.bullet.indent") }
+                    if paper?.hasPdf == true {
+                        // highlights and notes made in another app that are in the PDF (PDFMarks.swift)
+                        Button { importingMarks = true } label: { Label("Import Highlights from PDF…", systemImage: "highlighter") }
+                    }
                     if paper?.hasEpub == true {
                         Button { checkingStatistics = true } label: { Label("Check Statistics", systemImage: "function") }
                     }
@@ -466,6 +471,7 @@ struct ReaderView: View {
         }
         .sheet(isPresented: $showInfo) { NavigationStack { PaperInfoView(paperID: paperID, embedded: false) } }
         .sheet(item: $outline) { r in OutlineView(request: r).environmentObject(model) }
+        .sheet(isPresented: $importingMarks) { ImportPDFMarksSheet(paperID: paperID).environmentObject(model) }
         .sheet(isPresented: $checkingStatistics) {
             NavigationStack {
                 CheckStatisticsList(paperID: paperID) { text, n in

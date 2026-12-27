@@ -111,6 +111,7 @@ private fun EpubReader(model: AppModel, paper: Paper) {
     var showList by remember { mutableStateOf(false) }
     var exportingComments by remember { mutableStateOf(false) }
     var checkingStatistics by remember { mutableStateOf(false) }
+    var importingMarks by remember { mutableStateOf(false) }
     var showRefs by remember { mutableStateOf(false) }
     var showAppearance by remember { mutableStateOf(false) }
     var overflow by remember { mutableStateOf(false) }
@@ -534,6 +535,9 @@ private fun EpubReader(model: AppModel, paper: Paper) {
                                 leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Notes, null) })
                             DropdownMenuItem({ Text("Check Statistics") }, { overflow = false; checkingStatistics = true },
                                 leadingIcon = { Icon(Icons.Outlined.Functions, null) })
+                            // highlights and notes made in another app that are in the PDF (PdfMarks.kt)
+                            if (paper.hasPdf) DropdownMenuItem({ Text("Import Highlights from PDF…") }, { overflow = false; importingMarks = true },
+                                leadingIcon = { Icon(Icons.Outlined.BorderColor, null) })
                             HorizontalDivider()
                             if (paper.hasPdf || model.librarySync?.paperFiles(id)?.any { it.name == "paper.pdf" } == true) {
                                 DropdownMenuItem({ Text("Open the PDF") }, {
@@ -702,6 +706,10 @@ private fun EpubReader(model: AppModel, paper: Paper) {
     }
 
     if (exportingComments) ExportCommentsSheet(model, paper.id) { exportingComments = false }
+    if (importingMarks) ImportPdfMarksSheet(model, paper.id, onDone = {
+        importingMarks = false
+        scope.launch { refreshHighlights() }
+    }) { importingMarks = false }
     if (checkingStatistics) CheckStatisticsSheet(model, paper.id, onShow = { text ->
         checkingStatistics = false
         openFind()

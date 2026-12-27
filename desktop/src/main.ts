@@ -22,6 +22,7 @@ import { outlineDialog, setOutlineOpener } from './outline';
 import { citationsDialog } from './citations';
 import { agentsDialog, agentChangesDialog, setAgentUndoReload } from './agents';
 import { checkStatistics } from './statcheck';
+import { importPdfMarks } from './pdfmarks';
 import { startDrive, syncLine, cloudMark, paperDriveItems, storageDialog } from './drive';
 import { showWelcome, checklistAfterStart } from './welcome';
 
@@ -450,6 +451,8 @@ function paperMenu(e: MouseEvent, p: Paper) {
     '-',
     { label: p.has_pdf ? 'Replace PDF…' : 'Add PDF…', action: () => choosePdf(p) },
     { label: 'Find PDF', action: () => findPdf(p), disabled: p.has_pdf },
+    // highlights and notes made in another app that are in the PDF, to choose from (pdfmarks.ts)
+    { label: 'Import Highlights from PDF…', action: () => importPdfMarks(p, () => after(Promise.resolve())), disabled: !p.has_pdf },
     // replacing a reading view asks first
     { label: p.has_epub ? 'Remake Reading View…' : 'Make Reading View', action: () => makeReadingView(p) },
     '-',

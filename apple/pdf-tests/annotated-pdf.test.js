@@ -23,6 +23,7 @@ test('Annotated PDF: highlights, notes and ink written in', { skip: !swiftc && '
   const built = spawnSync('xcrun', ['swiftc', '-Onone', '-parse-as-library', '-o', bin,
     '-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__info_plist', '-Xlinker', plist,
     path.join(ROOT, 'apple', 'Shared', 'PDFPlacement.swift'), path.join(ROOT, 'apple', 'Shared', 'AnnotatedPDF.swift'),
+    path.join(ROOT, 'apple', 'Shared', 'PDFMarkReader.swift'),
     path.join(__dirname, 'swift', 'AnnotatedPDFTests.swift')], { encoding: 'utf8' });
   assert.equal(built.status, 0, built.stderr);
   const run = spawnSync(bin, [path.join(dir, 'annotated.pdf')], { encoding: 'utf8' });

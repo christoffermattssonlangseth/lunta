@@ -84,6 +84,10 @@ pub enum OpKind {
     /// ("I designed the study and wrote the first draft"; `selected`). Empty: none. The latest
     /// wins; older versions skip this op.
     SetContribution { paper: String, text: String },
+    /// Marks of the paper's PDF (other apps' highlights and notes) imported as highlights
+    /// (`pdfmarks`): each mark's key, the highlight it became and who made it. Added to those
+    /// imported before; never offered again. Older versions skip this op.
+    PdfMarksImported { paper: String, marks: Vec<crate::pdfmarks::ImportedMark> },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -155,6 +159,8 @@ pub struct State {
     pub software: BTreeMap<String, Vec<crate::software::SoftwareVersion>>,
     /// Paper id -> the researcher's contribution statement (`SetContribution`).
     pub contributions: BTreeMap<String, String>,
+    /// Paper id -> the marks of its PDF imported (`PdfMarksImported`), by their keys.
+    pub pdf_marks: BTreeMap<String, BTreeMap<String, crate::pdfmarks::ImportedMark>>,
 }
 
 impl State {
@@ -184,6 +190,7 @@ impl State {
                 self.bib_fields.remove(paper);
                 self.software.remove(paper);
                 self.contributions.remove(paper);
+                self.pdf_marks.remove(paper);
                 self.deleted.insert(paper.clone());
             }
             OpKind::SetRead { paper, read } => {
@@ -311,6 +318,12 @@ impl State {
                 self.links.remove(id);
             }
             OpKind::AgentUndone { .. } => {}
+            OpKind::PdfMarksImported { paper, marks } => {
+                let m = self.pdf_marks.entry(paper.clone()).or_default();
+                for x in marks {
+                    m.insert(x.key.clone(), x.clone());
+                }
+            }
             OpKind::SetContribution { paper, text } => {
                 if !self.papers.contains_key(paper) {
                     return;

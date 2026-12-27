@@ -48,6 +48,7 @@ struct ReaderWindow: View {
     @State private var exportingComments = false
     /// Check Statistics (⋯): the reported p-values recomputed (CheckStatistics.swift).
     @State private var checkingStatistics = false
+    @State private var importingMarks = false
     @State private var pdfFinder = PDFFinder()
     @State private var showHighlights = false
     @State private var sideTab: SideTab = .contents
@@ -280,6 +281,9 @@ struct ReaderWindow: View {
                         // the PDF with the highlights, notes and ink written in, for another app or person
                         Button("Export Annotated PDF…") { Task { await model.saveAnnotatedPDF(paperID) } }
                             .disabled(paper?.hasPdf != true)
+                        // highlights and notes made in another app that are in the PDF (PDFMarks.swift)
+                        Button("Import Highlights from PDF…") { importingMarks = true }
+                            .disabled(paper?.hasPdf != true)
                         // the abbreviations the paper defines (Glossary.swift); tapping one in the text shows it too
                         Button("Abbreviations") { controller.webView?.evaluateJavaScript("window.luntaShowGlossary && luntaShowGlossary()") }
                             .disabled(mode != .reading || book == nil)
@@ -306,6 +310,7 @@ struct ReaderWindow: View {
             AnnotationEditor(annotation: d.annotation, draft: d) { refreshHighlights() }.environment(\.highlightUndo, undo)
         }
         .sheet(isPresented: $exportingComments) { ExportCommentsSheet(paperID: paperID).environmentObject(model) }
+        .sheet(isPresented: $importingMarks) { ImportPDFMarksSheet(paperID: paperID).environmentObject(model) }
         .sheet(isPresented: $checkingStatistics) {
             NavigationStack {
                 CheckStatisticsList(paperID: paperID) { text, n in

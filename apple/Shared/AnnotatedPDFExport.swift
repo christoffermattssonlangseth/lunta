@@ -54,11 +54,12 @@ extension LibraryModel {
         case .failed(let why): return .failed(why)
         }
         let (marks, notes) = markup(id)
+        let replacing = importedPDFMarkKeys(id)
         let ink = await PDFInk.current(folder: src.deletingLastPathComponent())
         let dest = dir.appendingPathComponent(SharePanel.fileName(p) + " (annotated).pdf")
         return await Task.detached(priority: .userInitiated) { () -> AnnotatedExport in
             guard let data = try? Data(contentsOf: src) else { return .failed("The PDF couldn’t be read.") }
-            switch AnnotatedPDF.make(pdf: data, marks: marks, paperNotes: notes, ink: ink) {
+            switch AnnotatedPDF.make(pdf: data, marks: marks, paperNotes: notes, ink: ink, replacing: replacing) {
             case .failure(.unreadable): return .failed("This PDF can’t be opened to write into (it may be locked with a password).")
             case .failure: return .failed("The annotated PDF couldn’t be written.")
             case .success(let (out, summary)):
