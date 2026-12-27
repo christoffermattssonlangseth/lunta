@@ -628,6 +628,9 @@ struct AgentPairingView: View {
                         Spacer()
                         Button("Cancel") { client.cancelPairing() }.controlSize(.small)
                     }
+                    // Styrman doesn't call back when it refuses (it says why on its own screen)
+                    Text("If Styrman said no, or didn't come back to Lunta, choose Cancel and connect again.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 case .exchanging:
                     HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Connecting to your Mac…").font(.callout) }
                 case .failed(let why):
