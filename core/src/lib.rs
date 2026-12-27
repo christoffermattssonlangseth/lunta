@@ -65,6 +65,8 @@ pub mod model;
 pub mod outline;
 /// Resolve Citations: placeholders typed while writing, and the papers they may mean.
 pub mod placeholders;
+/// Quick Cite in any app (`[@key]`, `@key`, `\cite{key}`, "(Smith et al., 2021)") and the kept CSL-JSON file.
+pub mod quickcite;
 pub mod refcite;
 #[cfg(feature = "convert")]
 pub mod pagetext;

@@ -218,6 +218,8 @@ final class ModelHolder: ObservableObject {
             citations?.start()
             model.watchForOutsideChanges()
             NarrationRenderer.shared.model = model
+            QuickCite.shared.model = model   // Quick Cite in any app (Mac/QuickCite.swift)
+            QuickCite.shared.applySetting()
             LibraryLocation.publishRoot(url)   // where lunta-mcp (AI agents) finds the library
             if LibraryStorage.stored == .folder {
                 ChosenFolder.noteOpened(url)
