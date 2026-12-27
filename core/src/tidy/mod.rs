@@ -590,6 +590,20 @@ impl Library {
             }
         }
         let others = list;
+        // a paper whose folder is a link to somewhere else: its files can't be seen (the store
+        // doesn't follow it), so merging would quietly leave them out; refuse instead
+        for id in std::iter::once(&keep).chain(others.iter()) {
+            let linked = {
+                let g = self.inner.lock().unwrap();
+                g.store.checked_dir(id).is_err() && is_link(&g.store.root.join("papers").join(id))
+            };
+            if linked {
+                let t = self.paper(id.clone()).map(|p| p.meta.title).unwrap_or_default();
+                return Err(CoreError::Invalid(format!(
+                    "The folder of “{t}” is a link to another place, so Lunta doesn't copy files into or out of it. Nothing was merged."
+                )));
+            }
+        }
         // before anything is written: what to copy, or why the merge can't be done
         let copies = self.merge_files_plan(&keep, &others)?;
         let mut meta = keeper.meta.clone();
