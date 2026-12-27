@@ -54,6 +54,8 @@ final class ReaderController: ObservableObject {
     var onPencil: ((ReaderMenuAction, PageSelection) -> Void)?
     /// An explanation being written, or one just added (ExplainingBanner).
     @Published var explainStatus: ExplainStatus?
+    /// A passage to translate, from Translate in the selection menu (Translate.swift).
+    @Published var translation: TranslationRequest?
     /// The explanation shown in its sheet (an explained passage tapped, or Show).
     @Published var shownExplanation: Annotation?
     /// A summary of the whole paper being written, or one just added (PaperSummary.swift).

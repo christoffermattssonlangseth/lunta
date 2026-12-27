@@ -111,6 +111,15 @@ Highlight to…: the passage stays coloured and the word tapped next ends it. Al
 highlight's sheet, then turn the page and tap the word where the highlight should end (before its
 start: the start moves; inside it: it gets shorter); highlights it reaches are joined to it.
 
+**Translate** in the selection menu (Mac: the reading view's and the PDF's right-click menu; iPhone and iPad: the
+reading view's edit menu) shows the passage in Apple's translation popover (`translationPresentation`, Translation
+framework, macOS 14.4 / iOS 17.4; `apple/Shared/Translate.swift`), translated on the device. A language not on the
+device yet is downloaded by the system when the reader asks, in its own prompt; Lunta sends nothing itself and saves
+nothing (Copy and Replace are the popover's). The system's own Translate item is left out of those menus so there is
+one. A selection longer than 4000 characters is cut at a sentence's end. Not on Windows, Linux or Android: there is no
+on-device translation there without a model to bundle or download (ML Kit's downloads its models from Google and
+reports usage), so they are left out for now.
+
 A figure's caption can be highlighted in the figure viewer too (Mac, iPhone, iPad, Windows, Linux,
 Android): select words there for Highlight, Add Note or a colour (highlight mode: at once), tap a
 highlight for its editor. It is the reading view's own highlight: the viewer's caption (title, a space,

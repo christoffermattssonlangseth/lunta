@@ -166,6 +166,7 @@ struct ReaderView: View {
                                            guard hide != chromeHidden, !(hide && listening), !find.shown else { return }
                                            withMotion(.easeInOut(duration: 0.22)) { chromeHidden = hide }
                                        }) { current = $0 }
+                            .readerTranslation(controller)   // Translate in the selection menu (Translate.swift)
                             // pages stay put when the bars come and go: the view always fills the screen
                             .ignoresSafeArea(edges: paged ? (bottomBar ? .top : .all) : (bottomBar ? [] : .bottom))
                             // "Opening…" until the page has drawn itself (not an empty, black page meanwhile)
