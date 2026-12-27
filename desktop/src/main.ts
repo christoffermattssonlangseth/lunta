@@ -20,7 +20,7 @@ import { loadUpdates, updatesBadge, updatesBanner, checkMenuItems, paperCheckIte
 import { openTidy, setTidyReload } from './tidy';
 import { outlineDialog, setOutlineOpener } from './outline';
 import { citationsDialog } from './citations';
-import { agentsDialog } from './agents';
+import { agentsDialog, agentChangesDialog, setAgentUndoReload } from './agents';
 import { startDrive, syncLine, cloudMark, paperDriveItems, storageDialog } from './drive';
 import { showWelcome, checklistAfterStart } from './welcome';
 
@@ -804,6 +804,7 @@ $('#add-more').onclick = () => menuBelow($('#add-more'), importItems());
 setImportReload(() => { reload(); });
 setChecksReload(() => { reload(); });
 setTidyReload(() => { reload(); });
+setAgentUndoReload(() => { reload(); });
 // Check Citations' evidence (a .tex file's, or a Word or Google Docs panel's through /cite/open):
 // the paper's reading view, found at the passage's words
 async function openAtPassage(id: string, find: string) {
@@ -861,6 +862,7 @@ $('#settings').onclick = async () => {
     '-',
     { label: 'On-Device AI…', action: aiSettingsDialog },
     { label: 'Connect AI Agents…', action: agentsDialog },
+    { label: 'Agent Changes…', action: agentChangesDialog },
     { label: 'Check for Updates…', action: checkNow },
     { label: 'Check for Updates Automatically', checked: autoUpdate, action: () => {
       updatesApi.setAuto(!autoUpdate).catch((e) => status(String(e), 'error'));

@@ -308,7 +308,22 @@ Tools: `search_papers`, `list_papers`, `get_paper`, `read_paper` (full text, or 
 user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).
 
 The agent writes through its own change log (`ops/agent-….jsonl`), exactly like another device, so it can work while the
-apps are open and its changes sync to the Mac and iPhone. The same binary is a command-line tool:
+apps are open and its changes sync to the Mac and iPhone.
+
+**Agent Changes** (`core/src/agent_changes.rs`) lists what agents changed and undoes it: `Library::agent_changes(max_runs)`
+reads every `agent-…` log back, each change with its paper, a sentence ("Added the tag “review” to “…”") and what was
+there before and after (taken from the logs replayed up to it), grouped into runs (one agent's changes less than 20
+minutes apart). Bookkeeping (citation keys, adds in progress) and ops that changed nothing are left out. Undo
+(`undo_agent_changes(ids)`, `undo_agent_run(id)`) never rewrites a log: it writes, as this device, ops that put back what
+was before, newest change first, then `AgentUndone { changes }` naming them, so every device lists them as undone (older
+versions skip that op). A change is only undone while what it wrote is still there (the tag still on, the note as the agent
+left it, the same detail fields unchanged; other fields edited since are kept): otherwise it is "Changed since" and Undo
+leaves it, saying why. Each check is made after the newer changes are undone, so a run that changed one thing twice goes
+back to before the run. A paper the agent added goes to Recently Deleted; a folder it made is deleted only while empty.
+Mac: Lunta › Agent Changes… (also in Connect AI Agents); iPhone and iPad: Agent Changes… in the library's last section,
+once the library has an agent log. Not yet on Windows, Linux and Android.
+
+The same binary is a command-line tool:
 
 ```sh
 lunta search csf lactate

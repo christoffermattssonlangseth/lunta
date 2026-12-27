@@ -236,6 +236,8 @@ struct LibraryHome: View {
     @ObservedObject private var center = WatchCenter.shared
     @State private var managing = false
     @State private var cleaning = false
+    @State private var agentChanges = false
+    @State private var hasAgentChanges = false
     @State private var newSmart = false
     @State private var editingSmart: SmartFolder?
     @State private var prompt: NameRequest?
@@ -255,6 +257,13 @@ struct LibraryHome: View {
         .sheet(isPresented: $storage) { LibraryStorageSheet().environmentObject(model) }
         .sheet(isPresented: $newSmart) { SmartFolderEditor(folder: SmartFolder(), isNew: true).environmentObject(model) }
         .sheet(item: $editingSmart) { f in SmartFolderEditor(folder: f).environmentObject(model) }
+        .sheet(isPresented: $agentChanges) {
+            NavigationStack {
+                AgentChangesView().toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { agentChanges = false } } }
+            }
+            .environmentObject(model)
+        }
+        .task(id: model.counts.all) { hasAgentChanges = model.lib.hasAgentChanges() }
         .sheet(isPresented: $cleaning) {
             NavigationStack {
                 CleanupView().toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { cleaning = false } } }
@@ -324,6 +333,10 @@ struct LibraryHome: View {
         Section {
             Button { managing = true } label: { Label("Manage Folders & Tags…", systemImage: "folder.badge.gearshape") }
             Button { cleaning = true } label: { Label("Clean Up Library…", systemImage: "wand.and.sparkles") }
+            // what agents on a Mac (Claude, Codex…) changed, synced here: only once there is some
+            if hasAgentChanges {
+                Button { agentChanges = true } label: { Label("Agent Changes…", systemImage: "sparkles") }
+            }
             Menu {
                 ImportMenuItems()
             } label: { Label("Import Library…", systemImage: "square.and.arrow.down.on.square") }

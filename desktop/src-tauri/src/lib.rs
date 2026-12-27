@@ -449,6 +449,94 @@ async fn trashed_papers(state: State<'_, AppState>) -> R<Vec<TrashedDto>> {
         .collect())
 }
 
+/// One change an AI agent made (Agent Changes; `lunta_core::agent_changes`).
+#[derive(Serialize)]
+struct AgentChangeDto {
+    id: String,
+    at: i64,
+    paper_id: String,
+    paper_title: String,
+    kind: String,
+    summary: String,
+    before: String,
+    after: String,
+    /// "can_undo", "undone", "changed_since", "cant_undo"
+    state: &'static str,
+}
+
+#[derive(Serialize)]
+struct AgentRunDto {
+    id: String,
+    agent: String,
+    start: i64,
+    end: i64,
+    summary: String,
+    changes: Vec<AgentChangeDto>,
+    can_undo: bool,
+}
+
+#[derive(Serialize)]
+struct AgentUndoDto {
+    undone: Vec<String>,
+    /// (summary, reason) of each change left as it is
+    skipped: Vec<(String, String)>,
+}
+
+impl From<lunta_core::agent_changes::AgentUndoResult> for AgentUndoDto {
+    fn from(r: lunta_core::agent_changes::AgentUndoResult) -> Self {
+        AgentUndoDto { undone: r.undone, skipped: r.skipped.into_iter().map(|s| (s.summary, s.reason)).collect() }
+    }
+}
+
+/// What AI agents changed in the library, in runs, the newest first.
+#[tauri::command]
+async fn agent_changes(state: State<'_, AppState>) -> R<Vec<AgentRunDto>> {
+    use lunta_core::agent_changes::AgentChangeState as S;
+    let runs = state.lib()?.agent_changes(100).map_err(err)?;
+    Ok(runs
+        .into_iter()
+        .map(|r| AgentRunDto {
+            id: r.id,
+            agent: r.agent,
+            start: r.start,
+            end: r.end,
+            summary: r.summary,
+            can_undo: r.can_undo,
+            changes: r
+                .changes
+                .into_iter()
+                .map(|c| AgentChangeDto {
+                    id: c.id,
+                    at: c.at,
+                    paper_id: c.paper_id,
+                    paper_title: c.paper_title,
+                    kind: c.kind,
+                    summary: c.summary,
+                    before: c.before,
+                    after: c.after,
+                    state: match c.state {
+                        S::CanUndo => "can_undo",
+                        S::Undone => "undone",
+                        S::ChangedSince => "changed_since",
+                        S::CantUndo => "cant_undo",
+                    },
+                })
+                .collect(),
+        })
+        .collect())
+}
+
+/// Undoes agent changes (one, or a run's), writing what was before as this device.
+#[tauri::command]
+async fn undo_agent_changes(state: State<'_, AppState>, ids: Vec<String>) -> R<AgentUndoDto> {
+    state.lib()?.undo_agent_changes(ids).map(AgentUndoDto::from).map_err(err)
+}
+
+#[tauri::command]
+async fn undo_agent_run(state: State<'_, AppState>, id: String) -> R<AgentUndoDto> {
+    state.lib()?.undo_agent_run(id).map(AgentUndoDto::from).map_err(err)
+}
+
 /// Puts a paper back from Recently Deleted, as it was.
 #[tauri::command]
 async fn restore_paper(state: State<'_, AppState>, id: String) -> R<PaperDto> {
@@ -1095,6 +1183,9 @@ pub fn run() {
             delete_folder,
             delete_paper,
             trashed_papers,
+            agent_changes,
+            undo_agent_changes,
+            undo_agent_run,
             restore_paper,
             delete_paper_now,
             cite,

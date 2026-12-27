@@ -45,6 +45,8 @@ sealed interface Screen {
     data class Papers(val place: Place) : Screen
     /** Recently Deleted (ui/Trash.kt). */
     data object Trash : Screen
+    /** What AI agents changed, with Undo (ui/AgentChanges.kt). */
+    data object AgentChanges : Screen
     data class Info(val id: String) : Screen
     data class Reader(val id: String, val pdf: Boolean = false) : Screen
     /** The paper's page on the journal's site, in the app (JournalScreen). */
