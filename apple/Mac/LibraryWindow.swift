@@ -139,6 +139,7 @@ struct LibraryWindow: View {
         }
         .referenceChecks()   // Check a Reference List, retractions, published versions (Checks.swift)
         .outlineSheet()   // Outline from Highlights (Outline.swift)
+        .figuresSheet()   // Figures and Find by Figure (FigureSearch.swift)
         .modifier(EditSheet(editing: $editing))
         .followsMovedPapers($selection)   // a paper just added that was in the library already
         .onReceive(NotificationCenter.default.publisher(for: .luntaAddPaper)) { _ in addingPaper = true }
@@ -344,6 +345,7 @@ struct Sidebar: View {
                                 Button("Remove Tag from All Papers", role: .destructive) { model.deleteTag(t) }
                                 Divider()
                                 Button("Outline from Highlights…") { OutlineUI.shared.open(model.outlineIDs(tag: t), scope: "the tag “\(t)”") }
+                                Button("Figures…") { FiguresUI.shared.open(model.outlineIDs(tag: t), scope: "the tag “\(t)”") }
                             }
                     }
                 }
@@ -395,6 +397,7 @@ struct Sidebar: View {
             .contextMenu {
                 Button("Summarize with Ask") { NotificationCenter.default.post(name: .luntaAskFolder, object: c.id) }
                 Button("Outline from Highlights…") { OutlineUI.shared.open(model.outlineIDs(folder: c.id), scope: "“\(c.name)”") }
+                Button("Figures…") { FiguresUI.shared.open(model.outlineIDs(folder: c.id), scope: "“\(c.name)”") }
                 Divider()
                 Button("New Subfolder…") { newFolder(parent: c) }
                 Button("Rename…") {
@@ -635,6 +638,7 @@ struct PaperMenu: View {
         Button("Outline from Highlights…") {
             OutlineUI.shared.open(ids, scope: ids.count == 1 ? "this paper" : "the \(ids.count) papers selected")
         }
+        Button("Figures…") { FiguresUI.shared.open(Array(ids), scope: ids.count == 1 ? "this paper" : "the \(ids.count) papers selected") }
         if ids.count == 1, let p = model.paper(ids[0]), p.hasEpub || p.hasPdf {
             Button("Check This Paper's References") { Task { await model.checkPaperReferences(p.id) } }
         }
