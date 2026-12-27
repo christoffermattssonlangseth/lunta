@@ -720,9 +720,14 @@ impl Library {
     }
 
     /// Deletes a paper for good on every device, its files too: Recently Deleted's Delete Now
-    /// (any paper: one still in the library as well). Not undoable; the apps ask first.
+    /// (any paper: one still in the library as well). Not undoable; the apps ask first. A paper
+    /// in Recently Deleted is deleted only as it was moved there (`OpKind::DeletePaper`'s
+    /// `trashed_at`): if it was put back on another device meanwhile, it stays, files and all,
+    /// and an error says so (it is back in the library), here now if that device's log has
+    /// arrived, or on every device once it does.
     pub fn delete_paper_now(&self, id: String) -> Result<()> {
-        self.delete_for_good(&id)
+        let trashed_at = self.inner.lock().unwrap().state.trashed.get(&id).map(|t| t.at);
+        self.delete_for_good_from(&id, trashed_at)
     }
 
     /// Deletes for good the papers that have been in Recently Deleted for `TRASH_DAYS` days or
@@ -753,9 +758,12 @@ impl Library {
                 if !g.state.trashed.get(&id).is_some_and(|t| now - t.at >= TRASH_MS) {
                     continue;
                 }
-                g.write(OpKind::DeletePaper { paper: id.clone() })?;
-                g.remove_paper_files(&id);
-                done.push(id);
+                let at = g.state.trashed.get(&id).map(|t| t.at);
+                g.write(OpKind::DeletePaper { paper: id.clone(), trashed_at: at })?;
+                if g.state.deleted.contains(&id) {
+                    g.remove_paper_files(&id);
+                    done.push(id);
+                }
             }
         }
         self.reindex_quick()?;
@@ -1444,11 +1452,26 @@ impl Library {
     /// Writes `DeletePaper` and removes the paper's folder (the old Delete, before Recently
     /// Deleted).
     pub(crate) fn delete_for_good(&self, id: &str) -> Result<()> {
+        self.delete_for_good_from(id, None)
+    }
+
+    /// `delete_for_good`, of a paper in Recently Deleted from `trashed_at` (`OpKind::DeletePaper`):
+    /// its folder is removed only if the delete held once every log was read.
+    fn delete_for_good_from(&self, id: &str, trashed_at: Option<i64>) -> Result<()> {
         let mut g = self.inner.lock().unwrap();
-        g.write(OpKind::DeletePaper { paper: id.to_string() })?;
-        g.remove_paper_files(id);
+        g.write(OpKind::DeletePaper { paper: id.to_string(), trashed_at })?;
+        let held = g.state.deleted.contains(id);
+        if held {
+            g.remove_paper_files(id);
+        }
+        let back = g.state.papers.get(id).map(|p| p.meta.title.clone());
+        let title = back.clone().or_else(|| g.state.trashed.get(id).map(|t| t.paper.meta.title.clone())).unwrap_or_default();
         drop(g);
         self.reindex_quick()?;
+        if !held {
+            let now = if back.is_some() { " It is in the library again." } else { "" };
+            return Err(CoreError::Invalid(format!("“{title}” was put back from Recently Deleted on another device meanwhile, so it wasn't deleted.{now}")));
+        }
         Ok(())
     }
 

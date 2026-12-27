@@ -366,15 +366,29 @@ pub fn random_state() -> Result<String> {
 }
 
 /// Hands out valid access tokens, refreshing and persisting them as needed.
+///
+/// Signing out (`disconnect`) or in (`complete`) while a refresh is waiting for Google must win:
+/// the refresh notes the sign-in's generation before asking, and its answer is kept only if the
+/// generation is still the same (checked and saved under the same lock that signing out takes),
+/// so a late answer can't sign the device back in or replace a new account's tokens.
 pub struct Authenticator {
     pub client: OAuthClient,
     store: Arc<dyn TokenStore>,
-    cached: Mutex<Option<Tokens>>,
+    cached: Mutex<Cached>,
+    /// One refresh at a time.
+    refreshing: Mutex<()>,
+}
+
+#[derive(Default)]
+struct Cached {
+    tokens: Option<Tokens>,
+    /// Goes up at every sign-out and sign-in.
+    generation: u64,
 }
 
 impl Authenticator {
     pub fn new(client: OAuthClient, store: Arc<dyn TokenStore>) -> Arc<Authenticator> {
-        Arc::new(Authenticator { client, store, cached: Mutex::new(None) })
+        Arc::new(Authenticator { client, store, cached: Mutex::new(Cached::default()), refreshing: Mutex::new(()) })
     }
 
     pub fn is_connected(&self) -> bool {
@@ -382,11 +396,15 @@ impl Authenticator {
     }
 
     fn current(&self) -> Result<Option<Tokens>> {
+        Ok(self.current_with_generation()?.0)
+    }
+
+    fn current_with_generation(&self) -> Result<(Option<Tokens>, u64)> {
         let mut c = self.cached.lock().unwrap();
-        if c.is_none() {
-            *c = self.store.load()?;
+        if c.tokens.is_none() {
+            c.tokens = self.store.load()?;
         }
-        Ok(c.clone())
+        Ok((c.tokens.clone(), c.generation))
     }
 
     /// A valid access token (refreshed if it expires within a minute).
@@ -400,13 +418,20 @@ impl Authenticator {
 
     /// Refreshes now (after the API answered 401).
     pub fn force_refresh(&self) -> Result<String> {
-        let t = self.current()?.ok_or_else(|| sign_in_needed("Lunta isn't signed in to Google on this device."))?;
+        let _one = self.refreshing.lock().unwrap_or_else(|e| e.into_inner());
+        let (t, generation) = self.current_with_generation()?;
+        let t = t.ok_or_else(|| sign_in_needed("Lunta isn't signed in to Google on this device."))?;
         let mut n = self.client.refresh(&t)?;
         if n.scope.is_none() {
             n.scope = t.scope.clone();
         }
+        let mut c = self.cached.lock().unwrap();
+        if c.generation != generation {
+            // signed out (or in again) while Google answered: that answer isn't kept
+            return Err(sign_in_needed("Lunta was signed out of Google on this device while it was renewing its sign-in."));
+        }
         self.store.save(&n)?;
-        *self.cached.lock().unwrap() = Some(n.clone());
+        c.tokens = Some(n.clone());
         Ok(n.access_token)
     }
 
@@ -424,8 +449,15 @@ impl Authenticator {
         if !t.has_drive() {
             return Err(sign_in_needed("Google didn't give Lunta access to its files in your Drive. When Google asks, leave the Google Drive permission ticked."));
         }
+        self.replace_tokens(t)
+    }
+
+    /// Keeps a new sign-in's tokens.
+    fn replace_tokens(&self, t: Tokens) -> Result<()> {
+        let mut c = self.cached.lock().unwrap();
+        c.generation += 1;
         self.store.save(&t)?;
-        *self.cached.lock().unwrap() = Some(t);
+        c.tokens = Some(t);
         Ok(())
     }
 
@@ -459,7 +491,9 @@ impl Authenticator {
     /// signed in to the same account, since they share the Cloud project), and signing in again
     /// would not bring it back. Removing Lunta's access is left to the user's Google account page.
     pub fn disconnect(&self) -> Result<()> {
-        *self.cached.lock().unwrap() = None;
+        let mut c = self.cached.lock().unwrap();
+        c.generation += 1;
+        c.tokens = None;
         self.store.clear()
     }
 
@@ -644,6 +678,85 @@ mod tests {
             assert!(e.to_string().contains(SIGN_IN_CANCELLED), "{e}");
         });
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// A token endpoint that answers one request with `body`, once `go` says so; `got` says the
+    /// request has arrived.
+    fn slow_token_endpoint(body: &'static str) -> (String, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}/token", listener.local_addr().unwrap().port());
+        let (got_tx, got) = std::sync::mpsc::channel();
+        let (go, go_rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            // the whole request (headers, then the form), so answering doesn't reset the connection
+            let mut req: Vec<u8> = vec![];
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = s.read(&mut buf).unwrap_or(0);
+                req.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&req).to_string();
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let len = text[..end]
+                        .lines()
+                        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                        .unwrap_or(0);
+                    if req.len() >= end + 4 + len {
+                        break;
+                    }
+                }
+                if n == 0 {
+                    break;
+                }
+            }
+            got_tx.send(()).unwrap();
+            let _ = go_rx.recv();
+            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        });
+        (url, got, go)
+    }
+
+    #[test]
+    fn a_refresh_that_finishes_after_signing_out_is_dropped() {
+        let (url, got, go) = slow_token_endpoint(r#"{"access_token":"new","expires_in":3600}"#);
+        let mut client = OAuthClient::new("id", None);
+        client.token_uri = url;
+        let store = Arc::new(MemoryTokenStore::default());
+        store.save(&Tokens { access_token: "old".into(), refresh_token: Some("rt".into()), expires_at_ms: 0, scope: None }).unwrap();
+        let auth = Authenticator::new(client, store.clone());
+        let a = auth.clone();
+        let refresh = std::thread::spawn(move || a.force_refresh());
+        got.recv().unwrap();
+        // signed out while Google is still answering the refresh
+        auth.disconnect().unwrap();
+        go.send(()).unwrap();
+        let e = refresh.join().unwrap().unwrap_err();
+        assert!(is_sign_in_needed(&e.to_string()), "{e}");
+        // it stays signed out: the late answer isn't saved
+        assert_eq!(store.load().unwrap(), None);
+        assert!(!auth.is_connected());
+        assert!(auth.access_token().is_err());
+    }
+
+    #[test]
+    fn a_refresh_that_finishes_after_signing_in_again_keeps_the_new_sign_in() {
+        let (url, got, go) = slow_token_endpoint(r#"{"access_token":"from-old","expires_in":3600}"#);
+        let mut client = OAuthClient::new("id", None);
+        client.token_uri = url;
+        let store = Arc::new(MemoryTokenStore::default());
+        store.save(&Tokens { access_token: "old".into(), refresh_token: Some("old-rt".into()), expires_at_ms: 0, scope: None }).unwrap();
+        let auth = Authenticator::new(client, store.clone());
+        let a = auth.clone();
+        let refresh = std::thread::spawn(move || a.force_refresh());
+        got.recv().unwrap();
+        // signed out and in again (another account) meanwhile
+        auth.disconnect().unwrap();
+        let fresh = Tokens { access_token: "new-account".into(), refresh_token: Some("new-rt".into()), expires_at_ms: now_ms() + 3_600_000, scope: Some(Scope::File.url().into()) };
+        auth.replace_tokens(fresh.clone()).unwrap();
+        go.send(()).unwrap();
+        assert!(refresh.join().unwrap().is_err());
+        assert_eq!(store.load().unwrap(), Some(fresh));
+        assert_eq!(auth.access_token().unwrap(), "new-account");
     }
 
     #[test]

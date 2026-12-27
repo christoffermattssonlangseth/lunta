@@ -191,7 +191,7 @@ fn before_of(st: &State, op: &Op) -> Option<Before> {
             Before::Ann(old)
         }
         OpKind::AnnotationDelete { paper: p, id } => Before::Ann(Some(st.annotations.get(p)?.get(id)?.clone())),
-        OpKind::DeletePaper { paper: id } => {
+        OpKind::DeletePaper { paper: id, .. } => {
             paper(id)?;
             Before::Nothing
         }
@@ -321,7 +321,7 @@ fn paper_of_op(op: &Op) -> Option<&str> {
         | OpKind::Member { paper, .. }
         | OpKind::SetTrashed { paper, .. }
         | OpKind::AnnotationDelete { paper, .. }
-        | OpKind::DeletePaper { paper } => paper,
+        | OpKind::DeletePaper { paper, .. } => paper,
         OpKind::AnnotationUpsert { annotation } => &annotation.paper_id,
         _ => return None,
     })
