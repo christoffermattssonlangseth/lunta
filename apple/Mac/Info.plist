@@ -36,6 +36,10 @@
 	<string>public.app-category.education</string>
 	<key>NSHumanReadableCopyright</key>
 	<string></string>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>com.cmlangseth.margins.reading</string>
+	</array>
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
 	<key>SUFeedURL</key>

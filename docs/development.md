@@ -1275,6 +1275,30 @@ abstract for the large size) — and the widget reads only that:
 
 Nothing in the file leaves the device.
 
+### Spotlight, Shortcuts and Handoff (Mac, iPhone, iPad)
+
+- **Spotlight** (`apple/Shared/SpotlightIndex.swift`): each paper is a `CSSearchableItem` (its id
+  as the identifier, in the domain `com.cmlangseth.margins.papers`) with its title, authors,
+  journal and year — never abstracts, notes or highlights. `LibraryModel.reload()` calls
+  `publishSpotlight()`, which waits for a run of reloads to settle and hands the papers to an
+  actor that indexes only what changed since last time (a fingerprint per paper in
+  `Application Support/<bundle id>/spotlight-index.json`) and removes deleted papers. Without
+  that file it clears the domain and indexes everything again. Settings › Show Papers in
+  Spotlight (the Mac's Settings window; on the iPhone and iPad in the library's first screen,
+  below Appearance) turned off removes everything Lunta put in Spotlight.
+- **Opening a result or a Handoff** (`apple/Shared/PaperActivity.swift`): both come as an
+  `NSUserActivity` (`CSSearchableItemActionType`, or `com.cmlangseth.margins.reading` from the
+  reader, listed in `NSUserActivityTypes`). The paper's id goes the widget's way on the iPhone and
+  iPad (`OpenFromOutside`) and through `PaperRequests` to the library window on the Mac; both
+  hold it until the library is open. The reader's activity carries only the paper's id and
+  title, eligible for Handoff and not for search; the place in the paper comes from the synced
+  reading positions as usual.
+- **Shortcuts** (`apple/Shared/LuntaIntents.swift`): Add Paper, Find Papers, Copy Citation, Get
+  Highlights and Open Paper, with a `PaperAppEntity` answered from the library's own search, and
+  `LuntaShortcuts` for Siri and the Shortcuts app. An action can start the app without a window
+  (iPhone, iPad), so the actions wait for `ModelHolder.shared` to open the library rather than
+  for a view; only Open Paper brings the app to the front.
+
 ## Google Drive sync
 
 `core/src/drive/` (cargo feature `drive`, on by default for desktop and the CLI, and in the Apple build: for a Mac, iPhone or iPad whose library lives in Google Drive (see [Where the library lives on Apple devices](#where-the-library-lives-on-apple-devices)), and for the Mac's bridge: **Lunta › Also Sync with Google Drive…** keeps the iCloud library and the Drive folder in sync)

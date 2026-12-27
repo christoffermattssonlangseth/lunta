@@ -189,6 +189,11 @@ struct LibraryWindow: View {
         .onReceive(NotificationCenter.default.publisher(for: .luntaOpenPaper)) { n in
             if let id = n.object as? String { openFromExtension(id) }
         }
+        // a Spotlight result, Handoff from the iPhone or iPad, Shortcuts' Open Paper (PaperActivity.swift):
+        // one that launched Lunta is waiting, and is handed over as this subscribes
+        .onReceive(PaperRequests.shared.$paperID.compactMap { $0 }) { id in
+            PaperRequests.shared.take(id, model) { openFromExtension($0) }
+        }
         .onDrop(of: [.pdf, .fileURL], isTargeted: $dropping) { providers in
             let privately = NSEvent.modifierFlags.contains(.option)
             Task {

@@ -7,7 +7,8 @@ typealias PaperMeta = LuntaCore.PaperMeta
 
 @main
 struct LuntaApp: App {
-    @StateObject private var holder = ModelHolder()
+    /// (the one holder, also what Shortcuts' actions wait for the library from: LuntaIntents.swift)
+    @StateObject private var holder = ModelHolder.shared
 
     init() {
         DriveLibrarySync.keepEarlierChoice()   // before anything reads "Keep all papers on this Mac"
@@ -34,6 +35,9 @@ struct LuntaApp: App {
                 }
             }
             .frame(minWidth: 980, minHeight: 600)
+            // a Spotlight result, or a paper handed off from the iPhone or iPad: opened by the
+            // library window once it is up (PaperActivity.swift)
+            .continuesPaperActivities { id in PaperRequests.shared.ask(id) }
         }
         .commands {
             LuntaCommands(model: holder.model)
@@ -99,6 +103,8 @@ struct StorageAsk: Equatable {
 
 @MainActor
 final class ModelHolder: ObservableObject {
+    /// The app's one holder: the App's, and what Shortcuts' actions wait for the library from.
+    static let shared = ModelHolder()
     @Published var model: LibraryModel?
     @Published var error: String?
     @Published var progress = "Opening library…"

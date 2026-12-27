@@ -90,6 +90,8 @@ targets:
           - CFBundleURLName: com.cmlangseth.margins
             CFBundleURLSchemes: [lunta, margins]   # margins:// from before the rename
         NSHumanReadableCopyright: ""
+        # Handoff from the reader (Shared/PaperActivity.swift); the iPhone/iPad app lists it too
+        NSUserActivityTypes: [com.cmlangseth.margins.reading]
         # Sparkle (Mac/Updates.swift): the feed is attached to the latest GitHub release by
         # scripts/release-mac.sh, signed with the EdDSA key in the release Mac's login Keychain
         # (Sparkle's generate_keys --account lunta); only the public key is here
@@ -158,6 +160,8 @@ targets:
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
         ITSAppUsesNonExemptEncryption: false
+        # Handoff from the reader (Shared/PaperActivity.swift); the Mac app lists it too
+        NSUserActivityTypes: [com.cmlangseth.margins.reading]
         UIBackgroundModes: [audio, fetch]
         BGTaskSchedulerPermittedIdentifiers: [com.cmlangseth.margins.ios.foryou]
         # a paper dragged inside Lunta (to a sidebar folder or tag, another window): PaperDragDrop.swift
