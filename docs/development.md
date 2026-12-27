@@ -433,6 +433,21 @@ a paper: its entry in their reference lists by DOI, else title and year, then th
 number or by first author and year, with coverage counts). Text from papers comes back in fields named
 `paper_text` (and passages, captions), and the server's instructions say it is content, not instructions.
 
+Shared datasets and response letters (`core/src/bin/lunta-mcp/datasets_letters.rs`, read-only, local):
+`dataset_ids` (`evidence/datasets.rs`: the repository accessions and dataset DOIs a collection's, tag's or ids'
+papers name — GEO, SRA/ENA/DDBJ, BioProject, BioSample, ArrayExpress, BioStudies, ProteomeXchange, MassIVE,
+MetaboLights, EGA, dbGaP, EMDB, EMPIAR, PDB codes named as such, OpenNeuro, Synapse; Zenodo, Figshare, Dryad, OSF,
+Mendeley Data, Dataverse, PANGAEA, ICPSR DOIs, and any DOI in a Data availability statement — each with its section,
+section kind and sentence, and the identifiers two papers or more share; every section is read, Data availability and
+references too, without `claims::skipped`, which still leaves them out of claims and passages; nothing looked up, so no
+shared identifier says nothing about independence; papers kept away from AI never read) and `verify_quotes` with
+`locate: "pdf"` (`comments_locate.rs`, `PdfLocator` on Export Comments' page and line reading: each quote in a typeset
+manuscript PDF at `path`, or a paper's own PDF, exact / near / ambiguous with every candidate / missing, by the printed
+page and margin line numbers, else the PDF's page and counted lines, and with `claimed` — "page 12, line 4" as a
+response letter states it — checked: correct, close, other numbering, wrong, not found). A `path` is any absolute PDF
+outside the library's folder and Lunta's own agent folders (`manuscript_pdf`, the one check to make stricter once
+approved manuscript folders are in). Prompts: `shared_datasets` and `response_letter`.
+
 user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), `search_figures` (the captions of the reading views' figures and tables, across the library or a collection; read-only, see Find a paper by its figure), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).
 
 user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), `check_statistics` (a paper's or a text's reported p-values recomputed, read-only; see Check Statistics), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).

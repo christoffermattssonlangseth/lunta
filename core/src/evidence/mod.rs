@@ -13,6 +13,7 @@
 //! - [`manuscript`]: a manuscript's citations (LaTeX, Markdown/Pandoc, plain text, Word), each
 //!   resolved to a library paper, and the cited paper's passages that best match the sentence.
 //! - [`citing`]: the sentences in other papers of the library that cite a paper.
+//! - [`datasets`]: the repository accessions and dataset DOIs papers name, and the ones they share.
 //!
 //! The text returned is the papers' own, which is untrusted: the MCP server hands it over in
 //! fields named for it and says so in its instructions.
@@ -21,6 +22,7 @@ use crate::model::*;
 use crate::Library;
 
 pub mod citing;
+pub mod datasets;
 pub mod manuscript;
 pub mod quotes;
 
