@@ -101,6 +101,9 @@ function revokeToken(token) {
 async function forgetGoogle() {
   const t = await savedToken();
   await saveToken(null);
+  // Check Citations' approvals with what they rest on (luntaClaims2), with the decisions below
+  const claims2 = localStore();
+  if (claims2) await claims2.remove("luntaClaims2").catch(() => {});
   await forgetGrants();
   // Check Citations' decisions go too (the panel keeps them in this extension's storage)
   const s = localStore();

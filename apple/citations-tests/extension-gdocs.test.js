@@ -463,6 +463,7 @@ test('the background script: Google sign-in, the Docs API over fetch, Lunta’s 
   assert.match((await ask({ op: 'search', q: 'alpha' })).error, /Update Lunta/);
   assert.match((await ask({ op: 'state', docId: '../x' })).error, /isn’t a Google Docs document/);
   // disconnect: forgotten, the documents given too
+  local.luntaClaims2 = JSON.stringify({ v: 2, k: '0'.repeat(8), d: {} });
   assert.equal((await ask({ op: 'state', docId: DOC })).error, undefined);
   assert.deepEqual(grants(), [DOC]);
   local.luntaClaims = JSON.stringify({ ['h1:' + '0'.repeat(32)]: 'right' });
@@ -475,6 +476,7 @@ test('the background script: Google sign-in, the Docs API over fetch, Lunta’s 
   // the token is revoked in a form body, not in the address
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(revoked, [{ url: 'https://oauth2.googleapis.com/revoke', method: 'POST', type: 'application/x-www-form-urlencoded', body: 'token=' + lastToken }]);
+  assert.equal(local.luntaClaims2, undefined);
   consented = false;
   assert.equal((await ask({ op: 'status' })).connected, false);
 });
