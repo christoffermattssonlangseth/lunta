@@ -563,7 +563,7 @@ struct PaperMenuItems: View {
             Button(allStarred ? "Unstar" : "Star", systemImage: allStarred ? "star.slash" : "star") { model.setStarred(ids, !allStarred, undo: undo) }
             Button(allMust ? "Remove from Must Read" : "Must Read", systemImage: allMust ? "bookmark.slash" : "bookmark") { model.setMustRead(ids, !allMust, undo: undo) }
             Button(allRead ? "Mark as Unread" : "Mark as Read", systemImage: allRead ? "circle" : "checkmark.circle") { model.setRead(ids, !allRead, undo: undo) }
-            // a confidential paper (a manuscript under review): no agent, cloud model, Spotlight or Siri sees it
+            // a confidential paper (a manuscript under review): no AI model or agent, Spotlight or Siri sees it
             Toggle(isOn: Binding(get: { allKept }, set: { model.setKeepFromAI(ids, $0, undo: undo) })) {
                 Label("Keep Away from AI", systemImage: "lock")
             }

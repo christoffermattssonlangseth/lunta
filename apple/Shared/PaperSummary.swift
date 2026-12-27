@@ -32,10 +32,9 @@ extension ReaderController {
             }
             // Claude or ChatGPT (Settings), once the reader has said this paper's text may go to them
             var provider = ExplainProvider.chosen
-            // a paper kept away from AI goes to no cloud model; Lunta's model on the device may read it
-            let kept = model.keptFromAI(paperID)
-            if kept, provider != .lunta {
-                summaryStatus = .failed(provider.keptFromAIRefusal("summarise it"))
+            // a paper kept away from AI goes to no model at all, on this device or online
+            if model.keptFromAI(paperID) {
+                summaryStatus = .failed(keptFromAiMessage())
                 return
             }
             if provider != .lunta {
@@ -65,7 +64,7 @@ extension ReaderController {
                 let budget: UInt32 = provider == .lunta ? onDeviceSummaryBudget() : 0
                 let req = try model.lib.summaryPrompt(paper: paperID, focus: focus, aboutMe: about, maxChars: budget)
                 if provider == .lunta {
-                    answer = await engine.plainAnswer(req.prompt, instructions: req.instructions, onDeviceOnly: kept)?
+                    answer = await engine.plainAnswer(req.prompt, instructions: req.instructions)?
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                 } else {
                     answer = try await CloudExplainer.answer(provider, req)

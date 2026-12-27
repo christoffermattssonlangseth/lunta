@@ -489,12 +489,17 @@ every device; older versions skip the op and show the paper as before.
   "Private paper" stub: the title of a manuscript under review is itself confidential, and a stub would only invite the
   agent to go looking. The server's instructions say such papers exist, and not to look for them in the library's folder.
   It is enforced in the server, not the apps, because an older app ignores the op.
-- **Cloud models** (Claude, ChatGPT, another service, Apple's Private Cloud Compute) get none of it on the Mac, iPhone and
-  iPad: Explain and Summarise refuse with a plain message when one is chosen; Ask about the paper says so instead of
-  answering, and Ask about the library (and Compare, Summarise a folder, What's Missing) leaves these papers out of every
-  tool and digest while its model isn't on the device. **On-device models may still read it** (Apple's on-device model, the
-  downloaded Qwen3 on Apple devices, Windows, Linux and Android): nothing leaves the device, and that is the model Ask's
-  consent already recommends for confidential reviews. The Windows, Linux and Android apps have no cloud models.
+- **No AI model** is given any of it, on the device or online (Claude, ChatGPT, another service, Private Cloud
+  Compute, Apple's on-device model, Qwen3 on any device). The prompts the core builds refuse or leave it out:
+  `explanation_prompt`, `summary_prompt` and `ask_paper_prompt` fail with `kept_from_ai_message()` (the words every app
+  shows); `ask_library_prompt`, `outline_prompt` (its highlights go under Other highlights), `summary_plan`,
+  `tidy_topic_prompt`, Check Citations' verdicts (its passages are still listed) and the New for You interests draft
+  leave it out. On the Mac, iPhone and iPad, Explain, Summarise and Ask about the paper say so before asking anything;
+  Ask about the library leaves it out of every tool and digest; the Summary card isn't written (on Windows, Linux and
+  Android too).
+- **Agents can't add it again**: in the agent's view `add_paper` and `start_add` refuse a paper with a locked paper's
+  DOI, PubMed ID, PMCID, arXiv id or (a web page) address, saying only "This paper is already in the library."
+  (`Library::kept_from_ai_has`); lunta-mcp's add_paper checks before looking anything up.
 - **Spotlight, Siri, Shortcuts, Handoff and the widget** (Mac, iPhone, iPad) leave these papers out too: Spotlight and
   the widget don't list them (one locked is taken out of Spotlight), Shortcuts' paper search and actions don't find them,
   and the reader advertises no Handoff for them.

@@ -2859,9 +2859,7 @@ fn an_append_after_a_cut_short_last_record_starts_a_new_line() {
     assert!(phone.paper(second.id.clone()).is_some() && phone.paper(third.id).is_some());
     assert_eq!(phone.log_problems().len(), 1);
 }
-}
-}
-}
+
 // ---- Keep Away from AI ----
 
 #[test]
@@ -2881,6 +2879,21 @@ fn keep_away_from_ai_syncs_and_hides_the_paper_from_agents() {
     mac.set_keep_from_ai(secret.id.clone(), true).unwrap();
     mac.set_keep_from_ai(secret.id.clone(), true).unwrap(); // already so: nothing written
     mac.set_keep_from_ai("not-a-paper".into(), true).unwrap();
+
+    // no model is given any of it, on this device or online
+    let msg = kept_from_ai_message();
+    let e = mac.explanation_prompt(secret.id.clone(), "grow at the rim".into(), 0, String::new(), String::new()).unwrap_err();
+    assert_eq!(e.to_string(), msg);
+    assert_eq!(mac.summary_prompt(secret.id.clone(), String::new(), String::new(), 0).unwrap_err().to_string(), msg);
+    let both = vec![secret.id.clone(), other.id.clone()];
+    let o = mac.outline_prompt(both.clone(), String::new(), 40);
+    assert!(!o.prompt.contains("ask the authors") && !o.prompt.contains("grow at the rim"), "{}", o.prompt);
+    let plan = mac.summary_plan(both.clone(), String::new(), crate::outline::summary::SummaryLength::Short, crate::outline::summary::SummaryStyle::Prose, 25, 6);
+    assert!(plan.sources.is_empty(), "only the locked paper has highlights");
+    let t = mac.tidy_topic_prompt(60);
+    assert!(!t.prompt.contains("manuscript under review") && !t.ids.contains(&secret.id), "{}", t.prompt);
+    // the outline without a model still lists its highlights (the user's own view)
+    assert_eq!(mac.outline_from_highlights(both, String::new(), None, None).items, 1);
 
     // on another device: the same paper, marked, and nothing else changed
     let phone = open(&root, "phone");

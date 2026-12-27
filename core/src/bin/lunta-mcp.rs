@@ -1086,6 +1086,10 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
         }
         "add_paper" => {
             let ident = arg_str(a, "identifier").ok_or("identifier is required")?;
+            // a paper kept away from AI: only that it is there (nothing looked up)
+            if lunta_core::metadata::placeholder(&ident).is_some_and(|m| lib.kept_from_ai_has(&m)) {
+                return Err("This paper is already in the library.".into());
+            }
             // a web page or blog post (a page that declares a DOI comes back as that paper)
             if lunta_core::is_web_link(ident.clone()) {
                 let o = add_web_page(lib, &ident)?;
@@ -1791,7 +1795,7 @@ mod tests {
         let mac = Library::open(root.clone(), dir.join("mac").display().to_string(), "mac".into()).unwrap();
         let text = "Background\nThe zebrafish spinal cord regrows after injury within six weeks.\n";
         let secret = mac
-            .add_paper(PaperMeta { title: "Confidential zebrafish regrowth manuscript".into(), authors: vec!["Ada Reviewed".into()], date: "2026".into(), ..Default::default() }, None, None, Some(text.into()))
+            .add_paper(PaperMeta { title: "Confidential zebrafish regrowth manuscript".into(), authors: vec!["Ada Reviewed".into()], date: "2026".into(), doi: "10.5555/secret.2026".into(), arxiv: "2612.00001".into(), ..Default::default() }, None, None, Some(text.into()))
             .unwrap();
         let open = mac
             .add_paper(PaperMeta { title: "Open zebrafish paper".into(), date: "2025".into(), ..Default::default() }, None, None, Some("Zebrafish regrow fins.\n".into()))
@@ -1836,6 +1840,15 @@ mod tests {
         let r = call(&agent, "check_citation", &json!({"claim": "The spinal cord regrows after injury.", "paper_ids": [id.clone()]})).unwrap();
         assert_eq!((r["papers"][0]["searched"].as_str(), r["papers"][0]["title"].as_str()), (Some("not_in_library"), Some("")), "{r}");
         assert!(r["papers"][0]["passages"].as_array().unwrap().is_empty());
+        // adding it again, by any of its ids, says only that it is there, and adds nothing
+        for ident in ["10.5555/secret.2026", "https://doi.org/10.5555/SECRET.2026", "arXiv:2612.00001"] {
+            assert_eq!(call(&agent, "add_paper", &json!({"identifier": ident})).unwrap_err(), "This paper is already in the library.", "{ident}");
+        }
+        let again = agent.add_paper(PaperMeta { title: "x".into(), doi: "10.5555/secret.2026".into(), ..Default::default() }, None, None, None);
+        assert_eq!(again.unwrap_err().to_string(), "This paper is already in the library.");
+        assert!(agent.start_add("10.5555/secret.2026".into(), None).is_err());
+        assert_eq!(call(&agent, "list_papers", &json!({})).unwrap()["total"], json!(1));
+        assert!(!mac.kept_from_ai_has(&PaperMeta { doi: "10.5555/secret.2026".into(), ..Default::default() }), "the apps add as before");
         // the other paper keeps the citation key it has on the devices
         assert_eq!(agent.paper(open.id.clone()).unwrap().cite_key, mac.paper(open.id.clone()).unwrap().cite_key);
         // still hidden after a synced change, and back when the lock is off

@@ -515,8 +515,8 @@ final class LibraryModel: ObservableObject {
     }
     func toggleMustRead(_ p: Paper, undo: UndoManager? = nil) { setMustRead([p.id], !p.mustRead, undo: undo) }
     /// Keep Away from AI, on every device (a confidential paper, such as a manuscript under
-    /// review): AI agents don't see it, and none of it goes to Claude, ChatGPT or another cloud
-    /// model, nor to Spotlight, Siri, Handoff or the widget. Lunta's model on the device may still read it.
+    /// review): no AI model is given any of it (Claude, ChatGPT, Lunta's model on the device) and
+    /// AI agents don't see it, nor Spotlight, Siri, Handoff or the widget.
     func setKeepFromAI(_ ids: [String], _ on: Bool, undo: UndoManager? = nil) {
         guard !ids.isEmpty else { return }
         setFlag(ids, on, name: on ? Self.undoName("Keep", ids.count, "Away from AI") : Self.undoName("Stop Keeping", ids.count, "Away from AI"),

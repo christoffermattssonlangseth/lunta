@@ -30,10 +30,9 @@ extension ReaderController {
             if !tex.isEmpty { log("equation \(tex.prefix(80))") }
             // Claude or ChatGPT (Settings), once the reader has said this paper's text may go to them
             var provider = ExplainProvider.chosen
-            // a paper kept away from AI goes to no cloud model; Lunta's model on the device may read it
-            let kept = model.keptFromAI(paperID)
-            if kept, provider != .lunta {
-                explainStatus = .failed(provider.keptFromAIRefusal("explain it"))
+            // a paper kept away from AI goes to no model at all, on this device or online
+            if model.keptFromAI(paperID) {
+                explainStatus = .failed(keptFromAiMessage())
                 return
             }
             if provider != .lunta {
@@ -65,7 +64,7 @@ extension ReaderController {
                 let req = try model.lib.explanationPrompt(paper: paperID, quote: sel.quote, start: UInt64(max(0, sel.start)), aboutMe: about, equation: tex)
                 log("prompt \(req.prompt.count) chars, asking \(who)")
                 if provider == .lunta {
-                    answer = await engine.plainAnswer(req.prompt, instructions: req.instructions, onDeviceOnly: kept)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    answer = await engine.plainAnswer(req.prompt, instructions: req.instructions, )?.trimmingCharacters(in: .whitespacesAndNewlines)
                 } else {
                     answer = try await CloudExplainer.answer(provider, req)
                 }
