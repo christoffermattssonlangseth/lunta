@@ -119,8 +119,36 @@ fn strip(s: &str) -> String {
 }
 
 /// Marks the continuous document as made by this version of `combine` (an older one, without
-/// lazy images, is made again).
-const VIEW_MARK: &str = "data-lunta-view=\"2\"";
+/// lazy images or without `NO_REMOTE`, is made again).
+const VIEW_MARK: &str = "data-lunta-view=\"3\"";
+
+/// A reading view loads nothing from the web: images, video and sound, fonts, style sheets and
+/// frames only from the book itself (and data:/blob: addresses). The reading views Lunta makes keep
+/// their figures inside the EPUB; an imported book that points at images on the web shows a quiet
+/// line saying they aren't shown (ReaderAssets.remoteNoteJS). Scripts are another matter: the
+/// Apple readers run none of the book's, the desktop and Android readers allow only their own by a
+/// nonce (a policy of their own, which applies on top of this one).
+pub const NO_REMOTE: &str = "img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-src 'none'; child-src 'none'; object-src 'none'";
+
+/// `NO_REMOTE` as a <meta> at the very start of a document's <head> (before anything of the book's).
+pub(crate) fn with_no_remote(head: &str) -> String {
+    let meta = format!("<meta http-equiv=\"Content-Security-Policy\" content=\"{NO_REMOTE}\"/>");
+    let lower = head.to_ascii_lowercase();
+    let b = lower.as_bytes();
+    let found = lower.match_indices("<head").map(|(i, _)| i).find(|&i| matches!(b.get(i + 5), Some(b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r')));
+    let Some(h) = found else {
+        // no <head> at all: one, after <html …>
+        return match lower.find("<html").and_then(|i| lower[i..].find('>').map(|j| i + j + 1)) {
+            Some(end) => format!("{}<head>{meta}</head>{}", &head[..end], &head[end..]),
+            None => head.to_string(),
+        };
+    };
+    let Some(end) = lower[h..].find('>').map(|i| h + i + 1) else { return head.to_string() };
+    if lower[h..end].ends_with("/>") {
+        return format!("{}<head>{meta}</head>{}", &head[..h], &head[end..]);
+    }
+    format!("{}{meta}{}", &head[..end], &head[end..])
+}
 
 /// Concatenates the section bodies into `all.xhtml` next to the sections (so relative image and
 /// style paths keep working) and turns links between sections into in-page links. Images load
@@ -159,6 +187,7 @@ pub(crate) fn combine(chapters: &[EpubChapter]) -> Result<String> {
         body = body.replace(&format!("href=\"{name}\""), &format!("href=\"#section-{i}\""));
     }
     let body = lazy_images(&body, &folder);
+    let head = with_no_remote(&head);
     let doc = format!("{head}<body class=\"continuous\" {VIEW_MARK}>\n{body}</body>\n</html>\n");
     fs::write(&out, doc)?;
     Ok(out.to_string_lossy().to_string())
@@ -312,7 +341,7 @@ const PART_WORDS: u64 = 1_000;
 const PART_IMAGES: u64 = 12;
 
 /// Version of the part files (made again when it changes).
-const PART_MARK: &str = "lunta-part-v2";
+const PART_MARK: &str = "lunta-part-v3";
 
 /// The reading view's parts (see `ReadingPart`), writing their files when needed; for a small
 /// reading view only the decision (`chaptered` false). `force`: parts even for a small one (tests).
@@ -457,7 +486,7 @@ pub fn reading_parts(book: &EpubBook, force: bool) -> Result<ReadingParts> {
             "<meta name=\"lunta-text-base\" content=\"{start}\"/><meta name=\"lunta-part\" content=\"{p}\" data-parts=\"{}\" data-version=\"{PART_MARK}\"/>{xref_meta}",
             groups.len()
         );
-        let mut h = head.clone();
+        let mut h = with_no_remote(&head);
         h = Regex::new(r"(?s)<title>.*?</title>").unwrap().replace(&h, format!("<title>{}</title>", xml_escape(&titles[p])).as_str()).into_owned();
         h = if let Some(i) = h.find("</head>") { format!("{}{}{}", &h[..i], metas, &h[i..]) } else { h + &metas };
         let doc = format!("{h}{body_tag}{}{}</body>\n</html>\n", bodies[p], nav(p, 1));
