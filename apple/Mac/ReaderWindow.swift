@@ -60,6 +60,8 @@ struct ReaderWindow: View {
     @State private var remakeRequest: RemakeRequest?
     @State private var remaking: String?
     @State private var remakeNote: String?
+    /// The PDF is a scanned image (no text layer) and there is no reading view: Recognize Text is offered.
+    @State private var scannedPDF = false
     /// The reading view was made while the PDF was being read (a paper just added): offered, the
     /// PDF stays where it is until Switch.
     @State private var readingViewReady = false
@@ -295,6 +297,9 @@ struct ReaderWindow: View {
         }
         .sheet(isPresented: $exportingComments) { ExportCommentsSheet(paperID: paperID).environmentObject(model) }
         .onChange(of: paper?.annotationCount) { refreshHighlights() }
+        .task(id: "\(model.fileURL(paperID, .pdf)?.path ?? "")|\(paper?.hasEpub == true)") {
+            if let url = model.fileURL(paperID, .pdf), paper?.hasEpub != true { scannedPDF = await TextRecognition.isScanned(url) } else { scannedPDF = false }
+        }
         .onChange(of: highlightMode) { _, on in controller.setHighlightMode(on, color: hlColor) }
         .onChange(of: showsFigurePanel, initial: true) { _, on in controller.setFigurePanel(on) }
         .onChange(of: highlightModeColor) { controller.setHighlightMode(highlightMode, color: hlColor) }
@@ -391,10 +396,33 @@ struct ReaderWindow: View {
         ContentUnavailableView {
             Label("No reading view", systemImage: "book")
         } description: {
-            Text(error)
+            if scannedPDF {
+                Text("This PDF is a scanned image with no text. Recognize Text reads its pages on this Mac, then makes the reading view from them; nothing is uploaded.")
+            } else {
+                Text(error)
+            }
         } actions: {
             if model.paper(paperID)?.hasEpub == true { Button("Try Again") { self.error = nil; Task { await load() } } }
+            else if scannedPDF { Button(remaking ?? "Recognize Text") { recognizeText() }.disabled(remaking != nil) }
             else { Button(remaking ?? "Make Reading View") { askRemake() }.disabled(remaking != nil) }
+        }
+    }
+
+    /// Recognize Text: the scanned PDF's pages read on this Mac (Vision), page by page, then its
+    /// reading view made from the text; it is shown when it's there (`luntaReadingViewMade`).
+    private func recognizeText() {
+        remakeNote = nil
+        remaking = "Recognizing text…"
+        Task {
+            let ok = await model.recognizeText(paperID) { done, pages in
+                remaking = done < pages ? "Recognizing text: page \(done) of \(pages)…" : "Making the reading view…"
+            }
+            model.reload()
+            remaking = nil
+            let note = ok ? "Reading view ready, made from the recognized text." : "Couldn’t recognize text in this PDF."
+            remakeNote = note
+            try? await Task.sleep(for: .seconds(6))
+            if remakeNote == note { remakeNote = nil }
         }
     }
 

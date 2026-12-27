@@ -169,6 +169,10 @@ pub struct Options {
     /// The work type the library knows for the item ("book", "dissertation", "journal-article"…):
     /// one of the signals for converting a PDF as a book or as a paper.
     pub work_type: Option<String>,
+    /// A scanned PDF's text, recognized on the device (OCR): its pages without a text layer are
+    /// read from it (`pdf::recognized`).
+    #[cfg(feature = "pdf")]
+    pub recognized: pdf::recognized::Recognized,
 }
 
 impl Options {

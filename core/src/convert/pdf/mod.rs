@@ -12,6 +12,7 @@ pub mod equations;
 pub mod extract;
 pub mod layout;
 pub mod notes;
+pub mod recognized;
 pub mod refs;
 pub mod review;
 pub mod symbols;
@@ -232,7 +233,12 @@ pub fn build(data: &[u8], extra: &PaperMeta, opts: &Options) -> Result<Book> {
     }
     opts.log(&format!("Analysing {n} pages"));
     let log = |m: &str| opts.log(m);
-    let pages = extract::pages(&doc, &log);
+    let mut pages = extract::pages(&doc, &log);
+    // a scanned PDF: the pages without text read from the text the app recognized in them
+    let read = recognized::apply(&mut pages, &opts.recognized);
+    if read > 0 {
+        opts.log(&format!("Reading the recognized text of {read} page(s)"));
+    }
     let info = extract::doc_info(&doc);
     let heights: Vec<f64> = pages.iter().map(|p| p.height).collect();
     let mut outline = outline(&doc, &heights);
