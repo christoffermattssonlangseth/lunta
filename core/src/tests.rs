@@ -2627,6 +2627,78 @@ fn recently_deleted_waits_for_unread_logs() {
 }
 
 #[test]
+fn deleting_for_good_loses_to_a_put_back_this_device_had_not_seen() {
+    let root = tmp().join("lib");
+    let mac = open(&root, "mac");
+    let p = mac.add_paper(sample_doi("10.1/back"), Some(b"%PDF-1.7 b".to_vec()), None, None).unwrap();
+    mac.delete_paper(p.id.clone()).unwrap();
+    // put back on the phone; the Mac hasn't read the phone's log yet, so its Recently Deleted
+    // still has it, and Delete Now is chosen there
+    let phone = open(&root, "phone");
+    phone.restore_paper(p.id.clone()).unwrap();
+    assert_eq!(mac.trashed_papers().len(), 1);
+    let e = mac.delete_paper_now(p.id.clone()).unwrap_err();
+    assert!(e.to_string().contains("put back"), "{e}");
+    // the put-back wins, on both, and its files stay
+    assert!(mac.paper(p.id.clone()).is_some());
+    assert!(mac.trashed_papers().is_empty());
+    assert!(root.join(format!("papers/{}/paper.pdf", p.id)).exists());
+    phone.refresh().unwrap();
+    assert!(phone.paper(p.id.clone()).is_some());
+    // deleted for good from the library itself (not from Recently Deleted): gone
+    mac.delete_paper_now(p.id.clone()).unwrap();
+    assert!(mac.paper(p.id.clone()).is_none() && mac.trashed_papers().is_empty());
+}
+
+#[test]
+fn a_put_back_wins_over_deleting_for_good_whatever_order_the_logs_have() {
+    let root = tmp().join("lib");
+    std::fs::create_dir_all(root.join("ops")).unwrap();
+    let mut mac = String::new();
+    for id in ["p1", "p2", "p3", "p4"] {
+        mac += &format!("{{\"at\":1000,\"device\":\"mac\",\"op\":\"add_paper\",\"paper\":\"{id}\",\"meta\":{{\"title\":\"Paper {id}\"}}}}\n");
+        mac += &format!("{{\"at\":2000,\"device\":\"mac\",\"op\":\"set_trashed\",\"paper\":\"{id}\",\"trashed\":true}}\n");
+    }
+    // Delete Now on the Mac at 3000, of each as it was moved to Recently Deleted at 2000; p3's
+    // by an older version (no time)
+    for id in ["p1", "p2", "p4"] {
+        mac += &format!("{{\"at\":3000,\"device\":\"mac\",\"op\":\"delete_paper\",\"paper\":\"{id}\",\"trashed_at\":2000}}\n");
+    }
+    mac += "{\"at\":3000,\"device\":\"mac\",\"op\":\"delete_paper\",\"paper\":\"p3\"}\n";
+    // the phone, not having seen that, puts p1 and p3 back after it (its clock ahead), and p4
+    // back and into Recently Deleted again before it
+    let phone = concat!(
+        r#"{"at":4000,"device":"phone","op":"set_trashed","paper":"p1","trashed":false}"#, "\n",
+        r#"{"at":4000,"device":"phone","op":"set_trashed","paper":"p3","trashed":false}"#, "\n",
+        r#"{"at":2500,"device":"phone","op":"set_trashed","paper":"p4","trashed":false}"#, "\n",
+        r#"{"at":2600,"device":"phone","op":"set_trashed","paper":"p4","trashed":true}"#, "\n",
+    );
+    std::fs::write(root.join("ops/mac.jsonl"), &mac).unwrap();
+    std::fs::write(root.join("ops/phone.jsonl"), phone).unwrap();
+    let lib = open(&root, "ipad");
+    assert!(lib.log_problems().is_empty(), "{:?}", lib.log_problems());
+    // p1 put back: in the library; p2 deleted; p3 deleted by an older version: deleted, as
+    // before; p4 in Recently Deleted from the phone's time
+    assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).iter().map(|p| p.id.clone()).collect::<Vec<_>>(), vec!["p1".to_string()]);
+    let t = lib.trashed_papers();
+    assert_eq!(t.iter().map(|t| (t.paper.id.as_str(), t.trashed_at)).collect::<Vec<_>>(), vec![("p4", 2600)]);
+    assert!(lib.restore_paper("p2".into()).is_err() && lib.restore_paper("p3".into()).is_err());
+    // what this version writes, an older version reads as a plain delete
+    lib.delete_paper_now("p4".into()).unwrap();
+    let mine = std::fs::read_to_string(root.join("ops/ipad.jsonl")).unwrap();
+    let line = mine.lines().find(|l| l.contains("delete_paper")).unwrap();
+    assert!(line.contains(r#""trashed_at":2600"#), "{line}");
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "op", rename_all = "snake_case")]
+    #[allow(dead_code)]
+    enum OlderOp {
+        DeletePaper { paper: String },
+    }
+    assert!(matches!(serde_json::from_str::<OlderOp>(line).unwrap(), OlderOp::DeletePaper { paper } if paper == "p4"));
+    assert!(lib.trashed_papers().is_empty());
+}
+
+#[test]
 fn logs_with_recently_deleted_and_newer_ops_replay() {
     // a log as an older version writes it (no set_trashed), and a newer device's
     let root = tmp().join("lib");

@@ -23,7 +23,17 @@ use std::path::{Path, PathBuf};
 pub enum OpKind {
     AddPaper { paper: String, meta: PaperMeta },
     SetMeta { paper: String, meta: PaperMeta },
-    DeletePaper { paper: String },
+    /// Deletes a paper for good. `trashed_at` (1.4.4 on; Delete Now in Recently Deleted): the
+    /// time of the `SetTrashed` that moved it there, as this device saw it; then it is deleted
+    /// only if, with every log read, it is still there from that time. A put-back on another
+    /// device this one hadn't seen yet wins, whatever order the ops are replayed in (the put-back
+    /// may have a later time than the delete). Without it (older versions, and papers deleted
+    /// from the library itself), it is deleted. Older versions ignore the field and delete.
+    DeletePaper {
+        paper: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trashed_at: Option<i64>,
+    },
     SetRead { paper: String, read: bool },
     SetStarred { paper: String, starred: bool },
     /// On the Must Read list (older versions skip this op).
@@ -155,6 +165,9 @@ pub struct State {
     pub software: BTreeMap<String, Vec<crate::software::SoftwareVersion>>,
     /// Paper id -> the researcher's contribution statement (`SetContribution`).
     pub contributions: BTreeMap<String, String>,
+    /// `DeletePaper`s of a paper in Recently Deleted from a time (paper, that time), decided once
+    /// every op is applied (`finish`).
+    delete_if_still_trashed: Vec<(String, i64)>,
 }
 
 impl State {
@@ -177,15 +190,8 @@ impl State {
                     p.modified = op.at;
                 }
             }
-            OpKind::DeletePaper { paper } => {
-                self.papers.remove(paper);
-                self.annotations.remove(paper);
-                self.updates.remove(paper);
-                self.bib_fields.remove(paper);
-                self.software.remove(paper);
-                self.contributions.remove(paper);
-                self.deleted.insert(paper.clone());
-            }
+            OpKind::DeletePaper { paper, trashed_at: None } => self.forget(paper),
+            OpKind::DeletePaper { paper, trashed_at: Some(at) } => self.delete_if_still_trashed.push((paper.clone(), *at)),
             OpKind::SetRead { paper, read } => {
                 if let Some(p) = self.papers.get_mut(paper) {
                     p.read = *read;
@@ -329,6 +335,11 @@ impl State {
     /// out: theirs are free while they are there; `Library::restore_paper` sees to a key taken
     /// meanwhile).
     fn finish(&mut self) {
+        for (id, at) in std::mem::take(&mut self.delete_if_still_trashed) {
+            if self.papers.get(&id).is_some_and(|p| p.trashed == Some(at)) {
+                self.forget(&id);
+            }
+        }
         let ids: BTreeSet<String> = self.collections.keys().cloned().collect();
         for p in self.papers.values_mut() {
             p.collections.retain(|c| ids.contains(c));
@@ -345,6 +356,17 @@ impl State {
             self.trashed.insert(id, TrashedState { paper, at, annotations });
         }
         self.assign_cite_keys();
+    }
+
+    /// A paper deleted for good (`DeletePaper`).
+    fn forget(&mut self, paper: &str) {
+        self.papers.remove(paper);
+        self.annotations.remove(paper);
+        self.updates.remove(paper);
+        self.bib_fields.remove(paper);
+        self.software.remove(paper);
+        self.contributions.remove(paper);
+        self.deleted.insert(paper.to_string());
     }
 
     /// Works out every paper's citation key from the logs alone, so every device that has the
