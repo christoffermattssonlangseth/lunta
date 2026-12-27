@@ -45,6 +45,8 @@ struct ReaderView: View {
     @State private var showInfo = false
     /// Outline from Highlights of this paper (shown over the reader: the library's sheet is behind it).
     @State private var outline: OutlineRequest?
+    /// Check Statistics (⋯): the reported p-values recomputed (CheckStatistics.swift).
+    @State private var checkingStatistics = false
     @AppStorage("readerFontScale") private var fontScale = 1.0
     @AppStorage("readerPaged") private var paged = false
     @AppStorage("readerTheme") private var themeRaw = ReaderTheme.automatic.rawValue
@@ -371,6 +373,9 @@ struct ReaderView: View {
                             .disabled(remaking != nil)
                     }
                     Button { outline = OutlineRequest(ids: [paperID], scope: "this paper", inReader: true) } label: { Label("Outline from Highlights…", systemImage: "list.bullet.indent") }
+                    if paper?.hasEpub == true {
+                        Button { checkingStatistics = true } label: { Label("Check Statistics", systemImage: "function") }
+                    }
                     Button { showInfo = true } label: { Label("Paper Info", systemImage: "info.circle") }
                 } label: { Label("More", systemImage: "ellipsis.circle").labelStyle(.iconOnly) }
                 .accessibilityIdentifier("reader.more")
@@ -451,6 +456,22 @@ struct ReaderView: View {
         }
         .sheet(isPresented: $showInfo) { NavigationStack { PaperInfoView(paperID: paperID, embedded: false) } }
         .sheet(item: $outline) { r in OutlineView(request: r).environmentObject(model) }
+        .sheet(isPresented: $checkingStatistics) {
+            NavigationStack {
+                CheckStatisticsList(paperID: paperID) { text, n in
+                    checkingStatistics = false
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(350))
+                        find.use(findBackend)
+                        find.show(text, occurrence: n)
+                    }
+                }
+                .navigationTitle("Check Statistics").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { checkingStatistics = false } } }
+            }
+            .environmentObject(model)
+            .presentationDetents([.medium, .large])
+        }
         .onChange(of: highlightMode) { _, on in controller.setHighlightMode(on, color: HighlightColor(rawValue: highlightModeColor) ?? .yellow) }
         .onChange(of: highlightModeColor) { controller.setHighlightMode(highlightMode, color: HighlightColor(rawValue: highlightModeColor) ?? .yellow) }
         .onChange(of: mode) { _, m in

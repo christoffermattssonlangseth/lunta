@@ -697,6 +697,25 @@ final class PaperFind: ObservableObject {
         busy = false
     }
 
+    /// Shows `text` in the paper (Check Statistics): the bar opens with it and its `occurrence`-th
+    /// place from the paper's start (counted from 0) is shown; the keyboard focus stays in the page.
+    func show(_ text: String, occurrence: Int = 0) {
+        let q = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard q.count >= 2 else { return }
+        returnOffer = nil
+        let wasShown = shown
+        quiet = true; query = q; quiet = false
+        prefilled = false
+        shown = true
+        task?.cancel()
+        task = Task {
+            if !wasShown { start = await backend?.findPlace() }
+            await search(go: true, fromTop: true)
+            guard let b = backend, !Task.isCancelled else { return }
+            for _ in 0..<min(occurrence, max(0, result.count - 1)) { result = await b.findStep(true) }
+        }
+    }
+
     // MARK: from the library's search
 
     /// Opened from a library search that found this paper: the bar opens with the search once the

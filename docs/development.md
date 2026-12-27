@@ -386,6 +386,8 @@ number or by first author and year, with coverage counts). Text from papers come
 
 user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), `search_figures` (the captions of the reading views' figures and tables, across the library or a collection; read-only, see Find a paper by its figure), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).
 
+user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), `check_statistics` (a paper's or a text's reported p-values recomputed, read-only; see Check Statistics), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).
+
 The agent writes through its own change log (`ops/agent-….jsonl`), exactly like another device, so it can work while the
 apps are open and its changes sync to the Mac and iPhone.
 
@@ -1043,6 +1045,30 @@ check that writes nothing; another device reading the same; switch, undo, link b
 preprint; the answer cache and the pacing. `cargo test checks -- --ignored record_check_fixtures`
 asks the services and records the answers again (and is the live test). `cargo test refcite`: a PDF's
 whole reference list.
+
+### Check Statistics
+
+The p-values a paper reports, recomputed from their test statistics as [statcheck](https://michelenuijten.shinyapps.io/statcheck-web/)
+does (`core/src/statcheck.rs`, offline). It finds APA-style results in the reading view's text (fulltext.txt): `t(df) = x`,
+`F(df1, df2) = x`, `χ2(df) = x` (χ², X2, chi-square; `, N = 120` in the brackets), `r(df) = x` and `z = x`, each with
+`p =`, `<`, `>`, `≤` or `≥` (an effect size may come between: `t(28) = 2.20, d = 0.81, p = .036`). Unicode minus and
+dashes are minus signs; df may have decimals (Welch). Results without a p ("ns") are left out.
+
+The p is two-tailed for t, r (through t) and z; F and χ² are upper tails. The distributions are written there (the
+regularized incomplete beta and gamma functions, Numerical Recipes style; no crate). Rounding is allowed both ways: the
+statistic as reported stands for a range (2.20: 2.195 to 2.205) and so does an exact p (.04: .035 to .045); the result is
+**consistent** when the ranges meet (for `<` and `>`, when some p of the range is on that side), else **inconsistent**,
+and a **decision error** when it is inconsistent and its significance at .05 flips (`p = .05` counts as significant, as
+statcheck's default). In a text that says one-tailed or one-sided, a t, r or z result consistent only when halved is
+**consistent if one-tailed**.
+
+| | Mac | iPhone, iPad | Windows, Linux | Android |
+|---|---|---|---|---|
+| Check Statistics | the reader's ⋯ menu: a sheet | the reader's ⋯ menu: a sheet | a paper's menu: a dialog | the reader's ⋮ menu: a sheet |
+
+Choosing a result opens the find bar with its text (Mac, iPhone, iPad: its n-th place from the paper's start). MCP:
+`check_statistics(id | text)`. Tests: `cargo test statcheck` in `core`, on values computed independently (Python's
+`math.erfc`, Simpson integration of the t and F densities) and closed forms.
 
 ## Tidy the library and Outline from Highlights
 

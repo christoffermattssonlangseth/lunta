@@ -843,6 +843,8 @@ fn tools() -> Value {
           json!({"query": {"type": "string", "description": "Words in the caption, e.g. \"UMAP microglia\"; \"quoted phrases\" stay phrases"},
                  "collection": {"type": "string", "description": "Collection (folder) name: only its papers"},
                  "limit": {"type": "integer", "default": 20}}), &["query"], true),
+        t("check_statistics", "Check Statistics (as statcheck): recomputes the p-values of APA-style results in a paper's text (`id`: its reading view's text) or in any `text` (a manuscript) from their test statistics: t(df) = x, F(df1, df2) = x, χ2(df) = x, r(df) = x and z = x, each with p =, < or >. Two-tailed for t, r and z; the statistic and p are taken as rounded where reported. Each result: the text as written, its character offset, the computed p and a verdict: consistent, consistent_one_tailed (only one-tailed, in a text that mentions one-tailed tests), inconsistent, or decision_error (inconsistent and significance at .05 flips). Read-only, on this computer. Results in tables, or the text's own conversion mistakes (lost minus signs, superscripts), can mislead: check an inconsistency against the PDF (read_paper with source \"pdf\") before reporting it.",
+          json!({"id": {"type": "string", "description": "A paper's id"}, "text": {"type": "string", "description": "Text to check instead of a paper"}}), &[], true),
         t("library_status", "Papers in the library flagged by Lunta's checks: retracted, withdrawn, corrected or with an expression of concern (Crossref and Retraction Watch notices), and preprints that have been published (with the published version), linked to it, or switched to it. Also lists damaged records in the library's change logs, if any (skipped, left in the files). Read-only; the apps check weekly.",
           json!({"id": {"type": "string", "description": "Only this paper"}}), &[], true),
         t("paper_outline", "A paper's structure without its text: its sections in reading order (id s1, s2, …, heading as written, level, word count) with the figure and table captions in each, its total words, and whether it has a reference list. Use it to find a paper's Methods or Results for an evidence table, then read_section. From the reading view's headings (source reading_view) or, without one, headings guessed from the full text (source full_text). abstract_only: true when Lunta has no text of the paper: say so rather than infer from the abstract. Read-only, on this computer.",
@@ -1253,6 +1255,34 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
                 }).collect::<Vec<_>>(),
             }))
         }
+        "check_statistics" => {
+            let (results, id, title) = if let Some(text) = arg_str(a, "text").filter(|t| !t.trim().is_empty()) {
+                (lunta_core::statcheck::check_text(&text), None, None)
+            } else {
+                let id = arg_str(a, "id").ok_or("id or text is required")?;
+                let p = need(&id)?;
+                let Some(text) = full_text(lib, &id) else {
+                    return Ok(json!({"id": id, "title": p.meta.title, "results": [],
+                        "note": "No full text yet (no reading view) to check; pass the text instead, or open Lunta to convert the PDF."}));
+                };
+                (lunta_core::statcheck::check_text(&text), Some(id), Some(p.meta.title))
+            };
+            let count = |v: lunta_core::statcheck::StatVerdict| results.iter().filter(|r| r.verdict == v).count();
+            use lunta_core::statcheck::StatVerdict as V;
+            Ok(json!({
+                "id": id, "title": title,
+                "checked": results.len(),
+                "consistent": count(V::Consistent) + count(V::ConsistentOneTailed),
+                "inconsistent": count(V::Inconsistent),
+                "decision_errors": count(V::DecisionError),
+                "results": results.iter().map(|r| json!({
+                    "text": r.text, "offset": r.offset, "test": lunta_core::statcheck::test_label(r),
+                    "reported_p": format!("{} {}", r.comparison.symbol(), r.reported_p),
+                    "computed_p": (r.computed_p * 1e6).round() / 1e6,
+                    "verdict": r.verdict,
+                })).collect::<Vec<_>>(),
+            }))
+        }
         "check_references" => {
             let text = arg_str(a, "bibtex").or_else(|| arg_str(a, "text")).ok_or("text or bibtex is required")?;
             let cache = agent_home::agent_cache_dir();
@@ -1637,6 +1667,16 @@ mod tests {
             assert_eq!(r["papers"][0]["id"], json!(p.id));
         }
         assert!(call(&lib, "check_citation", &json!({"claim": "x y z"})).unwrap_err().contains("paper_ids is required"));
+        // check_statistics: a paper's text, or text given
+        let s = lib.add_paper(PaperMeta { title: "Stats".into(), ..Default::default() }, None, None,
+            Some("Groups differed, t(28) = 2.20, p = .036, and F(2, 30) = 4.50, p = .40.".into())).unwrap();
+        let r = call(&lib, "check_statistics", &json!({"id": s.id})).unwrap();
+        assert_eq!((r["checked"].as_u64(), r["consistent"].as_u64(), r["decision_errors"].as_u64()), (Some(2), Some(1), Some(1)), "{r}");
+        assert_eq!(r["results"][0]["test"], json!("t(28)"));
+        assert_eq!(r["results"][1]["verdict"], json!("decision_error"));
+        let r = call(&lib, "check_statistics", &json!({"text": "z = 3.00, p < .001"})).unwrap();
+        assert_eq!(r["results"][0]["verdict"], json!("inconsistent"));
+        assert!(call(&lib, "check_statistics", &json!({})).unwrap_err().contains("id or text"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

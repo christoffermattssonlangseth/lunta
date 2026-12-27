@@ -78,6 +78,8 @@ pub mod pagetext;
 pub mod store;
 /// A summary of a whole paper, written by a language model and kept in the paper.
 pub mod summary;
+/// Check Statistics: reported p-values recomputed from their test statistics (as statcheck).
+pub mod statcheck;
 /// Tidy the Library: duplicates, missing details, tags and folders to suggest.
 pub mod tidy;
 #[cfg(feature = "tts")]
