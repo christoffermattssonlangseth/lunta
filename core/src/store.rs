@@ -62,6 +62,11 @@ pub enum OpKind {
     /// wins. Older versions skip this op (they show the paper as before); deleting it for good
     /// is `DeletePaper`, which they know.
     SetTrashed { paper: String, trashed: bool },
+    /// Spaced review of a highlight (`review`): when it is shown again, how often it was kept,
+    /// or that the reader is done with it. The latest wins; a state with nothing in it (never
+    /// kept, not done) puts the highlight back among those never reviewed. Older versions skip
+    /// this op.
+    SetReview { paper: String, annotation: String, state: crate::review::ReviewState },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -124,6 +129,8 @@ pub struct State {
     /// (nor their annotations in `annotations`, nor their checks, BibTeX fields or citation
     /// keys), so every list, count, search, folder, export and lookup leaves them out.
     pub trashed: BTreeMap<String, TrashedState>,
+    /// Annotation id -> (its paper, its spaced review state) (`SetReview`).
+    pub reviews: BTreeMap<String, (String, crate::review::ReviewState)>,
 }
 
 impl State {
@@ -252,6 +259,13 @@ impl State {
             OpKind::SetTrashed { paper, trashed } => {
                 if let Some(p) = self.papers.get_mut(paper) {
                     p.trashed = if *trashed { Some(op.at) } else { None };
+                }
+            }
+            OpKind::SetReview { paper, annotation, state } => {
+                if state.is_empty() {
+                    self.reviews.remove(annotation);
+                } else {
+                    self.reviews.insert(annotation.clone(), (paper.clone(), state.clone()));
                 }
             }
         }

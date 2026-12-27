@@ -68,6 +68,7 @@ pub mod outline;
 /// Resolve Citations: placeholders typed while writing, and the papers they may mean.
 pub mod placeholders;
 pub mod refcite;
+pub mod review;
 #[cfg(feature = "convert")]
 pub mod pagetext;
 pub mod store;

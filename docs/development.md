@@ -285,6 +285,20 @@ paper after all and is added by that DOI.
   web pages as its extra entries, as before. In Word and Google Docs, Zotero's "Web Page" and "Blog
   Post" items keep their type and access date when converted (`cslMeta` in apple/citations/common.js).
 
+### Review: older highlights a day
+
+**Review** (Mac sidebar; the iPhone's and iPad's places, with today's count) brings back a few older highlights a
+day to read again (`core/src/review.rs`). A highlight or note comes up once it is a week old (`MIN_AGE_DAYS`); each day
+`review_today(now, day_start, limit)` gives the highlights due again (longest overdue first), then ones never reviewed
+(picked anew each day by a hash of the day and the id, so the pick holds all day and is the same on every device), at
+most `limit` (5; Review's ⋯ menu: 3, 5, 10, 20) less those reviewed since the day's start. A card shows the quote (with
+its colour), the note, the paper (author–year, title), **Keep** (back after 1, 3, 7, 21, then every 60 days, counted from
+the start of the day: `INTERVAL_DAYS`), **Done with This One** (never again) and **Open in Paper** (the reader at the
+highlight, `HighlightJump`). Each choice is a `SetReview` op (`ReviewState`: times kept, when due, done, when reviewed;
+the latest wins; an empty state puts it back as never reviewed, which Undo uses), so it syncs; versions before it skip
+the op. Figure marks, explanations and summaries never come up, nor highlights of papers in Recently Deleted.
+Windows, Linux and Android: not yet (the core API is there). Tests: `cargo test review`.
+
 ## AI agents (MCP)
 
 Lunta ships an [MCP](https://modelcontextprotocol.io) server, `lunta-mcp`, with the Mac app and with Lunta for Windows and

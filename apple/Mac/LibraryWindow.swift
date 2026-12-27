@@ -40,6 +40,8 @@ struct LibraryWindow: View {
                         WatchInbox(selection: $discoverSelection)
                     } else if model.source == .trash {
                         RecentlyDeletedList(selection: $trashSelection)
+                    } else if model.source == .review {
+                        ReviewScreen()
                     } else {
                         PaperTable(selection: $selection)
                     }
@@ -52,6 +54,9 @@ struct LibraryWindow: View {
             Group {
                 if model.source == .trash {
                     TrashDetail(selection: $trashSelection)
+                } else if model.source == .review {
+                    ContentUnavailableView("Review", systemImage: "arrow.triangle.2.circlepath",
+                                           description: Text("Read each highlight again, then Keep it to see it later or say you're done with it. Open in Paper shows it where you made it."))
                 } else if model.source == .alerts {
                     if let id = discoverSelection, let f = WatchCenter.shared.finds.first(where: { $0.id == id }) {
                         DiscoverDetail(hit: f.hit)
@@ -276,6 +281,8 @@ struct Sidebar: View {
                 Label("Must Read", systemImage: "bookmark").badge(model.counts.mustRead).tag(SidebarItem.mustRead)
                     .modifier(SidebarDrop.Target { items in model.setMustRead(SidebarDrop.paperIDs(items), true) })
                 Label("Unread", systemImage: "smallcircle.filled.circle").badge(model.counts.unread).tag(SidebarItem.unread)
+                Label("Review", systemImage: "arrow.triangle.2.circlepath").badge(model.reviewCount).tag(SidebarItem.review)
+                    .help("A few of your older highlights to read again each day")
                 // only while it has papers (or is shown)
                 if !model.trashed.isEmpty || model.source == .trash {
                     Label("Recently Deleted", systemImage: "trash").badge(model.trashed.count).tag(SidebarItem.trash)
