@@ -201,6 +201,10 @@ private fun EpubReader(model: AppModel, paper: Paper) {
     }
     // the page's figures came after its highlights were drawn: their cards' badges now
     LaunchedEffect(figures.size, restored) { if (figures.isNotEmpty() && restored) refreshHighlights() }
+    // Highlight Sentence while listening to this paper: the new highlight shows
+    LaunchedEffect(Narrator.highlightsMade) {
+        if (Narrator.highlightsMade > 0 && Narrator.paperId == id && restored) refreshHighlights()
+    }
 
     suspend fun savePosition() {
         if (!restored) return

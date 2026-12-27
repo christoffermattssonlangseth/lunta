@@ -48,8 +48,13 @@ struct LuntaApp: App {
                 Button("Next Paragraph") { Narrator.active?.next() }.keyboardShortcut(.rightArrow, modifiers: [.command, .option])
                 Button("Previous Paragraph") { Narrator.active?.previous() }.keyboardShortcut(.leftArrow, modifiers: [.command, .option])
                 Button("Next Section") { Narrator.active?.nextSection() }.keyboardShortcut(.downArrow, modifiers: [.command, .option])
+                Button("Highlight Sentence") { Narrator.active?.highlightSentence() }.keyboardShortcut("b", modifiers: [.command, .option])
                 Divider()
                 Button("Stop") { Narrator.active?.stop() }
+                Divider()
+                SleepTimerMenu()
+                ListenQueueMenu()
+                Toggle("Next Track Highlights Sentence", isOn: Binding(get: { Narrator.nextHighlights }, set: { Narrator.nextHighlights = $0 }))
                 Divider()
                 Picker("Natural Voice", selection: Binding(get: { NarrationRenderer.shared.voice },
                                                           set: { NarrationRenderer.shared.voice = $0 })) {

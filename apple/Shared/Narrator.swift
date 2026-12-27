@@ -70,6 +70,12 @@ final class Narrator: NSObject, ObservableObject {
 
     private let synth = AVSpeechSynthesizer()
     private var current: AVSpeechUtterance?
+    /// The system voice: how far it has said the current paragraph (the utterance's text up to
+    /// the end of the word being said), for Highlight Sentence.
+    private var saidUpTo = 0
+    /// A line under the player for a moment after Highlight Sentence ("Highlighted: …").
+    @Published private(set) var highlighted: String?
+    private var highlightedClear: Task<Void, Never>?
 
     /// The narrator that is playing or paused (for menus, media keys and the Now Playing bar). Held by
     /// NowPlaying until stopped, so it keeps reading after its reader closes.
@@ -371,13 +377,14 @@ final class Narrator: NSObject, ObservableObject {
     private func reachedEnd() {
         playing = false
         updateNowPlaying()
-        onEnd?()
+        if let onEnd { onEnd() } else { NowPlaying.shared.paperEnded(self) }
     }
 
     fileprivate func audioFinished() {
         playing = false
         stopTick()
         updateNowPlaying()
+        NowPlaying.shared.paperEnded(self)
     }
 
     // MARK: Speaking
@@ -399,10 +406,16 @@ final class Narrator: NSObject, ObservableObject {
         u.preUtteranceDelay = item.kind == "heading" ? 0.45 : 0.05
         u.postUtteranceDelay = item.kind == "heading" ? 0.35 : 0.12
         current = u
+        saidUpTo = 0
         synth.stopSpeaking(at: .immediate)
         synth.speak(u)
         onHighlight?(item.id)
         updateNowPlaying()
+    }
+
+    fileprivate func willSpeak(_ range: NSRange, of u: AVSpeechUtterance) {
+        guard u === current else { return }
+        saidUpTo = range.location + range.length
     }
 
     fileprivate func finished(_ u: AVSpeechUtterance) {
@@ -498,6 +511,48 @@ final class Narrator: NSObject, ObservableObject {
         return t.trimmingCharacters(in: .whitespaces)
     }
 
+    // MARK: Highlight Sentence
+
+    /// Where the voice is in the paragraph being read: the paragraph's text, what has been said of
+    /// it (the system voice; "" for the natural voice) and how far through it the voice is (0–1).
+    var heardPosition: (paragraph: String, heard: String, fraction: Double)? {
+        guard items.indices.contains(index) else { return nil }
+        let text = items[index].text
+        if neural, let p = player, times.indices.contains(index) {
+            let (s, e) = times[index]
+            return (text, "", e > s ? (p.currentTime - s) / (e - s) : 0)
+        }
+        if live {
+            guard !waiting, let p = player, p.duration > 0 else { return (text, "", 0) }
+            return (text, "", p.currentTime / p.duration)
+        }
+        guard let u = current else { return (text, "", 0) }
+        let said = (u.speechString as NSString).substring(to: min(saidUpTo, (u.speechString as NSString).length))
+        return (text, said, u.speechString.isEmpty ? 0 : Double(said.count) / Double(u.speechString.count))
+    }
+
+    /// Highlights the sentence being read (or the one just finished, a word or two into the
+    /// next), in the paper itself: the player's button, the lock screen, headphones.
+    func highlightSentence() {
+        guard let pos = heardPosition, !paperID.isEmpty else { return }
+        Task {
+            let quote = await NowPlaying.shared.highlightHeard(paperID, pos.paragraph, pos.heard, pos.fraction)
+            showHighlighted(quote)
+        }
+    }
+
+    private func showHighlighted(_ quote: String?) {
+        highlightedClear?.cancel()
+        highlighted = quote.map { "Highlighted: “\($0)”" } ?? "Couldn't highlight that sentence."
+        updateNowPlaying()
+        highlightedClear = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            self?.highlighted = nil
+            self?.updateNowPlaying()
+        }
+    }
+
     // MARK: Audio session, lock screen
 
     private func activateAudio() {
@@ -510,7 +565,7 @@ final class Narrator: NSObject, ObservableObject {
     private func updateNowPlaying() {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: title,
-            MPMediaItemPropertyArtist: currentSection.isEmpty ? "Lunta" : currentSection,
+            MPMediaItemPropertyArtist: highlighted != nil ? "Highlighted" : currentSection.isEmpty ? "Lunta" : currentSection,
             MPNowPlayingInfoPropertyPlaybackRate: playing ? (neural ? speed : 1.0) : 0.0,
         ]
         if neural, let p = player {
@@ -524,17 +579,33 @@ final class Narrator: NSObject, ObservableObject {
         #endif
     }
 
-    /// Lock screen, AirPods, the Mac's play/pause key and Control Center's Now Playing.
+    /// Headphones' next-track (AirPods: a double press or tap) and the lock screen's next button
+    /// highlight the sentence being read instead of going to the next paragraph (off unless chosen).
+    static var nextHighlights: Bool {
+        get { UserDefaults.standard.bool(forKey: "listenNextHighlights") }
+        set { UserDefaults.standard.set(newValue, forKey: "listenNextHighlights") }
+    }
+
+    /// Lock screen, AirPods, the Mac's play/pause key and Control Center's Now Playing. The
+    /// bookmark command (CarPlay, the lock screen's menu where it shows one) highlights the
+    /// sentence being read.
     private func setUpRemoteCommands() {
         let c = MPRemoteCommandCenter.shared()
-        for cmd in [c.playCommand, c.pauseCommand, c.togglePlayPauseCommand, c.nextTrackCommand, c.previousTrackCommand] {
+        for cmd in [c.playCommand, c.pauseCommand, c.togglePlayPauseCommand, c.nextTrackCommand, c.previousTrackCommand, c.bookmarkCommand] {
             cmd.removeTarget(nil)
         }
         c.playCommand.addTarget { [weak self] _ in Task { @MainActor in self?.toggle() }; return .success }
         c.pauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.pause() }; return .success }
         c.togglePlayPauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.toggle() }; return .success }
-        c.nextTrackCommand.addTarget { [weak self] _ in Task { @MainActor in self?.next() }; return .success }
+        c.nextTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in if Narrator.nextHighlights { self?.highlightSentence() } else { self?.next() } }
+            return .success
+        }
         c.previousTrackCommand.addTarget { [weak self] _ in Task { @MainActor in self?.previous() }; return .success }
+        c.bookmarkCommand.isEnabled = true
+        c.bookmarkCommand.localizedTitle = "Highlight Sentence"
+        c.bookmarkCommand.localizedShortTitle = "Highlight"
+        c.bookmarkCommand.addTarget { [weak self] _ in Task { @MainActor in self?.highlightSentence() }; return .success }
     }
 }
 
@@ -550,11 +621,17 @@ extension Narrator: AVSpeechSynthesizerDelegate {
     nonisolated func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) {
         Task { @MainActor in self.finished(u) }
     }
+
+    nonisolated func speechSynthesizer(_ s: AVSpeechSynthesizer, willSpeakRangeOfSpeechString r: NSRange, utterance u: AVSpeechUtterance) {
+        Task { @MainActor in self.willSpeak(r, of: u) }
+    }
 }
 
 /// Player bar shown at the bottom of the reader while listening.
 struct NarrationBar: View {
     @ObservedObject var narrator: Narrator
+    @ObservedObject private var now = NowPlaying.shared
+    @ObservedObject private var queue = ListenQueue.shared
     var close: () -> Void
 
     var body: some View {
@@ -562,7 +639,11 @@ struct NarrationBar: View {
             ProgressView(value: narrator.progress).tint(.luntaTeal)
             #if os(iOS)
             VStack(alignment: .leading, spacing: 10) {
-                info
+                HStack(alignment: .top, spacing: 8) {
+                    info
+                    Spacer(minLength: 0)
+                    highlightButton
+                }
                 HStack(spacing: 0) {
                     speedMenu
                     Spacer()
@@ -577,10 +658,15 @@ struct NarrationBar: View {
                 info
                 Spacer(minLength: 6)
                 controls
+                highlightButton
                 speedMenu
                 Button(action: close) { Image(systemName: "xmark") }.help("Stop listening").accessibilityLabel("Stop Listening")
             }
             #endif
+            if let h = narrator.highlighted {
+                Text(h).font(.caption).foregroundStyle(.secondary).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityAddTraits(.updatesFrequently)
+            }
             if let note = narrator.languageNote {
                 Text(note).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -606,6 +692,13 @@ struct NarrationBar: View {
                     Pill(text: "Natural voice", icon: "waveform", color: .luntaTeal).fixedSize()
                 }
                 if narrator.waiting { ProgressView().controlSize(.mini) }
+                if let left = now.sleepLabel {
+                    Label(left, systemImage: "moon.zzz").font(.caption).foregroundStyle(.secondary).labelStyle(.titleAndIcon).fixedSize()
+                }
+                if !queue.ids.isEmpty {
+                    Text("\(queue.ids.count) next").font(.caption).foregroundStyle(.secondary).fixedSize()
+                        .accessibilityLabel("\(queue.ids.count) more in the listening queue")
+                }
                 Text(narrator.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
         }
@@ -633,6 +726,12 @@ struct NarrationBar: View {
         .font(.title3)
     }
 
+    private var highlightButton: some View {
+        Button { narrator.highlightSentence() } label: { target(Image(systemName: "highlighter")).font(.title3) }
+            .help("Highlight the sentence being read")
+            .accessibilityLabel("Highlight Sentence")
+    }
+
     private func target(_ icon: Image) -> some View {
         #if os(iOS)
         icon.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
@@ -651,6 +750,9 @@ struct NarrationBar: View {
                     ForEach(Narrator.voices(for: narrator.language).prefix(25), id: \.identifier) { Text(Narrator.label($0)).tag($0.identifier) }
                 }
             }
+            SleepTimerMenu()
+            ListenQueueMenu()
+            Toggle("Next Track Highlights Sentence", isOn: Binding(get: { Narrator.nextHighlights }, set: { Narrator.nextHighlights = $0 }))
         } label: {
             Text(String(format: "%.2g×", narrator.speed)).font(.callout.monospacedDigit().weight(.semibold))
                 .frame(minWidth: 44, minHeight: 44, alignment: .leading)

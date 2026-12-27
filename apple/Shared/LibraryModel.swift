@@ -194,6 +194,7 @@ final class LibraryModel: ObservableObject {
             Task { @MainActor in self?.refresh() }
         }
         if inCloud { opsWatcher = CloudOpsWatcher { [weak self] in self?.refreshFromDisk() } }
+        NowPlaying.shared.model = self   // Highlight Sentence while listening, the listening queue
     }
 
     // MARK: - Reading the library

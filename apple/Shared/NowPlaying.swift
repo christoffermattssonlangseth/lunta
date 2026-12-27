@@ -23,6 +23,71 @@ final class NowPlaying: ObservableObject {
         return n
     }
 
+    /// The library (set when it opens): Highlight Sentence saves into it, the listening queue opens its papers.
+    weak var model: LibraryModel?
+
+    /// Highlight Sentence (Narrator.highlightSentence): the sentence heard, highlighted in the
+    /// paper (the reader shows it at once); its text, or nil if it couldn't be.
+    func highlightHeard(_ paper: String, _ paragraph: String, _ heard: String, _ fraction: Double) async -> String? {
+        guard let model else { return nil }
+        let lib = model.lib
+        do {
+            let a = try await Task.detached { try lib.highlightHeard(paper: paper, paragraph: paragraph, heard: heard, fraction: fraction) }.value
+            model.annotationsChanged()
+            return a.quote.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        } catch {
+            NSLog("Lunta: Highlight Sentence: %@", error.readable)
+            return nil
+        }
+    }
+
+    // MARK: Sleep timer
+
+    enum Sleep: Equatable { case off, at(Date), endOfPaper }
+    /// Listen stops (pauses) at a time, or at the end of the paper being read.
+    @Published private(set) var sleep: Sleep = .off
+    private var sleepTask: Task<Void, Never>?
+    /// Ticks once a minute while a timer runs, for the minutes left on the player.
+    @Published private var sleepTick = 0
+
+    func sleepIn(minutes: Int) {
+        let at = Date().addingTimeInterval(TimeInterval(minutes * 60))
+        sleep = .at(at)
+        sleepTask?.cancel()
+        sleepTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let left = at.timeIntervalSinceNow
+                if left <= 0 { break }
+                try? await Task.sleep(for: .seconds(min(left, 30)))
+                self?.sleepTick += 1
+            }
+            guard !Task.isCancelled, let self, self.sleep == .at(at) else { return }
+            self.sleep = .off
+            self.narrator?.pause()
+        }
+    }
+
+    func sleepAtEndOfPaper() { sleepTask?.cancel(); sleep = .endOfPaper }
+    func cancelSleep() { sleepTask?.cancel(); sleep = .off }
+
+    /// "12 min" left, "End of paper", or nil with no timer.
+    var sleepLabel: String? {
+        _ = sleepTick
+        switch sleep {
+        case .off: return nil
+        case .endOfPaper: return "End of paper"
+        case .at(let d): return "\(max(1, Int((d.timeIntervalSinceNow / 60).rounded(.up)))) min"
+        }
+    }
+
+    /// A paper (all its chapters) has been read to its end: the sleep timer set for the end of
+    /// the paper stops there; otherwise the listening queue plays its next paper.
+    func paperEnded(_ n: Narrator) {
+        guard n === narrator else { return }
+        if sleep == .endOfPaper { sleep = .off; return }
+        ListenQueue.shared.playNext()
+    }
+
     /// Fires once the narrator has changed and settled (a reader that starts over stops and plays
     /// again at once): a reader whose narration was stopped elsewhere, or replaced by another
     /// paper's, closes its player bar.
@@ -108,6 +173,7 @@ private struct NowPlayingContent: View {
     }
 
     private var subtitle: String {
+        if narrator.highlighted != nil { return "Highlighted the sentence" }
         let section = narrator.currentSection
         let state = narrator.waiting ? "Loading…" : narrator.playing ? "" : "Paused"
         return [state, section].filter { !$0.isEmpty }.joined(separator: " · ").ifEmpty("Reading aloud")
@@ -118,6 +184,7 @@ private struct NowPlayingContent: View {
             button("backward.fill", "Previous paragraph") { narrator.previous() }
             button(narrator.playing ? "pause.fill" : "play.fill", narrator.playing ? "Pause" : "Play", big: true) { narrator.toggle() }
             button("forward.fill", "Next paragraph") { narrator.next() }
+            button("highlighter", "Highlight the sentence being read") { narrator.highlightSentence() }
             button("xmark", "Stop listening") { narrator.stop() }
         }
         .foregroundStyle(Color.luntaTeal)

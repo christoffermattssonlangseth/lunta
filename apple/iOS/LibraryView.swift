@@ -581,6 +581,7 @@ struct PaperMenuItems: View {
             // the paper's link in the apps (lunta://open?id=…), to paste into notes or a message
             if let one { Button("Copy Link", systemImage: "link") { copyText("lunta://open?id=\(one.id)") } }
             DownloadMenuItems(ids: ids)
+            ListenMenuItems(ids: ids)
             if let one { Menu("Watch", systemImage: "bell") { WatchMenu(paper: one) } }
             Menu("Check", systemImage: "checkmark.seal") {
                 Button("Retractions and Published Version", systemImage: "exclamationmark.shield") { Task { await model.checkUpdates(ids) } }

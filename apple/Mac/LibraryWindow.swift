@@ -634,6 +634,7 @@ struct PaperMenu: View {
         // "Remake Reading View(s)…" when one of them has a reading view: it asks first
         Button(RemakeReadingView.title(Array(ids), model: model)) { RemakeReadingView.shared.makeOrAsk(Array(ids), model: model) }
         Button("Make Natural Narration") { NarrationRenderer.shared.enqueue(ids.filter { model.paper($0)?.hasEpub == true }) }
+        ListenMenuItems(ids: ids)
         Divider()
         Button("Check for Retractions and Published Versions") { Task { await model.checkUpdates(ids) } }
         Button("Outline from Highlights…") {

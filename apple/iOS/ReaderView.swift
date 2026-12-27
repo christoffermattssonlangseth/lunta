@@ -1017,7 +1017,9 @@ struct ReaderView: View {
     private var chapterEnd: (() -> Void)? {
         guard chapters != nil else { return nil }
         return { [weak chapters, weak controller, weak narrator] in
-            guard let chapters, let controller, let narrator, chapters.current + 1 < chapters.parts.count else { return }
+            guard let chapters, let controller, let narrator else { return }
+            // the book's last chapter read: as at a paper's end (sleep timer, listening queue)
+            guard chapters.current + 1 < chapters.parts.count else { NowPlaying.shared.paperEnded(narrator); return }
             Task {
                 guard await chapters.open(chapters.current + 1, then: .top, hop: .read) else { return }
                 let items = await controller.narrationItems()
