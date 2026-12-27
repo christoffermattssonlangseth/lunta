@@ -31,6 +31,7 @@ pub mod convert;
 #[allow(dead_code)]
 pub(crate) mod convert {
     pub mod html;
+    pub(crate) mod sanitize;
     pub mod xml;
 
     #[derive(Debug, thiserror::Error)]

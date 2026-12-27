@@ -63,6 +63,13 @@ function run<T = unknown>(code: string): Promise<T | null> {
 
 const pagedCall = () => `luntaSetPaged(${paged}, 30, 40, false)`;
 
+/** A link the reading view may open outside the app: http(s) and mailto only. (The page runs only
+ *  Lunta's scripts, lib.rs reader_csp; this is the check at the door all the same.) */
+export function outsideLink(u: unknown): boolean {
+  if (typeof u !== 'string') return false;
+  try { return ['http:', 'https:', 'mailto:'].includes(new URL(u).protocol); } catch { return false; }
+}
+
 window.addEventListener('message', (e) => {
   if (!frame || e.source !== frame.contentWindow) return;
   const d = e.data;
@@ -111,11 +118,11 @@ window.addEventListener('message', (e) => {
       else if (body === 'larger') scale(0.1);
       else if (body === 'smaller') scale(-0.1);
       break;
-    case '__link':
-      openUrl(String(body));
+    case '__link':     // a tapped web or mail link: in the browser (never another kind of address)
+      if (outsideLink(body)) openUrl(String(body));
       break;
     case '__cite':     // the citation card's "Add to Lunta"
-      citeFromPage(String(body));
+      if (typeof body === 'string' && /^lunta:\/\/cite\?/i.test(body)) citeFromPage(body);
       break;
     case 'narr':       // a paragraph tapped while listening: read from there
       playFromId(String(body));

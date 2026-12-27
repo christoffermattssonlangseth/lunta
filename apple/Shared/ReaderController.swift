@@ -167,6 +167,7 @@ final class ReaderController: ObservableObject {
 final class NarrationMessageHandler: NSObject, WKScriptMessageHandler {
     weak var controller: ReaderController?
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+        guard m.fromReaderPage else { return }   // never a frame inside the paper
         guard let id = m.body as? String else { return }
         Task { @MainActor in self.controller?.onTapParagraph?(id) }
     }
@@ -186,6 +187,7 @@ final class DrawnMessageHandler: NSObject, WKScriptMessageHandler {
     })();
     """
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+        guard m.fromReaderPage else { return }   // never a frame inside the paper
         Task { @MainActor in self.controller?.pageWasDrawn() }
     }
 }

@@ -390,7 +390,7 @@ final class JATSConverter {
         case "ext-link", "uri", "self-uri":
             var href = ch.attr("href") ?? ch.allText.trimmingCharacters(in: .whitespacesAndNewlines)
             if ch.attr("ext-link-type") == "doi", !href.hasPrefix("http") { href = "https://doi.org/" + href }
-            guard href.hasPrefix("http") || href.hasPrefix("mailto:") || href.hasPrefix("ftp") else { return inline(ch) }
+            guard Sanitize.safeLink(href) else { return inline(ch) }
             return "<a href=\"\(esc(href))\">\(inline(ch))</a>"
         case "xref":
             let rid = (ch.attr("rid") ?? "").split(separator: " ").first.map(String.init) ?? ""
@@ -511,28 +511,7 @@ final class JATSConverter {
     }
 
     func mathml(_ m: XNode, display: Bool) -> String {
-        var s = "<math xmlns=\"\(Self.mathNS)\""
-        if display { s += " display=\"block\"" }
-        for k in m.attrOrder where !["id", "display", "xmlns"].contains(k) {
-            s += " \(k)=\"\(esc(m.attrs[k] ?? ""))\""
-        }
-        s += ">"
-        for c in m.children { s += serialize(c) }
-        return s + "</math>"
-    }
-
-    private func serialize(_ n: XNode) -> String {
-        if n.isText { return esc(n.text) }
-        var s = "<\(n.name)"
-        for k in n.attrOrder where k != "id" {
-            // EPUB's MathML schema rejects displaystyle on most elements other than these
-            if k == "displaystyle", !["mstyle", "mtable", "math"].contains(n.name) { continue }
-            s += " \(k)=\"\(esc(n.attrs[k] ?? ""))\""
-        }
-        if n.children.isEmpty { return s + "/>" }
-        s += ">"
-        for c in n.children { s += serialize(c) }
-        return s + "</\(n.name)>"
+        Sanitize.math(m, display: display, alttext: true)
     }
 
     /// Without pandoc there is no TeX → MathML converter yet; keep the source readable.

@@ -25,6 +25,7 @@ pub mod net;
 #[cfg(feature = "pdf")]
 pub mod pdf;
 pub mod resolver;
+pub(crate) mod sanitize;
 pub mod sciencedirect;
 pub mod silverchair;
 pub mod springer;

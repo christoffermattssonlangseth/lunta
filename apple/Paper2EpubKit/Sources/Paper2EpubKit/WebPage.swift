@@ -161,33 +161,13 @@ enum PageReader: String {
     }
 }
 
-/// MathML written back out (namespace on <math>, attributes EPUB accepts).
+/// MathML written back out (namespace on <math>, the formula's own elements and attributes only:
+/// Sanitize.swift).
 enum MathML {
-    static let ns = "http://www.w3.org/1998/Math/MathML"
+    static let ns = Sanitize.mathNS
 
     static func serialize(_ m: XNode, display: Bool) -> String {
-        var s = "<math xmlns=\"\(ns)\""
-        if display { s += " display=\"block\"" }
-        for k in m.attrOrder where !["id", "display", "xmlns", "class", "style", "altimg", "alttext", "overflow"].contains(k) && !k.hasPrefix("data-") {
-            s += " \(k)=\"\(esc(m.attrs[k] ?? ""))\""
-        }
-        s += ">"
-        for c in m.children { s += node(c) }
-        return s + "</math>"
-    }
-
-    private static func node(_ n: XNode) -> String {
-        if n.isText { return esc(n.text) }
-        if n.name == "annotation" || n.name == "annotation-xml" { return "" }
-        var s = "<\(n.name)"
-        for k in n.attrOrder where k != "id" && k != "class" && k != "style" && !k.hasPrefix("data-") {
-            if k == "displaystyle", !["mstyle", "mtable", "math"].contains(n.name) { continue }
-            s += " \(k)=\"\(esc(n.attrs[k] ?? ""))\""
-        }
-        if n.children.isEmpty { return s + "/>" }
-        s += ">"
-        for c in n.children { s += node(c) }
-        return s + "</\(n.name)>"
+        Sanitize.math(m, display: display, alttext: false)
     }
 }
 

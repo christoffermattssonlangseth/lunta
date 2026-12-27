@@ -206,6 +206,7 @@ final class PageTextExtractor: NSObject, WKNavigationDelegate {
 
     private func run(_ url: URL, _ readAccess: URL) async -> (items: [NarrationItem], language: String?) {
         let cfg = WKWebViewConfiguration()
+        cfg.onlyLuntasScripts()   // the paper's own scripts never run (ReaderLinks.swift)
         cfg.userContentController.addUserScript(WKUserScript(source: ReaderAssets.narrationJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         let v = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 1000), configuration: cfg)
         v.navigationDelegate = self

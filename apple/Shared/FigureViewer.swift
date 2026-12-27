@@ -94,6 +94,7 @@ struct FigureMark: Equatable {
 final class FigureMessageHandler: NSObject, WKScriptMessageHandler {
     weak var controller: ReaderController?
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+        guard m.fromReaderPage else { return }   // never a frame inside the paper
         guard let d = m.body as? [String: Any] else { return }
         if let list = d["list"] as? [[String: Any]] {
             let figs = list.map(ReaderFigure.init)

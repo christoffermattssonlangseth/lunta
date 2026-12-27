@@ -391,6 +391,7 @@ final class PageMessageHandler: NSObject, WKScriptMessageHandler {
     fileprivate var snap: DispatchWorkItem?
     #endif
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+        guard m.fromReaderPage else { return }   // never a frame inside the paper
         #if os(iOS)
         if let d = m.body as? [String: Any], let n = d["page"] as? Int, let v = m.webView {
             Self.show(page: n, in: v, animated: d["smooth"] as? Bool ?? false, keep: d["keep"] as? Bool ?? false)
