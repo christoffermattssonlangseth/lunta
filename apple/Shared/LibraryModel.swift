@@ -514,6 +514,17 @@ final class LibraryModel: ObservableObject {
                     undo: undo) { try $0.setMustRead(id: $1, mustRead: on) }
     }
     func toggleMustRead(_ p: Paper, undo: UndoManager? = nil) { setMustRead([p.id], !p.mustRead, undo: undo) }
+    /// Keep Away from AI, on every device (a confidential paper, such as a manuscript under
+    /// review): AI agents don't see it, and none of it goes to Claude, ChatGPT or another cloud
+    /// model, nor to Spotlight, Siri, Handoff or the widget. Lunta's model on the device may still read it.
+    func setKeepFromAI(_ ids: [String], _ on: Bool, undo: UndoManager? = nil) {
+        guard !ids.isEmpty else { return }
+        setFlag(ids, on, name: on ? Self.undoName("Keep", ids.count, "Away from AI") : Self.undoName("Stop Keeping", ids.count, "Away from AI"),
+                undo: undo, get: \.keepFromAi, set: { try $0.setKeepFromAi(id: $1, keep: $2) })
+    }
+    func toggleKeepFromAI(_ p: Paper, undo: UndoManager? = nil) { setKeepFromAI([p.id], !p.keepFromAi, undo: undo) }
+    /// Keep Away from AI is on for this paper (false for an id not in the library).
+    func keptFromAI(_ id: String) -> Bool { paper(id)?.keepFromAi == true }
     /// Opening a paper marks it read, but keeps it on the Must Read list.
     func markOpened(_ p: Paper) { if !p.read { try? lib.markOpened(id: p.id); reload() } }
     /// Moves papers to Recently Deleted (on every device); Undo puts them back.

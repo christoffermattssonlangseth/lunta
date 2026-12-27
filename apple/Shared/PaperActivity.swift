@@ -57,9 +57,11 @@ extension View {
             .onContinueUserActivity(PaperActivity.reading) { a in if let id = PaperActivity.paperID(a) { open(id) } }
     }
 
-    /// The reader's Handoff activity, advertised while its window is the one in front.
-    func advertisesReading(_ paperID: String, title: String) -> some View {
-        userActivity(PaperActivity.reading) { a in PaperActivity.describe(a, paperID: paperID, title: title) }
+    /// The reader's Handoff activity, advertised while its window is the one in front. Not for a
+    /// paper kept away from AI (`keptFromAI`): its title stays off Handoff and the system's
+    /// suggestions.
+    func advertisesReading(_ paperID: String, title: String, keptFromAI: Bool = false) -> some View {
+        userActivity(PaperActivity.reading, isActive: !keptFromAI) { a in PaperActivity.describe(a, paperID: paperID, title: title) }
     }
 }
 

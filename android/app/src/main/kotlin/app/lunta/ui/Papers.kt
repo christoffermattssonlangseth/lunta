@@ -201,6 +201,7 @@ private fun PaperRow(r: Row, adding: String? = null, onClick: () -> Unit) {
         Row(Modifier.padding(start = 8.dp, top = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             if (p.mustRead) Icon(Icons.Filled.Bookmark, "Must Read", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
             if (p.starred) Icon(Icons.Filled.Star, "Starred", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.tertiary)
+            if (p.keepFromAi) Icon(Icons.Filled.Lock, "Kept away from AI", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
             if (p.annotationCount > 0u) Icon(Icons.Filled.Highlight, "Highlights", Modifier.size(16.dp), tint = HighlightColors.getValue("yellow"))
             if (p.hasPdf) Icon(Icons.Outlined.PictureAsPdf, "PDF", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
         }

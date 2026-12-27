@@ -505,7 +505,7 @@ enum LuntaCommand: String, CaseIterable {
     case find, findNext, findPrevious, searchLibrary
     case fullScreen, switchView, ask, select
     case nextPage, previousPage, goToPage
-    case read, markRead, star, mustRead, organize, editDetails, share, highlights, delete
+    case read, markRead, star, mustRead, keepFromAI, organize, editDetails, share, highlights, delete
 
     var shortcut: KeyboardShortcut? {
         switch self {
@@ -535,7 +535,7 @@ enum LuntaCommand: String, CaseIterable {
         case .organize: KeyboardShortcut("t", modifiers: [.command, .shift])
         case .editDetails: KeyboardShortcut("e", modifiers: .command)
         case .highlights: KeyboardShortcut("4", modifiers: [.command, .option])   // (as Preview's Highlights and Notes)
-        case .importFolder, .openInNewWindow, .copyBibTeX, .select, .share, .delete: nil
+        case .importFolder, .openInNewWindow, .copyBibTeX, .select, .share, .delete, .keepFromAI: nil
         }
     }
 }
@@ -571,6 +571,7 @@ extension SceneCommands {
         case .markRead: return all(\.read) ? "Mark as Unread" : "Mark as Read"
         case .star: return all(\.starred) ? "Unstar" : "Star"
         case .mustRead: return all(\.mustRead) ? "Remove from Must Read" : "Add to Must Read"
+        case .keepFromAI: return all(\.keepFromAi) ? "Stop Keeping Away from AI" : "Keep Away from AI"
         case .organize: return "Folders & Tags…"
         case .editDetails: return "Edit Details…"
         case .share: return "Share…"
@@ -609,6 +610,7 @@ extension SceneCommands {
         case .markRead: edit { m, ids, ps, u in m.setRead(ids, !ps.allSatisfy(\.read), undo: u) }
         case .star: edit { m, ids, ps, u in m.setStarred(ids, !ps.allSatisfy(\.starred), undo: u) }
         case .mustRead: edit { m, ids, ps, u in m.setMustRead(ids, !ps.allSatisfy(\.mustRead), undo: u) }
+        case .keepFromAI: edit { m, ids, ps, u in m.setKeepFromAI(ids, !ps.allSatisfy(\.keepFromAi), undo: u) }
         case .organize:
             guard !papers.isEmpty else { return }
             if part == .reader { r?.organize() } else { l?.organize(papers) }
@@ -671,7 +673,7 @@ struct LuntaIOSCommands: Commands {
         CommandMenu("Paper") {
             item(.read)
             Divider()
-            item(.markRead); item(.star); item(.mustRead)
+            item(.markRead); item(.star); item(.mustRead); item(.keepFromAI)
             Divider()
             item(.organize); item(.editDetails); item(.share); item(.highlights)
             Divider()

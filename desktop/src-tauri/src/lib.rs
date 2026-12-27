@@ -123,6 +123,7 @@ struct PaperDto {
     annotation_count: u32,
     cite_key: String,
     has_audio: bool,
+    keep_from_ai: bool,
 }
 
 impl From<Paper> for PaperDto {
@@ -142,6 +143,7 @@ impl From<Paper> for PaperDto {
             annotation_count: p.annotation_count,
             cite_key: p.cite_key,
             has_audio: p.has_audio,
+            keep_from_ai: p.keep_from_ai,
         }
     }
 }
@@ -392,6 +394,13 @@ async fn set_starred(state: State<'_, AppState>, id: String, starred: bool) -> R
 #[tauri::command]
 async fn set_must_read(state: State<'_, AppState>, id: String, must_read: bool) -> R<()> {
     state.lib()?.set_must_read(id, must_read).map_err(err)
+}
+
+/// Keep Away from AI, on every device: agents (lunta-mcp) don't see the paper at all. (The app's
+/// own model runs on this computer, so it may still read it.)
+#[tauri::command]
+async fn set_keep_from_ai(state: State<'_, AppState>, id: String, keep: bool) -> R<()> {
+    state.lib()?.set_keep_from_ai(id, keep).map_err(err)
 }
 
 /// Opening a paper marks it read but keeps it on the Must Read list.
@@ -1263,6 +1272,7 @@ pub fn run() {
             set_read,
             set_starred,
             set_must_read,
+            set_keep_from_ai,
             mark_opened,
             set_tag,
             set_membership,

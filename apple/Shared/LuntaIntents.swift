@@ -51,14 +51,16 @@ enum IntentLibrary {
         throw LuntaIntentError.libraryNotOpen
     }
 
+    /// (Papers kept away from AI aren't there for Shortcuts and Siri, which Apple Intelligence
+    /// drives: not found, not searched, not suggested.)
     static func paper(_ id: String) async throws -> Paper {
-        guard let p = try await model().paper(id) else { throw LuntaIntentError.paperNotFound }
+        guard let p = try await model().paper(id), !p.keepFromAi else { throw LuntaIntentError.paperNotFound }
         return p
     }
 
     static func entities(_ ids: [String]) async throws -> [PaperAppEntity] {
         let m = try await model()
-        return ids.compactMap { m.paper($0) }.map(PaperAppEntity.init)
+        return ids.compactMap { m.paper($0) }.filter { !$0.keepFromAi }.map(PaperAppEntity.init)
     }
 
     /// The library's search (titles, authors, journals, and the rest it searches), best first.
@@ -68,13 +70,13 @@ enum IntentLibrary {
         guard !q.isEmpty else { return suggested(m) }
         let lib = m.lib
         let hits = (try? await Task.detached(priority: .userInitiated) { try lib.search(query: q, limit: UInt32(limit)) }.value) ?? []
-        return hits.map { PaperAppEntity($0.paper) }
+        return hits.filter { !$0.paper.keepFromAi }.map { PaperAppEntity($0.paper) }
     }
 
     /// Before anything is typed: the newest papers.
     static func suggested(_ m: LibraryModel) -> [PaperAppEntity] {
         m.lib.papers(filter: PaperFilter(collection: nil, tag: nil, starredOnly: false, unreadOnly: false), sort: .added)
-            .prefix(30).map(PaperAppEntity.init)
+            .filter { !$0.keepFromAi }.prefix(30).map(PaperAppEntity.init)
     }
 }
 
@@ -208,7 +210,7 @@ struct CopyCitationIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
         let model = try await IntentLibrary.model()
-        guard model.paper(paper.id) != nil else { throw LuntaIntentError.paperNotFound }
+        _ = try await IntentLibrary.paper(paper.id)
         // the same reference as the app's Copy Citation (the core's styles); the core marks
         // italics and bold as Markdown, which the Mac copies as rich text, as its Cite menu does
         let markdown = model.citation(paper.id, style.style)
@@ -242,7 +244,7 @@ struct GetHighlightsIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
         let model = try await IntentLibrary.model()
-        guard let p = model.paper(paper.id) else { throw LuntaIntentError.paperNotFound }
+        let p = try await IntentLibrary.paper(paper.id)
         // what the highlights list's Copy All as Markdown gives (Highlights.swift): the paper's
         // summary left out, as there
         let list = model.annotations(p.id).filter { !$0.isPaperSummary }

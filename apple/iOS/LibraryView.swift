@@ -451,6 +451,7 @@ struct PaperRow: View {
                     if paper.hasPdf { Pill(text: "PDF", icon: inDrive.contains(.pdf) ? Self.cloud : nil, color: .luntaCopper) }
                     if paper.hasAudio { Pill(text: "Audio", icon: inDrive.contains(.audio) ? Self.cloud : "waveform", color: .purple) }
                     if paper.annotationCount > 0 { Pill(text: "\(paper.annotationCount)", icon: "highlighter", color: .secondary) }
+                    if paper.keepFromAi { Pill(text: "Away from AI", icon: "lock.fill", color: .secondary) }
                     if let preparing {
                         HStack(spacing: 4) {
                             ProgressView().controlSize(.mini)
@@ -555,12 +556,17 @@ struct PaperMenuItems: View {
         let ids = ps.map(\.id)
         let one = ps.count == 1 ? ps.first : nil
         let allStarred = ps.allSatisfy(\.starred), allMust = ps.allSatisfy(\.mustRead), allRead = ps.allSatisfy(\.read)
+        let allKept = ps.allSatisfy(\.keepFromAi)
         if !ps.isEmpty {
             // iPad: beside the library or the paper being read (Scenes.swift)
             if let one { OpenInNewWindowButton(id: one.id, divider: true) }
             Button(allStarred ? "Unstar" : "Star", systemImage: allStarred ? "star.slash" : "star") { model.setStarred(ids, !allStarred, undo: undo) }
             Button(allMust ? "Remove from Must Read" : "Must Read", systemImage: allMust ? "bookmark.slash" : "bookmark") { model.setMustRead(ids, !allMust, undo: undo) }
             Button(allRead ? "Mark as Unread" : "Mark as Read", systemImage: allRead ? "circle" : "checkmark.circle") { model.setRead(ids, !allRead, undo: undo) }
+            // a confidential paper (a manuscript under review): no agent, cloud model, Spotlight or Siri sees it
+            Toggle(isOn: Binding(get: { allKept }, set: { model.setKeepFromAI(ids, $0, undo: undo) })) {
+                Label("Keep Away from AI", systemImage: "lock")
+            }
             Divider()
             Button("Folders & Tags…", systemImage: "folder") { organize(ids) }
             Button("Outline from Highlights…", systemImage: "list.bullet.indent") {

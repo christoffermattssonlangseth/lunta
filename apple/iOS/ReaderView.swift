@@ -394,6 +394,10 @@ struct ReaderView: View {
                         Button { checkingStatistics = true } label: { Label("Check Statistics", systemImage: "function") }
                     }
                     Button { showInfo = true } label: { Label("Paper Info", systemImage: "info.circle") }
+                    // a confidential paper: no agent or cloud model sees it (LibraryModel.setKeepFromAI)
+                    Toggle(isOn: Binding(get: { paper?.keepFromAi == true }, set: { model.setKeepFromAI([paperID], $0, undo: undoManager) })) {
+                        Label("Keep Away from AI", systemImage: "lock")
+                    }
                 } label: { Label("More", systemImage: "ellipsis.circle").labelStyle(.iconOnly) }
                 .accessibilityIdentifier("reader.more")
             }
@@ -510,7 +514,7 @@ struct ReaderView: View {
         .onReceive(commands?.readerTouched.eraseToAnyPublisher() ?? Empty<Void, Never>().eraseToAnyPublisher()) { touchedToRead() }
         .task { await setUp() }
         // Handoff: the Mac or another iPhone or iPad can open this paper (PaperActivity.swift)
-        .advertisesReading(paperID, title: paper?.meta.title ?? "")
+        .advertisesReading(paperID, title: paper?.meta.title ?? "", keptFromAI: paper?.keepFromAi == true)
         .onAppear {
             shown.on = true
             OpenReader.set(paperID); model.readerOpened(paperID, reader: readerID); position.resume(); NowPlaying.shared.readerAppeared()

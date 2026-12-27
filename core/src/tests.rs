@@ -145,6 +145,7 @@ fn citations_and_exports() {
         tags: vec![],
         annotation_count: 0,
         cite_key: String::new(),
+        keep_from_ai: false,
     };
     let bib = export::bibtex(&[p.clone(), p.clone()]);
     assert!(bib.contains("@article{Kukanja2024cellular,"), "{bib}");
@@ -910,6 +911,7 @@ fn journal_styles_online() {
         tags: vec![],
         annotation_count: 0,
         cite_key: String::new(),
+        keep_from_ai: false,
     };
     let hits = csl::search(cache, "nature neuroscience", 5).unwrap();
     assert_eq!(hits[0].id, "nature-neuroscience", "{hits:?}");
@@ -1224,6 +1226,7 @@ fn paper_with(id: &str, title: &str, authors: &[&str], date: &str) -> Paper {
         tags: vec![],
         annotation_count: 0,
         cite_key: String::new(),
+        keep_from_ai: false,
     }
 }
 
@@ -1509,6 +1512,7 @@ fn keyed_paper(meta: PaperMeta, key: &str) -> Paper {
         tags: vec![],
         annotation_count: 0,
         cite_key: key.into(),
+        keep_from_ai: false,
     }
 }
 
@@ -2047,7 +2051,7 @@ fn theses_books_reports_datasets_standards_and_preprints_in_every_built_in_style
 fn a_question_title_no_authors_and_an_article_number() {
     let mut meta = sample();
     meta.title = "Is the oligodendrocyte a stem cell?".into();
-    let p = Paper { id: "x".into(), meta, added: 0, modified: 0, has_pdf: false, has_epub: false, has_audio: false, read: false, starred: false, must_read: false, collections: vec![], tags: vec![], annotation_count: 0, cite_key: String::new() };
+    let p = Paper { id: "x".into(), meta, added: 0, modified: 0, has_pdf: false, has_epub: false, has_audio: false, read: false, starred: false, must_read: false, collections: vec![], tags: vec![], annotation_count: 0, cite_key: String::new(), keep_from_ai: false };
     // no full stop after the question mark, in any style
     for s in CitationStyle::ALL {
         let c = export::citation(&p, s);
@@ -2854,4 +2858,61 @@ fn an_append_after_a_cut_short_last_record_starts_a_new_line() {
     let phone = open(&root, "phone");
     assert!(phone.paper(second.id.clone()).is_some() && phone.paper(third.id).is_some());
     assert_eq!(phone.log_problems().len(), 1);
+}
+}
+}
+}
+// ---- Keep Away from AI ----
+
+#[test]
+fn keep_away_from_ai_syncs_and_hides_the_paper_from_agents() {
+    let root = tmp();
+    let mac = open(&root, "mac");
+    // two papers with the same base key: the private one has it, the other the next one
+    let mut m = sample();
+    m.title = "Cellular manuscript under review".into();
+    m.doi = String::new();
+    let secret = mac.add_paper(m, None, None, Some("Lesions grow at the rim.\n".into())).unwrap();
+    let other = mac.add_paper(sample(), None, None, None).unwrap();
+    mac.add_highlight(secret.id.clone(), "grow at the rim".into(), None, "yellow".into(), "ask the authors".into()).unwrap();
+    let coll = mac.create_collection("Review".into(), None).unwrap();
+    mac.set_membership(coll.id.clone(), secret.id.clone(), true).unwrap();
+    assert!(!mac.paper(secret.id.clone()).unwrap().keep_from_ai);
+    mac.set_keep_from_ai(secret.id.clone(), true).unwrap();
+    mac.set_keep_from_ai(secret.id.clone(), true).unwrap(); // already so: nothing written
+    mac.set_keep_from_ai("not-a-paper".into(), true).unwrap();
+
+    // on another device: the same paper, marked, and nothing else changed
+    let phone = open(&root, "phone");
+    let p = phone.paper(secret.id.clone()).unwrap();
+    assert!(p.keep_from_ai);
+    assert_eq!(phone.kept_from_ai(), vec![secret.id.clone()]);
+    assert_eq!(phone.annotations(secret.id.clone()).len(), 1);
+    assert_eq!(phone.papers(PaperFilter::default(), SortKey::Added).len(), 2);
+
+    // as an agent sees it: not there at all, the other paper's key unchanged
+    let cache = root.parent().unwrap().join(format!("{}-agent", root.file_name().unwrap().to_string_lossy()));
+    let agent = Library::open_for_agent(root.to_string_lossy().into(), cache.to_string_lossy().into(), "agent-x".into()).unwrap();
+    assert!(agent.paper(secret.id.clone()).is_none());
+    assert_eq!(agent.papers(PaperFilter::default(), SortKey::Added).len(), 1);
+    assert!(agent.annotations(secret.id.clone()).is_empty());
+    assert!(agent.find_annotations(Default::default()).is_empty());
+    assert!(agent.search("rim".into(), 10).unwrap().iter().all(|h| h.paper.id != secret.id));
+    assert_eq!(agent.collections().iter().find(|c| c.id == coll.id).map(|c| c.paper_count), Some(0));
+    assert_eq!(agent.paper(other.id.clone()).unwrap().cite_key, mac.paper(other.id.clone()).unwrap().cite_key);
+    assert!(agent.kept_from_ai().is_empty());
+    // in Recently Deleted too
+    mac.delete_paper(secret.id.clone()).unwrap();
+    let _ = agent.refresh();
+    assert!(agent.trashed_papers().is_empty());
+    assert_eq!(mac.trashed_papers().len(), 1);
+    mac.restore_paper(secret.id.clone()).unwrap();
+
+    // turned off: back for agents, with its highlight
+    mac.set_keep_from_ai(secret.id.clone(), false).unwrap();
+    let _ = agent.refresh();
+    assert!(!agent.paper(secret.id.clone()).unwrap().keep_from_ai);
+    assert_eq!(agent.annotations(secret.id.clone()).len(), 1);
+    let ops = std::fs::read_to_string(root.join("ops/mac.jsonl")).unwrap();
+    assert_eq!(ops.matches("\"op\":\"set_keep_from_ai\"").count(), 2, "{ops}");
 }

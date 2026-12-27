@@ -98,6 +98,11 @@ pub enum OpKind {
     /// (`pdfmarks`): each mark's key, the highlight it became and who made it. Added to those
     /// imported before; never offered again. Older versions skip this op.
     PdfMarksImported { paper: String, marks: Vec<crate::pdfmarks::ImportedMark> },
+    /// Keep Away from AI (`keep`): a confidential paper, such as a manuscript under review. Agents
+    /// (lunta-mcp, which opens the library with `Store::hide_from_ai`) never see it, and the apps
+    /// send none of it to a cloud model. The latest wins. Older versions skip this op (they show
+    /// the paper as before), which is why the agent server enforces it itself.
+    SetKeepFromAi { paper: String, keep: bool },
 }
 
 impl OpKind {
@@ -122,7 +127,8 @@ impl OpKind {
             | SetReview { paper, .. }
             | SetSoftware { paper, .. }
             | SetContribution { paper, .. }
-            | PdfMarksImported { paper, .. } => vec![paper.as_str()],
+            | PdfMarksImported { paper, .. }
+            | SetKeepFromAi { paper, .. } => vec![paper.as_str()],
             AnnotationUpsert { annotation } => vec![annotation.paper_id.as_str()],
             LinkUpsert { link } => vec![link.from_paper.as_str(), link.to_paper.as_str()],
             CollectionUpsert { .. } | CollectionDelete { .. } | CollectionBib { .. } | SetBibtexOptions { .. } | LinkDelete { .. } | AgentUndone { .. } => vec![],
@@ -190,6 +196,8 @@ pub struct PaperState {
     /// In Recently Deleted since then (Unix ms): the time of its latest `SetTrashed`, if that
     /// one moved it there.
     pub trashed: Option<i64>,
+    /// Keep Away from AI (`SetKeepFromAi`).
+    pub keep_from_ai: bool,
 }
 
 /// A paper in Recently Deleted (`State::trashed`), with what it had.
@@ -239,6 +247,9 @@ pub struct State {
     delete_if_still_trashed: Vec<(String, i64)>,
     /// Paper id -> the marks of its PDF imported (`PdfMarksImported`), by their keys.
     pub pdf_marks: BTreeMap<String, BTreeMap<String, crate::pdfmarks::ImportedMark>>,
+    /// Papers kept away from AI that this state leaves out (`Store::hide_from_ai`, the agent's
+    /// view): not in `papers`, `trashed` or anything else but their citation keys.
+    pub hidden_from_ai: BTreeSet<String>,
 }
 
 impl State {
@@ -394,6 +405,11 @@ impl State {
                     m.insert(x.key.clone(), x.clone());
                 }
             }
+            OpKind::SetKeepFromAi { paper, keep } => {
+                if let Some(p) = self.papers.get_mut(paper) {
+                    p.keep_from_ai = *keep;
+                }
+            }
             OpKind::SetContribution { paper, text } => {
                 if !self.papers.contains_key(paper) {
                     return;
@@ -410,8 +426,9 @@ impl State {
     /// Drops memberships pointing at collections that no longer exist, and moves the papers in
     /// Recently Deleted out of `papers` into `trashed` (before the citation keys are worked
     /// out: theirs are free while they are there; `Library::restore_paper` sees to a key taken
-    /// meanwhile).
-    fn finish(&mut self) {
+    /// meanwhile). `hide_from_ai`: then leaves out the papers kept away from AI, after the keys
+    /// are worked out, so every other paper keeps the key it has on the devices.
+    fn finish(&mut self, hide_from_ai: bool) {
         for (id, at) in std::mem::take(&mut self.delete_if_still_trashed) {
             if self.papers.get(&id).is_some_and(|p| p.trashed == Some(at)) {
                 self.forget(&id);
@@ -433,6 +450,32 @@ impl State {
             self.trashed.insert(id, TrashedState { paper, at, annotations });
         }
         self.assign_cite_keys();
+        if hide_from_ai {
+            self.hide_kept_from_ai();
+        }
+    }
+
+    /// Takes the papers kept away from AI out of everything an agent can reach: the library,
+    /// Recently Deleted, their highlights and notes (and so the links between them), their spaced
+    /// reviews, checks, BibTeX fields, software versions and contribution statements. Only their
+    /// citation keys stay, so no other paper's key changes and no new key takes theirs.
+    fn hide_kept_from_ai(&mut self) {
+        let mut hidden: Vec<String> = self.papers.iter().filter(|(_, p)| p.keep_from_ai).map(|(id, _)| id.clone()).collect();
+        hidden.extend(self.trashed.iter().filter(|(_, t)| t.paper.keep_from_ai).map(|(id, _)| id.clone()));
+        for id in &hidden {
+            self.papers.remove(id);
+            self.trashed.remove(id);
+            self.annotations.remove(id);
+            self.updates.remove(id);
+            self.bib_fields.remove(id);
+            self.software.remove(id);
+            self.contributions.remove(id);
+            self.pdf_marks.remove(id);
+        }
+        let set: BTreeSet<String> = hidden.into_iter().collect();
+        self.reviews.retain(|_, (paper, _)| !set.contains(paper));
+        self.links.retain(|_, l| !set.contains(&l.from_paper) && !set.contains(&l.to_paper));
+        self.hidden_from_ai = set;
     }
 
     /// A paper deleted for good (`DeletePaper`).
@@ -505,6 +548,9 @@ pub struct Store {
     /// syncing) is not counted. An op naming a paper by something that is no paper id
     /// (`is_paper_id`: "../x", a path) is skipped and counted here too.
     pub problems: Vec<(String, u32)>,
+    /// Replays leave out the papers kept away from AI (`State::hide_kept_from_ai`): the agent's
+    /// view of the library (lunta-mcp, `Library::open_for_agent`).
+    pub hide_from_ai: bool,
 }
 
 impl Store {
@@ -514,7 +560,7 @@ impl Store {
         }
         fs::create_dir_all(root.join("papers"))?;
         fs::create_dir_all(root.join("ops"))?;
-        Ok(Store { root: root.to_path_buf(), device: device.to_string(), seen: HashMap::new(), remote: BTreeSet::new(), problems: Vec::new() })
+        Ok(Store { root: root.to_path_buf(), device: device.to_string(), seen: HashMap::new(), remote: BTreeSet::new(), problems: Vec::new(), hide_from_ai: false })
     }
 
     /// The paper's folder, papers/<id>. For an id that isn't one (`is_paper_id`) or a folder that
@@ -676,7 +722,7 @@ impl Store {
         for op in &ops {
             st.apply(op);
         }
-        st.finish();
+        st.finish(self.hide_from_ai);
         Ok(st)
     }
 

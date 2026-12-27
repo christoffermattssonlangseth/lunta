@@ -493,6 +493,9 @@ class AppModel(val app: Application) {
     fun toggleStar(p: Paper) = launchLib { withContext(Dispatchers.IO) { it.setStarred(p.id, !p.starred) } }
     fun toggleRead(p: Paper) = launchLib { withContext(Dispatchers.IO) { it.setRead(p.id, !p.read) } }
     fun toggleMustRead(p: Paper) = launchLib { withContext(Dispatchers.IO) { it.setMustRead(p.id, !p.mustRead) } }
+    /** Keep away from AI, on every device: AI agents (lunta-mcp) don't see the paper at all. The app's
+     *  own model runs on the phone, so it may still read it. For confidential papers. */
+    fun toggleKeepFromAi(p: Paper) = launchLib { withContext(Dispatchers.IO) { it.setKeepFromAi(p.id, !p.keepFromAi) } }
     /** On opening a paper: read, but it stays on the Must Read list. */
     fun markRead(id: String) { if (paper(id)?.read == false) launchLib { withContext(Dispatchers.IO) { it.markOpened(id) } } }
     fun setTag(p: Paper, tag: String, on: Boolean) = launchLib { withContext(Dispatchers.IO) { it.setTag(p.id, tag, on) } }
