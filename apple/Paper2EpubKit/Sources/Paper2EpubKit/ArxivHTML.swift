@@ -239,7 +239,7 @@ final class ArxivConverter {
         case "a":
             let inner = n.children.map { render($0, depth: depth) }.joined()
             guard let href = n.attr("href") else { return inner }
-            if href.hasPrefix("#") || href.hasPrefix("http") { return "<a href=\"\(esc(href))\">\(inner)</a>" }
+            if href.hasPrefix("#") || Sanitize.safeLink(href) { return "<a href=\"\(esc(href))\">\(inner)</a>" }
             return inner
         case "br": return "<br/>"
         case "hr": return "<hr/>"
@@ -265,37 +265,10 @@ final class ArxivConverter {
 
     static let mathNS = "http://www.w3.org/1998/Math/MathML"
 
+    /// MathML and inline SVG keep only what draws the formula or figure (Sanitize.swift).
     private func mathml(_ m: XNode) -> String {
-        var s = "<math xmlns=\"\(Self.mathNS)\""
-        if let d = m.attr("display") { s += " display=\"\(esc(d))\"" }
-        if let a = m.attr("alttext") { s += " alttext=\"\(esc(a))\"" }
-        s += ">"
-        for c in m.children { s += serialize(c) }
-        return s + "</math>"
+        Sanitize.math(m, display: m.attr("display") == "block", alttext: true)
     }
 
-    private func serialize(_ n: XNode) -> String {
-        if n.isText { return esc(n.text) }
-        // annotations repeat the TeX source; the reader doesn't need them
-        if n.name == "annotation" || n.name == "annotation-xml" { return "" }
-        var s = "<\(n.name)"
-        for k in n.attrOrder where !["id", "xref", "class", "intent", "arg"].contains(k) {
-            if k == "displaystyle", !["mstyle", "mtable", "math"].contains(n.name) { continue }
-            s += " \(k)=\"\(esc(n.attrs[k] ?? ""))\""
-        }
-        if n.children.isEmpty { return s + "/>" }
-        return s + ">" + n.children.map(serialize).joined() + "</\(n.name)>"
-    }
-
-    private func svg(_ n: XNode) -> String {
-        func ser(_ x: XNode, top: Bool) -> String {
-            if x.isText { return esc(x.text) }
-            var s = "<\(x.name)"
-            if top { s += " xmlns=\"http://www.w3.org/2000/svg\"" }
-            for k in x.attrOrder where k != "xmlns" { s += " \(k)=\"\(esc(x.attrs[k] ?? ""))\"" }
-            if x.children.isEmpty { return s + "/>" }
-            return s + ">" + x.children.map { ser($0, top: false) }.joined() + "</\(x.name)>"
-        }
-        return ser(n, top: true)
-    }
+    private func svg(_ n: XNode) -> String { Sanitize.svg(n) }
 }

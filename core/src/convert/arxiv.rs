@@ -344,7 +344,7 @@ impl<'a> ArxivConverter<'a> {
         }
         if n.name() == "svg" {
             let mut s = String::new();
-            svg(n, true, &mut s);
+            super::sanitize::svg(n, &mut s);
             return s;
         }
         // footnotes: the mark links to the note, which goes to the end of the chapter (as in a PDF's view)
@@ -405,7 +405,7 @@ impl<'a> ArxivConverter<'a> {
             "a" => {
                 let inner = self.inline(n, depth);
                 match n.attr("href") {
-                    Some(h) if h.starts_with('#') || h.starts_with("http") => {
+                    Some(h) if h.starts_with('#') || super::sanitize::safe_link(h) => {
                         format!("<a href=\"{}\">{inner}</a>", esc(h))
                     }
                     _ => inner,
@@ -467,77 +467,9 @@ fn skip_block(n: Node) -> bool {
         || ["nav", "footer", "header", "form", "input", "script", "style", "button"].contains(&n.name())
 }
 
+/// MathML and inline SVG keep only what draws the formula or figure (sanitize.rs).
 fn mathml(m: Node) -> String {
-    let mut s = format!("<math xmlns=\"{MATH_NS}\"");
-    if let Some(d) = m.attr("display") {
-        s += &format!(" display=\"{}\"", esc(d));
-    }
-    if let Some(a) = m.attr("alttext") {
-        s += &format!(" alttext=\"{}\"", esc(a));
-    }
-    s += ">";
-    for c in m.children() {
-        serialize(c, &mut s);
-    }
-    s + "</math>"
-}
-
-fn serialize(n: Node, s: &mut String) {
-    if n.is_text() {
-        s.push_str(&esc(n.text()));
-        return;
-    }
-    // annotations repeat the TeX source; the reader doesn't need them
-    if n.name() == "annotation" || n.name() == "annotation-xml" {
-        return;
-    }
-    s.push('<');
-    s.push_str(n.name());
-    for (k, v) in n.attrs() {
-        if ["id", "xref", "class", "intent", "arg"].contains(&k.as_str()) {
-            continue;
-        }
-        if k == "displaystyle" && !["mstyle", "mtable", "math"].contains(&n.name()) {
-            continue;
-        }
-        s.push_str(&format!(" {k}=\"{}\"", esc(v)));
-    }
-    if !n.has_children() {
-        s.push_str("/>");
-        return;
-    }
-    s.push('>');
-    for c in n.children() {
-        serialize(c, s);
-    }
-    s.push_str(&format!("</{}>", n.name()));
-}
-
-fn svg(x: Node, top: bool, s: &mut String) {
-    if x.is_text() {
-        s.push_str(&esc(x.text()));
-        return;
-    }
-    s.push('<');
-    s.push_str(x.name());
-    if top {
-        s.push_str(" xmlns=\"http://www.w3.org/2000/svg\"");
-    }
-    for (k, v) in x.attrs() {
-        if k == "xmlns" {
-            continue;
-        }
-        s.push_str(&format!(" {k}=\"{}\"", esc(v)));
-    }
-    if !x.has_children() {
-        s.push_str("/>");
-        return;
-    }
-    s.push('>');
-    for c in x.children() {
-        svg(c, false, s);
-    }
-    s.push_str(&format!("</{}>", x.name()));
+    super::sanitize::math(m, m.attr("display") == Some("block"), true)
 }
 
 #[cfg(test)]

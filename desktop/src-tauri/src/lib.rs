@@ -976,12 +976,42 @@ const READER: [(&str, &str); 9] = [
 
 /// Script tags added at the end of the continuous document, in the order the apps add their
 /// user scripts (all at document end): the bridge first, so `window.webkit.messageHandlers` exists.
-fn injected() -> String {
-    let mut s = String::from("<script src=\"/reader/bridge.js\"></script>\n");
+/// Each carries the page's nonce: the only scripts that run there (`reader_csp`).
+fn injected(nonce: &str) -> String {
+    let mut s = format!("<script nonce=\"{nonce}\" src=\"/reader/bridge.js\"></script>\n");
     for (name, _) in READER.iter().filter(|(n, _)| n.ends_with(".js")) {
-        s += &format!("<script src=\"/reader/{name}\"></script>\n");
+        s += &format!("<script nonce=\"{nonce}\" src=\"/reader/{name}\"></script>\n");
     }
     s
+}
+
+/// The reading view's Content Security Policy: only Lunta's reader scripts run (they carry the
+/// nonce; the bridge's eval runs what the app sends), never a script, event attribute or
+/// javascript: link that came with the paper (an imported EPUB's, markup a converter let
+/// through), so the paper can't post to the app or change its settings. No frames, plugins,
+/// workers, forms or <base> (which would move the reader's own script tags elsewhere).
+pub(crate) fn reader_csp(nonce: &str) -> String {
+    format!(
+        "script-src 'nonce-{nonce}' 'unsafe-eval'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'"
+    )
+}
+
+/// The policy as a <meta> at the very start of the document's <head> too (before anything of the
+/// paper's), for web views that don't read it from a custom scheme's headers.
+pub(crate) fn with_csp_meta(text: &str, nonce: &str) -> String {
+    let meta = format!("<meta http-equiv=\"Content-Security-Policy\" content=\"{}\"/>", reader_csp(nonce));
+    // the <head> tag (not a <header>)
+    let lower = text.to_ascii_lowercase();
+    let b = lower.as_bytes();
+    let Some(h) = lower.match_indices("<head").map(|(i, _)| i).find(|&i| matches!(b.get(i + 5), Some(b'>' | b'/') | Some(b' ' | b'\t' | b'\n' | b'\r')))
+    else {
+        return text.to_string();
+    };
+    let Some(end) = lower[h..].find('>').map(|i| h + i + 1) else { return text.to_string() };
+    if lower[h..end].ends_with("/>") {
+        return format!("{}<head>{meta}</head>{}", &text[..h], &text[end..]);
+    }
+    format!("{}{meta}{}", &text[..end], &text[end..])
 }
 
 fn mime(path: &str) -> &'static str {
@@ -1040,13 +1070,25 @@ fn serve(app: &AppHandle, path: &str) -> Response<Vec<u8>> {
             let file = parts[2..].iter().fold(dir, |acc, p| acc.join(p));
             let Ok(mut data) = std::fs::read(&file) else { return not_found() };
             let name = parts.last().unwrap();
-            if name == "all.xhtml" {
-                let text = String::from_utf8_lossy(&data).to_string();
-                if let Some(i) = text.rfind("</body>") {
-                    data = format!("{}{}{}", &text[..i], injected(), &text[i..]).into_bytes();
+            let ctype = mime(name);
+            // every page of the book (another chapter a link leads to as well): no scripts of its own
+            let nonce = uuid::Uuid::new_v4().simple().to_string();
+            if ctype == "application/xhtml+xml" || ctype == "text/html" {
+                let mut text = with_csp_meta(&String::from_utf8_lossy(&data), &nonce);
+                if name == "all.xhtml" {
+                    if let Some(i) = text.rfind("</body>") {
+                        text = format!("{}{}{}", &text[..i], injected(&nonce), &text[i..]);
+                    }
                 }
+                data = text.into_bytes();
             }
-            respond(StatusCode::OK, mime(name), data)
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, ctype)
+                .header(header::CACHE_CONTROL, "no-store")
+                .header("Content-Security-Policy", reader_csp(&nonce))
+                .body(data)
+                .unwrap()
         }
         _ => not_found(),
     }

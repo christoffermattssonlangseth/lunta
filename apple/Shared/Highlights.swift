@@ -742,6 +742,7 @@ extension ReaderAssets {
 final class AnnotationMessageHandler: NSObject, WKScriptMessageHandler {
     weak var controller: ReaderController?
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+        guard m.fromReaderPage else { return }   // never a frame inside the paper
         guard let id = m.body as? String else { return }
         if id.hasPrefix("__ctx__:") {
             // at once (not in the Task below): the menu opens right after this, and reads it

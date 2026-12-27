@@ -1363,6 +1363,7 @@ struct EpubWebViewIOS: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
+        cfg.onlyLuntasScripts()   // the paper's own scripts never run (ReaderLinks.swift)
         cfg.userContentController.addUserScript(WKUserScript(source: ReaderAssets.styleScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         cfg.userContentController.addUserScript(WKUserScript(source: ReaderAssets.trackingJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         cfg.userContentController.addUserScript(WKUserScript(source: ReaderAssets.narrationJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
@@ -1563,6 +1564,7 @@ struct EpubWebViewIOS: UIViewRepresentable {
             }
         }
         func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+            guard m.fromReaderPage else { return }   // never a frame inside the paper
             if let id = m.body as? String { onPosition(id) }
         }
     }

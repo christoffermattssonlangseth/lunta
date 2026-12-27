@@ -9,6 +9,11 @@ import AppKit
 /// The reading view only ever shows the paper: a tapped web link (a DOI in the references, a data
 /// repository) opens in the browser instead of replacing the paper inside the reader. Links within
 /// the paper (figures, references, sections) and the paper's own files load as before.
+///
+/// What a paper may do here is checked in one place (`ReaderLinks.decision`, ReaderLinks.swift):
+/// the page itself (never a frame inside it) leaves only for http, https and mailto links and the
+/// citation card's lunta://cite, and only when the reader taps one; data: and blob: addresses never replace the paper. The
+/// paper's own scripts don't run at all (`onlyLuntasScripts`), so a tap is the reader's.
 final class ExternalLinks: NSObject, WKNavigationDelegate {
     static let shared = ExternalLinks()
 
@@ -18,24 +23,24 @@ final class ExternalLinks: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
-        guard let url = action.request.url, let scheme = url.scheme?.lowercased() else { decisionHandler(.allow); return }
-        if scheme == "file" || scheme == "about" || scheme == "data" || scheme == "blob" {
-            decisionHandler(.allow)
-            return
-        }
-        // anything else (http, https, mailto, …): only ever by the user's tap, and then outside the app
-        decisionHandler(.cancel)
-        guard action.navigationType == .linkActivated else { return }
-        // lunta://cite?doi=… from the citation card: the app adds or opens that paper
-        if scheme == "lunta" || scheme == "margins" {
+        let url = action.request.url
+        let d = ReaderLinks.decision(url: url, linkActivated: action.navigationType == .linkActivated,
+                                     fromMainFrame: action.sourceFrame.isMainFrame,
+                                     intoMainFrame: action.targetFrame?.isMainFrame ?? true)
+        decisionHandler(d == .allow ? .allow : .cancel)
+        guard let url else { return }
+        switch d {
+        case .lunta:
             MainActor.assumeIsolated { Self.onLunta?(url, webView) }
-            return
+        case .openOutside:
+            #if os(iOS)
+            UIApplication.shared.open(url)
+            #else
+            NSWorkspace.shared.open(url)
+            #endif
+        case .allow, .cancel:
+            break
         }
-        #if os(iOS)
-        UIApplication.shared.open(url)
-        #else
-        NSWorkspace.shared.open(url)
-        #endif
     }
 }
 

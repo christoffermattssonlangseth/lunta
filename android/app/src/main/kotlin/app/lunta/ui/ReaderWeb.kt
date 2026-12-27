@@ -44,11 +44,12 @@ class LuntaWebView(context: Context, private val bookDir: File, bridge: LuntaBri
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val u = request.url
                 if (u.host == READER_HOST && u.scheme == "https") return false
+                // anything else only by the reader's tap on a link in the page itself (never a frame)
+                if (!request.hasGesture() || !request.isForMainFrame) return true
                 val scheme = u.scheme?.lowercase()
                 when {
                     scheme == "lunta" && u.host == "cite" -> bridge.post("__cite", org.json.JSONObject.quote(u.toString()))
-                    (scheme == "http" || scheme == "https" || scheme == "mailto") && request.hasGesture() ->
-                        bridge.post("__link", org.json.JSONObject.quote(u.toString()))
+                    isOutsideLink(u.toString()) -> bridge.post("__link", org.json.JSONObject.quote(u.toString()))
                 }
                 return true
             }
@@ -88,21 +89,27 @@ class LuntaWebView(context: Context, private val bookDir: File, bridge: LuntaBri
             val f = File(bookDir, rel).canonicalFile
             if (!f.path.startsWith(bookDir.canonicalPath + File.separator) || !f.isFile) return notFound()
             var data = f.readBytes()
-            if (f.name == "all.xhtml") {
-                val text = String(data, Charsets.UTF_8)
-                val i = text.lastIndexOf("</body>")
-                if (i >= 0) {
-                    val tags = (listOf("bridge.js") + readerScripts).joinToString("\n") { "<script src=\"/reader/$it\"></script>" }
-                    data = (text.substring(0, i) + tags + "\n" + text.substring(i)).toByteArray(Charsets.UTF_8)
+            val mime = mime(f.name)
+            // every page of the book (another chapter a link leads to as well): no scripts of its own
+            val nonce = newNonce()
+            if (mime == "application/xhtml+xml" || mime == "text/html") {
+                var text = withCspMeta(String(data, Charsets.UTF_8), nonce)
+                if (f.name == "all.xhtml") {
+                    val i = text.lastIndexOf("</body>")
+                    if (i >= 0) {
+                        val tags = (listOf("bridge.js") + readerScripts).joinToString("\n") { "<script nonce=\"$nonce\" src=\"/reader/$it\"></script>" }
+                        text = text.substring(0, i) + tags + "\n" + text.substring(i)
+                    }
                 }
+                data = text.toByteArray(Charsets.UTF_8)
             }
-            return response(mime(f.name), data)
+            return response(mime, data, mapOf("Content-Security-Policy" to readerCsp(nonce)))
         }
         return notFound()
     }
 
-    private fun response(mime: String, data: ByteArray) =
-        WebResourceResponse(mime, "utf-8", 200, "OK", mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(data))
+    private fun response(mime: String, data: ByteArray, headers: Map<String, String> = emptyMap()) =
+        WebResourceResponse(mime, "utf-8", 200, "OK", mapOf("Cache-Control" to "no-store") + headers, ByteArrayInputStream(data))
 
     private fun notFound() = WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
 
@@ -123,6 +130,38 @@ class LuntaWebView(context: Context, private val bookDir: File, bridge: LuntaBri
         "mml" -> "application/mathml+xml"
         else -> "application/octet-stream"
     }
+}
+
+private val nonceRandom = java.security.SecureRandom()
+
+private fun newNonce(): String {
+    val b = ByteArray(16)
+    nonceRandom.nextBytes(b)
+    return b.joinToString("") { "%02x".format(it) }
+}
+
+/**
+ * The reading view's Content Security Policy (as desktop/src-tauri/src/lib.rs reader_csp): only
+ * Lunta's reader scripts run (they carry the nonce; the app's evaluateJavascript runs regardless),
+ * never a script, event attribute or javascript: link that came with the paper (an imported EPUB's,
+ * markup a converter let through), so the paper can't reach [LuntaBridge] or change a setting. No
+ * frames (LuntaNative would be in them too), plugins, workers, forms or <base>.
+ */
+internal fun readerCsp(nonce: String) =
+    "script-src 'nonce-$nonce' 'unsafe-eval'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'"
+
+/** The policy as a <meta> at the very start of the document's <head> too (before anything of the paper's). */
+internal fun withCspMeta(text: String, nonce: String): String {
+    val meta = "<meta http-equiv=\"Content-Security-Policy\" content=\"${readerCsp(nonce)}\"/>"
+    val m = Regex("<head(\\s[^>]*)?/?>", RegexOption.IGNORE_CASE).find(text) ?: return text
+    if (m.value.endsWith("/>")) return text.substring(0, m.range.first) + "<head>$meta</head>" + text.substring(m.range.last + 1)
+    return text.substring(0, m.range.last + 1) + meta + text.substring(m.range.last + 1)
+}
+
+/** A link the reading view may open outside the app: http(s) and mailto only. */
+fun isOutsideLink(u: String): Boolean {
+    val s = u.trimStart().lowercase()
+    return s.startsWith("http://") || s.startsWith("https://") || s.startsWith("mailto:")
 }
 
 /** window.webkit.messageHandlers.<name>.postMessage(body) from the page, delivered on the main thread. */

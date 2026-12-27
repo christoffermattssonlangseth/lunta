@@ -785,6 +785,7 @@ struct EpubWebView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
+        cfg.onlyLuntasScripts()   // the paper's own scripts never run (ReaderLinks.swift)
         cfg.userContentController.addUserScript(WKUserScript(source: ReaderAssets.styleScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         cfg.userContentController.addUserScript(WKUserScript(source: ReaderAssets.trackingJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         cfg.userContentController.addUserScript(WKUserScript(source: ReaderAssets.narrationJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
@@ -865,6 +866,7 @@ struct EpubWebView: NSViewRepresentable {
         var applied: PagedState?
         init(onPosition: @escaping (String) -> Void) { self.onPosition = onPosition }
         func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+            guard m.fromReaderPage else { return }   // never a frame inside the paper
             if let id = m.body as? String { onPosition(id) }
         }
     }

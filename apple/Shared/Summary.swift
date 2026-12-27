@@ -324,6 +324,7 @@ extension ReaderController {
 final class SummaryMessageHandler: NSObject, WKScriptMessageHandler {
     weak var controller: ReaderController?
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+        guard m.fromReaderPage else { return }   // never a frame inside the paper
         guard let action = m.body as? String else { return }
         Task { @MainActor in self.controller?.onSummary?(action) }
     }

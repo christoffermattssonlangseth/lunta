@@ -398,8 +398,8 @@ private fun EpubReader(model: AppModel, paper: Paper) {
                 "fig" -> figureList(v)?.let { figures = it } ?: figureOpen(v)?.let { figure = it }
                 "__selection" -> hasSelection = v == true
                 "__chrome" -> chrome = !chrome
-                "__link" -> (v as? String)?.let { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
-                "__cite" -> (v as? String)?.let { cite(it) }
+                "__link" -> (v as? String)?.takeIf(::isOutsideLink)?.let { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+                "__cite" -> (v as? String)?.takeIf { it.lowercase().startsWith("lunta://cite?") }?.let { cite(it) }
                 "narr" -> (v as? String)?.let { Narrator.playFromId(it) }     // a paragraph tapped while listening
                 "summary" -> (v as? String)?.let { summary.action(it) }
             }
