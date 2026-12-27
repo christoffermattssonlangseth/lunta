@@ -2859,9 +2859,6 @@ fn an_append_after_a_cut_short_last_record_starts_a_new_line() {
     assert!(phone.paper(second.id.clone()).is_some() && phone.paper(third.id).is_some());
     assert_eq!(phone.log_problems().len(), 1);
 }
-}
-}
-}
 // ---- Keep Away from AI ----
 
 #[test]
