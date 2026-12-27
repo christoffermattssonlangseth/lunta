@@ -487,6 +487,10 @@ impl Library {
         // the highlights and notes the kept paper has (and is given), as compared
         let same = |a: &Annotation| (format!("{:?}", a.kind), a.location.clone(), a.position.clone(), a.quote.clone(), a.note.clone());
         let mut have: BTreeSet<(String, String, String, String, String)> = self.annotations(keep.clone()).iter().map(same).collect();
+        // where each of the others' highlights goes (its copy, or the kept paper's own one like it), for their links
+        let mut kept_ids: std::collections::HashMap<(String, String, String, String, String), String> =
+            self.annotations(keep.clone()).into_iter().map(|a| (same(&a), a.id)).collect();
+        let mut moved: std::collections::HashMap<String, String> = Default::default();
         for o in &others {
             let Some(p) = self.paper(o.clone()) else { continue };
             crate::merge_meta(&mut meta, &p.meta);
@@ -511,9 +515,14 @@ impl Library {
             let now = now_ms();
             for mut a in self.annotations(p.id.clone()) {
                 if !have.insert(same(&a)) {
+                    if let Some(k) = kept_ids.get(&same(&a)) {
+                        moved.insert(a.id.clone(), k.clone());
+                    }
                     continue;
                 }
-                a.id = uuid::Uuid::new_v4().to_string();
+                let old_id = std::mem::replace(&mut a.id, uuid::Uuid::new_v4().to_string());
+                moved.insert(old_id, a.id.clone());
+                kept_ids.insert(same(&a), a.id.clone());
                 a.paper_id = keep.clone();
                 a.modified = now;
                 ops.push(OpKind::AnnotationUpsert { annotation: a });
@@ -521,6 +530,31 @@ impl Library {
             let g = self.inner.lock().unwrap();
             if key_to_keep.is_none() && !g.state.fixed_keys.contains(&keep) && g.state.fixed_keys.contains(&p.id) {
                 key_to_keep = g.state.cite_keys.get(&p.id).cloned();
+            }
+        }
+        // links of the others' highlights move with them (one that would join a highlight to itself goes)
+        {
+            let g = self.inner.lock().unwrap();
+            let paper_of = |id: &str| if moved.contains_key(id) { Some(keep.clone()) } else { None };
+            for l in g.state.links.values() {
+                if !moved.contains_key(&l.from_highlight) && !moved.contains_key(&l.to_highlight) {
+                    continue;
+                }
+                let mut n = l.clone();
+                if let Some(id) = moved.get(&l.from_highlight) {
+                    n.from_highlight = id.clone();
+                    n.from_paper = paper_of(&l.from_highlight).unwrap_or(n.from_paper);
+                }
+                if let Some(id) = moved.get(&l.to_highlight) {
+                    n.to_highlight = id.clone();
+                    n.to_paper = paper_of(&l.to_highlight).unwrap_or(n.to_paper);
+                }
+                if n.from_highlight == n.to_highlight {
+                    ops.push(OpKind::LinkDelete { id: n.id });
+                } else {
+                    n.modified = now_ms();
+                    ops.push(OpKind::LinkUpsert { link: n });
+                }
             }
         }
         {

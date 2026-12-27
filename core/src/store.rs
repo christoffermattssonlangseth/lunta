@@ -62,6 +62,11 @@ pub enum OpKind {
     /// wins. Older versions skip this op (they show the paper as before); deleting it for good
     /// is `DeletePaper`, which they know.
     SetTrashed { paper: String, trashed: bool },
+    /// Links two highlights (`links::FindingLink`: disagrees with, agrees with, extends, and a
+    /// note); the latest for its id wins. Older versions skip this op.
+    LinkUpsert { link: crate::links::FindingLink },
+    /// Removes a link. Older versions skip this op.
+    LinkDelete { id: String },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -124,6 +129,9 @@ pub struct State {
     /// (nor their annotations in `annotations`, nor their checks, BibTeX fields or citation
     /// keys), so every list, count, search, folder, export and lookup leaves them out.
     pub trashed: BTreeMap<String, TrashedState>,
+    /// Links between highlights (`LinkUpsert`), id -> link; shown only while both highlights are
+    /// in `annotations` (see `links`).
+    pub links: BTreeMap<String, crate::links::FindingLink>,
 }
 
 impl State {
@@ -253,6 +261,12 @@ impl State {
                 if let Some(p) = self.papers.get_mut(paper) {
                     p.trashed = if *trashed { Some(op.at) } else { None };
                 }
+            }
+            OpKind::LinkUpsert { link } => {
+                self.links.insert(link.id.clone(), link.clone());
+            }
+            OpKind::LinkDelete { id } => {
+                self.links.remove(id);
             }
         }
     }
