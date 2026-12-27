@@ -308,6 +308,27 @@ pub fn csl_type(m: &crate::model::PaperMeta) -> &'static str {
 }
 
 fn item(p: &Paper) -> Item {
+    serde_json::from_value(item_json(p)).expect("CSL-JSON item")
+}
+
+/// A paper as CSL-JSON for a file other programs read (Pandoc, Quarto: "Keep CSL-JSON File
+/// Updated…"): the engine's item without its stand-ins, with the citation key as its id.
+pub fn csl_json(p: &Paper, key: &str) -> serde_json::Value {
+    fn plain(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::String(s) => *s = unguard(s),
+            serde_json::Value::Array(a) => a.iter_mut().for_each(plain),
+            serde_json::Value::Object(o) => o.values_mut().for_each(plain),
+            _ => {}
+        }
+    }
+    let mut j = item_json(p);
+    plain(&mut j);
+    j["id"] = key.into();
+    j
+}
+
+fn item_json(p: &Paper) -> serde_json::Value {
     // titles and names in capitals in proper case (the library keeps them as they are)
     let m = &crate::worktype::for_export(&p.meta);
     let kind = csl_type(m);
@@ -402,7 +423,7 @@ fn item(p: &Paper) -> Item {
     if kind == "report" && !m.issue.is_empty() {
         j["number"] = guard(&m.issue).into();
     }
-    serde_json::from_value(j).expect("CSL-JSON item")
+    j
 }
 
 /// A family name as a CSL name, its particles apart: "van Velthoven" → non-dropping particle

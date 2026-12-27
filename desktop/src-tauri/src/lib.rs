@@ -573,7 +573,8 @@ async fn quote_with_citation(state: State<'_, AppState>, id: String, quote: Stri
     lib.quote_with_citation(id, quote, annotation).ok_or_else(|| "That paper isn't in the library.".to_string())
 }
 
-/// The .bib files kept up to date on this device: "*" (all papers) or folder id -> path.
+/// The .bib files kept up to date on this device: "*" (all papers) or folder id -> path; CSL-JSON
+/// files under "csl:" + the source (`bibfiles::CSL_PREFIX`).
 #[tauri::command]
 async fn bib_files(state: State<'_, AppState>) -> R<std::collections::BTreeMap<String, String>> {
     Ok(state.settings.lock().unwrap().bib_files.clone())

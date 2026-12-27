@@ -12,11 +12,18 @@ import LuntaCore
 final class BibFiles: ObservableObject {
     static let shared = BibFiles()
     /// The source for the whole library; other sources are folder (collection) ids.
-    static let allPapers = "*"
+    nonisolated static let allPapers = "*"
 
     struct Link: Codable, Equatable {
         var source: String
         var path: String
+        /// "csl-json" for a CSL-JSON file (Pandoc, Quarto: "Keep CSL-JSON File Updated…"); nil
+        /// for a .bib (links saved before CSL-JSON files have none).
+        var format: String? = nil
+        var isCSL: Bool { format == Self.csl }
+        static let csl = "csl-json"
+        /// The key of its problems: the source for a .bib, "csl:" + source for CSL-JSON.
+        var problemKey: String { isCSL ? "csl:" + source : source }
     }
 
     @Published private(set) var links: [Link] = []
@@ -37,43 +44,46 @@ final class BibFiles: ObservableObject {
         }
     }
 
-    func link(_ source: String) -> Link? { links.first { $0.source == source } }
+    /// The folder's .bib file.
+    func link(_ source: String) -> Link? { links.first { $0.source == source && !$0.isCSL } }
+    /// The folder's CSL-JSON file.
+    func cslLink(_ source: String) -> Link? { links.first { $0.source == source && $0.isCSL } }
 
     private func save() {
         UserDefaults.standard.set(try? JSONEncoder().encode(links), forKey: defaultsKey)
     }
 
-    /// Asks where to save the folder's .bib file, writes it and keeps it updated.
-    func choose(source: String, name: String, model: LibraryModel) {
+    /// Asks where to save the folder's .bib file (or CSL-JSON file, `csl`), writes it and keeps it updated.
+    func choose(source: String, name: String, model: LibraryModel, csl: Bool = false) {
         let panel = NSSavePanel()
-        panel.title = "Keep BibTeX File Updated"
+        panel.title = csl ? "Keep CSL-JSON File Updated" : "Keep BibTeX File Updated"
         panel.message = "Lunta rewrites this file whenever papers in “\(name)” change."
         panel.prompt = "Keep Updated"
-        panel.allowedContentTypes = [UTType(filenameExtension: "bib") ?? .plainText]
-        if let old = link(source) {
+        panel.allowedContentTypes = [csl ? .json : (UTType(filenameExtension: "bib") ?? .plainText)]
+        if let old = csl ? cslLink(source) : link(source) {
             let u = URL(fileURLWithPath: old.path)
             panel.directoryURL = u.deletingLastPathComponent()
             panel.nameFieldStringValue = u.lastPathComponent
         } else {
-            panel.nameFieldStringValue = Self.fileName(name)
+            panel.nameFieldStringValue = Self.fileName(name, ext: csl ? "json" : "bib")
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        links.removeAll { $0.source == source }
-        links.append(Link(source: source, path: url.path))
+        links.removeAll { $0.source == source && $0.isCSL == csl }
+        links.append(Link(source: source, path: url.path, format: csl ? Link.csl : nil))
         save()
         update(model, delay: 0)
     }
 
-    func stop(_ source: String) {
-        links.removeAll { $0.source == source }
-        problems[source] = nil
+    func stop(_ source: String, csl: Bool = false) {
+        links.removeAll { $0.source == source && $0.isCSL == csl }
+        problems[csl ? "csl:" + source : source] = nil
         save()
     }
 
     /// "Spatial Omics" → "Spatial Omics.bib" (no slashes or colons).
-    static func fileName(_ name: String) -> String {
+    static func fileName(_ name: String, ext: String = "bib") -> String {
         let n = name.components(separatedBy: CharacterSet(charactersIn: "/:")).joined(separator: "-").trimmingCharacters(in: .whitespaces)
-        return (n.isEmpty ? "library" : n) + ".bib"
+        return (n.isEmpty ? "library" : n) + "." + ext
     }
 
     /// The library changed (called from `LibraryModel.reload`): rewrite the files shortly after.
@@ -102,7 +112,7 @@ final class BibFiles: ObservableObject {
         let folders = Set(model.collections.map(\.id))
         let lib = model.lib, todo = links.filter { $0.source == Self.allPapers || folders.contains($0.source) }
         let results = await Task.detached(priority: .utility) {
-            todo.map { l in (l.source, Self.write(lib, l)) }
+            todo.map { l in (l.problemKey, Self.write(lib, l)) }
         }.value
         for (source, problem) in results { problems[source] = problem }
         if again {
@@ -122,7 +132,8 @@ final class BibFiles: ObservableObject {
     /// Writes the file if its text changed; returns the problem, if any.
     nonisolated private static func write(_ lib: Library, _ l: Link) -> String? {
         let url = URL(fileURLWithPath: l.path)
-        guard let text = bibtex(lib, source: l.source) else { return nil }
+        let collection = l.source == allPapers ? nil : l.source
+        guard let text = l.isCSL ? lib.keptCslJson(collection: collection) : bibtex(lib, source: l.source) else { return nil }
         if let old = try? String(contentsOf: url, encoding: .utf8), old == text { return nil }
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -154,6 +165,20 @@ struct BibFileMenu: View {
             }
         } else {
             Button("Keep BibTeX File Updated…") { files.choose(source: source, name: name, model: model) }
+        }
+        if let l = files.cslLink(source) {
+            let url = URL(fileURLWithPath: l.path)
+            Menu("CSL-JSON File: \(url.lastPathComponent)") {
+                if let p = files.problems[l.problemKey] { Text("Couldn't write: \(p)") }
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                Button("Update Now") { files.update(model, delay: 0) }
+                Button("Save Elsewhere…") { files.choose(source: source, name: name, model: model, csl: true) }
+                Divider()
+                Button("Stop Updating") { files.stop(source, csl: true) }
+            }
+        } else {
+            // for Pandoc and Quarto (`bibliography: refs.json`), with the same keys as the .bib
+            Button("Keep CSL-JSON File Updated…") { files.choose(source: source, name: name, model: model, csl: true) }
         }
         Button("Check References") {
             Task { await model.checkFolderReferences(source == BibFiles.allPapers ? nil : source, name: name) }
@@ -198,10 +223,10 @@ struct BibLinkedName: View {
     let source: String
 
     var body: some View {
-        if let l = files.link(source) {
+        if let l = files.link(source) ?? files.cslLink(source) {
             HStack(spacing: 4) {
                 Text(name)
-                Image(systemName: files.problems[source] == nil ? "doc.text" : "exclamationmark.triangle")
+                Image(systemName: files.problems[l.problemKey] == nil ? "doc.text" : "exclamationmark.triangle")
                     .font(.caption2).foregroundStyle(.secondary)
             }
             .help("Kept updated: \(l.path)")

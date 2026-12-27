@@ -974,6 +974,30 @@ edits and deletes, user keys, two library instances syncing through copied logs)
 `cargo test bibtex_long_author_lists` and `cargo test proceedings_titles` in `core` (types, capitals,
 subtitles, braces, author lists, the .bib import with stand-in lookups: DOI, given names and own fields kept).
 
+### Quick Cite and CSL-JSON files (Markdown, Quarto, Typst, Pages, mail)
+
+**Quick Cite in any app** (Mac, `apple/Mac/QuickCite.swift`; Settings › Quick Cite in any app, off at
+first). A shortcut of the user's choosing (⌃⌥⌘C until another is recorded; a Carbon hot key, no other
+library) opens a small panel over the app in front. It doesn't bring Lunta forward, so the app keeps its
+place to paste into. Typing searches the library (`Library::search`); Return cites the highlighted paper,
+Tab adds it and finds another. The citation is `Library::cite_as(ids, form)` (`core/src/quickcite.rs`):
+`[@a; @b]` (Pandoc, Quarto, Obsidian), `@a @b` (Typst), `\cite{a,b}`, or `(Smith et al., 2021; Lee,
+2020)` (`export::in_text_citation`). The keys are fixed as they are used, as for every other key output.
+The form is remembered. With Accessibility permission (asked for only by **Let Lunta Paste…** in
+Settings) Lunta puts the citation on the clipboard, types ⌘V into the app, and puts the clipboard back
+as it was (unless something else was copied meanwhile). Without that permission it only copies, and
+the panel says so. Nothing leaves the Mac. Windows and Linux don't have it yet: Tauri's
+global-shortcut plugin isn't a dependency of the desktop app.
+
+**Keep CSL-JSON File Updated…** sits beside Keep BibTeX File Updated… (folder and All Papers menus;
+Mac `BibFiles.swift`, desktop `bibfiles.rs`, where the link is kept as `csl:<source>` in the same map).
+It writes `Library::kept_csl_json` (the folder's papers sorted by key, ids their citation keys, the
+same items the citation styles get from `csl::item_json` but without the engine's stand-ins), rewritten
+on every change, like the .bib. Pandoc and Quarto read it as `bibliography: refs.json`, and the same
+`[@key]` works with the .bib. Tags stay out, as in the other exports.
+
+Tests: `cargo test quickcite` in `core`, `cargo test bibfiles` in `desktop/src-tauri`.
+
 ## Checks against the published record
 
 Lunta proposes, the researcher decides: these checks report and suggest; the library changes only

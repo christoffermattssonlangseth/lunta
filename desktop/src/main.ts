@@ -111,22 +111,41 @@ function bibItems(source: string, name: string): MenuItem[] {
   };
   // Resolve Citations in a .tex file (texresolve.ts): the papers go into this folder
   const resolve: MenuItem[] = source === '*' ? [] : [{ label: 'Resolve Citations in a .tex File…', action: () => resolveTex(source) }];
-  if (!path) return [{ label: 'Keep BibTeX File Updated…', action: choose }, ...resolve];
+  // a CSL-JSON file for Pandoc and Quarto, with the same keys (kept under "csl:" + source)
+  const cslKey = `csl:${source}`;
+  const cslPath = bibFiles[cslKey];
+  const chooseCsl = async () => {
+    const p = await saveDialog({ title: 'Keep CSL-JSON File Updated', defaultPath: cslPath || `${name.replace(/[\\/:]/g, '-')}.json`, filters: [{ name: 'CSL-JSON', extensions: ['json'] }] });
+    if (!p) return;
+    try { await api.setBibFile(cslKey, p); status(`Lunta keeps ${p} updated`); } catch (e) { status(String(e), 'error'); }
+    await reload();
+  };
+  const csl: MenuItem[] = !cslPath
+    ? [{ label: 'Keep CSL-JSON File Updated…', action: chooseCsl }]
+    : [
+        { label: `CSL-JSON file: ${cslPath.split(/[\\/]/).pop()}`, disabled: true, action: () => {} },
+        { label: 'Save CSL-JSON File Elsewhere…', action: chooseCsl },
+        { label: 'Stop Updating CSL-JSON File', action: () => after(api.setBibFile(cslKey, null)) },
+      ];
+  if (!path) return [{ label: 'Keep BibTeX File Updated…', action: choose }, ...csl, ...resolve];
   return [
     ...resolve,
     { label: `BibTeX file: ${path.split(/[\\/]/).pop()}`, disabled: true, action: () => {} },
     { label: 'Save BibTeX File Elsewhere…', action: choose },
     { label: 'Stop Updating BibTeX File', action: () => after(api.setBibFile(source, null)) },
+    ...csl,
   ];
 }
 
 function resolveTex(folder: string | null) {
-  resolveTexCitations(side?.folders || [], Object.keys(bibFiles), folder, () => { reload(); });
+  resolveTexCitations(side?.folders || [], Object.keys(bibFiles).filter((k) => !k.startsWith('csl:')), folder, () => { reload(); });
 }
 
 /** A sidebar name with a mark when a .bib file is kept for it. */
 function bibLabel(name: string, source: string): string {
-  return bibFiles[source] ? `${name} ${bibProblems[source] ? '⚠' : '·bib'}` : name;
+  const csl = `csl:${source}`;
+  if (!bibFiles[source] && !bibFiles[csl]) return name;
+  return `${name} ${bibProblems[source] || bibProblems[csl] ? '⚠' : bibFiles[source] ? '·bib' : '·json'}`;
 }
 
 let listSerial = 0;
