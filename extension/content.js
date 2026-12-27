@@ -42,7 +42,156 @@ var luntaPageMeta = (() => {
   }
   return { isoDate, pickDate, plainText };
 })();
-if (typeof module !== "undefined" && module.exports) module.exports = luntaPageMeta;
+
+// Search result pages (PubMed, Google Scholar): each result's details as the page shows them, to save
+// several at once (pure: tests in apple/citations-tests/extension-results.test.js, with saved pages).
+// Only plain class selectors and getAttribute, so the tests' small DOM does too.
+// eslint-disable-next-line no-var
+var luntaResults = (() => {
+  const text = (el) => (el ? String(el.textContent || "").replace(/[\s\u00a0]+/g, " ").trim() : "");
+  const DOI = /\b(10\.\d{4,9}\/[^\s"<>?#&]+)/i;
+  // (bioRxiv's and medRxiv's links add the version, "…000001v1", and ".full" or ".full.pdf")
+  const cleanDoi = (d) => {
+    d = d.replace(/[.,;)\]]+$/, "").replace(/\/(full|abstract|pdf|epdf|meta)$/i, "");
+    return /^10\.1101\//.test(d) ? d.replace(/(\.full)?(\.pdf)?$/i, "").replace(/v\d+$/i, "") : d;
+  };
+
+  /** "pubmed", "scholar" or "" for the page at `loc` ({hostname, pathname}) with document `doc`. */
+  function pageKind(loc, doc) {
+    const host = String(loc.hostname || ""), path = String(loc.pathname || "/");
+    if (/(^|\.)pubmed\.ncbi\.nlm\.nih\.gov$/i.test(host)) {
+      // a search (or a list linked from an article): not an article's own page, whose Similar Articles are results too
+      if (/^\/\d{1,9}\/?$/.test(path)) return "";
+      return doc.querySelector(".search-results-chunk, .search-results") && doc.querySelector(".full-docsum") ? "pubmed" : "";
+    }
+    if (/^scholar\.google\.[a-z.]+$/i.test(host) && /^\/scholar\b/.test(path)) return doc.querySelector(".gs_ri") ? "scholar" : "";
+    return "";
+  }
+
+  // PubMed: "Smith J, Doe A, Lee K." → ["Smith J", "Doe A", "Lee K"]
+  function pubmedAuthors(s) {
+    return String(s || "").replace(/\.\s*$/, "").split(/,\s*/).map((a) => a.trim()).filter((a) => a && !/^et al\.?$/i.test(a));
+  }
+
+  /** PubMed's citation line, "Nature. 2023 Jan 5;613(7942):100-110. doi: 10.1038/x. Epub 2022 Dec 21.": {journal, date, doi}. */
+  function pubmedCitation(s) {
+    s = String(s || "");
+    const m = s.match(/^(.*?)\.\s+(\d{4}(?:\s+[A-Z][a-z]{2}(?:\s+\d{1,2})?)?)\b/);
+    const d = s.match(/\bdoi:\s*(10\.\d{4,9}\/\S+)/i);
+    return {
+      journal: m ? m[1].trim() : "",
+      date: m && typeof luntaPageMeta !== "undefined" ? luntaPageMeta.isoDate(m[2]) : m ? m[2] : "",
+      doi: d ? cleanDoi(d[1]) : "",
+    };
+  }
+
+  /** PubMed's results: [{key, el, title, checkbox (PubMed's own, or null), meta {pmid, doi, title, authors, journal, date, url}}]. */
+  function pubmed(doc, base) {
+    const out = [], seen = new Set();
+    doc.querySelectorAll(".full-docsum").forEach((el) => {
+      const a = el.querySelector(".docsum-title");
+      if (!a) return;
+      const pmid = a.getAttribute("data-article-id") || text(el.querySelector(".docsum-pmid")) ||
+        ((a.getAttribute("href") || "").match(/^\/?(\d{1,9})\/?/) || [])[1] || "";
+      if (!pmid || seen.has(pmid)) return;
+      seen.add(pmid);
+      const cit = pubmedCitation(text(el.querySelector(".full-journal-citation") || el.querySelector(".docsum-journal-citation")));
+      const box = el.querySelector(".search-result-selector");
+      out.push({
+        key: "pmid:" + pmid, el, titleEl: a, checkbox: box && box.getAttribute("type") === "checkbox" ? box : null,
+        meta: {
+          pmid, doi: cit.doi, title: text(a).replace(/\.$/, ""),
+          authors: pubmedAuthors(text(el.querySelector(".full-authors") || el.querySelector(".docsum-authors"))),
+          journal: cit.journal, date: cit.date, url: new URL("/" + pmid + "/", base || "https://pubmed.ncbi.nlm.nih.gov/").href,
+        },
+      });
+    });
+    return out;
+  }
+
+  /** Scholar's line under a title, "AB Smith, C Doe… - Nature, 2020 - nature.com": {authors, journal, date} (cut-off parts left out). */
+  function scholarByline(s) {
+    const parts = String(s || "").replace(/\u00a0/g, " ").split(/\s+-\s+/);
+    const authors = (parts[0] || "").split(/,\s*/).map((a) => a.trim()).filter((a) => a && !/…|\.\.\./.test(a));
+    let journal = "", date = "";
+    if (parts.length > 2 || (parts.length === 2 && /\d{4}/.test(parts[1]))) {
+      const venue = parts[1];
+      const y = venue.match(/(?:^|,\s*)((?:19|20)\d{2})\s*$/);
+      if (y) date = y[1];
+      journal = venue.replace(/(?:^|,\s*)(?:19|20)\d{2}\s*$/, "").trim();
+      if (/…|\.\.\./.test(journal)) journal = "";
+    }
+    return { authors, journal, date };
+  }
+
+  /** Google Scholar's results: [{key, el, titleEl, checkbox: null, meta {doi, title, authors, journal, date, url}}]. */
+  function scholar(doc, base) {
+    const out = [], seen = new Set();
+    doc.querySelectorAll(".gs_ri").forEach((el) => {
+      const rt = el.querySelector(".gs_rt");
+      if (!rt) return;
+      const a = rt.querySelector("a");
+      // "[PDF]", "[HTML]", "[CITATION]", "[BOOK]" before the title
+      const title = text(rt).replace(/^(\[[A-Z]+\]\s*)+/, "").trim();
+      if (!title) return;
+      let url = "";
+      try { url = a && a.getAttribute("href") ? new URL(a.getAttribute("href"), base || "https://scholar.google.com/").href : ""; } catch (_) { /* none */ }
+      let href = url;
+      try { href = decodeURIComponent(url); } catch (_) { /* as it is */ }
+      const d = href.match(DOI);
+      const by = scholarByline(text(el.querySelector(".gs_a")));
+      const cid = (el.parentNode && el.parentNode.getAttribute && el.parentNode.getAttribute("data-cid")) || rt.getAttribute("id") || url || title;
+      if (seen.has(cid)) return;
+      seen.add(cid);
+      out.push({ key: "gs:" + cid, el, titleEl: rt, checkbox: null,
+        meta: { doi: d ? cleanDoi(d[1]) : "", title, authors: by.authors, journal: by.journal, date: by.date, url } });
+    });
+    return out;
+  }
+
+  function results(kind, doc, base) { return kind === "pubmed" ? pubmed(doc, base) : kind === "scholar" ? scholar(doc, base) : []; }
+
+  /**
+   * Saves the papers of `items` not in the library yet, one by one: `send` is the content script's
+   * message to the background ({type: "status"} then {type: "save"}), `progress(done, total)` after
+   * each. Returns {saved, already, queued, failed, error (the first), stopped (Lunta not reachable)}.
+   */
+  async function saveMany(items, send, progress) {
+    const out = { saved: 0, already: 0, queued: 0, failed: 0, error: "", stopped: false, ids: {} };
+    for (let i = 0; i < items.length; i++) {
+      const m = items[i].meta;
+      const st = await send({ type: "status", doi: m.doi || "", title: m.title || "" });
+      if (st && st.error) { out.error = st.error; out.stopped = true; break; }
+      if (st && st.inLibrary) { out.already++; out.ids[items[i].key] = st.id; }
+      else {
+        // as the article page's Save: no PDF link here, so Lunta looks for a free copy as it saves
+        const r = await send({ type: "save", meta: { ...m, findPdf: true } });
+        if (!r || r.error) { out.failed++; if (!out.error) out.error = (r && r.error) || "No answer."; }
+        else if (r.queued) out.queued++;
+        else { out.saved++; out.ids[items[i].key] = r.id; }
+      }
+      if (progress) progress(i + 1, items.length, out);
+    }
+    return out;
+  }
+
+  /** "Saved 7, 3 already in your library" (and what failed). */
+  function summary(r) {
+    if (r.stopped && !r.saved && !r.queued && !r.already) return r.error;
+    const parts = [];
+    if (r.saved || (!r.queued && !r.already && !r.failed && !r.stopped)) parts.push(`Saved ${r.saved}`);
+    if (r.queued) parts.push(`Sent ${r.queued} to Lunta (open Lunta to add ${r.queued === 1 ? "it" : "them"})`);
+    if (r.already) parts.push(!parts.length ? `${r.already === 1 ? "It is" : `All ${r.already} are`} already in your library` : `${r.already} already in your library`);
+    let s = parts.join(", ");
+    const sep = s ? ". " : "";
+    if (r.failed) s += `${sep}${r.failed} couldn't be saved: ${r.error}`;
+    else if (r.stopped) s += `${sep}Stopped: ${r.error}`;
+    return s;
+  }
+
+  return { pageKind, pubmedAuthors, pubmedCitation, pubmed, scholarByline, scholar, results, saveMany, summary };
+})();
+if (typeof module !== "undefined" && module.exports) module.exports = { ...luntaPageMeta, ...luntaResults };
 
 (() => {
   if (typeof window === "undefined" || window.top !== window || document.getElementById("lunta-ext-root")) return;
@@ -62,6 +211,13 @@ if (typeof module !== "undefined" && module.exports) module.exports = luntaPageM
   // eslint-disable-next-line no-undef
   const pageFetch = typeof content !== "undefined" && content && typeof content.fetch === "function" ? content.fetch.bind(content) : fetch;
   const DOI_RE = /10\.\d{4,9}\/[^\s"<>?#&]+/i;
+  // the logo drawn inline: Safari can refuse to load the extension's own image files into some pages
+  // (a broken-image box on bioRxiv), and an inline SVG loads nothing
+  const LOGO = `<svg viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="9" fill="#1f4f60"/>
+    <path d="M14 8h15l7 7v25H14z" fill="#f7f4ec"/><path d="M29 8v7h7z" fill="#d9d4c7"/>
+    <path d="M18 10v28" stroke="#d9822b" stroke-width="1.2"/><circle cx="18" cy="23" r="1.6" fill="#d9822b"/>
+    <path d="M21 17h11M21 20h11M21 28h11M21 31h9" stroke="#9fb3bb" stroke-width="1.4"/>
+    <rect x="20.5" y="22.6" width="12" height="2.8" rx=".6" fill="#f0a64a"/></svg>`;
 
   // A web page or blog post (no DOI, no citation details): a small panel, opened from the
   // toolbar button, that saves the page as a web page. Lunta reads its title, authors, date and
@@ -147,6 +303,165 @@ if (typeof module !== "undefined" && module.exports) module.exports = luntaPageM
     }
   }
 
+  // A search result page (PubMed, Google Scholar): a small bar to save several results at once,
+  // those ticked (PubMed's own checkboxes; on Scholar, Lunta's beside each title) or all on the
+  // page; papers already in the library are marked and skipped. Results loaded later (PubMed's Show
+  // More) are picked up as they appear.
+  function resultsPanel(kind) {
+    const STALE = "Lunta was updated or restarted since this page was opened. Reload the page.";
+    const send = (msg) => new Promise((resolve) => {
+      let done = false;
+      const finish = (r) => { if (!done) { done = true; resolve(r); } };
+      if (msg.type === "status") setTimeout(() => finish({ error: STALE, stale: true }), 15000);
+      try {
+        if (!chrome.runtime || !chrome.runtime.id) return finish({ error: STALE, stale: true });
+        chrome.runtime.sendMessage(msg, (r) => finish(r || { error: (chrome.runtime.lastError && chrome.runtime.lastError.message) || STALE }));
+      } catch (_) { finish({ error: STALE, stale: true }); }
+    });
+    const known = new Map();   // result key → paper id (in the library), or null (not)
+    let items = [], busy = false, unreachable = false;
+
+    const host = document.createElement("div");
+    host.id = "lunta-ext-root";
+    const root = host.attachShadow({ mode: "open" });
+    root.innerHTML = `
+      <style>
+        :host { all: initial; }
+        .bar { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; width: 280px; background: #fff; color: #1d1d1f;
+               border-radius: 14px; box-shadow: 0 10px 34px rgba(16,40,50,.25); padding: 12px 14px;
+               font: 13px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+        .bar.closed .body { display: none; }
+        .brand { display: flex; align-items: center; gap: 8px; font-weight: 650; color: #173e4c; cursor: pointer; user-select: none; }
+        .brand .logo, .brand .logo svg { display: block; width: 20px; height: 20px; }
+        .brand .count { flex: 1; font-weight: 400; color: #6e6e73; font-size: 12px; }
+        .x { all: unset; cursor: pointer; color: #8e8e93; padding: 0 2px; }
+        .buttons { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+        button.btn { all: unset; cursor: pointer; padding: 6px 11px; border-radius: 8px; font-weight: 600; background: #2a6478; color: #fff; text-align: center; }
+        button.btn.alt { background: #f2ece4; color: #8a4b22; }
+        button.btn[disabled] { opacity: .5; cursor: default; }
+        .msg { font-size: 12px; margin-top: 8px; color: #3a3a3c; } .msg:empty { display: none; } .msg.err { color: #b3261e; }
+        .hint { font-size: 11.5px; color: #6e6e73; margin-top: 6px; }
+        @media (prefers-color-scheme: dark) {
+          .bar { background: #2a2a2c; color: #eee; } .brand { color: #9ec9d8; } .msg { color: #c7c7cc; } .hint, .brand .count { color: #a1a1a6; }
+          button.btn.alt { background: #3d3127; color: #f2b45a; }
+        }
+      </style>
+      <div class="bar closed">
+        <div class="brand" title="Lunta: save these results"><span class="logo"></span>Lunta<span class="count"></span><button class="x" title="Close">✕</button></div>
+        <div class="body">
+          <div class="buttons">
+            <button class="btn sel" disabled>Save Selected to Lunta</button>
+            <button class="btn alt all">Save All on This Page</button>
+          </div>
+          <div class="hint"></div>
+          <div class="msg"></div>
+        </div>
+      </div>`;
+    root.querySelectorAll(".logo").forEach((l) => (l.innerHTML = LOGO));
+    const $ = (q) => root.querySelector(q);
+    $(".hint").textContent = kind === "pubmed"
+      ? "Tick results with PubMed’s checkboxes. Papers already in your library are skipped."
+      : "Tick results with the boxes beside their titles. Papers already in your library are skipped.";
+    const say = (t, err) => { $(".msg").textContent = t || ""; $(".msg").className = "msg" + (err ? " err" : ""); };
+    $(".brand").addEventListener("click", (e) => { if (e.target !== $(".x")) $(".bar").classList.toggle("closed"); });
+    $(".x").onclick = () => { host.hidden = true; };
+    document.documentElement.appendChild(host);
+
+    // the page's results; a box beside each Scholar title (or a PubMed result without PubMed's)
+    function scan() {
+      items = luntaResults.results(kind, document, location.href);
+      items.forEach((it) => {
+        if (it.checkbox) return;
+        let box = it.el.querySelector(".lunta-pick");
+        if (!box) {
+          box = document.createElement("input");
+          box.type = "checkbox";
+          box.className = "lunta-pick";
+          box.title = "Select for Lunta";
+          box.setAttribute("aria-label", "Select for Lunta");
+          box.style.cssText = "margin:0 6px 0 0;vertical-align:middle;accent-color:#2a6478;cursor:pointer";
+          box.addEventListener("change", count);
+          it.titleEl.insertBefore(box, it.titleEl.firstChild);
+        }
+        it.checkbox = box;
+      });
+      count();
+      check();
+    }
+    const selected = () => items.filter((it) => it.checkbox && it.checkbox.checked);
+    function count() {
+      const n = selected().length, inLib = items.filter((it) => known.get(it.key)).length;
+      $(".count").textContent = `${items.length} result${items.length === 1 ? "" : "s"}` + (inLib ? ` · ${inLib} in your library` : "");
+      $(".sel").textContent = n ? `Save Selected to Lunta (${n})` : "Save Selected to Lunta";
+      $(".sel").disabled = busy || !n;
+      $(".all").disabled = busy || !items.length;
+    }
+    function mark(it) {
+      const id = known.get(it.key);
+      if (!id || it.el.querySelector(".lunta-in")) return;
+      const b = document.createElement("a");
+      b.className = "lunta-in";
+      b.textContent = "✓ In Lunta";
+      b.href = "lunta://open?id=" + encodeURIComponent(id);
+      b.title = "In your Lunta library: open it";
+      b.style.cssText = "margin-left:8px;font:600 12px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#2f9e6b;text-decoration:none;white-space:nowrap";
+      b.addEventListener("click", async (ev) => {
+        ev.preventDefault(); ev.stopPropagation();
+        const o = await send({ type: "open", id });
+        if (o && o.link) location.href = b.href; else if (o && o.error) say(o.error, true);
+      });
+      if (kind === "scholar") it.titleEl.appendChild(b);
+      else it.titleEl.parentNode.insertBefore(b, it.titleEl.nextSibling);
+    }
+    // which results are in the library already (a few at a time; asked once each)
+    let checking = false;
+    async function check() {
+      if (checking || unreachable) return;
+      checking = true;
+      const todo = items.filter((it) => !known.has(it.key));
+      const next = async () => {
+        for (let it = todo.shift(); it; it = todo.shift()) {
+          const r = await send({ type: "status", doi: it.meta.doi || "", title: it.meta.title || "" });
+          if (r && r.error) { unreachable = true; todo.length = 0; say(r.stale ? r.error : "Lunta isn't running. Open it to save these results.", true); return; }
+          known.set(it.key, r && r.inLibrary ? r.id : null);
+          mark(it);
+        }
+      };
+      await Promise.all([next(), next(), next(), next()]);
+      checking = false;
+      count();
+    }
+    async function saveList(list) {
+      if (busy || !list.length) return;
+      busy = true; count();
+      if (unreachable) { unreachable = false; say(""); }
+      say(`Saving 1 of ${list.length}…`);
+      const r = await luntaResults.saveMany(list, send, (done, total) => { if (done < total) say(`Saving ${done + 1} of ${total}…`); });
+      Object.keys(r.ids).forEach((k) => known.set(k, r.ids[k]));
+      items.forEach(mark);
+      busy = false; count();
+      say(luntaResults.summary(r), !!(r.failed || r.stopped));
+    }
+    $(".sel").onclick = () => saveList(selected());
+    $(".all").onclick = () => saveList(items);
+    // PubMed's own checkboxes (and its Select All)
+    document.addEventListener("change", (e) => { if (e.target && e.target.type === "checkbox") count(); }, true);
+    chrome.runtime.onMessage.addListener((m) => {
+      if (m.type !== "togglePanel") return;
+      host.hidden = false;
+      $(".bar").classList.toggle("closed");
+      if (unreachable) { unreachable = false; say(""); check(); }
+    });
+    // results added later (PubMed's Show More, the next page loaded in place)
+    let t = null;
+    new MutationObserver((list) => {
+      if (list.every((m) => host.contains(m.target) || (m.target.closest && m.target.closest(".lunta-in")))) return;
+      clearTimeout(t);
+      t = setTimeout(() => { if (luntaResults.results(kind, document, location.href).length !== items.length) scan(); }, 600);
+    }).observe(document.body, { childList: true, subtree: true });
+    scan();
+  }
+
   function findDoi() {
     for (const v of [meta("citation_doi"), meta("dc.identifier", "DC.Identifier"), meta("prism.doi"), meta("bepress_citation_doi")]) {
       const m = v && v.match(DOI_RE);
@@ -206,6 +521,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = luntaPageM
   ].join("|") + ")$", "i");
   const ARTICLE_PATH = /\/(science\/article|article|articles|doi|content|fulltext|fullarticle|full)\b/i;
   const knownArticle = KNOWN_HOSTS.test(location.hostname) && ARTICLE_PATH.test(location.pathname);
+
+  // a PubMed or Google Scholar search: save several results at once
+  const resultsKind = luntaResults.pageKind(location, document);
+  if (resultsKind) { resultsPanel(resultsKind); return; }
 
   const doi = findDoi();
   const title = meta("citation_title", "dc.title", "og:title") || "";
@@ -302,13 +621,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = luntaPageM
         <div class="err"></div>
       </div>
     </div>`;
-  // the logo drawn inline: Safari can refuse to load the extension's own image files into some pages
-  // (a broken-image box on bioRxiv), and an inline SVG loads nothing
-  const logo = `<svg viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="9" fill="#1f4f60"/>
-    <path d="M14 8h15l7 7v25H14z" fill="#f7f4ec"/><path d="M29 8v7h7z" fill="#d9d4c7"/>
-    <path d="M18 10v28" stroke="#d9822b" stroke-width="1.2"/><circle cx="18" cy="23" r="1.6" fill="#d9822b"/>
-    <path d="M21 17h11M21 20h11M21 28h11M21 31h9" stroke="#9fb3bb" stroke-width="1.4"/>
-    <rect x="20.5" y="22.6" width="12" height="2.8" rx=".6" fill="#f0a64a"/></svg>`;
+  const logo = LOGO;
   root.querySelectorAll(".logo").forEach((l) => (l.innerHTML = logo));
   const $ = (s) => root.querySelector(s);
   $(".t").textContent = title || doi;
