@@ -67,6 +67,11 @@ pub enum OpKind {
     /// kept, not done) puts the highlight back among those never reviewed. Older versions skip
     /// this op.
     SetReview { paper: String, annotation: String, state: crate::review::ReviewState },
+    /// Links two highlights (`links::FindingLink`: disagrees with, agrees with, extends, and a
+    /// note); the latest for its id wins. Older versions skip this op.
+    LinkUpsert { link: crate::links::FindingLink },
+    /// Removes a link. Older versions skip this op.
+    LinkDelete { id: String },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -131,6 +136,9 @@ pub struct State {
     pub trashed: BTreeMap<String, TrashedState>,
     /// Annotation id -> (its paper, its spaced review state) (`SetReview`).
     pub reviews: BTreeMap<String, (String, crate::review::ReviewState)>,
+    /// Links between highlights (`LinkUpsert`), id -> link; shown only while both highlights are
+    /// in `annotations` (see `links`).
+    pub links: BTreeMap<String, crate::links::FindingLink>,
 }
 
 impl State {
@@ -267,6 +275,12 @@ impl State {
                 } else {
                     self.reviews.insert(annotation.clone(), (paper.clone(), state.clone()));
                 }
+            }
+            OpKind::LinkUpsert { link } => {
+                self.links.insert(link.id.clone(), link.clone());
+            }
+            OpKind::LinkDelete { id } => {
+                self.links.remove(id);
             }
         }
     }

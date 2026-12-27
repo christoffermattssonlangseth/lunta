@@ -63,6 +63,8 @@ struct PaperInfoView: View {
                     }
                     // a model's summary of this paper, if one was written (PaperSummary.swift)
                     PaperSummarySection(paperID: p.id)
+                    // its highlights' links to findings in other papers (LinkedFindings.swift)
+                    PaperLinksSection(paperID: p.id)
                     Card(title: "Folders & Tags") {
                         PaperFolders(paper: p)
                         if !p.tags.isEmpty {

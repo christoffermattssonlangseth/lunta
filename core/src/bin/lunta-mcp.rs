@@ -12,6 +12,7 @@
 //! so it can work while the apps are open, and its changes sync everywhere.
 
 use lunta_core::model::*;
+use lunta_core::links::LinkRelation;
 use lunta_core::refcite::TextLine;
 use lunta_core::{comments, export, placeholders, Library};
 use serde_json::{json, Value};
@@ -240,6 +241,24 @@ fn highlight_json(a: &Annotation, title: Option<&str>) -> Value {
         v["paper_title"] = json!(t);
     }
     v
+}
+
+/// A linked finding for the agent: the link, and both highlights with their papers, `from` the
+/// side it was asked from.
+fn linked_json(l: &lunta_core::links::LinkedFinding) -> Value {
+    let rel = match (l.link.relation, l.outgoing) {
+        (LinkRelation::Extends, false) => "extended_by",
+        (r, _) => r.key(),
+    };
+    json!({
+        "link_id": l.link.id,
+        "relation": rel,
+        "reads": format!("{} {} {}", l.highlight_label, lunta_core::links::link_relation_label(l.link.relation, l.outgoing).to_lowercase(), l.other_label),
+        "note": l.link.note,
+        "from": highlight_json(&l.highlight, Some(&l.highlight_title)),
+        "to": highlight_json(&l.other, Some(&l.other_title)),
+        "linked": date(l.link.created),
+    })
 }
 
 /// YYYY-MM-DD for a time in ms since 1970 (UTC).
@@ -794,6 +813,14 @@ fn tools() -> Value {
         t("update_highlight", "Change a highlight's or note's text note or colour, or delete it (ids from list_highlights or get_paper).",
           json!({"highlight_id": {"type": "string"}, "note": {"type": "string", "description": "New note; empty string removes the note"},
                  "color": {"type": "string", "enum": ["yellow", "green", "blue", "pink"]}, "delete": {"type": "boolean", "default": false}}), &["highlight_id"], false),
+        t("list_linked_findings", "Findings the user linked: pairs of highlights (in one paper or two) where one disagrees with, agrees with or extends the other, with the user's note about why. Each gives both highlights (quote, note, paper) and the relation as it reads from `from` to `to` (\"from extends to\"). Filter by a paper or a highlight (then that one is `from`, and the relation is said from its side), or by relation.",
+          json!({"paper_id": {"type": "string"}, "highlight_id": {"type": "string"},
+                 "relation": {"type": "string", "enum": ["disagrees", "agrees", "extends"]},
+                 "limit": {"type": "integer", "default": 25}, "offset": {"type": "integer", "default": 0}}), &[], true),
+        t("add_link", "Link two highlights (ids from list_highlights or add_highlight; from any papers) as findings that disagree, agree, or where `from` extends `to`, with a note saying why (e.g. \"different assay; the cohort is older\"). Shows on both highlights in Lunta on every device. Linking a pair that is linked already changes that link. Only link findings the user asked you to, or that you have read in both papers.",
+          json!({"from_highlight_id": {"type": "string"}, "to_highlight_id": {"type": "string"},
+                 "relation": {"type": "string", "enum": ["disagrees", "agrees", "extends"]},
+                 "note": {"type": "string", "description": "Why they are linked"}}), &["from_highlight_id", "to_highlight_id", "relation"], false),
         t("update_paper", "Correct a paper's details. Only the fields given are changed.",
           json!({"id": {"type": "string"}, "title": {"type": "string"}, "authors": {"type": "array", "items": {"type": "string"}},
                  "date": {"type": "string"}, "journal": {"type": "string"}, "doi": {"type": "string"}, "abstract": {"type": "string"},
@@ -1141,6 +1168,36 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
             let saved = lib.save_annotation(h).map_err(|e| e.to_string())?;
             let title = lib.paper(saved.paper_id.clone()).map(|p| p.meta.title);
             Ok(highlight_json(&saved, title.as_deref()))
+        }
+        "list_linked_findings" => {
+            let relation = match arg_str(a, "relation") {
+                Some(r) => Some(LinkRelation::from_key(&r).ok_or(format!("unknown relation {r}: use disagrees, agrees or extends"))?),
+                None => None,
+            };
+            let all = if let Some(h) = arg_str(a, "highlight_id") {
+                lib.annotation(h.clone()).ok_or(format!("no highlight with id {h}"))?;
+                lib.links_for(h)
+            } else if let Some(p) = arg_str(a, "paper_id") {
+                need(&p)?;
+                lib.paper_links(p)
+            } else {
+                lib.all_links()
+            };
+            let all: Vec<_> = all.into_iter().filter(|l| relation.map_or(true, |r| l.link.relation == r)).collect();
+            let off = arg_u(a, "offset", 0) as usize;
+            let lim = arg_u(a, "limit", 25).min(200) as usize;
+            let page: Vec<Value> = all.iter().skip(off).take(lim).map(linked_json).collect();
+            let next = if off + page.len() < all.len() { json!(off + page.len()) } else { Value::Null };
+            Ok(json!({"total": all.len(), "next_offset": next, "links": page}))
+        }
+        "add_link" => {
+            let from = arg_str(a, "from_highlight_id").ok_or("from_highlight_id is required")?;
+            let to = arg_str(a, "to_highlight_id").ok_or("to_highlight_id is required")?;
+            let r = arg_str(a, "relation").ok_or("relation is required")?;
+            let relation = LinkRelation::from_key(&r).ok_or(format!("unknown relation {r}: use disagrees, agrees or extends"))?;
+            let link = lib.add_link(from.clone(), to, relation, arg_str(a, "note").unwrap_or_default()).map_err(|e| e.to_string())?;
+            let shown = lib.links_for(from).into_iter().find(|l| l.link.id == link.id).ok_or("the link was saved but can't be read back")?;
+            Ok(linked_json(&shown))
         }
         "update_paper" => {
             let id = arg_str(a, "id").ok_or("id is required")?;

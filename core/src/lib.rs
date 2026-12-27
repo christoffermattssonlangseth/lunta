@@ -58,6 +58,7 @@ pub mod index;
 pub mod journal;
 /// Copying a library into another folder when it moves (the Apple apps' copy rules).
 pub mod librarycopy;
+pub mod links;
 #[cfg(feature = "llm")]
 pub mod llm;
 pub mod metadata;

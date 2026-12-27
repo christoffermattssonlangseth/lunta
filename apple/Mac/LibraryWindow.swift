@@ -710,6 +710,8 @@ struct PaperDetail: View {
                 }
                 // a model's summary of this paper, if one was written (PaperSummary.swift)
                 PaperSummarySection(paperID: paper.id)
+                // its highlights' links to findings in other papers (LinkedFindings.swift)
+                PaperLinksSection(paperID: paper.id)
                 Card(title: "Folders & Tags") {
                     PaperFolders(paper: paper)
                     FlowTags(paper: paper, newTag: $newTag)

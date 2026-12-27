@@ -340,7 +340,7 @@ and its editor extensions alike; the apps edit that table and leave the rest of 
 Tools: `search_papers`, `list_papers`, `get_paper`, `read_paper` (full text, or the passages matching a query; with `source: "pdf"` the PDF's own text layer page by page, under the printed page number and the PDF's, a page or range with `pages`, for checking a suspected typo or garbled passage against the PDF rather than Lunta's conversion; PDFKit through `osascript` on the Mac, PDFium elsewhere), `cite`
 (APA, Vancouver, Nature, …, BibTeX with the fixed keys, `latex` for `\cite{…}`, RIS), `library_overview`, `find_new_papers` (OpenAlex), `add_paper` (also a web page or blog post by its link), `find_pdf`,
 `tag_papers`, `add_to_collection`, `set_status`, `add_note`, `update_paper`, `resolve_citations` (the placeholders in a text the
-user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).
+user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) `update_highlight` (note, colour, delete), and for linked findings `list_linked_findings` (by paper, highlight or relation) and `add_link` (two highlights, disagrees / agrees / extends, a note; see Linked findings).
 
 Evidence tools (`core/src/evidence/`; all read-only, local, no network or model, `readOnlyHint` set):
 `paper_outline` (a paper's sections in reading order with ids `s1`, `s2`, …, levels, word counts and the
@@ -380,6 +380,23 @@ protocol, which needs macOS/iOS 27. Before 26, `AskEngine.unavailableReason` say
 newer system, `plainAnswer` returns nil (New for You ranks without screening or summaries, Tidy and
 Outline keep their model-free grouping), there is no Summary card and "Read Title and Authors from the
 PDF" is off. SwiftUI modifiers new in 26 go through `Shared/Compat.swift`.
+
+### Linked findings
+
+Two highlights, in one paper or two, can be linked as findings that **disagree**, **agree**, or where one **extends** the
+other, with a note saying why (`core/src/links.rs`). A link is its own op (`LinkUpsert`, `LinkDelete`; versions before it
+skip them; a relation added later is skipped by this version the same way), naming its two highlights by id, so it syncs
+like a highlight. It shows only while both highlights are in the library: deleting a highlight hides its links, a paper in
+Recently Deleted hides them until it is put back, and merging duplicates (Tidy) moves the links with the highlights. One
+link per pair: linking the pair again changes it. `add_link`, `update_link`, `delete_link`; `links_for(highlight)`,
+`paper_links(paper)` and `all_links()` give each link seen from one side (`LinkedFinding`: the other highlight, its paper's
+author–year and title, and `relation_label`: "Disagrees with", "Agrees with", "Extends", "Extended by").
+
+Mac, iPhone and iPad: the highlight's editor (the card a tap on a highlight opens, and *Highlights & Notes*) lists its
+linked findings (relation, the other paper and quote, the note; Open goes to the other highlight, the menu changes the
+relation or removes the link) and **Link to Finding…** picks another highlight from the library (search by words, paper
+or note), then the relation and a note. The paper's info lists its linked findings. Windows, Linux and Android: not yet
+(the core API is there). MCP: `list_linked_findings`, `add_link`.
 
 ## Citations in Word and Google Docs
 

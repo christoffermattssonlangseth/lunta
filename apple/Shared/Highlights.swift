@@ -1141,6 +1141,10 @@ struct AnnotationEditor: View {
                         .lineLimit(3...10)
                         #endif
                 }
+                // findings this one disagrees or agrees with, or extends (LinkedFindings.swift)
+                if draft == nil, !annotation.isExplanation, !annotation.isPaperNote {
+                    LinkedFindingsSection(annotation: annotation) { onDone(); dismiss() }
+                }
                 Section {
                     if let onExtend, draft == nil {
                         Button("Extend…") {
