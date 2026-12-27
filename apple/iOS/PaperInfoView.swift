@@ -89,7 +89,10 @@ struct PaperInfoView: View {
                         }
                         if copied { Text("Copied to the clipboard.").font(.caption).foregroundStyle(.secondary) }
                         CiteKeyRow(paper: p)
+                        // a paper that describes software: the version used, cited next to it (SoftwareVersions.swift)
+                        if model.lib.softwareVersions(paper: p.id).isEmpty { AddSoftwareVersionButton(paper: p) }
                     }
+                    SoftwareVersionsCard(paper: p)
                     if !p.meta.doi.isEmpty, let u = URL(string: "https://doi.org/\(p.meta.doi)") {
                         Link("Open publisher page", destination: u).font(.callout)
                     }

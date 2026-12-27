@@ -56,16 +56,9 @@ pub(crate) fn route(lib: &Library, cache_dir: &str, method: &str, path: &str, qu
             if text.is_empty() {
                 return (200, json!([]));
             }
-            let mut papers: Vec<Paper> = Vec::new();
-            if let Some(p) = lib.find_by_doi(text.clone()) {
-                papers.push(p); // a pasted DOI
-            }
-            for h in lib.search(text, limit).unwrap_or_default() {
-                if !papers.iter().any(|p| p.id == h.paper.id) {
-                    papers.push(h.paper);
-                }
-            }
-            (200, Value::Array(papers.iter().take(limit as usize).map(|p| with_notice(lib, item(p), &p.id)).collect()))
+            // a pasted DOI, the search's hits, and the software versions kept with them
+            let papers = lib.search_citable(text, limit);
+            (200, Value::Array(papers.iter().take(limit as usize + 10).map(|p| with_notice(lib, item(p), &p.id)).collect()))
         }
         ("POST", "/cite/bibliography") => {
             let Some(j) = object(body) else { return error(400, "Expected {style, ids}.") };
@@ -328,8 +321,14 @@ fn item(p: &Paper) -> Value {
 fn item_of(id: &str, m: &PaperMeta) -> Value {
     let authors = short_list(&m.authors);
     let families: Vec<String> = authors.iter().map(|a| lunta_core::family_name(a.clone())).collect();
+    // a software version shows as such in the add-ins' lists (it has no journal)
+    let journal = if m.work_type == "software" {
+        if m.volume.is_empty() { "Software".to_string() } else { format!("Software, version {}", m.volume) }
+    } else {
+        m.journal.clone()
+    };
     json!({"id": id, "title": m.title, "authors": authors, "families": families, "year": m.year(),
-           "journal": m.journal, "doi": m.doi, "meta": meta_json(m)})
+           "journal": journal, "doi": m.doi, "meta": meta_json(m)})
 }
 
 fn meta_json(m: &PaperMeta) -> Value {
@@ -337,7 +336,8 @@ fn meta_json(m: &PaperMeta) -> Value {
     d.insert("title".into(), json!(cap(&m.title, 2000)));
     d.insert("authors".into(), json!(short_list(&m.authors).iter().map(|a| cap(a, 2000)).collect::<Vec<_>>()));
     for (k, v) in [("date", &m.date), ("journal", &m.journal), ("volume", &m.volume), ("issue", &m.issue), ("pages", &m.pages),
-                   ("publisher", &m.publisher), ("doi", &m.doi), ("pmid", &m.pmid), ("pmcid", &m.pmcid), ("arxiv", &m.arxiv), ("url", &m.url)] {
+                   ("publisher", &m.publisher), ("doi", &m.doi), ("pmid", &m.pmid), ("pmcid", &m.pmcid), ("arxiv", &m.arxiv), ("url", &m.url),
+                   ("work_type", &m.work_type), ("accessed", &m.accessed)] {
         if !v.is_empty() {
             d.insert(k.into(), json!(cap(v, 2000)));
         }
@@ -357,6 +357,7 @@ pub(crate) fn meta(d: &Map<String, Value>) -> Option<PaperMeta> {
     let m = PaperMeta {
         title: s("title"), authors, date, journal: s("journal"), volume: s("volume"), issue: s("issue"), pages: s("pages"),
         publisher: s("publisher"), doi: s("doi"), pmid: s("pmid"), pmcid: s("pmcid"), arxiv: s("arxiv"), url: s("url"),
+        work_type: s("work_type"), accessed: s("accessed"),
         ..Default::default()
     };
     // a DOI or PubMed id alone finds (and adds) a paper too: ReadCube Papers' citations may have only that

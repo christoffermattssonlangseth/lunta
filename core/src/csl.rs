@@ -302,6 +302,7 @@ pub fn csl_type(m: &crate::model::PaperMeta) -> &'static str {
         Dataset => "dataset",
         WebPage => "webpage",
         BlogPost => "post-weblog",
+        Software => "software",
         Other => if m.journal.is_empty() { "document" } else { "article-journal" },
     }
 }
@@ -384,6 +385,18 @@ fn item(p: &Paper) -> Item {
         if let Some(o) = j.as_object_mut() {
             o.remove("container-title");
             o.remove("container-title-short");
+        }
+    }
+    // a software version: its version (in `volume`, see `software`) and the day it was used
+    if kind == "software" {
+        if let Some(o) = j.as_object_mut() {
+            if let Some(v) = o.remove("volume") {
+                o.insert("version".into(), v);
+            }
+        }
+        let parts: Vec<i64> = m.accessed.split('-').filter_map(|x| x.parse().ok()).collect();
+        if !parts.is_empty() {
+            j["accessed"] = serde_json::json!({ "date-parts": [parts] });
         }
     }
     if kind == "report" && !m.issue.is_empty() {

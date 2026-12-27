@@ -239,6 +239,7 @@ pub fn bibtex_type(m: &PaperMeta) -> &'static str {
         Book => "book",
         Report | Standard => "techreport",
         Thesis => "phdthesis",
+        Software => "software",
         Preprint | Dataset | WebPage | BlogPost | Other => "misc",
     }
 }
@@ -433,7 +434,8 @@ pub fn bibtex_with(papers: &[Paper], options: BibtexOptions, own: &std::collecti
             },
         }
         field("year", &m.year());
-        field("volume", &m.volume);
+        // a software version: its version (biblatex's field), not a volume
+        field(if kind == Kind::Software { "version" } else { "volume" }, &m.volume);
         field("number", &m.issue);
         field("pages", &m.pages.replace('-', "--").replace('–', "--"));
         if !matches!(entry, "article" | "misc" | "techreport" | "phdthesis") {
@@ -455,6 +457,13 @@ pub fn bibtex_with(papers: &[Paper], options: BibtexOptions, own: &std::collecti
             if !m.accessed.is_empty() {
                 field("note", &format!("Accessed {}", m.accessed));
             }
+        }
+        if kind == Kind::Software {
+            // the day it was used, as biblatex's urldate ("visited on …"); the full release date
+            if m.date.len() > 4 {
+                field("date", &m.date);
+            }
+            field("urldate", &m.accessed);
         }
         // the paper's keywords; Lunta's tags stay private (an export is often shared with
         // co-authors or a journal, and tags like "weak methods" aren't for them)
@@ -506,6 +515,7 @@ pub fn ris_type(m: &PaperMeta) -> &'static str {
         Dataset => "DATA",
         WebPage => "ELEC",
         BlogPost => "BLOG",
+        Software => "COMP",
         Preprint | Other => if m.journal.is_empty() { "GEN" } else { "JOUR" },
     }
 }
@@ -538,7 +548,8 @@ pub fn ris(papers: &[Paper]) -> String {
         }
         line("PY", &m.year());
         line("DA", &m.date.replace('-', "/"));
-        line("VL", &m.volume);
+        // a software version's version as RIS's ET, as Zotero writes a program's version
+        line(if ty == "COMP" { "ET" } else { "VL" }, &m.volume);
         line("IS", &m.issue);
         let (sp, ep) = m.pages.split_once(['-', '–']).unwrap_or((m.pages.as_str(), ""));
         line("SP", sp);
@@ -671,6 +682,9 @@ fn styled(p: &Paper, style: CitationStyle) -> String {
         let kind = crate::worktype::kind(&p.meta);
         if matches!(kind, Book | Thesis | Report | Dataset | Standard | Preprint) {
             return work_citation(p, style, kind);
+        }
+        if kind == Software {
+            return software_citation(p, style);
         }
     }
     let m = &p.meta;
@@ -1131,6 +1145,31 @@ fn joined(parts: &[&str], sep: &str) -> String {
 /// University). …"; Vancouver "… Title [dissertation]. Stockholm University; 2025. …"; Nature
 /// "… *Title*. PhD thesis, Stockholm Univ. (2025).". A master's thesis (work type
 /// "mastersthesis") is named so.
+/// A software version, cited as each style cites a data set, with its version after the name and
+/// "software" where the style says "data set": "Wolf, F. A. (2023). *Scanpy* (Version 1.9.3)
+/// [Computer software]. Zenodo. https://doi.org/…" in APA.
+fn software_citation(p: &Paper, style: CitationStyle) -> String {
+    let m = &p.meta;
+    let version = m.volume.trim();
+    let title = match (style, version.is_empty()) {
+        (_, true) => m.title.trim().to_string(),
+        (CitationStyle::Apa, false) => format!("{} (Version {version})", m.title.trim()),
+        (_, false) => format!("{}, version {version}", m.title.trim()),
+    };
+    let as_data = Paper { meta: PaperMeta { title, volume: String::new(), ..m.clone() }, ..p.clone() };
+    let s = work_citation(&as_data, style, crate::worktype::Kind::Dataset);
+    // APA's italics end before the version: "*Scanpy* (Version 1.9.3)"
+    let s = if matches!(style, CitationStyle::Apa) && !version.is_empty() {
+        s.replacen(&format!("*{} (Version {version})*", m.title.trim()), &format!("*{}* (Version {version})", m.title.trim()), 1)
+    } else {
+        s
+    };
+    s.replacen("[Data set]", "[Computer software]", 1)
+        .replacen("[Dataset]", "[Software]", 1)
+        .replacen("[dataset]", "[software]", 1)
+        .replacen(" Dataset.", " Software.", 1)
+}
+
 fn work_citation(p: &Paper, style: CitationStyle, kind: crate::worktype::Kind) -> String {
     use crate::worktype::Kind::*;
     let m = &p.meta;
