@@ -211,6 +211,17 @@ pub(crate) fn candidates(
             let who = r.author.trim();
             note.push_str(&if who.is_empty() { t.to_string() } else { format!("{who}: {t}") });
         }
+        // an underline, a strike-through or a squiggle says so at the start of its note (Lunta's
+        // highlights have one style)
+        let style = match m.kind.as_str() {
+            "underline" => Some("Underline"),
+            "strikeout" => Some("Strikeout"),
+            "squiggly" => Some("Squiggly"),
+            _ => None,
+        };
+        if let Some(st) = style.filter(|_| words(&m.quote).chars().count() >= 2) {
+            note = if note.is_empty() { st.to_string() } else { format!("{st}: {note}") };
+        }
         let quote = clean(&m.quote);
         let at = pdf_date_ms(&m.date).filter(|t| *t > 0 && *t <= now).unwrap_or(now);
         let color = nearest_color(&m.color);
@@ -434,13 +445,15 @@ mod tests {
             got,
             vec![
                 ("p2/nm:a", "the cells were counted", "Which marker?\n\nBo: DAPI, see methods", "yellow"),
-                ("p2/nm:b", "blinded observers", "", "green"),
+                ("p2/nm:b", "blinded observers", "Underline", "green"),
                 ("p2/nm:d", "", "Page 3: Check the scale bar", "yellow"),
             ]
         );
         let (a, _) = &out[0];
         assert_eq!((a.kind.clone(), a.location.as_str(), a.position.as_str(), a.created), (AnnotationKind::Note, "pdf", "4200", 1_614_954_600_000));
-        assert_eq!(out[1].0.kind, AnnotationKind::Highlight);
+        assert_eq!(out[1].0.kind, AnnotationKind::Note);
+        let struck = candidates("P", &[mark("p2/nm:s", "strikeout", "cut at forty microns", "Thirty?")], &[], &HashSet::new(), None, now);
+        assert_eq!(struck[0].0.note, "Strikeout: Thirty?");
         assert_eq!((out[2].0.location.as_str(), out[2].0.created), ("paper", now));
         // imported before: not again
         let imported: HashSet<String> = ["p2/nm:a".to_string(), "p2/nm:b".to_string()].into();

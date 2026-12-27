@@ -37,3 +37,16 @@ pub async fn import_pdf_marks(state: State<'_, AppState>, id: String, marks: Vec
         .await
         .map_err(err)?
 }
+
+/// How many highlights and notes from another app the paper's PDF has that aren't in Lunta yet
+/// (after a PDF is added: offered, never imported unasked). 0 when it can't be read.
+#[tauri::command]
+pub async fn pdf_marks_count(state: State<'_, AppState>, id: String) -> R<usize> {
+    let lib = state.lib()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = lib.file_path(id.clone(), FileKind::Pdf) else { return 0 };
+        lunta_core::pdfmarks_read::read_pdf_marks(path).map(|m| lib.pdf_marks_to_import(id, m).len()).unwrap_or(0)
+    })
+    .await
+    .map_err(err)
+}

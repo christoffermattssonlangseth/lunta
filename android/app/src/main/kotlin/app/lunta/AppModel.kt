@@ -529,6 +529,19 @@ class AppModel(val app: Application) {
         push(Screen.Papers(Place.All))
         push(Screen.Info(out.paper.id))
         out.note?.let { info = "Added “${out.paper.meta.title}”, but no reading view could be made: $it" }
+        offerPdfMarks(out.paper.id)
+    }
+
+    /** A paper whose PDF, just added, has highlights or notes from another app not in Lunta yet,
+     *  and how many: Root asks whether to review them (PdfMarks.kt), never imports them unasked. */
+    var pdfMarksOffer by mutableStateOf<Pair<String, Int>?>(null)
+
+    private suspend fun offerPdfMarks(id: String) {
+        val lib = library ?: return
+        val n = withContext(Dispatchers.IO) {
+            runCatching { lib.filePath(id, FileKind.PDF)?.let { lib.pdfMarksToImport(id, readPdfMarks(it)).size } ?: 0 }.getOrDefault(0)
+        }
+        if (n > 0) pdfMarksOffer = id to n
     }
 
     /** Papers just added whose details, PDF or reading view are on their way: what is being done. */
@@ -678,6 +691,7 @@ class AppModel(val app: Application) {
         }) { note ->
             reload()
             note?.let { info = "The PDF was added, but no reading view could be made: $it" }
+            offerPdfMarks(id)
         }
     }
 

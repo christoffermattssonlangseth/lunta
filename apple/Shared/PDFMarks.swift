@@ -78,6 +78,32 @@ struct PDFMarksRequest: Identifiable, Equatable {
     var id: String { paperID }
 }
 
+/// A PDF just added that has highlights or notes from another app.
+struct PDFMarksOffer: Identifiable, Equatable {
+    let paperID: String
+    let title: String
+    let count: Int
+    var id: String { paperID }
+}
+
+/// iPhone and iPad: after adding a PDF with highlights or notes from another app, the library says
+/// so and offers Import Highlights… (the Mac's Added card does it there). Never imports unasked.
+struct PDFMarksOfferAlert: ViewModifier {
+    @ObservedObject var model: LibraryModel
+
+    func body(content: Content) -> some View {
+        content
+            .alert("Highlights in the PDF", isPresented: Binding(get: { model.pdfMarksOffer != nil }, set: { if !$0 { model.pdfMarksOffer = nil } }),
+                   presenting: model.pdfMarksOffer) { o in
+                Button("Import Highlights…") { model.pdfMarksOffer = nil; model.pdfMarksRequest = PDFMarksRequest(paperID: o.paperID) }
+                Button("Not Now", role: .cancel) { model.pdfMarksOffer = nil }
+            } message: { o in
+                Text("“\(o.title)” has \(o.count == 1 ? "a highlight or note" : "\(o.count) highlights and notes") made in another app. You can choose which to add to the paper’s highlights.")
+            }
+            .sheet(item: $model.pdfMarksRequest) { r in ImportPDFMarksSheet(paperID: r.paperID).environmentObject(model) }
+    }
+}
+
 /// The review step: the PDF's highlights and notes from other apps, each with its page, kind,
 /// author and comment, all chosen at first; Import adds the chosen ones.
 struct ImportPDFMarksSheet: View {

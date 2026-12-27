@@ -1271,6 +1271,7 @@ pub fn run() {
             statcheck::check_statistics,
             pdfmarks::pdf_marks_to_import,
             pdfmarks::import_pdf_marks,
+            pdfmarks::pdf_marks_count,
             pdfcite::pdf_prepare_citations,
             pdfcite::pdf_reference_at,
             pdfcite::pdf_reference_for_citation,

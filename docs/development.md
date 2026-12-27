@@ -318,7 +318,10 @@ paper after all and is added by that DOI.
 Highlights and notes made in another app (Preview, Acrobat, Mendeley, Zotero's export, GoodNotes…) that are
 in a paper's PDF become Lunta highlights, so they are listed, searched, outlined, cited and synced. **Import
 Highlights from PDF…** in the reader's More menu (Mac, iPhone, iPad, Android) and the paper's right-click menu
-(Windows, Linux); on the Mac the Added card says when an added PDF has some and offers **Import Highlights…**.
+(Windows, Linux). Adding a PDF that has some says so and offers **Import Highlights…**: the Added card on the
+Mac, an alert on the iPhone and iPad (PDFs added from Files, a drop or the share sheet), a question on Windows
+and Linux (a PDF given to a paper) and on Android (a PDF added or given to a paper). Underlines, strike-throughs
+and squiggles keep their kind at the start of the note ("Underline", "Strikeout: <comment>").
 Never silently: the marks are listed first (page, kind, author, date, words and comment), all chosen, to
 untick (a review manuscript's PDF can carry an editor's comments); the PDF isn't changed. The apps read the
 annotations: PDFKit on Apple (`apple/Shared/PDFMarkReader.swift`: each Highlight, Underline, StrikeOut and

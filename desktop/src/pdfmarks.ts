@@ -3,6 +3,7 @@
 // (src-tauri/src/pdfmarks.rs) and shown first, to choose from, never imported unasked: a review
 // manuscript's PDF can carry an editor's comments. The chosen ones become the paper's highlights.
 import { invoke } from '@tauri-apps/api/core';
+import { ask } from '@tauri-apps/plugin-dialog';
 import { h, status } from './ui';
 import type { Annotation, Paper } from './api';
 
@@ -67,5 +68,17 @@ export async function importPdfMarks(p: Paper, done: () => void) {
     sync();
   } catch (e) {
     list.replaceChildren(h('p.hint', { text: String(e) }));
+  }
+}
+
+/** After a PDF is added: when it has highlights or notes from another app not in Lunta yet, says so
+ *  and offers Import Highlights… (the review step). */
+export async function offerPdfMarks(p: Paper, done: () => void) {
+  const n = await invoke<number>('pdf_marks_count', { id: p.id }).catch(() => 0);
+  if (!n) return;
+  const what = n === 1 ? 'a highlight or note' : `${n} highlights and notes`;
+  if (await ask(`This PDF has ${what} made in another app. You can choose which to add to the paper’s highlights.`,
+    { title: 'Highlights in the PDF', okLabel: 'Import Highlights…', cancelLabel: 'Not Now' })) {
+    await importPdfMarks(p, done);
   }
 }

@@ -56,6 +56,18 @@ fun LuntaRoot(model: AppModel) {
                     model.push(Screen.Reader(id, false))
                 }
             }
+            // a PDF just added has highlights from another app: review them? (PdfMarks.kt)
+            var reviewing by remember { mutableStateOf<String?>(null) }
+            model.pdfMarksOffer?.let { (id, n) ->
+                AlertDialog(
+                    onDismissRequest = { model.pdfMarksOffer = null },
+                    title = { Text("Highlights in the PDF") },
+                    text = { Text("This PDF has ${if (n == 1) "a highlight or note" else "$n highlights and notes"} made in another app. You can choose which to add to the paper's highlights.") },
+                    confirmButton = { TextButton({ model.pdfMarksOffer = null; reviewing = id }) { Text("Import Highlights…") } },
+                    dismissButton = { TextButton({ model.pdfMarksOffer = null }) { Text("Not Now") } },
+                )
+            }
+            reviewing?.let { id -> ImportPdfMarksSheet(model, id, onDone = { reviewing = null }) { reviewing = null } }
             model.info?.let { e ->
                 AlertDialog(
                     onDismissRequest = { model.info = null },

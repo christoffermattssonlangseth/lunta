@@ -22,7 +22,7 @@ import { outlineDialog, setOutlineOpener } from './outline';
 import { citationsDialog } from './citations';
 import { agentsDialog, agentChangesDialog, setAgentUndoReload } from './agents';
 import { checkStatistics } from './statcheck';
-import { importPdfMarks } from './pdfmarks';
+import { importPdfMarks, offerPdfMarks } from './pdfmarks';
 import { startDrive, syncLine, cloudMark, paperDriveItems, storageDialog } from './drive';
 import { showWelcome, checklistAfterStart } from './welcome';
 
@@ -661,6 +661,8 @@ async function attachPdf(p: Paper, path: string) {
   if (note === undefined) return;
   if (note) status(`Added the PDF. No reading view: ${note}`, 'error');
   else status('Added the PDF');
+  // highlights made in another app: offered, never imported unasked (pdfmarks.ts)
+  await offerPdfMarks(p, () => after(Promise.resolve()));
 }
 
 /** Papers whose PDF Find PDF couldn't download but that are free to read on a site (PubMed Central):

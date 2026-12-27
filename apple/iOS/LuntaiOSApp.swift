@@ -45,12 +45,18 @@ struct LuntaiOSApp: App {
 /// The library, in whatever shape the device wants it (iPadLibrary.swift). In a DEBUG build
 /// `-widgetPreview` shows the Home Screen widget's sizes instead, for the layout check.
 struct RootScreen: View {
+    @EnvironmentObject var model: LibraryModel
+
     var body: some View {
-        #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-widgetPreview") { WidgetPreviewScreen() } else { AdaptiveLibrary() }
-        #else
-        AdaptiveLibrary()
-        #endif
+        Group {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-widgetPreview") { WidgetPreviewScreen() } else { AdaptiveLibrary() }
+            #else
+            AdaptiveLibrary()
+            #endif
+        }
+        // a PDF just added with highlights from another app: offered (PDFMarks.swift)
+        .modifier(PDFMarksOfferAlert(model: model))
     }
 }
 

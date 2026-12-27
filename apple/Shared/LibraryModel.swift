@@ -1087,6 +1087,9 @@ final class LibraryModel: ObservableObject {
     /// A paper whose PDF's highlights from other apps are being reviewed for import (the Mac
     /// library window's sheet, from the Added card).
     @Published var pdfMarksRequest: PDFMarksRequest?
+    /// A PDF just added on the iPhone or iPad with highlights from another app: the library asks
+    /// whether to review them (PDFMarksOfferAlert).
+    @Published var pdfMarksOffer: PDFMarksOffer?
 
     @discardableResult
     func addPDFs(_ urls: [URL], privately: Bool = false) async -> [AddOutcome] {
@@ -1123,6 +1126,12 @@ final class LibraryModel: ObservableObject {
         status = nil
         reload()
         addOutcomes = out
+        #if os(iOS)
+        // (the Mac's Added card offers them; on the iPhone and iPad the library asks, PDFMarks.swift)
+        if let o = out.first(where: { $0.marks > 0 && $0.paperID != nil }) {
+            pdfMarksOffer = PDFMarksOffer(paperID: o.paperID!, title: o.title, count: o.marks)
+        }
+        #endif
         return out
     }
 
