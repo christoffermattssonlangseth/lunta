@@ -2967,6 +2967,7 @@ name = "lunta-desktop"
 version = "1.4.3"
 dependencies = [
  "block2",
+ "image",
  "keyring",
  "lunta-core",
  "objc2",
@@ -2975,6 +2976,7 @@ dependencies = [
  "objc2-web-kit",
  "percent-encoding",
  "rcgen",
+ "regex",
  "ring",
  "rustls",
  "semver",
