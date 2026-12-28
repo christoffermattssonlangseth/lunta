@@ -140,8 +140,12 @@ fun NarrationBar(onClose: () -> Unit, onDownload: () -> Unit) {
             val d = n.download
             when {
                 d != null -> Text("Downloading the natural voice… ${mb(d.first)} of ${mb(d.second)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                n.note == "offer" || n.note == "novoice" -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (n.note == "offer") "Using the phone's voice." else "This phone has no voice to read with.", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                n.note == "offer" || n.note == "novoice" || n.note == "nooffline" -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(when (n.note) {
+                        "offer" -> "Using the phone's voice."
+                        "nooffline" -> "The phone's voice for this needs the internet. Download one in Settings › Text-to-speech, or allow voices that use the internet in the speed menu."
+                        else -> "This phone has no voice to read with."
+                    }, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     TextButton(onDownload) { Text("Natural voice…") }
                 }
                 n.note != null -> Text(n.note!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -182,6 +186,12 @@ private fun SpeedMenu() {
                 HorizontalDivider()
                 for (v in n.systemVoices.take(25)) DropdownMenuItem({ Text(v.name) }, { open = false; n.changeSystemVoice(v.name) },
                     trailingIcon = { if (v.name == n.systemVoice) Icon(Icons.Filled.Check, null) })
+            }
+            if (n.mode != Narrator.Mode.Recorded) {
+                // the phone's voices that need the internet send the text to the speech engine's servers
+                HorizontalDivider()
+                DropdownMenuItem({ Text("Allow Voices That Use the Internet") }, { open = false; n.changeNetworkVoices(!n.networkVoices) },
+                    trailingIcon = { if (n.networkVoices) Icon(Icons.Filled.Check, null) })
             }
             // sleep timer: pause in 15–60 minutes or at the end of the paper
             HorizontalDivider()
