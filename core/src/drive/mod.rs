@@ -19,11 +19,13 @@ pub mod gdrive;
 pub mod remote;
 pub mod syncer;
 pub mod util;
+pub mod vault;
 
 pub use auth::{is_sign_in_needed, Authenticator, FileTokenStore, MemoryTokenStore, OAuthClient, Scope, TokenStore, Tokens, SIGN_IN_AGAIN};
 pub use gdrive::{is_folder_not_visible, DriveRoot, GoogleDrive, ADOPTION_INCOMPLETE, FOLDER_NOT_VISIBLE};
 pub use remote::{Listing, LocalDirRemote, RemoteFile, RemoteStore};
 pub use syncer::{SyncOptions, SyncReport, SyncStatus, Syncer};
+pub use vault::{SecretRead, SecretVault, VaultTokenStore};
 
 #[cfg(test)]
 mod mock;

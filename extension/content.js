@@ -219,6 +219,19 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...lunta
     <path d="M21 17h11M21 20h11M21 28h11M21 31h9" stroke="#9fb3bb" stroke-width="1.4"/>
     <rect x="20.5" y="22.6" width="12" height="2.8" rx=".6" fill="#f0a64a"/></svg>`;
 
+  // This browser isn't paired with the Lunta app (background.js, pairing.js): a button that opens
+  // the pairing page, and the error with it. `cls`: the panel's own button class.
+  function pairButton(cls) {
+    const b = document.createElement("button");
+    b.className = cls || "btn";
+    b.textContent = "Pair with Lunta";
+    b.title = "Lunta asks each browser to pair once, so only this extension can reach your library";
+    b.onclick = () => {
+      try { chrome.runtime.sendMessage({ type: "pairOpen" }, () => void chrome.runtime.lastError); } catch (_) { /* reload the page */ }
+    };
+    return b;
+  }
+
   // A web page or blog post (no DOI, no citation details): a small panel, opened from the
   // toolbar button, that saves the page as a web page. Lunta reads its title, authors, date and
   // site from the page as shown (also what scripts put in it) and makes the reading view from it.
@@ -290,13 +303,14 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...lunta
         say("Lunta is reading the page…");
         const html = "<!DOCTYPE html>\n" + document.documentElement.outerHTML.replace(/<div id="lunta-ext-root"><\/div>/, "");
         const r = await send({ type: "saveWebPage", url: location.href, title: pageTitle, html });
-        if (r.error) { b.disabled = false; b.textContent = "Save as web page"; say(r.error, true); return; }
+        if (r.error) { b.disabled = false; b.textContent = "Save as web page"; say(r.error, true); if (r.pair) $(".act").replaceChildren(pairButton()); return; }
         say(r.message || "");
         if (r.inLibrary || r.queued) inLibrary(r);
       };
       document.documentElement.appendChild(host);
       send({ type: "status", url: location.href, title: pageTitle }).then((r) => {
         if (r && r.inLibrary) { inLibrary(r); say("Saved in Lunta."); }
+        else if (r && r.pair) { say(r.error, true); $(".act").replaceChildren(pairButton()); }
         else if (r && r.error) say(r.stale ? r.error : "Lunta isn't running. Open it, then try again.", true);
       });
       return $(".card");
@@ -422,7 +436,12 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...lunta
       const next = async () => {
         for (let it = todo.shift(); it; it = todo.shift()) {
           const r = await send({ type: "status", doi: it.meta.doi || "", title: it.meta.title || "" });
-          if (r && r.error) { unreachable = true; todo.length = 0; say(r.stale ? r.error : "Lunta isn't running. Open it to save these results.", true); return; }
+          if (r && r.error) {
+            unreachable = true; todo.length = 0;
+            say(r.stale || r.pair ? r.error : "Lunta isn't running. Open it to save these results.", true);
+            if (r.pair) $(".msg").append(" ", pairButton("btn"));
+            return;
+          }
           known.set(it.key, r && r.inLibrary ? r.id : null);
           mark(it);
         }
@@ -742,9 +761,20 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...lunta
     $(".err").textContent = e || "";
   }
 
+  // an answer with an error: said, and Pair with Lunta in place of Save when that is why
+  function failed(r) {
+    showError(r.error);
+    render();
+    if (r.pair) { unreachable = true; $(".lib").replaceChildren(pairButton()); }
+  }
+
+  // Paired in another tab (or Unpaired in Lunta): asked again when the reader comes back
+  addEventListener("focus", () => { if (unreachable && $(".card").classList.contains("open")) refresh(); });
+
   async function refresh() {
     const r = await send({ type: "status", doi, title });
     unreachable = !!r.error && !r.stale;
+    if (r.pair) { $(".lib").replaceChildren(pairButton()); showError(r.error); return; }
     if (r.error) { $(".lib").textContent = r.stale ? "Reload the page" : "App not running"; showError(r.error); return; }
     state = r;
     showError("");
@@ -756,7 +786,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...lunta
     if (b) { b.disabled = true; b.textContent = "Saving…"; }
     // without a PDF link on the page, Lunta looks for a free copy as it saves
     const r = await send({ type: "save", meta: pdfUrl ? info : { ...info, findPdf: true } });
-    if (r.error) { showError(r.error); render(); return; }
+    if (r.error) { failed(r); return; }
     state = { ...r, pdfSearched: !pdfUrl && !r.hasPdf && !r.queued };
     render();
     if (!state.hasPdf && pdfUrl) savePdf(); // grab the PDF too while we have access
@@ -768,7 +798,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...lunta
     const r = state.inLibrary && state.id
       ? await send({ type: "findPdf", id: state.id, meta: info })
       : await send({ type: "save", meta: { ...info, findPdf: true } });
-    if (r.error) { showError(r.error); render(); return; }
+    if (r.error) { failed(r); return; }
     state = { ...r, pdfSearched: !r.hasPdf && !r.queued };
     showError("");
     render();
@@ -786,7 +816,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...lunta
     if (b) { b.disabled = true; b.textContent = "Downloading…"; }
     if (!state.inLibrary && !state.pendingSave) {
       const s = await send({ type: "save", meta: info });
-      if (s.error) { showError(s.error); render(); return; }
+      if (s.error) { failed(s); return; }
       state = s;
     }
     let msg = { type: "savePdf", id: state.id, pdfUrl, pdfUrls, name: (title || "paper").slice(0, 80) + ".pdf", meta: info };

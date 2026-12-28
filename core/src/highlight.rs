@@ -710,6 +710,55 @@ pub struct AnnotationFilter {
     pub query: Option<String>,
 }
 
+/// A highlight or note of the reader's that matches a citation search (`Library::search_citable_findings`):
+/// shown under its paper in the Word and Google Docs pickers, to open in Lunta or to cite the paper
+/// from. Nothing of it goes into the document.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct CitationFinding {
+    pub annotation_id: String,
+    /// "highlight", "underline" or "note".
+    pub kind: String,
+    /// The marked passage (shortened past 600 characters; "" for a note on the whole paper).
+    pub quote: String,
+    /// The reader's note on it (shortened likewise).
+    pub note: String,
+    pub color: String,
+    /// The paper in the apps at this highlight: `lunta://open?id=…&highlight=…`.
+    pub link: String,
+}
+
+/// A citation search hit: the paper and its highlights and notes that match the search, newest first.
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct CitableHit {
+    pub paper: Paper,
+    pub findings: Vec<CitationFinding>,
+}
+
+/// The finding shown for `a`, or None for what isn't the reader's own mark with words in it
+/// (figure marks, a model's explanations, notes an agent wrote).
+pub fn citation_finding(a: &Annotation) -> Option<CitationFinding> {
+    let kind = match a.kind {
+        AnnotationKind::Highlight => "highlight",
+        AnnotationKind::Underline => "underline",
+        AnnotationKind::Note => "note",
+        _ => return None,
+    };
+    if a.color.eq_ignore_ascii_case("agent") {
+        return None;
+    }
+    let short = |s: &str| {
+        let s = squash(s);
+        if s.chars().count() > 600 { format!("{}…", s.chars().take(600).collect::<String>().trim_end()) } else { s }
+    };
+    let (quote, note) = (short(&a.quote), short(&a.note));
+    if quote.is_empty() && note.is_empty() {
+        return None;
+    }
+    let id: String = a.id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    let link = format!("{}&highlight={id}", crate::outline::paper_link(&a.paper_id));
+    Some(CitationFinding { annotation_id: a.id.clone(), kind: kind.into(), quote, note, color: a.color.clone(), link })
+}
+
 /// Lower-case, diacritic- and punctuation-light text for word matching.
 pub fn matches_query(a: &Annotation, query: &str) -> bool {
     let hay: String = format!("{} {}", a.quote, a.note).chars().flat_map(|c| fold_char(c)).collect();
