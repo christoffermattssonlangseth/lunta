@@ -144,6 +144,15 @@ function search(q) {
       el.querySelector('.m').textContent = LuntaCite.hitMeta(h);
       // a retracted paper (or one with an expression of concern) is picked only once the writer says so
       el.onclick = function () { LuntaCite.togglePick(document, el, h, function () { return picked; }, renderPicked); };
+      // the reader's highlights and notes that match (Cite from a Finding): shown, never inserted
+      LuntaCite.showFindings(document, el, h, {
+        open: function (f, body) { getJSON('/open', body, 8000).catch(fail); },
+        cite: function () {
+          LuntaCite.citeFinding(document, el, h, function () { return picked; }, renderPicked, function () {
+            if (!$('insert').disabled) insertCitation();
+          });
+        }
+      });
       $('results').appendChild(el);
     });
     renderPicked();

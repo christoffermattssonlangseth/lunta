@@ -939,6 +939,44 @@ impl Library {
         v
     }
 
+    /// The citation add-ins' search with the reader's evidence (Cite from a Finding): `search_citable`'s
+    /// papers, each with its highlights and notes that have every word of the query (at most
+    /// `per_paper`, newest first), then the papers not found otherwise whose highlights or notes
+    /// match (newest finding first, at most `limit` of them). Figure marks, model explanations and
+    /// agents' notes are left out; papers in Recently Deleted too.
+    pub fn search_citable_findings(&self, query: String, limit: u32, per_paper: u32) -> Vec<highlight::CitableHit> {
+        let q = query.trim().to_string();
+        if q.is_empty() {
+            return vec![];
+        }
+        let papers = self.search_citable(q.clone(), limit);
+        let mut by_paper: Vec<(String, Vec<highlight::CitationFinding>)> = Vec::new();
+        for a in self.find_annotations(highlight::AnnotationFilter { query: Some(q), ..Default::default() }) {
+            let Some(f) = highlight::citation_finding(&a) else { continue };
+            match by_paper.iter_mut().find(|(p, _)| *p == a.paper_id) {
+                Some((_, v)) => v.push(f),
+                None => by_paper.push((a.paper_id.clone(), vec![f])),
+            }
+        }
+        let per = per_paper.max(1) as usize;
+        let take = |by_paper: &mut Vec<(String, Vec<highlight::CitationFinding>)>, id: &str| -> Vec<highlight::CitationFinding> {
+            by_paper.iter_mut().find(|(p, _)| p == id).map(|(_, v)| std::mem::take(v).into_iter().take(per).collect()).unwrap_or_default()
+        };
+        let mut out: Vec<highlight::CitableHit> = Vec::new();
+        for p in papers {
+            let findings = take(&mut by_paper, &p.id);
+            out.push(highlight::CitableHit { paper: p, findings });
+        }
+        let extra: Vec<String> = by_paper.iter().filter(|(_, v)| !v.is_empty()).map(|(p, _)| p.clone()).take(limit.max(1) as usize).collect();
+        for id in extra {
+            if let Some(p) = self.paper(id.clone()) {
+                let findings = take(&mut by_paper, &id);
+                out.push(highlight::CitableHit { paper: p, findings });
+            }
+        }
+        out
+    }
+
     /// A highlight or note by its id (in any paper).
     pub fn annotation(&self, id: String) -> Option<Annotation> {
         let g = self.inner.lock().unwrap();

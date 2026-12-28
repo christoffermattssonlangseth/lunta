@@ -321,7 +321,7 @@ test('the background script: Google sign-in, the Docs API over fetch, Lunta’s 
   const lunta = fakeLunta(LIB);
   const DOC = 'abcdefghijklmnopqrstuvwxyz0123';
   let consented = false, tokenN = 0, revoked = [], valid = new Set(), luntaRoutes = true;
-  const flows = [], pickers = [];
+  const flows = [], pickers = [], opens = [];
   // drive.file: Google opens for Lunta only the documents given to it in the picker
   const given = new Set();
   let pickerAnswer = (doc) => '#picked=' + doc, viewOnly = false;
@@ -348,6 +348,7 @@ test('the background script: Google sign-in, the Docs API over fetch, Lunta’s 
       if (route === '/status') return json(200, { ok: true, papers: 4, api: 2 });
       if (route.startsWith('/search')) return json(200, [item('a', LIB.a)]);
       if (route === '/bibliography') return json(200, await lunta.bibliography(JSON.parse(init.body)));
+      if (route === '/open') { opens.push(JSON.parse(init.body)); return json(200, { ok: true }); }
     }
     if (url.startsWith('https://oauth2.googleapis.com/revoke')) { revoked.push({ url, method: init.method, type: h['Content-Type'], body: String(init.body || '') }); return json(200, {}); }
     throw new TypeError('fetch failed: ' + url);
@@ -458,6 +459,10 @@ test('the background script: Google sign-in, the Docs API over fetch, Lunta’s 
   a = await ask({ op: 'state', docId: DOC });
   assert.match(a.error, /can’t open this document yet/);
   given.add(DOC);
+  // Open at Highlight (Cite from a Finding): the highlight passed on, with its words; Check Citations' passage without one
+  assert.deepEqual(await ask({ op: 'openPaper', id: 'a', highlight: 'h-1', find: 'Microglia cleared debris' }), { ok: true });
+  assert.deepEqual(await ask({ op: 'openPaper', id: 'a', find: 'chronic lesions' }), { ok: true });
+  assert.deepEqual(opens, [{ id: 'a', find: 'Microglia cleared debris', highlight: 'h-1' }, { id: 'a', find: 'chronic lesions' }]);
   // an older Lunta; not a document id
   luntaRoutes = false;
   assert.match((await ask({ op: 'search', q: 'alpha' })).error, /Update Lunta/);

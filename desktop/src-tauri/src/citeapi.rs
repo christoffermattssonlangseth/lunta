@@ -5,7 +5,9 @@
 //!
 //!   GET  /cite/status                       → {ok, papers, api}
 //!   GET  /cite/search?q=…[&limit=n]         → [item]  (item: id, title, authors, families, year, journal, doi, meta;
-//!                                                       retracted, concern, notice when the checks found one)
+//!                                                       retracted, concern, notice when the checks found one;
+//!                                                       findings: [{id, kind, quote, note, color, link}], the
+//!                                                       reader's highlights and notes that match)
 //!   POST /cite/bibliography {style, ids, papers?}
 //!        → {entries: [item + entry]}; an id the library lacks is formatted from `papers[id]` (the
 //!          details the document keeps) as {fromDocument: true}, or found again by DOI or title
@@ -31,7 +33,8 @@
 //!        → {claim, sentence, context, judged, note, privacy, results: [{id, libraryId?, title, label,
 //!          source, verdict, verdictLabel, byModel, reason, note, evidence, passages}]}: Qwen3 on this
 //!          computer when downloaded (claims.rs sets the hook), else the passages and their word overlap
-//!   POST /cite/open {id, find?} → {ok}: the paper shown, found at those words
+//!   POST /cite/open {id, find?, highlight?} → {ok}: the paper shown, found at those words (here a
+//!        highlight is found by its words, which the add-ins send as `find` too)
 
 use lunta_core::csl::CslCiteItem;
 use lunta_core::model::{CitationStyle, CitedPaper, Paper, PaperFilter, PaperMeta, SortKey};
@@ -56,9 +59,17 @@ pub(crate) fn route(lib: &Library, cache_dir: &str, method: &str, path: &str, qu
             if text.is_empty() {
                 return (200, json!([]));
             }
-            // a pasted DOI, the search's hits, and the software versions kept with them
-            let papers = lib.search_citable(text, limit);
-            (200, Value::Array(papers.iter().take(limit as usize + 10).map(|p| with_notice(lib, item(p), &p.id)).collect()))
+            // a pasted DOI, the search's hits, and the software versions kept with them, each with
+            // the reader's highlights and notes that match; then papers found by those alone
+            let hits = lib.search_citable_findings(text, limit, 3);
+            (200, Value::Array(hits.iter().take(limit as usize + 20).map(|h| {
+                let mut d = with_notice(lib, item(&h.paper), &h.paper.id);
+                if !h.findings.is_empty() {
+                    d["findings"] = Value::Array(h.findings.iter().map(|f| json!({"id": f.annotation_id, "kind": f.kind, "quote": f.quote,
+                        "note": f.note, "color": f.color, "link": f.link})).collect());
+                }
+                d
+            }).collect()))
         }
         ("POST", "/cite/bibliography") => {
             let Some(j) = object(body) else { return error(400, "Expected {style, ids}.") };

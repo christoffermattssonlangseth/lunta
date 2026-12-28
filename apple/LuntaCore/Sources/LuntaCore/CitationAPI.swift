@@ -6,7 +6,9 @@ import Foundation
 //
 //   GET  /api/status                         → {ok, papers, api}
 //   GET  /api/search?q=…[&limit=n]           → [item]   (item: id, title, authors, families, year, journal, doi, meta;
-//                                                         retracted, concern, notice when the checks found one)
+//                                                         retracted, concern, notice when the checks found one;
+//                                                         findings: [{id, kind, quote, note, color, link}], the
+//                                                         reader's highlights and notes that match)
 //   POST /api/bibliography {style, ids, papers?}
 //        → {entries: [item + entry]}; an id the library lacks is formatted from `papers[id]` (the
 //          details the document keeps) as {fromDocument: true}, or found again by DOI or title
@@ -33,7 +35,8 @@ import Foundation
 //          source, verdict, verdictLabel, byModel, reason, note, evidence: [{quote, section, link}],
 //          passages: [{text, section, score, link}]}]}; the on-device model (`judge`) when there is
 //          one, else the passages with their word overlap. Nothing leaves the Mac.
-//   POST /api/open {id, find?} → {ok}: Lunta shows the paper, found at those words (the evidence)
+//   POST /api/open {id, find?, highlight?} → {ok}: Lunta shows the paper, found at those words (the
+//        evidence) or at that highlight of it (a finding)
 //
 // Who may ask: pages from this server, the hosted Word panel, and the Google Docs sidebar (served
 // from *.googleusercontent.com, so it must also present the pairing key). Requests a web page
@@ -156,6 +159,8 @@ public final class CitationAPI: @unchecked Sendable {
     public var judge: (@Sendable (String, String) -> String?)?
     /// Check Citations' "open the paper at this passage": (paper id, words to find, maybe "").
     public var openPaper: (@Sendable (String, String) -> Void)?
+    /// POST /api/open with a highlight of the paper: (paper id, annotation id).
+    public var openHighlight: (@Sendable (String, String) -> Void)?
 
     /// `cacheDir`: where journal styles are kept. `token`: the Google Docs pairing key.
     public init(library: Library?, cacheDir: String, token: String) {
@@ -254,9 +259,14 @@ public final class CitationAPI: @unchecked Sendable {
             let q = (r.query["q"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let limit = min(max(Int(r.query["limit"] ?? "") ?? 30, 1), 50)
             if q.isEmpty { return .json(200, [Any]()) }
-            // a pasted DOI, the search's hits, and the software versions kept with them (core's search_citable)
-            let papers = lib.searchCitable(query: q, limit: UInt32(limit))
-            return .json(200, papers.prefix(limit + 10).map { Self.withNotice(Self.item($0), id: $0.id, lib) })
+            // a pasted DOI, the search's hits, and the software versions kept with them (core's search_citable),
+            // each with the reader's highlights and notes that match; then papers found by those alone
+            let hits = lib.searchCitableFindings(query: q, limit: UInt32(limit), perPaper: 3)
+            return .json(200, hits.prefix(limit + 20).map { h in
+                var d = Self.withNotice(Self.item(h.paper), id: h.paper.id, lib)
+                if !h.findings.isEmpty { d["findings"] = h.findings.map(Self.findingJSON) }
+                return d
+            })
         case ("POST", "/api/bibliography"):
             guard let j = Self.object(r.body), let ids = j["ids"] as? [String], ids.count <= 10_000 else {
                 return .error(400, "Expected {style, ids}.")
@@ -393,7 +403,14 @@ public final class CitationAPI: @unchecked Sendable {
             guard let id = Self.object(r.body)?["id"] as? String, lib.paper(id: id) != nil else {
                 return .error(404, "That paper isn’t in your Lunta library.")
             }
-            openPaper?(id, String(((Self.object(r.body)?["find"] as? String) ?? "").prefix(200)))
+            // `highlight` (Cite from a Finding's Open at Highlight): the reader at that highlight; an
+            // older app ignores it and finds the passage by `find`
+            let j = Self.object(r.body)
+            if let h = j?["highlight"] as? String, !h.isEmpty, lib.annotation(id: h)?.paperId == id, let openHighlight {
+                openHighlight(id, h)
+                return .json(200, ["ok": true])
+            }
+            openPaper?(id, String(((j?["find"] as? String) ?? "").prefix(200)))
             return .json(200, ["ok": true])
         default:
             return .error(404, "Not found.")
@@ -454,6 +471,11 @@ public final class CitationAPI: @unchecked Sendable {
         d["concern"] = level == .concern
         d["notice"] = updatesHeadline(updates: u)
         return d
+    }
+
+    /// A highlight or note under its paper in the pickers (Cite from a Finding): shown, never inserted.
+    static func findingJSON(_ f: CitationFinding) -> [String: Any] {
+        ["id": f.annotationId, "kind": f.kind, "quote": f.quote, "note": f.note, "color": f.color, "link": f.link]
     }
 
     static func candidateJSON(_ c: CitationCandidate) -> [String: Any] {
