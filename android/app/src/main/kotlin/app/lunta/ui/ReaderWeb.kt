@@ -144,11 +144,16 @@ private fun newNonce(): String {
  * The reading view's Content Security Policy (as desktop/src-tauri/src/lib.rs reader_csp): only
  * Lunta's reader scripts run (they carry the nonce; the app's evaluateJavascript runs regardless),
  * never a script, event attribute or javascript: link that came with the paper (an imported EPUB's,
- * markup a converter let through), so the paper can't reach [LuntaBridge] or change a setting. No
- * frames (LuntaNative would be in them too), plugins, workers, forms or <base>.
+ * markup a converter let through), so the paper can't reach [LuntaBridge] or change a setting.
+ * Nothing from the web ([NO_REMOTE]); no frames (LuntaNative would be in them too), plugins,
+ * workers, forms or <base>.
  */
 internal fun readerCsp(nonce: String) =
-    "script-src 'nonce-$nonce' 'unsafe-eval'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'"
+    "script-src 'nonce-$nonce' 'unsafe-eval'; $NO_REMOTE; worker-src 'none'; base-uri 'none'; form-action 'none'"
+
+/** Nothing from the web: images, media, fonts and style sheets only from the book (as core/src/epub.rs NO_REMOTE, also in the page). */
+internal const val NO_REMOTE =
+    "img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-src 'none'; child-src 'none'; object-src 'none'"
 
 /** The policy as a <meta> at the very start of the document's <head> too (before anything of the paper's). */
 internal fun withCspMeta(text: String, nonce: String): String {

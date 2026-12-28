@@ -76,6 +76,9 @@ object Narrator {
     /** The phone's voices for [language] while such a paper plays (the speed menu lists them), and the one used. */
     var systemVoices by mutableStateOf<List<Voice>>(emptyList()); private set
     var systemVoice by mutableStateOf<String?>(null); private set
+    /** The phone's voices that need the internet may be used (they send the text to the speech
+     *  engine's servers). Off unless the user turns it on. */
+    var networkVoices by mutableStateOf(false); private set
     /** The paper whose reader shows the player now (the library's Now Playing bar steps aside for it). */
     var readerPaper by mutableStateOf<String?>(null); private set
     var voiceStatus by mutableStateOf<VoiceStatus?>(null); private set
@@ -116,6 +119,7 @@ object Narrator {
         speed = p.getFloat("narrationSpeed", 1f)
         voice = p.getString("neuralVoice", "af_heart")!!
         nextHighlights = p.getBoolean("listenNextHighlights", false)
+        networkVoices = p.getBoolean("listenNetworkVoices", false)
         natural = NaturalVoice(File(app.noBackupFilesDir, "voice").path)
         // sherpa-onnx comes with the app on Android (scripts/fetch-sherpa-onnx-android.sh)
         natural.setLibraryDir(app.applicationInfo.nativeLibraryDir)
@@ -132,6 +136,7 @@ object Narrator {
      */
     fun start(id: String, paperTitle: String, pageItems: List<NarrationSegment>, fromId: String, recorded: Pair<String, String>?, lang: String = "") {
         stop()
+        startedWith = Started(id, paperTitle, pageItems, recorded, lang)
         paperId = id
         title = paperTitle
         note = null
@@ -143,8 +148,13 @@ object Narrator {
             systemVoices = emptyList()
             systemVoice = null
             if (wanted != "en") {
-                if (systemReady() && useLanguage(wanted)) language = wanted
-                else languageNote = "No ${displayLanguage(wanted)} voice: add one in Settings › Text-to-speech (Google Speech Services)."
+                val found = if (systemReady()) useLanguage(wanted) else VoicePick.Found.None
+                when (found) {
+                    VoicePick.Found.Voice -> language = wanted
+                    VoicePick.Found.OnlineOnly -> languageNote = "The phone's ${displayLanguage(wanted)} voices need the internet, so the paper is read in English. " +
+                        "Download a ${displayLanguage(wanted)} voice in Settings › Text-to-speech (Google Speech Services), or allow voices that use the internet in the speed menu."
+                    VoicePick.Found.None -> languageNote = "No ${displayLanguage(wanted)} voice: add one in Settings › Text-to-speech (Google Speech Services)."
+                }
             }
             if (language == "en" && ttsState == 1) tts?.let { useEnglish(it) }     // after a paper in another language
             if (language != "en") {
@@ -158,7 +168,7 @@ object Narrator {
                 voiceStatus = st
                 mode = if (st.installed) Mode.Natural else Mode.System
                 if (mode == Mode.System) {
-                    note = if (systemReady()) "offer" else "novoice"
+                    note = if (!systemReady()) "novoice" else if (tts?.let { useEnglish(it) } == true) "offer" else "nooffline"
                 } else {
                     launch(synth) { runCatching { natural.prepare(voice) } }
                 }
@@ -166,7 +176,7 @@ object Narrator {
             if (items.isEmpty()) { note = "Nothing to read aloud in this paper."; return@launch }
             setListening?.invoke(true)
             val from = items.indexOfFirst { it.id == fromId }.coerceAtLeast(0)
-            if (note == "novoice") { index = from; refresh(); return@launch }
+            if (note == "novoice" || note == "nooffline") { index = from; refresh(); return@launch }
             play(from)
         }
     }
@@ -229,7 +239,7 @@ object Narrator {
 
     fun resume() {
         if (items.isEmpty()) return
-        if (mode == Mode.System && note == "novoice") return
+        if (mode == Mode.System && (note == "novoice" || note == "nooffline")) return
         when (mode) {
             Mode.Natural -> {
                 val t = track
@@ -575,10 +585,32 @@ object Narrator {
         return ttsState == 1
     }
 
-    private fun useEnglish(t: TextToSpeech) {
+    /** Sets the phone's voice to an English one Listen may use; false if there is none (only voices that need the internet). */
+    private fun useEnglish(t: TextToSpeech): Boolean {
         val ok = t.isLanguageAvailable(Locale.US) >= TextToSpeech.LANG_AVAILABLE
         t.language = if (ok) Locale.US else Locale.ENGLISH
+        val all = facts(t)
+        val v = VoicePick.choose(VoicePick.usable(all.map { it.second }, "en", networkVoices), prefs().getString(voiceKey("en"), null))
+        if (v != null) all.firstOrNull { it.second == v }?.let { runCatching { t.voice = it.first } }
+        return voiceAllowed(t)
     }
+
+    /** The engine's voices with what Listen needs to know of them. */
+    private fun facts(t: TextToSpeech): List<Pair<Voice, VoicePick.Facts>> =
+        runCatching { t.voices?.toList() }.getOrNull().orEmpty().map { it to facts(it) }
+
+    private fun facts(v: Voice) = VoicePick.Facts(
+        name = v.name,
+        language = v.locale.language,
+        country = v.locale.country,
+        network = v.isNetworkConnectionRequired,
+        installed = TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in v.features.orEmpty(),
+        quality = v.quality,
+    )
+
+    /** Whether the voice the engine will speak with now may be used (see VoicePick.mayUse). */
+    private fun voiceAllowed(t: TextToSpeech): Boolean =
+        VoicePick.mayUse(runCatching { t.voice }.getOrNull()?.let { facts(it) }, networkVoices)
 
     /** The language a page's `<html lang>` names, as two letters ("sv-SE" → "sv"); English when unknown. */
     private fun languageCode(tag: String): String {
@@ -593,26 +625,38 @@ object Narrator {
     private fun voiceKey(lang: String) = if (lang == "en") "narrationVoice" else "narrationVoice.$lang"
 
     /** Sets the phone's voice to [code]'s (the one picked for it before, or the best: its home region,
-     *  on the phone, highest quality); false if the phone has no voice for it. */
-    private fun useLanguage(code: String): Boolean {
-        val t = tts ?: return false
-        val region = mapOf("sv" to "SE", "da" to "DK", "nb" to "NO", "en" to "US")[code] ?: code.uppercase(Locale.ROOT)
+     *  on the phone, highest quality). Voices that need the internet only if they are allowed. */
+    private fun useLanguage(code: String): VoicePick.Found {
+        val t = tts ?: return VoicePick.Found.None
+        val region = VoicePick.homeRegion(code)
         val home = runCatching { Locale.Builder().setLanguage(code).setRegion(region).build() }.getOrElse { Locale.Builder().setLanguage(code).build() }
         val avail = t.isLanguageAvailable(home)
-        if (avail < TextToSpeech.LANG_AVAILABLE) return false
-        val codes = if (code == "nb") setOf("nb", "no") else setOf(code)
-        val list = runCatching { t.voices?.toList() }.getOrNull().orEmpty()
-            .filter { v -> v.locale.language in codes && TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in v.features }
-            .sortedWith(compareByDescending<Voice> { it.locale.country == region }
-                .thenByDescending { !it.isNetworkConnectionRequired }
-                .thenByDescending { it.quality })
-        systemVoices = list
-        val saved = prefs().getString(voiceKey(code), null)
-        val v = list.firstOrNull { it.name == saved } ?: list.firstOrNull()
-        if (v != null) t.voice = v else t.language = home
+        if (avail < TextToSpeech.LANG_AVAILABLE) return VoicePick.Found.None
+        val all = facts(t)
+        val found = VoicePick.found(all.map { it.second }, code, networkVoices)
+        if (found != VoicePick.Found.Voice) return found
+        val usable = VoicePick.usable(all.map { it.second }, code, networkVoices)
+        systemVoices = usable.mapNotNull { f -> all.firstOrNull { it.second == f }?.first }
+        val v = VoicePick.choose(usable, prefs().getString(voiceKey(code), null))
+        all.firstOrNull { it.second == v }?.let { runCatching { t.voice = it.first } }
         systemVoice = v?.name
-        return true
+        if (!voiceAllowed(t)) { systemVoices = emptyList(); systemVoice = null; return VoicePick.Found.OnlineOnly }
+        return VoicePick.Found.Voice
     }
+
+    /** Allows or refuses the phone's voices that need the internet; a paper being read starts over with the choice. */
+    fun changeNetworkVoices(on: Boolean) {
+        networkVoices = on
+        prefs().edit { putBoolean("listenNetworkVoices", on) }
+        val s = startedWith ?: return
+        if (items.isEmpty()) return
+        val at = items.getOrNull(index)?.id ?: ""
+        start(s.id, s.title, s.pageItems, at, s.recorded, s.lang)
+    }
+
+    /** What the paper being read was started with, to start it over when the voice choice changes. */
+    private class Started(val id: String, val title: String, val pageItems: List<NarrationSegment>, val recorded: Pair<String, String>?, val lang: String)
+    private var startedWith: Started? = null
 
     /** Picks the phone's voice for the paper's language (remembered for that language). */
     fun changeSystemVoice(name: String) {
@@ -626,6 +670,17 @@ object Narrator {
     private fun speakSystem() {
         val it = items.getOrNull(index) ?: return
         val t = tts ?: return
+        // the voice the engine will speak with, checked each time: it may have changed under us
+        // (Settings › Text-to-speech, an engine update) to one that needs the internet
+        if (!voiceAllowed(t)) {
+            playing = false
+            utterance = null
+            t.stop()
+            unfocus(keep = true)
+            note = "nooffline"
+            refresh()
+            return
+        }
         t.setSpeechRate(speed)
         val id = "u${++utteranceSeq}"
         utterance = id

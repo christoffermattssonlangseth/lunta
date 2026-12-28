@@ -92,6 +92,9 @@ pub struct BibSync {
     pub retracted: Vec<FlaggedKey>,
     /// Expressions of concern and corrections.
     pub other_notices: Vec<FlaggedKey>,
+    /// Cited keys not fixed yet in the library (they could still change when details are
+    /// edited): `Library::fix_cite_keys` fixes them; this doesn't.
+    pub keys_not_fixed: Vec<String>,
 }
 
 /// What a .bib entry says the work is.
@@ -279,8 +282,8 @@ impl Library {
     }
 
     /// The bibliography for the keys a draft cites (see the module's notes). `bib`: the project's
-    /// .bib text ("" when there is none); `csl`: CSL-JSON instead of BibTeX. Fixes the cited
-    /// papers' citation keys (as `cite` does), so they stay what the draft uses.
+    /// .bib text ("" when there is none); `csl`: CSL-JSON instead of BibTeX. Writes nothing: the
+    /// keys are as they are now, those not fixed yet listed in `keys_not_fixed`.
     pub fn sync_bibliography(&self, keys: &[String], bib: &str, csl: bool) -> BibSync {
         let keys = unique(keys.iter().cloned());
         let entries = if bib.trim().is_empty() { vec![] } else { parse_bibtex_raw(bib) };
@@ -322,8 +325,9 @@ impl Library {
         }
         let cited: HashSet<String> = keys.iter().map(|k| k.to_lowercase()).collect();
         out.unused = unique(entries.iter().filter(|e| !cited.contains(&e.key.to_lowercase())).map(|e| e.key.clone()));
+        let unfixed = self.unfixed_cite_keys(&ids);
+        out.keys_not_fixed = ids.iter().filter(|i| unfixed.contains(i)).filter_map(|i| self.paper(i.clone())).map(|p| p.cite_key).collect();
         out.bibliography = if csl {
-            let _ = self.cite_keys(ids.clone());
             let mut items: Vec<serde_json::Value> = ids.iter().filter_map(|i| self.paper(i.clone())).map(|p| crate::csl::csl_json(&p, &p.cite_key)).collect();
             for e in &kept {
                 let meta = crate::import::entry_from_bib(&e.kind, &e.fields).meta;
@@ -331,7 +335,7 @@ impl Library {
             }
             serde_json::to_string_pretty(&items).unwrap_or_default()
         } else {
-            let mut s = if ids.is_empty() { String::new() } else { self.export_bibtex(ids) };
+            let mut s = if ids.is_empty() { String::new() } else { self.bibtex_preview(ids) };
             for e in &kept {
                 if !s.is_empty() && !s.ends_with("\n\n") {
                     s.push_str(if s.ends_with('\n') { "\n" } else { "\n\n" });

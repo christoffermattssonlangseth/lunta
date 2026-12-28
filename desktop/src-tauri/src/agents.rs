@@ -265,6 +265,29 @@ fn set(id: &str, on: bool) -> Result<String, String> {
     Ok(if on { format!("Restart {name} to load Lunta.") } else { String::new() })
 }
 
+/// The folders agents may have manuscripts read from (core/src/agent_folders.rs).
+#[tauri::command]
+pub fn agents_folders() -> Vec<String> {
+    lunta_core::agent_folders::read_list(&lunta_core::agent_folders::folders_file()).iter().map(|p| p.to_string_lossy().to_string()).collect()
+}
+
+/// Approves a folder for agents (never the library's, or one inside it); the list after.
+#[tauri::command]
+pub fn agents_add_folder(dir: String) -> Result<Vec<String>, String> {
+    use lunta_core::agent_folders as af;
+    // the library this app has open, as it told the agent (agent_home.rs)
+    let root = std::fs::read_to_string(lunta_core::agent_home::library_root_file()).map(|s| PathBuf::from(s.trim())).unwrap_or_default();
+    let l = af::add_folder(&af::folders_file(), Path::new(&dir), &af::always_refused(&root))?;
+    Ok(l.iter().map(|p| p.to_string_lossy().to_string()).collect())
+}
+
+#[tauri::command]
+pub fn agents_remove_folder(dir: String) -> Result<Vec<String>, String> {
+    use lunta_core::agent_folders as af;
+    let l = af::remove_folder(&af::folders_file(), Path::new(&dir))?;
+    Ok(l.iter().map(|p| p.to_string_lossy().to_string()).collect())
+}
+
 /// Linux: links the server into ~/.local/bin as `lunta` (the command-line tool).
 #[tauri::command]
 pub fn agents_install_cli() -> Result<String, String> {

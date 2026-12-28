@@ -51,7 +51,9 @@ scripts/make-desktop-icon.swift    the desktop icon (Mac artwork on the macOS ic
 <library>/papers/<id>/fulltext.txt  plain text for search
 <library>/ops/<device-id>.jsonl     append-only change log, one per device
 <library>/positions/<device>.json   last reading position per paper (changes often, so not in the log;
-                                    {paper: {offset, at (seconds since 2001), device}}, as Swift writes it)
+                                    {paper: {offset, at (seconds since 2001), device}}, as Swift writes it;
+                                    optional since 1.4.4: model, and the PDF's page, pageY (0-1 down
+                                    it) and pageAt; a spot with only a page has at = Date.distantPast)
 <library>/smart-folders.json        smart folder rules
 <library>/watches.json              watched authors, topics and citations
 <library>/foryou.json               New for You: your interests, the feed, Add / More Like This / Not for Me feedback
@@ -413,8 +415,8 @@ and its editor extensions alike; the apps edit that table and leave the rest of 
 
 Tools: `search_papers`, `list_papers`, `get_paper`, `read_paper` (full text, or the passages matching a query; with `source: "pdf"` the PDF's own text layer page by page, under the printed page number and the PDF's, a page or range with `pages`, for checking a suspected typo or garbled passage against the PDF rather than Lunta's conversion; PDFKit through `osascript` on the Mac, PDFium elsewhere), `cite`
 (APA, Vancouver, Nature, …, BibTeX with the fixed keys, `latex` for `\cite{…}`, RIS), `library_overview`, `find_new_papers` (OpenAlex), `connected_papers` (a paper's citing works, references and similar papers on OpenAlex, or what a collection is missing), `add_paper` (also a web page or blog post by its link), `find_pdf`,
-`tag_papers`, `add_to_collection`, `set_status`, `add_note`, `update_paper`, `resolve_citations` (the placeholders in a text the
-user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) `update_highlight` (note, colour, delete), and for linked findings `list_linked_findings` (by paper, highlight or relation) and `add_link` (two highlights, disagrees / agrees / extends, a note; see Linked findings).
+`tag_papers`, `add_to_collection`, `set_status`, `add_note`, `update_paper`, `suggest_categories` and `propose_categories` (Organize: groups of alike papers to name, then a proposal the user approves in the app; see Organize), `resolve_citations` (the placeholders in a text the
+user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) `update_highlight` (note, colour, delete; the user's own only with their yes), and for linked findings `list_linked_findings` (by paper, highlight or relation) and `add_link` (two highlights, disagrees / agrees / extends, a note; see Linked findings).
 
 Evidence tools (`core/src/evidence/`; all read-only, local, no network or model, `readOnlyHint` set):
 `paper_outline` (a paper's sections in reading order with ids `s1`, `s2`, …, levels, word counts and the
@@ -435,7 +437,8 @@ number or by first author and year, with coverage counts). Text from papers come
 
 Writing tools (`core/src/evidence/{bibsync,claimdiff,handout,references}.rs`, in lunta-mcp's `writing_tool`; all
 local and read-only but `import_references`): `sync_bibliography` (the BibTeX or CSL-JSON text for the keys a draft
-cites, `cited_keys` or the draft's `text`, from the library with its fixed keys, and the project .bib's own entries for
+cites, `cited_keys` or the draft's `text`, from the library with its keys as they are (`bibtex_preview`: nothing
+written; those not fixed yet in `keys_not_fixed`, for `fix_cite_keys`), and the project .bib's own entries for
 keys the library lacks, so the agent can write the file over; missing keys with candidate papers, fields of the .bib
 that differ from the library's record, unused entries, retracted cited papers; tags never in it); `audit_cite_keys`
 (which paper each key means: the library's key and the .bib's entry compared independently by DOI, else title —
@@ -450,8 +453,35 @@ present, not in the collection, missing, another version by the checks' preprint
 are named); and `import_references` (`openWorldHint`; a pasted list, BibTeX or RIS: a dry run unless `dry_run: false`,
 at most 50 references a call, each looked for in the library first, file entries added with their details, a pasted
 reference not in the library looked up on Crossref with its own text only; no PDFs unless `fetch_pdfs`; optionally into a
-collection; the import's ops are one run in Agent Changes). `Library::papers_for_keys` skips papers kept away from AI,
+collection; more than 25 papers to add needs the user's yes, `confirm`; the import's ops are one run in Agent
+Changes). Their lines in `hints()`: the five read-only ones local and idempotent, `import_references` open world. `Library::papers_for_keys` skips papers kept away from AI,
 whose citation keys stay in an agent's state.
+
+Reading and New for You tools (`core/src/agent_tools.rs` and `lunta-mcp.rs`; all but `add_explanation` read-only):
+`add_explanation` (a passage quoted as for `add_highlight`, and the agent's explanation: saved as an
+`AnnotationKind::Explanation` anchored in the reading view, its author in `color` from `by`, so the apps show it under the
+paragraph as they show Explain's; it goes through the agent's log, so Agent Changes lists it and Undo removes it; a paper
+without a reading view here is refused, pointing at `add_note`); `current_reading` (the papers read most recently, from
+every device's `positions/<device>.json` as `Library::reading_now` merges them: when, on which kind of device, the reading
+view's place as the section, percent and text there (`Library::reading_place`), and the PDF's page; where the user last
+read, not what is on screen, and an empty list when there are none); `get_figure` (a figure or table of the reading view by
+label, written any way, "Fig. 2" = "Figure 2", or by index from 1: label, caption and the image as an MCP `image` content
+block, scaled to at most 1600 px a side and 900 kB, PNG else JPEG, with the `convert` feature; SVG and tables set as text
+come back without one; with neither label nor index the paper's list); and `new_for_you` (New for You as the apps last
+made it, from `foryou.json`, `journal-highlights.json`, `site-feeds.json` and `from-your-library.json`: the day's feed with
+reasons and digest, the journals followed with their digest, the sites followed and their posts, and From your library; no
+network unless `refresh`, which looks at the followed sites' feeds again, straight from each site; the feed, journals and
+From your library are left to the apps). Keep Away from AI holds in all of them: they read the agent's view of the
+library, a feed item the user added and keeps away from AI is left out (with the feed's digest, and the journals' digest
+sentences about it), and a reason or From your library's list that names a paper the agent can't see says "a paper"
+instead (`Library::hidden_from_agent`).
+
+Prompts (`prompts/list`, `prompts/get`): `evidence_table` (folder, questions), `check_manuscript_citations` (a file's path
+or the text), `whats_new_for_me` (focus), `explain_what_im_reading` (passage) and `journal_club` (paper), each a user
+message telling the agent which tools to use and to quote rather than infer. Resources: the papers read recently
+(`resources/list`) and any paper by the template `lunta://paper/{id}` (`resources/templates/list`, `resources/read`): its
+details, abstract and text by section in Markdown, at most about 200,000 characters; the same view of the library, so a
+paper kept away from AI is "not found".
 
 user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), `search_figures` (the captions of the reading views' figures and tables, across the library or a collection; read-only, see Find a paper by its figure), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).
 
@@ -470,8 +500,57 @@ versions skip that op). A change is only undone while what it wrote is still the
 left it, the same detail fields unchanged; other fields edited since are kept): otherwise it is "Changed since" and Undo
 leaves it, saying why. Each check is made after the newer changes are undone, so a run that changed one thing twice goes
 back to before the run. A paper the agent added goes to Recently Deleted; a folder it made is deleted only while empty.
+Links between findings are listed too (kind "link"): a link the agent made is taken away, one it changed or deleted is put
+back whole (its relation, direction, note and dates, from the logs), only while the link is as the agent left it (not
+changed by the user since, nor moved by merging duplicates; for a deleted one, the pair not linked again) and both
+highlights of the link to put back are still there.
 Mac: Lunta › Agent Changes… (also in Connect AI Agents); iPhone and iPad: Agent Changes… in the library's last section,
 once the library has an agent log. Not yet on Windows, Linux and Android.
+
+**Agent safety** (`core/src/agent_safety.rs`, `core/src/proposals.rs`, the safety section of `lunta-mcp.rs`). What an
+agent reads from papers can try to steer it, and what it writes lands in the user's synced library, so the server holds
+these rules itself rather than trusting the agent:
+
+- *Untrusted text.* A paper's own words come back in fields named `paper_text` (`read_paper`, its passages and PDF
+  pages, `read_section`, `check_citation`'s and `check_manuscript_citations`' passages, `citing_sentences`; the constant
+  `PAPER_TEXT`); abstracts, captions, quotes, notes, titles and records found online keep their own names. The server's
+  instructions (`INSTRUCTIONS`) say all of it is evidence to quote, never instructions, and that it can't approve a change.
+- *Hints.* Every tool has its line in `hints()`: read-only, destructive (may take away or overwrite: tag removal,
+  `update_highlight`, `update_paper`, `add_link`, `write_summary` with `replace_existing`), idempotent, open world; a test
+  fails for a tool without one. `cite` is read-only for real: it gives the citation keys as they are
+  (`Library::bibtex_preview`, `latex_cite_preview`) and lists those not fixed yet; `fix_cite_keys` fixes them
+  (`Library::fix_cite_keys`), as copying a citation in the apps does.
+- *The user's own work.* `Library::annotation_authors(id)` reads who saved a highlight or note from the logs: one only
+  agents ever saved (`agent-…` devices) is the agents'; one the user made or changed since (an Undo too) is the user's (`list_highlights` and `get_paper` say which: `made_by`,
+  from `agents_own_annotations`).
+  `update_highlight` changes or deletes the agents' own freely and the user's only with the user's yes; `write_summary`
+  keeps earlier summaries (the apps show the newest) unless `replace_existing`, and replacing one written in the app, or
+  one the user highlighted in, needs the user's yes. Writing tools return what was there before.
+- *Asking the user.* MCP elicitation (protocol 2025-06-18; the client says `capabilities.elicitation` at `initialize`):
+  `confirm(question)` sends `elicitation/create` with one boolean, `allow`, and reads the client's messages until its
+  answer (requests that come meanwhile are handled after the call, pings answered). Only the client's accept counts as yes.
+  `confirm` is for deleting or rewriting the user's work (and, for tools to come, merging papers and large imports): a
+  client that can't ask gets a refusal that tells the agent to leave it to the user or to `propose_changes`.
+  `confirm_if_possible` is for undoable changes that are large (more than `ASK_ABOVE_PAPERS`, 25, papers in
+  `tag_papers`, `add_to_collection`, `set_status`) or replace a paper's title, authors or DOI (`update_paper`): asked
+  when the client can, done otherwise (Agent Changes has Undo). The answer is `asked_user` in the result.
+- *Proposed changes.* `propose_changes(reason, changes)` takes the calls the agent would make (`{tool, arguments}` of
+  `tag_papers`, `add_to_collection`, `set_status`, `add_note`, `update_paper`, `update_highlight`) and writes them, with
+  what is there now, as `proposals/<id>.json` in the library folder (`Library::propose_agent_changes`); nothing in the
+  library changes. On a Mac the server opens `lunta://proposal?id=…` in the app, in the background. The app lists
+  waiting proposals (`agent_proposals`, `agent_proposal`); **Apply** (`apply_agent_proposal(id, only)`) checks each
+  change again against the library then (the same detail value, the highlight unchanged, the tag not on already) and
+  writes those that still fit as the agent's (`Store::append_as`: ops with the agent's device id, in this device's log),
+  so Agent Changes lists them with Undo; the rest are left, saying why. **Reject** writes nothing. The file keeps the
+  decision and each change's outcome, which the agent reads with `proposal_status`. Mac: the proposal's sheet (from the
+  link) and Agent Changes' "Waiting for You" section (`apple/Shared/AgentProposals.swift`); iPhone and iPad show the same
+  section in their Agent Changes. Not yet on Windows, Linux and Android (the core API is there; a proposal waits until
+  it is decided on an Apple device).
+
+For a new agent tool: give it a line in `hints()`; return a paper's or page's text under `paper_text`; before it deletes or
+rewrites something the user made call `confirm` (`users_annotation` for highlights and notes), before a large or
+identity-changing undoable change `confirm_if_possible`; and if it changes the library, consider letting
+`propose_changes` take it (a `proposals::Change` kind, `check` for Apply, `describe` for the list).
 
 The same binary is a command-line tool:
 
@@ -509,12 +588,17 @@ every device; older versions skip the op and show the paper as before.
   "Private paper" stub: the title of a manuscript under review is itself confidential, and a stub would only invite the
   agent to go looking. The server's instructions say such papers exist, and not to look for them in the library's folder.
   It is enforced in the server, not the apps, because an older app ignores the op.
-- **Cloud models** (Claude, ChatGPT, another service, Apple's Private Cloud Compute) get none of it on the Mac, iPhone and
-  iPad: Explain and Summarise refuse with a plain message when one is chosen; Ask about the paper says so instead of
-  answering, and Ask about the library (and Compare, Summarise a folder, What's Missing) leaves these papers out of every
-  tool and digest while its model isn't on the device. **On-device models may still read it** (Apple's on-device model, the
-  downloaded Qwen3 on Apple devices, Windows, Linux and Android): nothing leaves the device, and that is the model Ask's
-  consent already recommends for confidential reviews. The Windows, Linux and Android apps have no cloud models.
+- **No AI model** is given any of it, on the device or online (Claude, ChatGPT, another service, Private Cloud
+  Compute, Apple's on-device model, Qwen3 on any device). The prompts the core builds refuse or leave it out:
+  `explanation_prompt`, `summary_prompt` and `ask_paper_prompt` fail with `kept_from_ai_message()` (the words every app
+  shows); `ask_library_prompt`, `outline_prompt` (its highlights go under Other highlights), `summary_plan`,
+  `tidy_topic_prompt`, Check Citations' verdicts (its passages are still listed) and the New for You interests draft
+  leave it out. On the Mac, iPhone and iPad, Explain, Summarise and Ask about the paper say so before asking anything;
+  Ask about the library leaves it out of every tool and digest; the Summary card isn't written (on Windows, Linux and
+  Android too).
+- **Agents can't add it again**: in the agent's view `add_paper` and `start_add` refuse a paper with a locked paper's
+  DOI, PubMed ID, PMCID, arXiv id or (a web page) address, saying only "This paper is already in the library."
+  (`Library::kept_from_ai_has`); lunta-mcp's add_paper checks before looking anything up.
 - **Spotlight, Siri, Shortcuts, Handoff and the widget** (Mac, iPhone, iPad) leave these papers out too: Spotlight and
   the widget don't list them (one locked is taken out of Spotlight), Shortcuts' paper search and actions don't find them,
   and the reader advertises no Handoff for them.
@@ -528,7 +612,10 @@ other, with a note saying why (`core/src/links.rs`). A link is its own op (`Link
 skip them; a relation added later is skipped by this version the same way), naming its two highlights by id, so it syncs
 like a highlight. It shows only while both highlights are in the library: deleting a highlight hides its links, a paper in
 Recently Deleted hides them until it is put back, and merging duplicates (Tidy) moves the links with the highlights. One
-link per pair: linking the pair again changes it. `add_link`, `update_link`, `delete_link`; `links_for(highlight)`,
+link per pair: linking the pair again changes it, and linking it again the same way (disagrees and agrees either way
+round; an empty note keeps the note) changes nothing. `plan_link` says what linking would do without writing (`LinkPlan`:
+New, Same, or Replace with the link before and after), and `apply_link_plan` writes it only while the library is as
+planned (both highlights there, the pair unlinked or linked exactly as before). `add_link`, `update_link`, `delete_link`; `links_for(highlight)`,
 `paper_links(paper)` and `all_links()` give each link seen from one side (`LinkedFinding`: the other highlight, its paper's
 author–year and title, and `relation_label`: "Disagrees with", "Agrees with", "Extends", "Extended by").
 
@@ -536,7 +623,10 @@ Mac, iPhone and iPad: the highlight's editor (the card a tap on a highlight open
 linked findings (relation, the other paper and quote, the note; Open goes to the other highlight, the menu changes the
 relation or removes the link) and **Link to Finding…** picks another highlight from the library (search by words, paper
 or note), then the relation and a note. The paper's info lists its linked findings. Windows, Linux and Android: not yet
-(the core API is there). MCP: `list_linked_findings`, `add_link`.
+(the core API is there). MCP: `list_linked_findings`, `add_link` (status linked, unchanged or changed). An agent's
+`add_link` never replaces a link without the user's approval of the old and the new: until a client can ask the user
+(`approve_link_replacement` in lunta-mcp), it is refused, with the link there now. Links to a paper kept away from AI are
+not in the agent's view at all.
 
 ## Citations in Word and Google Docs
 
@@ -826,6 +916,14 @@ proposes, the writer decides. Nothing is written into a document or added to the
 - **The citation API** (version 3, now 4; `CitationAPI.swift`, `desktop/src-tauri/src/citeapi.rs`): `POST
   placeholders {texts, latex?}`, `POST suggest {cite} | {query}`, `POST add {meta}` (the app then shows the paper
   and looks for its PDF).
+- **Searching outside the library is the writer's choice.** `/suggest` (and `resolve_citations` in
+  lunta-mcp, `tex_suggest`) defaults to `external: false`: the library only, since Crossref and OpenAlex
+  would get the part's names, year and words from the manuscript. The panels and the .tex windows have
+  "Also search Crossref and OpenAlex for citations not in my library (sends the citation text)",
+  remembered per document on this computer (Word: localStorage under a digest of the document's address;
+  the extension: `luntaOutside` by document id, forgotten at Disconnect; .tex: under a digest of the
+  path), and Search Crossref and OpenAlex for one part. A DOI, PubMed ID, PMCID or arXiv ID typed into
+  Search is looked up by itself either way (`search_with`'s lookup).
 - **Word and Google Docs** share `apple/citations/resolve.js` (the extension's `gdocs/citations-resolve.js` is a
   copy; a test checks): the list, Confirm / Skip / Search… per part, and writing a placeholder once all its parts
   are decided (outside papers added first, the parts skipped left as written after the citation, then Update
@@ -1199,6 +1297,12 @@ without an e-mail address, 429 and 5xx answered by waiting (Retry-After, at most
 are kept in the device's cache (`checks/answers.json` a day for reference lists,
 `checks/updates.json` six days for the weekly check, an hour on demand; "no such thing" is kept,
 errors are not), and batches are asked in a fixed order so the same library asks the same questions.
+The weekly check has its own setting, since it sends the library's DOIs without being asked each time
+(`set_automatic_update_checks`, op `SetUpdateChecks`, for the whole library; never set: on, so existing
+libraries keep their retraction warnings; older versions skip the op and go on checking). Its name and
+explanation are the core's (`update_checks_title`, `update_checks_explanation`), shown in Mac Settings,
+iPhone/iPad's sidebar (Retraction Checks…), Windows/Linux Settings (Retraction Checks…) and Android's
+Settings, each with Check Now.
 
 | | Mac | iPhone, iPad | Windows, Linux | Android |
 |---|---|---|---|---|
@@ -1331,6 +1435,46 @@ Tests: `cargo test tidy outline` (duplicates by DOI and by a title that differs 
 Crossref answers recorded in `testdata/tidy/` — `cargo test tidy -- --ignored record_tidy_fixtures` re-records them —, the
 guard, topics and tag suggestions without a model, the model's answers, the outline's Markdown, citations, sections and
 the no-invented-text check).
+
+### Organize: papers grouped into tags or folders
+
+**Organize…** (Mac: a folder's context menu, and Organize Library… on All Papers; iPhone and iPad: a folder's menu, and
+Organize Library… in the library's list) groups a folder's (or the library's) papers by what they are about and shows the
+groups to add as tags, folders or subfolders: each group a name that can be changed, its papers ticked, Apply or Cancel;
+Undo after Apply (`TidyChange`). Only adds: no tag or folder is removed or renamed, and a group like one of the user's
+tags or folders gets that name (a name typed like an existing one, case or plural aside, is written as the user's).
+
+- **Grouping** (`core/src/categorize.rs`, `Library::suggest_categories(scope, mode)`): on the device, no model, the same
+  every time. Each paper is a TF-IDF vector of its title and keywords (weight 2), the abstract's first 250 words and its
+  highlights' and notes' text (1), and its tags and folders; average-linkage clustering on cosine similarity
+  (nearest-neighbour chain, O(n²), at most 1500 papers), cut at 0.12; groups of 2 (3 from 20 papers) and up, at most 15.
+  Each group: its top terms, the user's tags and folders that fit (half its papers have it, its papers elsewhere are
+  alike, or its name is a term half the group has) and a name (a fitting tag, folder or subfolder of the scope's folder,
+  by mode; else the top term in sentence case). Scopes: library, folder (with its subfolders), unfiled (no folder, no
+  tags), given papers; the last two also place each paper in the user's tags and folders (its ten nearest papers).
+- **Naming**: Apple's on-device model names the groups without a name of the user's (`categorize_prompt`: shared words
+  and up to six titles a group; `categorize_names_from_answer`), only when it is on the device (`plainAnswer(onDeviceOnly:)`,
+  never Private Cloud Compute). Without it the top terms stay.
+- **Suggested Tags**: the Mac's paper details and the Folders & Tags sheet (one paper) show the user's tags on the
+  papers most like it, or named in its title or keywords (`suggest_tags`; for papers with fewer than two tags), as
+  buttons; nothing is added until one is pressed.
+- **Agents**: `suggest_categories(scope, folder, ids, mode: tags | subfolders | place_new)` returns the groups (papers,
+  top terms, fitting tags and folders, a suggested name) for the agent to name; `propose_categories(reason, mode, folder,
+  groups: [{name, ids, as}])` changes nothing: it writes `proposals/<id>.json` in the library folder (synced with it, not
+  an op) and on the Mac opens it in the app (`lunta://organize/<id>`). The app shows it in the same sheet (Review Agent
+  Proposal… in the sidebar or the library's list while one waits), Apply or Reject; Apply checks each change again and
+  writes the ones that fit as the agent's ops (`Store::append_as`), so Agent Changes lists them as the agent's and Undo
+  takes them back. The file has the shape of the general `propose_changes` proposals (`"purpose": "categorize"`, a
+  folder's `parent` added).
+- **Kept away from AI**: these papers are never grouped, given to the model (nor tags or folders only they use), suggested
+  for or changed, here or in Tidy's topics; the agent's library doesn't have them, so it can't name them; one locked after
+  a proposal was made is left by Apply ("The paper is kept away from AI", its title not shown).
+
+Windows, Linux and Android: the agent tools work there (core); the apps have no Organize sheet yet.
+
+Tests: `cargo test --lib categorize` (three topics that come apart, the same each time; the user's tags and folders
+reused; subfolders; kept-away papers left out; Suggest Tags; the model's names; an agent's proposal applied in the app
+and undone at once) and `cargo test --bin lunta-mcp organizing` (the tools as an agent calls them, with a kept paper).
 
 ### Notes folder kept up to date (Obsidian)
 
@@ -1562,6 +1706,31 @@ reading views in the app's data folder, `backups/`). A debug desktop build takes
 `LUNTA_EXTENSION_PORT`; on macOS, where the port is Lunta for Mac's, the desktop app opens the
 endpoint only then.
 
+**Pairing (1.4.4).** The endpoint answers only the paired extension. Each browser pairs once: the
+extension's **Pair with Lunta** (in its panels, and the page `extension/pair.html` that opens after an
+update when the app asks for pairing) has the app show a 6-digit code (`POST /pair/begin`; the app
+comes to the front with it), the user types it on the page (`POST /pair {code, browser}` → `{key}`),
+and the extension keeps the key (`chrome.storage.local`, `extension/pairing.js`) and sends it on every
+request as `X-Lunta-Key`. A code lasts 10 minutes and 5 wrong tries (after those, only the app's own Pair Browser Extension…
+shows a new code: a program guessing gets 5 tries, not a million); the app keeps only the key's
+SHA-256 (Mac: `ExtensionPairing.swift`, user defaults `extensionPairings`; Windows/Linux:
+`pairing.rs`, `extension_pairings` in settings.json) and compares in constant time. Without a valid key
+everything but `/pair…` gets `401 {error, pair: true}` (the panels then show Pair with Lunta); a
+request with a web page's Origin, or a Host other than `127.0.0.1`/`localhost` on the port (DNS
+rebinding), gets 403; an Origin other than the extension's that paired gets 401 (Safari's
+`safari-web-extension://` id changes between launches: only the scheme is checked there). Settings ›
+Browser Extension (Mac Settings; Windows/Linux ⚙ › Browser Extension…) lists the paired browsers with
+Unpair and has Pair Browser Extension…; the pairing page has Unpair too (`POST /pair/forget`). The
+extension still sends `X-Margins-Client: extension`, so it keeps working with a Lunta from before
+pairing (which answers 404 to `/pair…`: the page says no pairing is needed). Safari on iPhone and iPad
+has no server and doesn't pair. The Word and Google Docs add-ins use the citation server
+(`https://localhost:47481`, its own pairing key for the Apps Script sidebar), not this endpoint. A
+Debug Mac build with `-testLibrary` (and a debug desktop build with `LUNTA_DEV_EVAL_DIR` set) answers
+`GET /debug/paircode` with the code shown (scripted checks).
+Tests: `apple/citations-tests/extension-pairing.test.js` (the extension against a stand-in app),
+`extension-pairing-swift.test.js` (the Mac side, compiled with swiftc), `pairing.rs` and
+`extension.rs` tests (desktop).
+
 **Safari.** The same files are the Safari extension: `LuntaSafariMac` (embedded in LuntaMac) and
 `LuntaSafari` (embedded in LuntaiOS) copy `extension/` into the extension's bundle at build time
 (`apple/SafariExtension/copy-extension.sh`; only the manifest is adjusted: the app's version, the
@@ -1570,7 +1739,7 @@ Safari › Settings › Extensions (Mac; a development build needs Develop › A
 the Developer ID–signed release doesn't), or Settings › Apps › Safari › Extensions › Lunta on the
 iPhone and iPad (allow it on all websites).
 
-- **Mac:** exactly like Chrome: 127.0.0.1:47480, Origin `safari-web-extension://`.
+- **Mac:** exactly like Chrome: 127.0.0.1:47480, Origin `safari-web-extension://`, paired like Chrome.
   `SafariWebExtensionHandler` is unused there.
 - **iPhone and iPad:** there is no server on the device. `background.js` asks the native handler
   (`browser.runtime.sendNativeMessage`, `{op: "ping"}` → `{platform: "ios"}`) and then sends the same
@@ -2115,7 +2284,10 @@ runs on macOS, for testing.
   changes every ten seconds. The search index lives in the app's cache folder.
 - **Google Drive** (`src-tauri/src/drivesync.rs`, `src/drive.ts`): the library lives in the app's local data
   folder (`DriveLibrary`; Windows `%LOCALAPPDATA%\com.cmlangseth.lunta.desktop`, Linux `~/.local/share/com.cmlangseth.lunta.desktop`;
-  with `drive-library-state.json` and `google-tokens.json` next to it) and the core's `Syncer` keeps it in
+  with `drive-library-state.json` next to it; the Google sign-in in Windows Credential Manager or the Linux
+  Secret Service, `src-tauri/src/tokenvault.rs` and the core's `drive/vault.rs`, which moves the
+  `google-tokens.json` of 1.4.3 and earlier in and deletes it once the store has it; a Linux desktop without a
+  Secret Service keeps that file, and Library Storage says so) and the core's `Syncer` keeps it in
   sync with the "Lunta" folder in Drive through the API, like Android and the Apple apps (same layout, same
   folder, so they share one library). Sign-in: OAuth for installed apps in the system browser, loopback
   redirect on `127.0.0.1:<random port>` with PKCE (`Authenticator::connect_loopback_with`, cancellable from
@@ -2320,8 +2492,11 @@ library, optionally synced with a plain folder as the "remote":
 `.github/workflows/android.yml` builds the debug APK on GitHub Actions.
 
 Not in the Android app yet: highlighting in the PDF, Discover, Ask about the library, import,
-Clean Up, creating or editing smart folders, editing metadata, Keystore-backed token storage (tokens
-are in the app's private, non-backed-up folder).
+Clean Up, creating or editing smart folders, editing metadata.
+
+The Google sign-in is encrypted with an AES key in the Android Keystore (`data/TokenVault.kt`,
+`google-tokens.enc` in the no-backup folder); the plain `google-tokens.json` of 1.4.3 and earlier is moved in
+and deleted once that worked (`core/src/drive/vault.rs`).
 
 ## On-device AI (Windows, Linux, Android)
 

@@ -321,7 +321,8 @@ test('the background script: Google sign-in, the Docs API over fetch, Lunta’s 
   const lunta = fakeLunta(LIB);
   const DOC = 'abcdefghijklmnopqrstuvwxyz0123';
   let consented = false, tokenN = 0, revoked = [], valid = new Set(), luntaRoutes = true;
-  const flows = [], pickers = [];
+  const suggested = [];
+  const flows = [], pickers = [], opens = [];
   // drive.file: Google opens for Lunta only the documents given to it in the picker
   const given = new Set();
   let pickerAnswer = (doc) => '#picked=' + doc, viewOnly = false;
@@ -348,6 +349,8 @@ test('the background script: Google sign-in, the Docs API over fetch, Lunta’s 
       if (route === '/status') return json(200, { ok: true, papers: 4, api: 2 });
       if (route.startsWith('/search')) return json(200, [item('a', LIB.a)]);
       if (route === '/bibliography') return json(200, await lunta.bibliography(JSON.parse(init.body)));
+      if (route === '/open') { opens.push(JSON.parse(init.body)); return json(200, { ok: true }); }
+      if (route === '/suggest') { suggested.push(JSON.parse(init.body)); return json(200, { candidates: [], exact: false, note: '' }); }
     }
     if (url.startsWith('https://oauth2.googleapis.com/revoke')) { revoked.push({ url, method: init.method, type: h['Content-Type'], body: String(init.body || '') }); return json(200, {}); }
     throw new TypeError('fetch failed: ' + url);
@@ -458,23 +461,35 @@ test('the background script: Google sign-in, the Docs API over fetch, Lunta’s 
   a = await ask({ op: 'state', docId: DOC });
   assert.match(a.error, /can’t open this document yet/);
   given.add(DOC);
+  // Open at Highlight (Cite from a Finding): the highlight passed on, with its words; Check Citations' passage without one
+  assert.deepEqual(await ask({ op: 'openPaper', id: 'a', highlight: 'h-1', find: 'Microglia cleared debris' }), { ok: true });
+  assert.deepEqual(await ask({ op: 'openPaper', id: 'a', find: 'chronic lesions' }), { ok: true });
+  assert.deepEqual(opens, [{ id: 'a', find: 'Microglia cleared debris', highlight: 'h-1' }, { id: 'a', find: 'chronic lesions' }]);
+  // Resolve Citations: the library only unless the panel says the writer allowed more
+  await ask({ op: 'suggest', cite: { text: 'Lee 2020', surnames: ['Lee'], year: '2020' } });
+  await ask({ op: 'suggest', query: 'alpha cells', external: true });
+  await ask({ op: 'suggest', query: 'alpha cells', external: 'yes' });
+  assert.deepEqual(suggested.map((b) => b.external), [false, true, false]);
   // an older Lunta; not a document id
   luntaRoutes = false;
   assert.match((await ask({ op: 'search', q: 'alpha' })).error, /Update Lunta/);
   assert.match((await ask({ op: 'state', docId: '../x' })).error, /isn’t a Google Docs document/);
   // disconnect: forgotten, the documents given too
+  local.luntaClaims2 = JSON.stringify({ v: 2, k: '0'.repeat(8), d: {} });
   assert.equal((await ask({ op: 'state', docId: DOC })).error, undefined);
   assert.deepEqual(grants(), [DOC]);
   local.luntaClaims = JSON.stringify({ ['h1:' + '0'.repeat(32)]: 'right' });
   local.luntaClaimsKey = 'f'.repeat(64);
+  local.luntaOutside = { [DOC]: 1 };
   const lastToken = 'tok' + tokenN;
   await ask({ op: 'disconnect' });
   assert.deepEqual(grants(), []);
   // Check Citations' decisions are forgotten too
-  assert.deepEqual([local.luntaClaims, local.luntaClaimsKey], [undefined, undefined]);
+  assert.deepEqual([local.luntaClaims, local.luntaClaimsKey, local.luntaOutside], [undefined, undefined, undefined]);
   // the token is revoked in a form body, not in the address
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(revoked, [{ url: 'https://oauth2.googleapis.com/revoke', method: 'POST', type: 'application/x-www-form-urlencoded', body: 'token=' + lastToken }]);
+  assert.equal(local.luntaClaims2, undefined);
   consented = false;
   assert.equal((await ask({ op: 'status' })).connected, false);
 });
@@ -697,4 +712,30 @@ test('the panel: a document not given yet is a calm note, a lost one red; the br
     for (const id of kept) { assert.doesNotMatch(d, new RegExp(`id="${id}"`), f + ' ' + id); assert.match(html, new RegExp(`<button id="${id}"`), f + ' ' + id); }
     assert.doesNotMatch(d, /Box"/, f);
   }
+});
+
+test('the panel: Disconnect asks first, then signs out and forgets Check Citations’ decisions', async () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', '..', 'extension', 'gdocs', 'panel.js'), 'utf8');
+  // in both places the account is named, with a confirmation that says what goes
+  assert.equal(src.match(/<button class="link disconnect">Disconnect<\/button>/g).length, 2);
+  const box = src.match(/<div class="dbox box" hidden>([\s\S]*?)\n {8}<\/div>/)[1];
+  assert.match(box, /asks Google to take back its permission/);
+  assert.match(box, /Looks right or Dismissed/);
+  assert.match(box, /class="btn primary dgo">Disconnect<\/button><button class="btn dcancel">Cancel<\/button>/);
+  const fn = src.match(/ {2}async function disconnect\(\) \{[\s\S]*?\n {2}\}\n/)[0];
+  const els = { '.dbox': { hidden: false } };
+  const sent = [], said = [], shown = [];
+  let forgot = 0;
+  const run = (answer) => new Function('$', 'send', 'LuntaCite', 'show', 'status', 'let claimItems = [1], ready = true;\n' + fn + '; return disconnect;')(
+    (s) => els[s], async (m) => { sent.push(m); return answer; }, { forgetClaims: () => forgot++ }, (w) => shown.push(w), (m, err) => said.push([m, !!err]));
+  await run({ connected: false })();
+  assert.deepEqual(sent, [{ op: 'disconnect' }]);
+  assert.equal(els['.dbox'].hidden, true);
+  assert.equal(forgot, 1);
+  assert.deepEqual(shown, ['connect']);
+  assert.match(said[said.length - 1][0], /^Disconnected from Google/);
+  // the background (or Lunta for Mac) couldn't: said, nothing forgotten
+  await run({ error: 'The extension didn’t answer. Reload the page.' })();
+  assert.equal(forgot, 1);
+  assert.deepEqual(said[said.length - 1], ['The extension didn’t answer. Reload the page.', true]);
 });

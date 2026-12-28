@@ -13,7 +13,11 @@ struct LibraryWindow: View {
     @State private var asking = false
     @State private var dropping = false
     @State private var editing: EditTarget?
+    @State private var proposalRequest: ProposalRequest?
     @StateObject private var ask = AskEngine(scope: .library)
+
+    /// A proposal an agent asked the user to review (lunta://proposal?id=…).
+    struct ProposalRequest: Identifiable { let id: String }
 
     /// The browser extension's Open: the paper selected in the library and opened in its window.
     private func openFromExtension(_ id: String) {
@@ -186,11 +190,19 @@ struct LibraryWindow: View {
             // lunta://open?id=<paper id>  (from the browser extension), &highlight=<annotation id> (a summary's citation),
             // &find=<words> (Check Citations: the passage)
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            // lunta://proposal?id=<id>: changes an AI agent proposes (propose_changes), to apply or reject
+            if url.host == "proposal", let id = items.first(where: { $0.name == "id" })?.value, !id.isEmpty {
+                proposalRequest = ProposalRequest(id: id)
+            }
             if url.host == "open", let id = items.first(where: { $0.name == "id" })?.value {
                 if let h = items.first(where: { $0.name == "highlight" })?.value, !h.isEmpty { HighlightJump.request(paper: id, annotation: h) }
                 // &find=<words>: a passage (Check Citations' evidence), found in the reader
                 if let f = items.first(where: { $0.name == "find" })?.value, !f.isEmpty { HighlightJump.request(paper: id, find: String(f.prefix(200))) }
                 openFromExtension(id)
+            }
+            // lunta://organize/<proposal id>: an agent's proposal to organize papers (lunta-mcp's propose_categories)
+            if url.host == "organize", let id = url.pathComponents.dropFirst().first, !id.isEmpty {
+                CategorizeUI.shared.openProposal(id)
             }
         }
         // the extension's Open, through Lunta's local endpoint (no lunta:// link for Safari to ask about)
@@ -223,6 +235,8 @@ struct LibraryWindow: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        // the Added card's Replace PDF… (asked here: the card closes by itself)
+        .modifier(ReplacePDFConfirm(pending: $model.replacePDFRequest))
         .animation(.easeOut(duration: 0.18), value: dropping)
         .animation(.spring(duration: 0.3), value: model.addOutcomes)
         .alert("Lunta", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
@@ -231,6 +245,7 @@ struct LibraryWindow: View {
         .modifier(LibraryRemakeAlert())
         // Import Highlights… on the Added card: the PDF's highlights from another app, to choose from
         .sheet(item: $model.pdfMarksRequest) { r in ImportPDFMarksSheet(paperID: r.paperID).environmentObject(model) }
+        .sheet(item: $proposalRequest) { r in AgentProposalSheet(proposalID: r.id).environmentObject(model) }
         .tint(.luntaTeal)
     }
 
@@ -279,7 +294,11 @@ struct Sidebar: View {
             Section("Library") {
                 Label { BibLinkedName(name: "All Papers", source: BibFiles.allPapers) } icon: { Image(systemName: "books.vertical") }
                     .badge(model.counts.all).tag(SidebarItem.all)
-                    .contextMenu { BibFileMenu(source: BibFiles.allPapers, name: "All Papers") }
+                    .contextMenu {
+                        Button("Organize Library…") { CategorizeUI.shared.openLibrary() }
+                        Divider()
+                        BibFileMenu(source: BibFiles.allPapers, name: "All Papers")
+                    }
                 // drop papers here to star them / put them on the Must Read list
                 Label("Starred", systemImage: "star").badge(model.counts.starred).tag(SidebarItem.starred)
                     .modifier(SidebarDrop.Target { items in model.setStarred(SidebarDrop.paperIDs(items), true) })
@@ -294,6 +313,8 @@ struct Sidebar: View {
                         .help("Deleted papers, kept until you delete them for good")
                 }
             }
+            // an agent's proposal to organize papers, waiting for a yes (Categorize.swift)
+            AgentProposalsButton().buttonStyle(.plain).foregroundStyle(Color.luntaTeal)
             Section("Beyond your library") {
                 Label("Discover New Papers", systemImage: "globe.europe.africa").tag(SidebarItem.discover)
                 Label("New for You", systemImage: "bell.badge").badge(WatchCenter.shared.newCount).tag(SidebarItem.alerts)
@@ -365,6 +386,9 @@ struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
+        // Organize…: groups to tag or file, an agent's proposal (Categorize.swift); here, not on the
+        // window's long chain of modifiers
+        .categorizeSheet()
 
         .namePrompt($prompt)
         .sheet(item: $editingSmart) { f in SmartFolderEditor(folder: f).environmentObject(model) }
@@ -403,6 +427,7 @@ struct Sidebar: View {
                 Button("Outline from Highlights…") { OutlineUI.shared.open(model.outlineIDs(folder: c.id), scope: "“\(c.name)”") }
                 Button("Figures…") { FiguresUI.shared.open(model.outlineIDs(folder: c.id), scope: "“\(c.name)”") }
                 Button("Find Missing Papers…") { MissingPapersUI.shared.open(folder: c.id, name: c.name) }
+                Button("Organize…") { CategorizeUI.shared.open(folder: c.id, name: c.name) }
                 Divider()
                 Button("New Subfolder…") { newFolder(parent: c) }
                 Button("Rename…") {
@@ -626,12 +651,12 @@ struct PaperMenu: View {
         Divider()
         let allMustRead = ids.allSatisfy { model.paper($0)?.mustRead == true }
         Button(allMustRead ? "Remove from Must Read" : "Add to Must Read") { model.setMustRead(ids, !allMustRead) }
-        // confidential papers (a manuscript under review): no agent, cloud model or Spotlight sees them
+        // confidential papers (a manuscript under review): no AI model or agent sees them, nor Spotlight
         let allKept = ids.allSatisfy { model.keptFromAI($0) }
         Toggle(isOn: Binding(get: { allKept }, set: { model.setKeepFromAI(ids, $0, undo: undoManager) })) {
             Label("Keep Away from AI", systemImage: "lock")
         }
-        .help("AI agents and cloud models (Claude, ChatGPT) don't see it, nor Spotlight, Siri or Handoff; Lunta's model on this Mac may still read it. On every device.")
+        .help("No AI sees it: not AI agents, not Claude or ChatGPT, not Lunta's model on this Mac; nor Spotlight, Siri or Handoff. On every device.")
         FolderMenu(ids: ids) { NotificationCenter.default.post(name: .luntaNewFolder, object: ids) }
         if case .collection(let cid) = model.source {
             Button("Remove from “\(model.collections.first { $0.id == cid }?.name ?? "Folder")”") { model.setMembership(ids, collection: cid, false) }
@@ -872,6 +897,13 @@ struct FlowTags: View {
     let paper: Paper
     @Binding var newTag: String
     var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            tags
+            // the user's tags on papers like this one, for a paper just added (Categorize.swift)
+            SuggestedTags(paperID: paper.id)
+        }
+    }
+    private var tags: some View {
         WrapLayout(spacing: 6) {
             ForEach(paper.tags, id: \.self) { t in
                 Pill(text: t, icon: "tag", color: .luntaTeal, truncates: true)
@@ -936,7 +968,7 @@ struct AddedCard: View {
                     Image(systemName: icon(o.kind)).foregroundStyle(color(o.kind))
                     VStack(alignment: .leading, spacing: 1) {
                         Text(o.title).lineLimit(2).font(.callout)
-                        Text(o.kind == .attached ? "PDF attached to a paper you already had" : o.kind == .alreadyInLibrary ? "Already in your library" : o.kind == .added ? "Added · \(o.file)" : o.file)
+                        Text(o.detail)
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         if o.marks > 0 {
                             Text(o.marks == 1 ? "Has a highlight or note from another app" : "Has \(o.marks) highlights and notes from another app")
@@ -946,6 +978,9 @@ struct AddedCard: View {
                     Spacer(minLength: 6)
                     if let id = o.paperID, o.marks > 0 {
                         Button("Import Highlights…") { model.pdfMarksRequest = PDFMarksRequest(paperID: id) }.controlSize(.small)
+                    }
+                    if let id = o.paperID, let data = o.replacement {
+                        Button("Replace PDF…") { model.offerReplacement(data, for: id) }.controlSize(.small)
                     }
                     if let id = o.paperID {
                         Button("Read") { openWindow(value: id) }.controlSize(.small)
@@ -962,8 +997,8 @@ struct AddedCard: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
         .shadow(color: .black.opacity(0.15), radius: 12, y: 4)
         .task(id: model.addOutcomes) {
-            // longer when there are highlights to import
-            try? await Task.sleep(for: .seconds(model.addOutcomes.contains { $0.marks > 0 } ? 30 : 12))
+            // longer when there are highlights to import or a PDF to replace
+            try? await Task.sleep(for: .seconds(model.addOutcomes.contains { $0.marks > 0 || $0.replacement != nil } ? 30 : 12))
             model.addOutcomes = []
         }
     }
@@ -973,12 +1008,16 @@ struct AddedCard: View {
     private func icon(_ k: LibraryModel.AddOutcome.Kind) -> String {
         switch k {
         case .added: return "checkmark.circle.fill"; case .attached: return "paperclip.circle.fill"
-        case .alreadyInLibrary: return "books.vertical.circle.fill"; case .failed: return "exclamationmark.triangle.fill"
+        case .alreadyInLibrary: return "books.vertical.circle.fill"; case .otherPDF: return "doc.on.doc.fill"
+        case .failed: return "exclamationmark.triangle.fill"
         }
     }
 
     private func color(_ k: LibraryModel.AddOutcome.Kind) -> Color {
-        switch k { case .added: return .luntaTeal; case .attached: return .luntaCopper; case .alreadyInLibrary: return .secondary; case .failed: return .orange }
+        switch k {
+        case .added: return .luntaTeal; case .attached: return .luntaCopper; case .alreadyInLibrary, .otherPDF: return .secondary
+        case .failed: return .orange
+        }
     }
 }
 

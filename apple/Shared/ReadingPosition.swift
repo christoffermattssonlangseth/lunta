@@ -6,7 +6,8 @@ import PDFKit
 // time): each device writes its own small file, positions/<device>.json, in the library folder,
 // and a reader opens at the newest position from any device. A position is a character offset
 // into the page's text, which is the same on every device whatever the screen size. The PDF's
-// page is kept beside it (`page`, `pageAt`), for "Continue on page 12 (from your Mac)".
+// page is kept beside it (`page`, `pageY`, `pageAt`), for "Continue on page 12 (from your Mac,
+// 2 hours ago)".
 //
 // The fields added in 1.4.4 are optional: older apps (and the Windows and Linux app's
 // positions.rs) read a newer file as before, ignoring them, and a file without them reads here.
@@ -63,15 +64,17 @@ final class ReadingPositions {
         store(all, root: root, wait: wait)
     }
 
-    /// Saves the PDF's page (0 is the first), the reading view's place kept. The same page again
-    /// is skipped unless `force` (closing the PDF: the page becomes the newest again).
-    func savePage(_ paper: String, page: Int, root: URL, force: Bool = false, wait: Bool = false) {
+    /// Saves the PDF's page (0 is the first) and how far down it the screen's top is (`y`, 0 to
+    /// 1), the reading view's place kept. The same page again, a little lower or higher, is
+    /// skipped unless `force` (closing the PDF: the page becomes the newest again).
+    func savePage(_ paper: String, page: Int, y: Double? = nil, root: URL, force: Bool = false, wait: Bool = false) {
         var all = own(root)
-        if !force, let old = all[paper], old.page == page { return }
-        posLog("save page \(page)\(force ? " (forced)" : "")")
+        if !force, let old = all[paper], old.page == page, abs((old.pageY ?? 0) - (y ?? 0)) < 0.1 { return }
+        posLog("save page \(page) at \(y ?? 0)\(force ? " (forced)" : "")")
         // only the page read so far: a place that older apps (and the reading view) pass over
         var spot = all[paper] ?? ReadingSpot(offset: 0, at: .distantPast, device: Self.deviceLabel)
         spot.page = page
+        spot.pageY = y.map { min(1, max(0, $0)) }
         spot.pageAt = Date()
         spot.device = Self.deviceLabel
         spot.model = Self.deviceModel
@@ -493,8 +496,12 @@ final class PDFPlaceKeeper: ObservableObject {
     struct Offer: Equatable {
         /// 0 is the first.
         var page: Int
+        /// How far down the page (ReadingSpot.pageY).
+        var y: Double
         /// "your Mac" (FoundSpot.savedOn).
         var from: String
+        /// "2 hours ago".
+        var ago: String
     }
     @Published var offer: Offer?
     @Published var note: String?
@@ -507,8 +514,29 @@ final class PDFPlaceKeeper: ObservableObject {
     /// otherwise become the newest, on every device.
     private var ready = false
     private var looked = false
+    private var quitting: NSObjectProtocol?
+
+    init() {
+        #if os(macOS)
+        // (quitting the app may not close the PDF's view first)
+        quitting = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.saveNow() }
+        }
+        #endif
+    }
 
     private var currentPage: Int? { view.flatMap { v in v.currentPage.flatMap { v.document?.index(for: $0) } } }
+
+    /// How far down the current page the top of the view is (0 to 1); 0 when the top shows the
+    /// page before it.
+    private var currentY: Double? {
+        guard let v = view, let page = v.currentPage, let dest = v.currentDestination else { return nil }
+        guard dest.page == page else { return 0 }
+        let b = page.bounds(for: v.displayBox)
+        guard b.height > 0 else { return nil }
+        // (page space: y grows upwards from the page's bottom)
+        return min(1, max(0, Double((b.maxY - dest.point.y) / b.height)))
+    }
 
     /// The PDF view is showing the paper's PDF (again: a new view keeps what was looked up).
     func attach(_ v: PDFView, paper: String, root: URL) {
@@ -528,26 +556,33 @@ final class PDFPlaceKeeper: ObservableObject {
             defer { self.ready = true }
             guard let found, let page = found.spot.page, page > 0,
                   let count = self.view?.document?.pageCount, page < count, self.currentPage != page else { return }
+            let y = found.spot.pageY ?? 0
             if let from = found.savedOn {
-                withAnimation { self.offer = Offer(page: page, from: from) }
+                withAnimation { self.offer = Offer(page: page, y: y, from: from, ago: timeAgo(found.spot.pageAt ?? Date())) }
                 let shown = self.offer
                 Task { [weak self] in
                     try? await Task.sleep(for: .seconds(12))
                     if let self, self.offer == shown { withAnimation { self.offer = nil } }
                 }
             } else if (self.currentPage ?? 0) == 0 {
-                posLog("restore page \(page)")
-                self.go(page)
+                posLog("restore page \(page) at \(y)")
+                self.go(page, y: y)
                 self.show("Continuing on page \(page + 1)")
             }
         }
     }
 
-    /// Goes to a page (0 is the first), and takes the offer away.
-    func go(_ page: Int) {
+    /// Goes to a page (0 is the first), `y` of the way down it (0 its top), and takes the offer
+    /// away.
+    func go(_ page: Int, y: Double = 0) {
         withAnimation { offer = nil }
         guard let v = view, let d = v.document, d.pageCount > 0, let pg = d.page(at: min(max(0, page), d.pageCount - 1)) else { return }
-        v.go(to: pg)
+        let b = pg.bounds(for: v.displayBox)
+        if y > 0.02, b.height > 0 {
+            v.go(to: PDFDestination(page: pg, at: CGPoint(x: kPDFDestinationUnspecifiedValue, y: b.maxY - CGFloat(min(1, y)) * b.height)))
+        } else {
+            v.go(to: pg)
+        }
     }
 
     func dismissOffer() { withAnimation { offer = nil } }
@@ -563,9 +598,28 @@ final class PDFPlaceKeeper: ObservableObject {
         }
     }
 
-    private func save(force: Bool) {
+    private func save(force: Bool, wait: Bool = false) {
         guard ready, let paper, let root, let p = currentPage else { return }
-        ReadingPositions.shared.savePage(paper, page: p, root: root, force: force)
+        ReadingPositions.shared.savePage(paper, page: p, y: currentY, root: root, force: force, wait: wait)
+    }
+
+    /// Leaving the app (iOS may close it in the background): the page and the place on it now, if
+    /// they moved (switching apps alone doesn't make an older page the newest everywhere).
+    func saveNow() {
+        guard ready, view != nil else { return }
+        pending?.cancel()
+        pending = nil
+        #if os(iOS)
+        // not waited for (the scene going inactive would hold the main thread): the background
+        // time keeps the app running until it is written, as PositionKeeper.saveNow does
+        let app = UIApplication.shared
+        var task = UIBackgroundTaskIdentifier.invalid
+        task = app.beginBackgroundTask(withName: "Save PDF page") { app.endBackgroundTask(task); task = .invalid }
+        save(force: false)
+        ReadingPositions.whenWritten { if task != .invalid { app.endBackgroundTask(task); task = .invalid } }
+        #else
+        save(force: false, wait: true)
+        #endif
     }
 
     /// The PDF is closed (or the reader is): its page saved as the newest.
@@ -583,10 +637,14 @@ final class PDFPlaceKeeper: ObservableObject {
         Task { try? await Task.sleep(for: .seconds(3)); withAnimation { note = nil } }
     }
 
-    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        if let quitting { NotificationCenter.default.removeObserver(quitting) }
+    }
 }
 
-/// Over the top of the PDF: "Continue on page 12 (from your Mac)", or "Continuing on page 12".
+/// Over the top of the PDF: "Continue on page 12 (from your Mac, 2 hours ago)", or "Continuing on
+/// page 12".
 struct PDFPlaceNote: View {
     @ObservedObject var place: PDFPlaceKeeper
 
@@ -594,8 +652,8 @@ struct PDFPlaceNote: View {
         VStack(spacing: 0) {
             if let o = place.offer {
                 HStack(spacing: 10) {
-                    Button { place.go(o.page) } label: {
-                        Label("Continue on page \(o.page + 1) (from \(o.from))", systemImage: "bookmark.fill")
+                    Button { place.go(o.page, y: o.y) } label: {
+                        Label("Continue on page \(o.page + 1) (from \(o.from), \(o.ago))", systemImage: "bookmark.fill")
                             .font(.footnote.weight(.medium))
                     }
                     .buttonStyle(.plain)

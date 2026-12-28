@@ -22,6 +22,11 @@ Setup and connection
 - [ ] Search with 1000+ papers in the library: results while typing, no stale results after fast typing.
 
 Citing and numbering
+- [ ] * Cite from a finding: highlight a passage in a paper (and add a note to another), then search words of
+  it in the panel: the passage shows under its paper in its colour (the note in italics), also for a paper whose
+  title doesn't match. Open at Highlight shows the paper in Lunta at that highlight; Cite Paper inserts the
+  paper's citation (asking first for a retracted one), and nothing of the passage or note goes into the document.
+  Same in Google Docs (extension panel and sidebar). On Windows and Linux, Open at Highlight finds the passage.
 - [ ] * Insert three citations in APA; a fourth citing two papers; Insert Bibliography at the end. Every
       citation reads right, the list is sorted, Update All twice changes nothing (Undo history shows one
       Update, then nothing new).
