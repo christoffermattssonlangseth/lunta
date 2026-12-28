@@ -173,7 +173,8 @@ impl Library {
         let papers: Vec<Paper> = ids
             .into_iter()
             .filter_map(|id| {
-                self.paper(id.clone()).or_else(|| extra.iter().find(|e| e.id == id).map(|e| crate::cited_paper(&e.id, e.meta.clone())))
+                // the document's own copy first: a version the writer kept, under the library's id
+                extra.iter().find(|e| e.id == id).map(|e| crate::cited_paper(&e.id, e.meta.clone())).or_else(|| self.paper(id.clone()))
             })
             .collect();
         csl::render_items(&cache_dir, &style_id, &papers, &citations)

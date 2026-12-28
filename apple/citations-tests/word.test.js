@@ -254,6 +254,7 @@ function makeFetch(lunta) {
       lunta.lib[id] = { id, title: m.title, authors: m.authors, families: fam, year: m.date.slice(0, 4), meta: m };
       body = Object.assign({ added: true }, lunta.lib[id]);
     }
+    else if (url.endsWith('/api/bibliography') && lunta.bibliography) body = lunta.bibliography(JSON.parse(init.body));
     else if (url.endsWith('/api/bibliography')) {
       const j = JSON.parse(init.body);
       body = { entries: j.ids.map((id) => lunta.lib[id] ? Object.assign({}, lunta.lib[id], { entry: entry(lunta.lib[id], j.style) }) : { id, missing: true, entry: '' }) };
@@ -1186,4 +1187,46 @@ test('reference and length limits: kept in the document, the line red where over
   // removed: the line goes
   await p.ctx.saveLimits(null);
   assert.equal(line.hidden, true);
+});
+
+test('a cited preprint the library switched to its published version: cited as before until the writer chooses; the store’s other fields kept', async () => {
+  const later = { saved: 1, style: 'apa', papers: {}, future: { kept: true } };
+  const p = await panel({ parts: ['<lunta xmlns="https://lunta.app/ns/word-citations/1">' + JSON.stringify(later) + '</lunta>'], ccs: [['margins:a', '(…)'], ['margins-bib', 'x']] });
+  await p.ctx.updateAll();
+  assert.equal(p.doc.ccs[0].text, '(Smith, 2020)');
+  const saved = () => JSON.parse(p.store.parts.at(-1).xml.replace(/^<[^>]+>|<\/[^>]+>$/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'));
+  assert.deepEqual(saved().future, { kept: true }, 'a later Lunta’s field kept');
+  // Lunta (core/src/docsource.rs) now says the library's "a" is another version than the document's copy
+  const pub = { title: 'Alpha, published', authors: ['Jane Smith', 'Per Wu'], date: '2021', doi: '10.1000/alpha.pub' };
+  p.lunta.bibliography = (j) => ({ entries: j.ids.map((id) => {
+    const snap = j.papers[id], d = (j.decisions || {})[id];
+    if (d === 'update') return { id, title: pub.title, authors: pub.authors, families: ['Smith', 'Wu'], year: '2021', meta: pub, entry: 'Smith & Wu (2021). Alpha, published.' };
+    return { id, title: snap.title, authors: snap.authors, families: ['Smith'], year: '2020', meta: snap, fromDocument: true, entry: 'Smith (2020). Alpha. *apa*.',
+      source: { state: d === 'keep' ? 'from_document' : 'version_changed', how: d === 'keep' ? 'kept' : 'switched', changed: ['title', 'doi'], current: { id, meta: pub }, candidates: [] } };
+  }) });
+  await p.ctx.updateAll();
+  assert.equal(p.doc.ccs[0].text, '(Smith, 2020)', 'not changed silently');
+  assert.match(p.status(), /1 cited paper may have changed version/);
+  assert.equal(p.els.versionsBox.hidden, false);
+  const all = (e, out = []) => { out.push(e); (e.children || []).forEach((c) => all(c, out)); return out; };
+  const buttons = all(p.els.vslist).filter((e) => e.textContent === 'Keep Cited Preprint' || e.textContent === 'Cite Published Version');
+  assert.equal(buttons.length, 2);
+  // the one-line explanation, the first time
+  assert.ok(all(p.els.vslist).some((e) => /New in Lunta/.test(e.textContent)));
+  buttons[0].onclick();   // Keep Cited Preprint
+  await settle();
+  assert.deepEqual(p.lunta.requests.filter((r) => r.url.endsWith('/api/bibliography')).at(-1).body.decisions, { a: 'keep' });
+  assert.equal(saved().links.a.decision, 'keep');
+  assert.deepEqual(saved().future, { kept: true });
+  // Cite Published Version
+  assert.match(p.status(), /1 kept as cited \(your library has another version\)/);
+  assert.doesNotMatch(p.status(), /not in your library/);
+  const again = all(p.els.vslist).filter((e) => e.textContent === 'Cite Library’s Version')[0];
+  again.onclick();
+  await settle();
+  assert.deepEqual(p.lunta.requests.filter((r) => r.url.endsWith('/api/bibliography')).at(-1).body.decisions, { a: 'update' });
+  assert.equal(p.doc.ccs[0].text, '(Smith & Wu, 2021)');
+  assert.equal(saved().links, undefined);
+  assert.equal(saved().papers.a.m.doi, pub.doi);
+  assert.equal(p.els.versionsBox.hidden, true);
 });

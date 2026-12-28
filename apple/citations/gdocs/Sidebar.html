@@ -40,6 +40,10 @@
   <p id="plainText" class="hint"></p>
   <div class="buttons"><button id="plainGo" class="primary">Convert to Plain Text</button><button id="plainCancel">Cancel</button></div>
 </div>
+<div id="versionsBox" class="resolve" hidden>
+  <div class="current-h">Cited Papers to Check <button id="vsclose" class="cite-x" title="Close">✕</button></div>
+  <div id="vslist"></div>
+</div>
 <div id="claimsBox" class="resolve" hidden>
   <div class="current-h">Check Citations <button id="clstop" class="cite-x" title="Stop" hidden>Stop</button><button id="clclose" class="cite-x" title="Close">✕</button></div>
   <div id="cllist"></div>
@@ -47,7 +51,7 @@
 <p id="status" class="status"></p>
 <script>
 // Sidebar version: Code.gs must be at least this (both are pasted from Lunta together).
-var SIDEBAR_VERSION = 6;
+var SIDEBAR_VERSION = 7;
 var BASE = 'https://localhost:47481/api', TOKEN = '{{TOKEN}}';
 var picked = [], style = null, styleTitle = '', key = TOKEN, busy = false, ready = false, lastSearch = 0;
 var checking = false, stopChecking = false, claimItems = [];   // Check Citations
@@ -121,26 +125,32 @@ function search(q) {
   }).catch(function (e) { if (mine === lastSearch) showError(e); });
 }
 
-/** Works out and writes every citation and the bibliography; starts over if the document changed meanwhile. */
-function update(attempt) {
+/** Works out and writes every citation and the bibliography; starts over if the document changed meanwhile.
+ *  `decide`: the writer's choices about cited papers whose version may have changed (common.js applyDecisions). */
+function update(attempt, decide) {
   attempt = attempt || 0;
   status('Updating…');
   return server('getState').then(function (st) {
     var lists = st.citations, ids = LuntaCite.citedIds(lists), papers = LuntaCite.detailsFor(st.papers, ids), offline = false;
     var options = (st.options || []).map(LuntaCite.decodeOptions);
+    var links = LuntaCite.applyDecisions(st.links, decide), decisions = LuntaCite.decisionsFor(links, ids, decide);
+    var confirmed = LuntaCite.confirmedIn(decide);
     var work;
     if (LuntaCite.isJournal(style)) {
       var body = { style: style.slice(4), citations: lists, papers: papers }, opts = LuntaCite.renderOptions(options, lists);
       if (opts) body.options = opts;
+      if (decisions) body.decisions = decisions;
       work = api('/render', body, 90000).then(function (res) {
         styleTitle = res.title || styleTitle;
-        return LuntaCite.formatJournal(res, lists, st.papers);
+        return LuntaCite.formatJournal(res, lists, st.papers, confirmed);
       });
     } else {
-      work = (ids.length ? api('/bibliography', { style: style, ids: ids, papers: papers }) : Promise.resolve({ entries: [] }))
+      var req = { style: style, ids: ids, papers: papers };
+      if (decisions) req.decisions = decisions;
+      work = (ids.length ? api('/bibliography', req) : Promise.resolve({ entries: [] }))
         .catch(function (e) { if (e.kind !== 'offline') throw e; offline = true; return { entries: null }; })
         .then(function (res) {
-          return LuntaCite.format(style, lists, res.entries, st.papers, options);
+          return LuntaCite.format(style, lists, res.entries, st.papers, options, confirmed);
         });
     }
     return work.then(function (f) {
@@ -153,15 +163,17 @@ function update(attempt) {
       var plan = {
         keys: lists.map(function (l) { return l.join(','); }), texts: f.texts, superscripts: f.superscripts,
         bibliography: st.hasBibliography ? f.bibliography.map(function (e) { return LuntaCite.runs(e.text); }) : null,
-        style: style, styleTitle: LuntaCite.isJournal(style) ? styleTitle : '', papers: f.store
+        style: style, styleTitle: LuntaCite.isJournal(style) ? styleTitle : '', papers: f.store, links: links
       };
       return server('applyPlan', plan).then(function (r) {
         if (r.changed) {
-          if (attempt < 3) return update(attempt + 1);
+          if (attempt < 3) return update(attempt + 1, decide);
           throw new Error('The document kept changing while updating (someone typing?). Click Update All again.');
         }
         var name = LuntaCite.isJournal(style) ? (f.title || LuntaCite.styleName(style, styleTitle)) : LuntaCite.styleName(style);
-        status(LuntaCite.summary(r.count, f.references, name, f.fromDocument, offline) + (r.saved === false ? ' · (too many papers to keep a copy in the document)' : ''));
+        status(LuntaCite.summary(r.count, f.references, name, f.fromDocument, offline) + (r.saved === false ? ' · (too many papers to keep a copy in the document)' : '') +
+          ((f.sources || []).length ? ' · ' + LuntaCite.sourcesLine(f.sources) : ''));
+        showSources(f.sources || []);
       });
     });
   });
@@ -309,6 +321,16 @@ var convertToPlain = exclusive(function () {
   });
 });
 
+// ---- cited papers whose version may have changed (common.js sourcesReview; Lunta's core/src/docsource.rs) ----
+function showSources(list) {
+  if (!list.length) { $('versionsBox').hidden = true; $('vslist').innerHTML = ''; return; }
+  LuntaCite.sourcesReview(document, $('vslist'), list, function (id, decision) {
+    var d = {}; d[id] = decision;
+    exclusive(function () { return update(0, d); })();
+  }, LuntaCite.versionNoteOnce());
+  $('versionsBox').hidden = false;
+}
+
 // ---- Check Citations: each citation's sentence against the cited papers (common.js, Lunta's /claims) ----
 function showClaims() {
   LuntaCite.claimsReview(document, $('cllist'), claimItems, {
@@ -331,7 +353,7 @@ function checkCitations() {
     $('cllist').textContent = LuntaCite.CLAIM_PRIVACY;
     return LuntaCite.checkClaims(sites, function (body) { return api('/claims', body, 180000); },
       function (i, n, phase) { status(LuntaCite.claimProgress(i, n, phase)); },
-      function () { return stopChecking; }, x[1].papers).then(function (items) {
+      function () { return stopChecking; }, x[1].papers, { links: x[1].links || {} }).then(function (items) {
       claimItems = items;
       showClaims();
       status(LuntaCite.claimSummary(LuntaCite.claimCounts(items, LuntaCite.claimDecisions())) + (stopChecking ? ' (stopped).' : '.'));
@@ -380,7 +402,8 @@ function setStyle(s, title) {
   $('edit').onclick = editCitation; $('cclose').onclick = function () { current = null; showCurrent(); };
   $('convert').onclick = convertZotero; $('cvclose').onclick = closeConvert;
   $('plain').onclick = openPlain; $('plainGo').onclick = convertToPlain; $('plainCancel').onclick = closePlain; $('plainClose').onclick = closePlain;
-  $('claims').onclick = checkCitations; $('clclose').onclick = closeClaims; $('clstop').onclick = function () { stopChecking = true; };
+  $('claims').onclick = checkCitations; $('clclose').onclick = closeClaims;
+  $('vsclose').onclick = function () { $('versionsBox').hidden = true; }; $('clstop').onclick = function () { stopChecking = true; };
   LuntaCite.fillStyles(sel, 'apa');
   status('Loading…');
   // the document's style first: until it is known, nothing may be updated (it would be in the wrong style)

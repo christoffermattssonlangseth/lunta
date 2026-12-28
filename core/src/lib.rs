@@ -30,6 +30,7 @@ pub mod comments;
 /// Connected papers: cited by, references and similar papers (OpenAlex), and what a collection is missing.
 pub mod connected;
 pub mod csl;
+pub mod docsource;
 /// Organize: papers grouped by what they are about, for tags and folders the user (or an agent, proposing) adds.
 pub mod categorize;
 #[cfg(feature = "convert")]

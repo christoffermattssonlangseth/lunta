@@ -70,7 +70,7 @@ function makeLuntaGDocs(deps) {
     var lean = Object.assign({}, store, { papers: {} });
     Object.keys(store.papers || {}).forEach(function (id) {
       var r = store.papers[id];
-      lean.papers[id] = { m: r.m, f: r.f, y: r.y, t: r.t, e: {} };
+      lean.papers[id] = Object.assign({}, r, { e: {} });   // fields a later Lunta added: kept
     });
     return D.storeNames(toB64url(await gzip(JSON.stringify(lean))), gen);
   }
@@ -151,8 +151,10 @@ function makeLuntaGDocs(deps) {
 
   /**
    * Update All: every citation, the bibliography and the document's store. opts.style (and
-   * styleTitle for a journal style): a new style; otherwise the document's own. Returns
-   * {count, references, updated, bibliography, saved, style, styleTitle, summary}.
+   * styleTitle for a journal style): a new style; otherwise the document's own. opts.decide: the
+   * writer's choices about cited papers whose version may have changed ({id: "keep" | "update" |
+   * "use:<id>" | "ok"}, common.js applyDecisions). Returns {count, references, updated, bibliography,
+   * saved, style, styleTitle, summary, sources (common.js sourcesOf)}.
    */
   async function update(docId, opts) {
     opts = opts || {};
@@ -173,22 +175,27 @@ function makeLuntaGDocs(deps) {
       var lists = parsed.items.map(function (it) { return it.ids; });
       var ids = C.citedIds(lists), kept = (store && store.papers) || {}, papers = C.detailsFor(kept, ids), offline = false;
       var options = parsed.items.map(function (it) { return C.decodeOptions(it.optCode); });
+      var links = C.applyDecisions(store && store.links, opts.decide), decisions = C.decisionsFor(links, ids, opts.decide);
+      var confirmed = C.confirmedIn(opts.decide);
       var f;
       if (journal) {
         var body = { style: style.slice(4), citations: lists, papers: papers }, ropts = C.renderOptions(options, lists);
         if (ropts) body.options = ropts;
+        if (decisions) body.decisions = decisions;
         var res = await deps.lunta.render(body);
         styleTitle = res.title || styleTitle;
-        f = C.formatJournal(res, lists, kept);
+        f = C.formatJournal(res, lists, kept, confirmed);
       } else {
+        var ask = { style: style, ids: ids, papers: papers };
+        if (decisions) ask.decisions = decisions;
         var got = ids.length
-          ? await deps.lunta.bibliography({ style: style, ids: ids, papers: papers }).catch(function (e) {
+          ? await deps.lunta.bibliography(ask).catch(function (e) {
             if (e.kind !== 'offline') throw e;
             offline = true;
             return { entries: null };
           })
           : { entries: [] };
-        f = C.format(style, lists, got.entries, kept, options);
+        f = C.format(style, lists, got.entries, kept, options, confirmed);
       }
       if (f.unknown.length) {
         await settlePlaceholders(docId, parsed);
@@ -200,8 +207,9 @@ function makeLuntaGDocs(deps) {
           (first ? 'The first is the citation “' + first.text + '”: delete it and cite the paper again, or add the paper back to Lunta.' : ''), 'unknown');
       }
       var wantBib = !!parsed.bibliography || parsed.bibPlaceholders.length > 0;
-      var next = { v: 1, at: Date.now(), style: style, styleTitle: styleTitle, bibStyle: style, papers: f.store };
-      if (store && store.limits) next.limits = store.limits;
+      // the limits, and whatever a later Lunta keeps in the store: as they were
+      var next = C.carryStore({ v: 1, at: Date.now(), style: style, styleTitle: styleTitle, bibStyle: style, papers: f.store, links: links }, store);
+      if (!Object.keys(links).length) delete next.links;
       var names = null, saved = true;
       if (!D.sameStore(store, next)) {
         names = await encodeStore(next);
@@ -229,8 +237,10 @@ function makeLuntaGDocs(deps) {
         limits: lim.limits, usage: lim.usage,
         count: parsed.items.length, references: f.references, updated: p.updated, bibliography: p.bibliography, saved: saved,
         style: style, styleTitle: styleTitle,
+        sources: f.sources || [],
         summary: C.summary(parsed.items.length, f.references, name, f.fromDocument, offline) +
-          (saved ? '' : ' · (too many papers to keep a copy in the document)')
+          (saved ? '' : ' · (too many papers to keep a copy in the document)') +
+          ((f.sources || []).length ? ' · ' + C.sourcesLine(f.sources) : '')
       };
     }
   }
@@ -330,7 +340,9 @@ function makeLuntaGDocs(deps) {
   async function details(docId, ids) {
     var x = await load(docId), kept = (x.store && x.store.papers) || {};
     try {
-      var got = await deps.lunta.bibliography({ style: 'apa', ids: ids, papers: C.detailsFor(kept, ids) });
+      var ask = { style: 'apa', ids: ids, papers: C.detailsFor(kept, ids) }, dec = C.decisionsFor(x.store && x.store.links, ids);
+      if (dec) ask.decisions = dec;
+      var got = await deps.lunta.bibliography(ask);
       return { entries: got.entries || [] };
     } catch (e) {
       if (e.kind !== 'offline') throw e;
@@ -540,7 +552,7 @@ function makeLuntaGDocs(deps) {
     var doc = await deps.docs.get(docId), store = await decodeStore(D.read(doc).storeNames);
     var sites = C.claimSites(D.claimParagraphs(doc));
     var ids = C.unique([].concat.apply([], sites.map(function (s) { return s.ids; })));
-    return { sites: sites, papers: (store && store.papers) ? C.detailsFor(store.papers, ids) : {} };
+    return { sites: sites, papers: (store && store.papers) ? C.detailsFor(store.papers, ids) : {}, links: (store && store.links) || {} };
   }
 
   /**
@@ -554,7 +566,7 @@ function makeLuntaGDocs(deps) {
       case 'state':
         return state(msg.docId);
       case 'update':
-        return update(msg.docId, style);
+        return update(msg.docId, Object.assign({ decide: msg.decide || null }, style));
       case 'limits':
         return limitsNow(msg.docId);
       case 'setLimits':

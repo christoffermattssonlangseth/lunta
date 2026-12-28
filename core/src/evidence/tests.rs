@@ -285,9 +285,15 @@ fn a_latex_manuscript() {
 /// A Word file: a paragraph with a citation made with Lunta, one with a Zotero citation, a deleted
 /// (tracked) passage, and a reference list.
 fn docx(rim: &str) -> Vec<u8> {
+    docx_with(rim, None, "10.1234/rim.2024")
+}
+
+/// The Word file with the Word add-in's store (`store`: its JSON, in a custom XML part) and the
+/// Zotero citation's DOI.
+fn docx_with(rim: &str, store: Option<&str>, zotero_doi: &str) -> Vec<u8> {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
-    let zotero = r#"ADDIN ZOTERO_ITEM CSL_CITATION {&quot;citationItems&quot;:[{&quot;itemData&quot;:{&quot;DOI&quot;:&quot;10.1234/rim.2024&quot;,&quot;title&quot;:&quot;Iron rim lesions&quot;}}]}"#;
+    let zotero = format!(r#"ADDIN ZOTERO_ITEM CSL_CITATION {{&quot;citationItems&quot;:[{{&quot;itemData&quot;:{{&quot;DOI&quot;:&quot;{zotero_doi}&quot;,&quot;title&quot;:&quot;Iron rim lesions predict disability progression in multiple sclerosis&quot;}}}}]}}"#);
     let doc = format!(
         r#"<?xml version="1.0"?><w:document xmlns:w="w"><w:body>
 <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Introduction</w:t></w:r></w:p>
@@ -300,7 +306,43 @@ fn docx(rim: &str) -> Vec<u8> {
     let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     zw.start_file("word/document.xml", SimpleFileOptions::default()).unwrap();
     zw.write_all(doc.as_bytes()).unwrap();
+    if let Some(st) = store {
+        let esc = st.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        zw.start_file("customXml/item1.xml", SimpleFileOptions::default()).unwrap();
+        zw.write_all(format!(r#"<lunta xmlns="https://lunta.app/ns/word-citations/1">{esc}</lunta>"#).as_bytes()).unwrap();
+    }
     zw.finish().unwrap().into_inner()
+}
+
+#[test]
+fn a_word_manuscript_citing_another_version() {
+    let (_d, l, [rim, ..]) = library();
+    // the document's copy has another DOI than the library's paper under the same id (a preprint
+    // since switched, or an edited record): candidates, not a support level
+    let store = serde_json::json!({"saved": 2, "papers": {rim.clone(): {"m": {"title": "Iron rims (preprint)", "authors": ["Anna Kukanja"], "doi": "10.1101/2023.01.01.000001"}}}}).to_string();
+    let m = manuscript::parse_docx(&docx_with(&rim, Some(&store), "")).unwrap();
+    assert!(m.sources.contains_key(&rim));
+    let checks = l.check_manuscript_claims(&mut Resolver::new(&l, &m, ""), &m.claims, 1);
+    let c = &checks[0].cited[0];
+    assert_eq!((c.support, c.resolved.paper_id.as_deref(), c.resolved.candidates.clone()), (Support::Unconfirmed, None, vec![rim.clone()]));
+    assert!(c.resolved.how.contains("other identifiers"), "{}", c.resolved.how);
+    assert!(c.paper.is_none());
+    // the Zotero citation by its title only (no DOI): a candidate, not a verdict
+    let z = &checks[1].cited[0];
+    assert_eq!((z.support, z.resolved.candidates.clone()), (Support::Unconfirmed, vec![rim.clone()]));
+    assert!(z.resolved.how.contains("title only"));
+    // the writer kept the document's copy: still no verdict
+    let store = serde_json::json!({"saved": 2, "papers": {rim.clone(): {"m": {"title": "Iron rims (preprint)", "doi": "10.1101/2023.01.01.000001"}}}, "links": {rim.clone(): {"decision": "keep"}}}).to_string();
+    let m = manuscript::parse_docx(&docx_with(&rim, Some(&store), "10.1234/rim.2024")).unwrap();
+    let checks = l.check_manuscript_claims(&mut Resolver::new(&l, &m, ""), &m.claims, 1);
+    assert_eq!(checks[0].cited[0].support, Support::Unconfirmed);
+    assert!(checks[0].cited[0].resolved.how.contains("kept"));
+    assert_eq!(checks[1].cited[0].resolved.paper_id.as_deref(), Some(rim.as_str()), "by DOI: resolved");
+    // the same copy as the library's: resolved as before
+    let store = serde_json::json!({"saved": 2, "papers": {rim.clone(): {"m": {"title": "Iron rim lesions", "doi": "10.1234/RIM.2024"}}}}).to_string();
+    let m = manuscript::parse_docx(&docx_with(&rim, Some(&store), "10.1234/rim.2024")).unwrap();
+    let checks = l.check_manuscript_claims(&mut Resolver::new(&l, &m, ""), &m.claims, 1);
+    assert_eq!(checks[0].cited[0].resolved.paper_id.as_deref(), Some(rim.as_str()));
 }
 
 #[test]

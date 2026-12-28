@@ -344,3 +344,41 @@ fn the_citation_api() {
     let (st, v) = l.claims_answer(&json!({"claim": "[3]", "ids": [full]}).to_string(), None);
     assert!(st == 200 && v["results"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn a_changed_or_unsure_source_is_marked_and_the_rest_of_the_citation_checked() {
+    let (_d, l) = library();
+    let full = l.add_paper(PaperMeta { title: "Iron rims in multiple sclerosis lesions".into(), authors: vec!["Kukanja".into()], date: "2024".into(), doi: "10.1016/j.rims.2024.01.001".into(), ..Default::default() }, None, None, Some(PAPER.into())).unwrap().id;
+    let preprint = PaperMeta { title: "Rims around lesions".into(), authors: vec!["Ada Lee".into()], date: "2023".into(), journal: "bioRxiv".into(), doi: "10.1101/2023.01.01.000002".into(), work_type: "posted-content".into(), ..Default::default() };
+    let pre = l.add_paper(preprint.clone(), None, None, Some(PAPER.into())).unwrap().id;
+    l.switch_to(&pre, PaperMeta { title: "Rims around chronic lesions".into(), authors: vec!["Ada Lee".into()], date: "2024".into(), journal: "Brain".into(), doi: "10.1093/brain/awx001".into(), work_type: "journal-article".into(), ..Default::default() }).unwrap();
+    let claim = "Chronic active lesions have a rim of iron-laden microglia.";
+    let snap = json!({"title": preprint.title, "authors": preprint.authors, "date": "2023", "journal": "bioRxiv", "doi": preprint.doi});
+    let body = json!({"claim": claim, "ids": [full, pre, "theirs"], "papers": {pre.clone(): snap, "theirs": {"title": "Iron Rims in Multiple Sclerosis Lesions"}}});
+    let m = FakeModel { answers: Mutex::new(vec![Some("VERDICT: SUPPORTED\nEVIDENCE: [1] \"a rim of iron-laden microglia\"".into())]), asked: Mutex::new(vec![]) };
+    let (st, v) = l.claims_answer(&body.to_string(), Some(&m));
+    assert_eq!(st, 200, "{v}");
+    let r = v["results"].as_array().unwrap();
+    assert_eq!(r.len(), 3);
+    // the library's paper as cited: checked, by the model
+    assert_eq!((r[0]["id"].as_str(), r[0]["verdict"].as_str(), r[0]["sourceState"].as_str()), (Some(full.as_str()), Some("supported"), Some("resolved")));
+    assert_eq!(m.asked.lock().unwrap().len(), 1, "only the paper that is the one cited goes to the model");
+    // the preprint the document cites, now the published version in the library: passages, no verdict
+    assert_eq!((r[1]["verdict"].as_str(), r[1]["sourceState"].as_str(), r[1]["byModel"].as_bool()), (Some("versionChanged"), Some("version_changed"), Some(false)));
+    assert_eq!(r[1]["verdictLabel"], json!("Version may have changed"));
+    assert!(!r[1]["passages"].as_array().unwrap().is_empty() && r[1]["evidence"].as_array().unwrap().is_empty());
+    assert_eq!(r[1]["candidates"][0]["id"], json!(pre));
+    assert!(r[1]["note"].as_str().unwrap().contains("another version"));
+    // a paper only the document has, whose title alone fits a library paper: candidates, not checked
+    assert_eq!((r[2]["id"].as_str(), r[2]["verdict"].as_str(), r[2]["sourceState"].as_str()), (Some("theirs"), Some("unresolved"), Some("ambiguous")));
+    assert_eq!(r[2]["candidates"][0]["id"], json!(full));
+    assert!(r[2]["passages"].as_array().unwrap().is_empty());
+
+    // Cite Published Version: checked, but the text may still be the preprint's
+    let body = json!({"claim": claim, "ids": [pre], "papers": {pre.clone(): snap}, "decisions": {pre.clone(): "update"}});
+    let m = FakeModel { answers: Mutex::new(vec![Some("VERDICT: SUPPORTED\nEVIDENCE: [1] \"a rim of iron-laden microglia\"".into())]), asked: Mutex::new(vec![]) };
+    let (_, v) = l.claims_answer(&body.to_string(), Some(&m));
+    let r = &v["results"][0];
+    assert_eq!((r["verdict"].as_str(), r["verdictLabel"].as_str(), r["evidenceVersion"].as_str()), (Some("supported"), Some("Supported (version unclear)"), Some("unknown")));
+    assert!(r["note"].as_str().unwrap().contains(SWITCHED_TEXT));
+}
