@@ -1195,7 +1195,9 @@ final class WatchCenter: ObservableObject {
     /// (the most recent papers).
     func draftInterests() async -> String? {
         guard let model else { return nil }
+        // (not the papers kept away from AI: no model is given their titles)
         let papers = model.lib.papers(filter: PaperFilter(collection: nil, tag: nil, starredOnly: false, unreadOnly: false), sort: .added)
+            .filter { !$0.keepFromAi }
         let own = state.orcid?.papers.prefix(25) ?? []
         guard !papers.isEmpty || !own.isEmpty else { return nil }
         var parts: [String] = []

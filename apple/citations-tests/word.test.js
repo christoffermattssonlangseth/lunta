@@ -202,6 +202,7 @@ function makeOffice(store) {
     context: {
       requirements: { isSetSupported: () => true },
       document: {
+        url: store.url || '',
         addHandlerAsync: (type, h, cb) => { store.handlerCalls.push('add'); store.handlers.push(h); if (cb) cb({ status: 'succeeded' }); },
         removeHandlerAsync: (type, o, cb) => { store.handlerCalls.push('remove'); store.handlers = store.handlers.filter((h) => h !== o.handler); if (cb) cb({ status: 'succeeded' }); },
         settings: { get: (k) => (k in store.settings ? store.settings[k] : null), set: (k, v) => { store.settings[k] = v; }, remove: (k) => { delete store.settings[k]; }, saveAsync: (cb) => cb && cb() },
@@ -281,16 +282,17 @@ function suggest(lunta, j) {
   const fits = lib.filter((p) => p.families[0] === c.surnames[0] && p.year === c.year && c.hints.every((h) => p.title.toLowerCase().includes(h)));
   const found = fits.map(mine);
   if (found.length === 1) found[0].exact = true;
-  (lunta.outside[c.surnames[0]] || []).forEach((m) => found.push({ id: '', title: m.title, authors: m.authors, families: m.authors.map((a) => a.split(' ').pop()),
+  // Crossref's only when the writer allowed it (the servers' default: the library alone)
+  if (j.external) (lunta.outside[c.surnames[0]] || []).forEach((m) => found.push({ id: '', title: m.title, authors: m.authors, families: m.authors.map((a) => a.split(' ').pop()),
     year: m.date, meta: m, source: 'crossref', inLibrary: false, confidence: 0.5, exact: false }));
-  return { candidates: found, exact: found.length > 0 && found[0].exact, note: found.length ? '' : 'No paper found.' };
+  return { candidates: found, exact: found.length > 0 && found[0].exact, note: found.length || !j.external ? '' : 'No paper found.' };
 }
 
 /** The panel loaded into a document: {ctx, doc, store, lunta, calls, status()}. */
 async function panel(opts) {
   opts = opts || {};
   const doc = { ccs: [], cursorAt: null, cursorIn: null, paras: null };
-  const store = { parts: opts.parts || [], settings: opts.settings || {} };
+  const store = { parts: opts.parts || [], settings: opts.settings || {}, url: opts.url || '' };
   const lunta = { lib: Object.assign({}, LIB), down: !!opts.down, requests: [], outside: opts.outside || {} };
   const w = makeWord(doc);
   (opts.ccs || []).forEach(([tag, text, title]) => { const c = w.cc(tag, text); if (title) c.title = title; doc.ccs.push(c); });
@@ -311,11 +313,11 @@ async function panel(opts) {
   // the cursor already in a citation when the panel opens
   if (opts.cursorIn != null) doc.cursorIn = doc.ccs[opts.cursorIn];
   const els = {};
-  const local = {};
+  const local = opts.local || {};
   const ctx = {
     Office: makeOffice(store), Word: w.Word, location: { origin: 'https://localhost:47481' },
     fetch: makeFetch(lunta), AbortController, setTimeout, clearTimeout, console: { error() {}, log() {} },
-    localStorage: { getItem: (k) => local[k] ?? null, setItem: (k, v) => { local[k] = String(v); } },
+    localStorage: { getItem: (k) => local[k] ?? null, setItem: (k, v) => { local[k] = String(v); }, removeItem: (k) => { delete local[k]; } },
     DOMParser: function () { this.parseFromString = (x) => ({ documentElement: { textContent: x.replace(/^<[^>]+>|<\/[^>]+>$/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&') } }); },
     document: {
       getElementById: (id) => (els[id] = els[id] || element(id)),
@@ -330,7 +332,7 @@ async function panel(opts) {
   if (opts.setup) opts.setup(ctx, doc);
   ctx.Office.ready();
   await settle();
-  return { ctx, doc, store, lunta, calls: w.calls, cc: w.cc, status: () => els.status.textContent, els };
+  return { ctx, doc, store, lunta, local, calls: w.calls, cc: w.cc, status: () => els.status.textContent, els };
 }
 const settle = () => new Promise((r) => setTimeout(r, 20));
 const texts = (p) => p.doc.ccs.map((c) => c.text);
@@ -544,7 +546,7 @@ const LEE = { title: 'Islet cells in situ', authors: ['Ada Lee'], date: '2021', 
 
 test('Resolve Citations: placeholders listed, written only when confirmed, one by one', async () => {
   const p = await panel({
-    settings: { luntaStyle: 'apa' }, outside: { Lee: [LEE] },
+    settings: { luntaStyle: 'apa' }, outside: { Lee: [LEE] }, url: 'https://example.org/drafts/islets.docx',
     paras: [['Cells (Smith 2020 alpha) differ (Wu 2019; Nobody 2018). Known ', ['margins:c', '(Wu, 2019)'], '.'],
             ['And (Lee 2021 islet) too.'], [['margins-bib', 'References']]]
   });
@@ -566,11 +568,20 @@ test('Resolve Citations: placeholders listed, written only when confirmed, one b
   assert.equal(R.items[1].state, 'pending');
   assert.equal(paraTexts(p)[0], 'Cells (Smith, 2020) differ (Wu 2019; Nobody 2018). Known (Wu, 2019).');
   // the part found nowhere is skipped: stays as written after the citation
+  assert.equal(R.items[1].cites[1].note, 'Not found in your library. Search, or skip it.');
   await R.skip(1, 1);
   assert.equal(paraTexts(p)[0], 'Cells (Smith, 2020) differ (Wu, 2019) (Nobody 2018). Known (Wu, 2019).');
   assert.deepEqual(p.doc.ccs.map((c) => c.tag).slice(0, 3), ['margins:a', 'margins:c', 'margins:c']);
-  // a paper from outside the library: added when confirmed, then cited, the bibliography updated
+  // Lee 2021 isn't in the library: nothing sent outside it until the writer allows it
   const lee = R.items[2].cites[0];
+  assert.equal(lee.candidates.length, 0);
+  const asked = p.lunta.requests.filter((r) => r.url.endsWith('/api/suggest'));
+  assert.ok(asked.length === 4 && asked.every((r) => r.body.external === false), JSON.stringify(asked));
+  // for this document: the parts not settled are asked again, outside too (remembered)
+  await R.setOutside(true);
+  assert.ok(p.lunta.requests.filter((r) => r.url.endsWith('/api/suggest') && r.body.external).every((r) => r.body.cite.surnames[0] === 'Lee'));
+  assert.deepEqual(Object.values(p.local).filter((v) => v === '1'), ['1']);
+  // a paper from outside the library: added when confirmed, then cited, the bibliography updated
   assert.equal(lee.candidates[0].inLibrary, false);
   await R.confirm(2, 0);
   const adds = p.lunta.requests.filter((r) => r.url.endsWith('/api/add'));
@@ -602,6 +613,44 @@ test('Resolve Citations: Skip leaves it; Search finds another; the same text twi
   assert.equal(paraTexts(p)[0], 'A (Smith, 2020a) and B (Smith, 2020b) and C (Wu 2019).');
   assert.deepEqual(p.doc.ccs.map((c) => c.tag), ['margins:a', 'margins:b']);
   assert.match(p.status(), /3 placeholders: 2 cited · 1 left as written/);
+});
+
+test('Resolve Citations: outside the library for one part, or for the document (remembered, for that document only)', async () => {
+  const paras = [['And (Lee 2021 islet) and (Lee 2021 islet) too.']];
+  const local = {};
+  const p = await panel({ settings: { luntaStyle: 'apa' }, outside: { Lee: [LEE] }, url: 'file:///Users/me/a.docx', local, paras });
+  await p.ctx.resolveCitations();
+  await settle();
+  const R = p.ctx.resolver;
+  assert.equal(R.outside, false);
+  assert.equal(R.items[0].cites[0].candidates.length, 0);
+  // one part only: Search Crossref and OpenAlex
+  await R.searchOutside(0, 0);
+  assert.equal(R.items[0].cites[0].candidates[0].title, LEE.title);
+  assert.equal(R.items[1].cites[0].candidates.length, 0, 'the other part still the library only');
+  assert.deepEqual(local, {}, 'one part: not remembered');
+  const sent = p.lunta.requests.filter((r) => r.url.endsWith('/api/suggest') && r.body.external);
+  assert.equal(sent.length, 1);
+  // a typed search follows the choice too
+  R.items[1].cites[0].searching = true;
+  await R.search(1, 0, 'islet');
+  assert.equal(p.lunta.requests.filter((r) => r.url.endsWith('/api/suggest')).pop().body.external, false);
+  await R.setOutside(true);
+  // the same document again: allowed; another document: not
+  const again = await panel({ settings: { luntaStyle: 'apa' }, outside: { Lee: [LEE] }, url: 'file:///Users/me/a.docx', local, paras });
+  await again.ctx.resolveCitations();
+  await settle();
+  assert.equal(again.ctx.resolver.outside, true);
+  assert.equal(again.ctx.resolver.items[0].cites[0].candidates[0].title, LEE.title);
+  const other = await panel({ settings: { luntaStyle: 'apa' }, outside: { Lee: [LEE] }, url: 'file:///Users/me/b.docx', local, paras });
+  await other.ctx.resolveCitations();
+  await settle();
+  assert.equal(other.ctx.resolver.outside, false);
+  assert.ok(other.lunta.requests.filter((r) => r.url.endsWith('/api/suggest')).every((r) => r.body.external === false));
+  // turned off again: forgotten
+  await again.ctx.resolver.setOutside(false);
+  assert.deepEqual(local, {});
+  assert.ok(!Object.keys(local).some((k) => k.includes('a.docx')));
 });
 
 // ---- a paper's options in a citation ----
@@ -863,6 +912,28 @@ test('Check Citations: each citation’s sentence sent with its paragraph; the d
   await settle();
   const open = p.lunta.requests.find((r) => r.url.endsWith('/api/open'));
   assert.deepEqual(plainJSON(open.body), { id: 'a', find: 'A passage' });
+});
+
+test('Check Citations again: the approvals kept, said in the status line; Needs Review in the list', async () => {
+  const p = await panel({
+    settings: { luntaStyle: 'apa' },
+    paras: [['Rims have iron ', ['margins:a', '(Smith, 2020)'], '. Lesions grow ', ['margins:b,c', '(Smith, 2020; Wu, 2019)'], '.']]
+  });
+  await p.ctx.updateAll();
+  await p.ctx.checkCitations();
+  await settle();
+  const all = (e, out = []) => { out.push(e); (e.children || []).forEach((c) => all(c, out)); return out; };
+  const buttons = (cls) => all(p.els.cllist).filter((e) => (' ' + e.className + ' ').includes(' ' + cls + ' ') && e.onclick);
+  assert.equal(buttons('cl-only')[0].textContent, 'Needs Review (2)');
+  buttons('cl-ok').filter((b) => b.textContent === 'Looks right')[0].onclick();
+  const n = p.lunta.requests.length;
+  await p.ctx.checkCitations();
+  await settle();
+  // this Lunta gives no stamps (an older one): the approval is kept, untracked; the new one is new
+  const again = p.lunta.requests.slice(n).filter((r) => r.url.endsWith('/api/claims')).map((r) => r.body.judge);
+  assert.deepEqual(again, [false, false, true]);
+  assert.match(p.status(), /^1 new · 1 untracked\. 2 citations checked/);
+  assert.equal(buttons('cl-only')[0].textContent, 'Needs Review (1)');
 });
 
 // ---- the writer's words typed into a citation ----

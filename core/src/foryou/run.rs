@@ -843,7 +843,8 @@ pub fn summarize(files: &Files, w: &dyn Writer, tz_min: i32, stop: Option<&Atomi
 /// Drafts the interests paragraph from your own papers (with your ORCID iD) and the library's
 /// most recent papers.
 pub fn draft_interests(lib: &Library, files: &Files, w: &dyn Writer) -> Option<String> {
-    let papers = lib.papers(PaperFilter::default(), SortKey::Added);
+    // (not the papers kept away from AI: no model is given their titles)
+    let papers: Vec<_> = lib.papers(PaperFilter::default(), SortKey::Added).into_iter().filter(|p| !p.keep_from_ai).collect();
     let state = files.state();
     let own: Vec<(String, String)> = state.orcid.iter().flat_map(|o| o.papers.iter().take(25).map(|p| (p.title.clone(), p.r#abstract.clone()))).collect();
     if papers.is_empty() && own.is_empty() {

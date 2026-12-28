@@ -313,6 +313,7 @@ private fun SettingsSheet(model: AppModel, onChooseDevices: () -> Unit, onDismis
             )
             Spacer(Modifier.height(8.dp))
             OutlinedButton({ onDismiss(); model.imports.ask() }, enabled = !model.imports.running) { Text("Import library…") }
+            UpdateChecksSettings(model) { onDismiss(); model.checks.checkLibrary() }
             OnDeviceAiSettings()
             UpdateSettings(model.updater)
             Spacer(Modifier.height(20.dp))

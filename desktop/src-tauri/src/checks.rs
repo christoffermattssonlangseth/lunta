@@ -82,6 +82,19 @@ pub async fn check_updates(state: State<'_, AppState>, ids: Vec<String>) -> R<Up
     tauri::async_runtime::spawn_blocking(move || lib.check_paper_updates(ids, None)).await.map_err(err)?.map_err(err)
 }
 
+/// The weekly check's setting (for the whole library): whether it runs by itself, its name and
+/// what it sends (the core's words, the same on every platform).
+#[tauri::command]
+pub async fn update_checks_setting(state: State<'_, AppState>) -> R<serde_json::Value> {
+    let on = state.lib()?.automatic_update_checks();
+    Ok(serde_json::json!({"automatic": on, "title": core_checks::updates::UPDATE_CHECKS_TITLE, "explanation": core_checks::updates::UPDATE_CHECKS_EXPLANATION}))
+}
+
+#[tauri::command]
+pub async fn set_update_checks(state: State<'_, AppState>, automatic: bool) -> R<()> {
+    state.lib()?.set_automatic_update_checks(automatic).map_err(err)
+}
+
 /// "Switch to the Published Version" (confirmed in the window).
 #[tauri::command]
 pub async fn use_published_version(state: State<'_, AppState>, id: String) -> R<()> {

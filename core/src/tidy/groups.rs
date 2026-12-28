@@ -161,7 +161,8 @@ Answer only with one line per topic, in the form: Topic name: 3, 8, 15. Use only
 /// The model's prompt for topics: the papers' titles (and keywords), at most `max_papers` of
 /// them (the latest added first; Apple's on-device model has a small context, ~60 fit).
 pub(crate) fn topic_prompt(papers: &[Paper], tags: &[String], folders: &[String], max_papers: usize) -> ModelPrompt {
-    let mut ps: Vec<&Paper> = papers.iter().filter(|p| !p.meta.title.trim().is_empty()).collect();
+    // papers kept away from AI are never given to a model
+    let mut ps: Vec<&Paper> = papers.iter().filter(|p| !p.keep_from_ai && !p.meta.title.trim().is_empty()).collect();
     ps.sort_by(|a, b| b.added.cmp(&a.added));
     ps.truncate(max_papers.max(1));
     let mut lines = String::new();

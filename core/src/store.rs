@@ -99,10 +99,15 @@ pub enum OpKind {
     /// imported before; never offered again. Older versions skip this op.
     PdfMarksImported { paper: String, marks: Vec<crate::pdfmarks::ImportedMark> },
     /// Keep Away from AI (`keep`): a confidential paper, such as a manuscript under review. Agents
-    /// (lunta-mcp, which opens the library with `Store::hide_from_ai`) never see it, and the apps
-    /// send none of it to a cloud model. The latest wins. Older versions skip this op (they show
+    /// (lunta-mcp, which opens the library with `Store::hide_from_ai`) never see it, and no AI
+    /// model is given any of it. The latest wins. Older versions skip this op (they show
     /// the paper as before), which is why the agent server enforces it itself.
     SetKeepFromAi { paper: String, keep: bool },
+    /// The weekly check for retractions and published versions (`checks::updates`), which sends
+    /// the library's DOIs to Crossref and others: on (`automatic`) or only when asked (Check Now).
+    /// For the whole library, so every device agrees; never set: on. The latest wins. Older
+    /// versions skip this op (they go on checking every week).
+    SetUpdateChecks { automatic: bool },
 }
 
 impl OpKind {
@@ -131,7 +136,7 @@ impl OpKind {
             | SetKeepFromAi { paper, .. } => vec![paper.as_str()],
             AnnotationUpsert { annotation } => vec![annotation.paper_id.as_str()],
             LinkUpsert { link } => vec![link.from_paper.as_str(), link.to_paper.as_str()],
-            CollectionUpsert { .. } | CollectionDelete { .. } | CollectionBib { .. } | SetBibtexOptions { .. } | LinkDelete { .. } | AgentUndone { .. } => vec![],
+            CollectionUpsert { .. } | CollectionDelete { .. } | CollectionBib { .. } | SetBibtexOptions { .. } | LinkDelete { .. } | AgentUndone { .. } | SetUpdateChecks { .. } => vec![],
         }
     }
 }
@@ -229,6 +234,8 @@ pub struct State {
     pub bib_fields: BTreeMap<String, Vec<(String, String)>>,
     /// The latest `SetBibtexOptions`, if any.
     pub bibtex_options: Option<crate::export::BibtexOptions>,
+    /// The latest `SetUpdateChecks`, if any (None: the weekly check is on).
+    pub update_checks: Option<bool>,
     /// Papers in Recently Deleted (`SetTrashed`), id -> what they had. They are not in `papers`
     /// (nor their annotations in `annotations`, nor their checks, BibTeX fields or citation
     /// keys), so every list, count, search, folder, export and lookup leaves them out.
@@ -248,8 +255,9 @@ pub struct State {
     /// Paper id -> the marks of its PDF imported (`PdfMarksImported`), by their keys.
     pub pdf_marks: BTreeMap<String, BTreeMap<String, crate::pdfmarks::ImportedMark>>,
     /// Papers kept away from AI that this state leaves out (`Store::hide_from_ai`, the agent's
-    /// view): not in `papers`, `trashed` or anything else but their citation keys.
-    pub hidden_from_ai: BTreeSet<String>,
+    /// view): not in `papers`, `trashed` or anything else but their citation keys. Id -> its
+    /// details, kept only so an agent can't add the paper again (`Library::kept_from_ai_has`).
+    pub hidden_from_ai: BTreeMap<String, PaperMeta>,
 }
 
 impl State {
@@ -370,6 +378,9 @@ impl State {
             OpKind::SetBibtexOptions { max_authors, shown_authors } => {
                 self.bibtex_options = Some(crate::export::BibtexOptions { max_authors: *max_authors, shown_authors: *shown_authors });
             }
+            OpKind::SetUpdateChecks { automatic } => {
+                self.update_checks = Some(*automatic);
+            }
             OpKind::SetSoftware { paper, entries } => {
                 if !self.papers.contains_key(paper) {
                     return;
@@ -462,7 +473,11 @@ impl State {
     fn hide_kept_from_ai(&mut self) {
         let mut hidden: Vec<String> = self.papers.iter().filter(|(_, p)| p.keep_from_ai).map(|(id, _)| id.clone()).collect();
         hidden.extend(self.trashed.iter().filter(|(_, t)| t.paper.keep_from_ai).map(|(id, _)| id.clone()));
+        let mut kept = BTreeMap::new();
         for id in &hidden {
+            if let Some(m) = self.papers.get(id).map(|p| &p.meta).or_else(|| self.trashed.get(id).map(|t| &t.paper.meta)) {
+                kept.insert(id.clone(), m.clone());
+            }
             self.papers.remove(id);
             self.trashed.remove(id);
             self.annotations.remove(id);
@@ -475,7 +490,7 @@ impl State {
         let set: BTreeSet<String> = hidden.into_iter().collect();
         self.reviews.retain(|_, (paper, _)| !set.contains(paper));
         self.links.retain(|_, l| !set.contains(&l.from_paper) && !set.contains(&l.to_paper));
-        self.hidden_from_ai = set;
+        self.hidden_from_ai = kept;
     }
 
     /// A paper deleted for good (`DeletePaper`).
@@ -601,6 +616,13 @@ impl Store {
             || (!self.remote.is_empty() && self.remote.contains(&format!("papers/{id}/{}", kind.file_name())))
     }
 
+    /// True if the paper's file is on this device and holds exactly these bytes (one only in the
+    /// cloud, or an iCloud placeholder, can't be compared and isn't).
+    pub fn same_file(&self, id: &str, kind: FileKind, data: &[u8]) -> bool {
+        let Some(p) = self.local_file(id, kind) else { return false };
+        fs::metadata(&p).is_ok_and(|m| m.len() == data.len() as u64) && fs::read(&p).is_ok_and(|d| d == data)
+    }
+
     /// Writes a blob atomically (temp file + rename) so a half-written file never syncs.
     pub fn write_file(&self, id: &str, kind: FileKind, data: &[u8]) -> Result<()> {
         self.write_named(id, kind.file_name(), data)
@@ -657,10 +679,21 @@ impl Store {
     /// the cut-short record as a damaged one. A whole last record that only lacks its line break
     /// is completed by it.
     pub fn append(&mut self, kind: OpKind) -> Result<Op> {
+        let device = self.device.clone();
+        self.append_as(kind, &device)
+    }
+
+    /// `append`, the op written as `device`'s (still into this device's own log): a change an
+    /// agent proposed and the user approved here, so it is listed and undone as the agent's
+    /// (`crate::proposals`). Only an agent's device id ("agent-…") or this device's own.
+    pub(crate) fn append_as(&mut self, kind: OpKind, device: &str) -> Result<Op> {
+        if device != self.device && !(device.starts_with("agent-") && is_plain_name(device)) {
+            return Err(CoreError::Invalid(format!("not an agent's device id: {device:?}")));
+        }
         if let Some(bad) = kind.paper_ids().into_iter().find(|id| !is_paper_id(id)) {
             return Err(CoreError::Invalid(format!("not a paper id: {bad:?}")));
         }
-        let op = Op { at: now_ms(), device: self.device.clone(), kind };
+        let op = Op { at: now_ms(), device: device.to_string(), kind };
         let line = serde_json::to_string(&op).map_err(|e| CoreError::Invalid(e.to_string()))?;
         let path = self.log_path();
         let mut f = fs::OpenOptions::new().create(true).read(true).append(true).open(&path)?;
