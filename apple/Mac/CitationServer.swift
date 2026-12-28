@@ -53,6 +53,13 @@ final class CitationServer {
                 NotificationCenter.default.post(name: .luntaOpenPaper, object: id)
             }
         }
+        // Cite from a Finding's Open at Highlight
+        api?.openHighlight = { id, annotation in
+            Task { @MainActor in
+                HighlightJump.request(paper: id, annotation: annotation)
+                NotificationCenter.default.post(name: .luntaOpenPaper, object: id)
+            }
+        }
         listen()
         // the certificate is renewed a month before it runs out; the app may run that long
         renewal = Timer.scheduledTimer(withTimeInterval: 24 * 3600, repeats: true) { [weak self] _ in

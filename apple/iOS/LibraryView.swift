@@ -244,6 +244,7 @@ struct LibraryHome: View {
     @State private var prompt: NameRequest?
     @State private var storage = false
     @State private var notesFolder = false
+    @State private var updateChecks = false
 
     var body: some View {
         Group {
@@ -258,6 +259,7 @@ struct LibraryHome: View {
         .sheet(isPresented: $managing) { ManageFoldersView().environmentObject(model) }
         .sheet(isPresented: $storage) { LibraryStorageSheet().environmentObject(model) }
         .sheet(isPresented: $notesFolder) { NotesFolderSheet().environmentObject(model) }
+        .sheet(isPresented: $updateChecks) { UpdateChecksSheet().environmentObject(model) }
         .sheet(isPresented: $newSmart) { SmartFolderEditor(folder: SmartFolder(), isNew: true).environmentObject(model) }
         .sheet(item: $editingSmart) { f in SmartFolderEditor(folder: f).environmentObject(model) }
         .sheet(isPresented: $agentChanges) {
@@ -312,6 +314,9 @@ struct LibraryHome: View {
                         Button("Find Missing Papers…", systemImage: "rectangle.stack.badge.plus") {
                             MissingPapersUI.shared.open(folder: item.folder.id, name: item.folder.name)
                         }
+                        Button("Organize…", systemImage: "square.grid.3x1.folder.badge.plus") {
+                            CategorizeUI.shared.open(folder: item.folder.id, name: item.folder.name)
+                        }
                         Button("Delete Folder", systemImage: "trash", role: .destructive) { model.deleteFolder(item.folder.id) }
                     }
             }
@@ -347,6 +352,9 @@ struct LibraryHome: View {
         Section {
             Button { managing = true } label: { Label("Manage Folders & Tags…", systemImage: "folder.badge.gearshape") }
             Button { cleaning = true } label: { Label("Clean Up Library…", systemImage: "wand.and.sparkles") }
+            Button { CategorizeUI.shared.openLibrary() } label: { Label("Organize Library…", systemImage: "square.grid.3x1.folder.badge.plus") }
+            // an agent's proposal to organize papers, synced here, waiting for a yes (Categorize.swift)
+            AgentProposalsButton()
             // what agents on a Mac (Claude, Codex…) changed, synced here: only once there is some
             if hasAgentChanges {
                 Button { agentChanges = true } label: { Label("Agent Changes…", systemImage: "sparkles") }
@@ -355,6 +363,7 @@ struct LibraryHome: View {
                 ImportMenuItems()
             } label: { Label("Import Library…", systemImage: "square.and.arrow.down.on.square") }
             Button { notesFolder = true } label: { Label("Notes Folder…", systemImage: "note.text") }
+            Button { updateChecks = true } label: { Label("Retraction Checks…", systemImage: "exclamationmark.shield") }
             AppearancePicker().pickerStyle(.menu)
             // the app's own settings live here, beside Appearance (SpotlightIndex.swift)
             SpotlightSettingToggle()

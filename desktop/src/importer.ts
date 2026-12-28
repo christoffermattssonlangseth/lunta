@@ -128,8 +128,15 @@ interface ZoteroFolder { data_dir: string | null; base_attachment_dir: string | 
 interface ZoteroSummary {
   added: number; matched: number; skipped_deleted: number; skipped_not_papers: number; skipped_removed_in_lunta: number;
   group_items_skipped: number; collections: number; notes: number; highlights: number; page_notes: number;
-  annotations_skipped: number; files_attached: number; files_missing: number;
+  annotations_skipped: number; annotations_deferred: number; deferred_papers: string[]; files_attached: number; files_missing: number;
   other_pdfs: string[]; problems: string[]; paper_ids: string[];
+}
+
+/** Highlights left for later: made in a Zotero PDF that isn't the paper's PDF in Lunta (as the Mac says it). */
+export function deferredLine(n: number, papers: number): string {
+  const what = n === 1 ? '1 highlight or note was' : `${n} highlights and notes were`;
+  const whose = papers === 1 ? 'the paper’s PDF' : 'their papers’ PDFs';
+  return `${what} made in a Zotero PDF that isn’t ${whose} in Lunta, so they were left for later. Replace the PDF with Zotero’s and import again to bring them.`;
 }
 
 /** From Zotero…: the folder found (or chosen), two options, Import; progress; then the report. */
@@ -230,6 +237,7 @@ function zoteroReport(r: ZoteroSummary): HTMLElement {
     small(r.skipped_not_papers, 'standalone notes and files, or items without a title, skipped'),
     small(r.skipped_removed_in_lunta, 'imported before and since deleted in Lunta: not added again'),
     small(r.group_items_skipped, 'items in group libraries skipped (Include group libraries to bring them)'),
+    r.annotations_deferred ? h('details', {}, h('summary', { text: deferredLine(r.annotations_deferred, r.deferred_papers.length) }), list(r.deferred_papers)) : null,
     r.other_pdfs.length ? h('details', {}, h('summary', { text: `${r.other_pdfs.length} further PDFs not attached (the paper has one)` }), list(r.other_pdfs)) : null,
     r.problems.length ? h('details', {}, h('summary', { text: `${r.problems.length} problems` }), list(r.problems)) : null,
     r.paper_ids.length ? h('p.hint', { text: 'Reading views are made now in the background; the status bar shows how far it has got. Importing again later adds only what is new.' }) : null);

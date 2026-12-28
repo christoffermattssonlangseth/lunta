@@ -17,7 +17,9 @@
 //!
 //! What is found is kept with the paper (`OpKind::SetUpdates`) only when it changed. The apps
 //! check on demand and once a week (`check_paper_updates_if_due`); answers are kept six days in
-//! the device's cache, so devices sharing a library ask about what's new only.
+//! the device's cache, so devices sharing a library ask about what's new only. The weekly check
+//! has its own setting (`set_automatic_update_checks`, synced, on unless turned off), since it
+//! sends the library's DOIs without being asked each time.
 
 use super::net::{Cached, LiveNet, Net};
 use super::refcheck::{arxiv_records, crossref_doi, crossref_search, say};
@@ -484,6 +486,24 @@ impl Library {
     }
 }
 
+/// The setting's name, the same on every platform.
+pub const UPDATE_CHECKS_TITLE: &str = "Check papers for retractions and published versions every week";
+
+/// What the weekly check sends, and to whom (shown under the setting on every platform).
+pub const UPDATE_CHECKS_EXPLANATION: &str = "Once a week, each device with your library open sends the DOIs of its papers, 20 at a time, to Crossref (whose records include the Retraction Watch database) to find retractions, corrections and expressions of concern. For preprints it also asks Crossref, bioRxiv/medRxiv, arXiv and OpenAlex for a published version, by DOI or arXiv ID, and as a last try Crossref's search by title and first author. Nothing else about you or your library is sent. Off: papers are checked only when you choose Check Now (or check chosen papers). For the whole library, on every device.";
+
+/// The weekly check's setting, as the apps name it.
+#[uniffi::export]
+pub fn update_checks_title() -> String {
+    UPDATE_CHECKS_TITLE.to_string()
+}
+
+/// What the weekly check sends, as the apps explain it under the setting.
+#[uniffi::export]
+pub fn update_checks_explanation() -> String {
+    UPDATE_CHECKS_EXPLANATION.to_string()
+}
+
 #[uniffi::export]
 impl Library {
     /// What the checks found for a paper (retractions, corrections, a published version), if anything.
@@ -514,10 +534,27 @@ impl Library {
         Ok(r)
     }
 
+    /// Whether the weekly check runs by itself (the library's setting; never set: on, as it was
+    /// before there was a setting). Off: only Check Now and the checks of chosen papers ask.
+    pub fn automatic_update_checks(&self) -> bool {
+        self.inner.lock().unwrap().state.update_checks.unwrap_or(true)
+    }
+
+    /// Turns the weekly check on or off, for the whole library (synced: every device agrees).
+    pub fn set_automatic_update_checks(&self, on: bool) -> Result<()> {
+        if self.inner.lock().unwrap().state.update_checks == Some(on) {
+            return Ok(());
+        }
+        self.op(OpKind::SetUpdateChecks { automatic: on })
+    }
+
     /// The weekly check: the whole library, if a week has passed since the last (on this
     /// device). Answers are kept six days, so after another device's check little is asked again.
-    /// None when it isn't due.
+    /// None when it isn't due, or when the weekly check is off (`automatic_update_checks`).
     pub fn check_paper_updates_if_due(&self, progress: Option<Arc<dyn ProgressListener>>) -> Result<Option<UpdatesSummary>> {
+        if !self.automatic_update_checks() {
+            return Ok(None);
+        }
         let cache = self.inner.lock().unwrap().cache.clone();
         let f = schedule_file(&cache);
         let last = std::fs::read_to_string(&f).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|j| j["last_run"].as_u64()).unwrap_or(0);

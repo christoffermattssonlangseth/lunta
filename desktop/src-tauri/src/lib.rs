@@ -22,8 +22,10 @@ mod connected;
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod devsnap;
 mod drivesync;
+mod tokenvault;
 mod pdfcite;
 mod extension;
+mod pairing;
 mod foryou;
 mod importer;
 mod listen;
@@ -662,6 +664,33 @@ async fn update_notes_folder(state: State<'_, AppState>) -> R<String> {
     })
 }
 
+/// Settings › Browser Extension…: the browsers paired with the extension endpoint (extension.rs).
+#[tauri::command]
+fn extension_pairings(app: AppHandle) -> Vec<serde_json::Value> {
+    extension::pairings(&app)
+        .list()
+        .into_iter()
+        .map(|p| serde_json::json!({"id": p.id, "browser": p.browser, "added": p.added}))
+        .collect()
+}
+
+/// Pair Browser Extension…: the code to type in the extension (the one shown, if still valid).
+#[tauri::command]
+fn extension_pair_begin(app: AppHandle) -> Result<pairing::Shown, String> {
+    extension::pairings(&app).begin("", true).map_err(|e| e.message())
+}
+
+#[tauri::command]
+fn extension_pair_cancel(app: AppHandle) {
+    extension::pairings(&app).cancel()
+}
+
+/// Unpair: that browser's key no longer opens the library (it shows Pair with Lunta again).
+#[tauri::command]
+fn extension_unpair(app: AppHandle, id: String) -> bool {
+    extension::pairings(&app).unpair(&id)
+}
+
 /// Changes a paper's citation key (checked: BibTeX-safe characters, unique); returns it as stored.
 #[tauri::command]
 async fn set_cite_key(state: State<'_, AppState>, id: String, key: String) -> R<String> {
@@ -820,6 +849,14 @@ async fn attach_pdf(app: AppHandle, state: State<'_, AppState>, id: String, path
     tauri::async_runtime::spawn_blocking(move || add::attach_pdf(&lib, &id, Path::new(&path), &log)).await.map_err(err)?
 }
 
+/// What replacing the paper's PDF with the file at `path` would do to the highlights and
+/// drawings made in it: the "Replace PDF?" question's message (the core's `pdf_replace_impact`).
+#[tauri::command]
+async fn pdf_replace_warning(state: State<'_, AppState>, id: String, path: String) -> R<String> {
+    let lib = state.lib()?;
+    tauri::async_runtime::spawn_blocking(move || lib.pdf_replace_impact(id, std::fs::read(&path).ok()).warning).await.map_err(err)
+}
+
 #[tauri::command]
 async fn make_reading_view(app: AppHandle, state: State<'_, AppState>, id: String) -> R<()> {
     let lib = state.lib()?;
@@ -976,8 +1013,8 @@ async fn position_page_latest(state: State<'_, AppState>, id: String) -> R<Optio
 }
 
 #[tauri::command]
-async fn position_page_save(state: State<'_, AppState>, id: String, page: i64) -> R<()> {
-    positions::save_page(&state.root()?, &state.device(), settings::device_label(), &id, page).map_err(err)
+async fn position_page_save(state: State<'_, AppState>, id: String, page: i64, y: Option<f64>) -> R<()> {
+    positions::save_page(&state.root()?, &state.device(), settings::device_label(), &id, page, y).map_err(err)
 }
 
 #[tauri::command]
@@ -1015,11 +1052,13 @@ fn injected(nonce: &str) -> String {
 /// The reading view's Content Security Policy: only Lunta's reader scripts run (they carry the
 /// nonce; the bridge's eval runs what the app sends), never a script, event attribute or
 /// javascript: link that came with the paper (an imported EPUB's, markup a converter let
-/// through), so the paper can't post to the app or change its settings. No frames, plugins,
-/// workers, forms or <base> (which would move the reader's own script tags elsewhere).
+/// through), so the paper can't post to the app or change its settings. Nothing from the web
+/// (images, media, fonts, style sheets: the core's `epub::NO_REMOTE`, also in the page), no frames,
+/// plugins, workers, forms or <base> (which would move the reader's own script tags elsewhere).
 pub(crate) fn reader_csp(nonce: &str) -> String {
     format!(
-        "script-src 'nonce-{nonce}' 'unsafe-eval'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'"
+        "script-src 'nonce-{nonce}' 'unsafe-eval'; {}; worker-src 'none'; base-uri 'none'; form-action 'none'",
+        lunta_core::epub::NO_REMOTE
     )
 }
 
@@ -1251,8 +1290,15 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             agents::agents_status,
+            extension_pairings,
+            extension_pair_begin,
+            extension_pair_cancel,
+            extension_unpair,
             agents::agents_set,
             agents::agents_install_cli,
+            agents::agents_folders,
+            agents::agents_add_folder,
+            agents::agents_remove_folder,
             set_cite_key,
             bib_files,
             set_bib_file,
@@ -1311,6 +1357,7 @@ pub fn run() {
             cite_paper,
             attach_pdf,
             add_protected_pdf,
+            pdf_replace_warning,
             make_reading_view,
             importer::import_open,
             importer::import_discard,
@@ -1355,6 +1402,8 @@ pub fn run() {
             checks::paper_updates_all,
             checks::updates_headline,
             checks::check_updates,
+            checks::update_checks_setting,
+            checks::set_update_checks,
             checks::use_published_version,
             checks::undo_published_version,
             checks::link_published_version,

@@ -627,6 +627,20 @@ impl Library {
             }
         }
         let others = list;
+        // a paper whose folder is a link to somewhere else: its files can't be seen (the store
+        // doesn't follow it), so merging would quietly leave them out; refuse instead
+        for id in std::iter::once(&keep).chain(others.iter()) {
+            let linked = {
+                let g = self.inner.lock().unwrap();
+                g.store.checked_dir(id).is_err() && is_link(&g.store.root.join("papers").join(id))
+            };
+            if linked {
+                let t = self.paper(id.clone()).map(|p| p.meta.title).unwrap_or_default();
+                return Err(CoreError::Invalid(format!(
+                    "The folder of “{t}” is a link to another place, so Lunta doesn't copy files into or out of it. Nothing was merged."
+                )));
+            }
+        }
         self.same_protection(&keep, &others)?;
         // before anything is written: what to copy, or why the merge can't be done
         let copies = self.merge_files_plan(&keep, &others)?;
@@ -772,8 +786,9 @@ impl Library {
     /// 60 fit Apple's on-device model; 150 the open model). Give the answer to
     /// `tidy_groups_from_answer`.
     pub fn tidy_topic_prompt(&self, max_papers: u32) -> ModelPrompt {
+        // papers kept away from AI, and tags or folders only they use, never go to the model
         let papers: Vec<_> = self.all_papers().into_iter().filter(|p| !p.keep_from_ai).collect();
-        groups::topic_prompt(&papers, &self.tags(), &self.folder_names(), max_papers as usize)
+        groups::topic_prompt(&papers, &self.own_names(), &[], max_papers as usize)
     }
 
     /// The topics in the model's answer to `tidy_topic_prompt` (only papers from the prompt;

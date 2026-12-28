@@ -92,6 +92,8 @@ export const api = {
   pdfReferenceForCitation: (id: string, text: string, offset: number) => invoke<string | null>('pdf_reference_for_citation', { id, text, offset }),
   lookupReference: (text: string) => invoke<{ doi: string; arxiv: string; in_library: string | null } | null>('lookup_reference', { text }),
   attachPdf: (id: string, path: string) => invoke<string | null>('attach_pdf', { id, path }),
+  /** The "Replace PDF?" message: what replacing does to the highlights and drawings made in the PDF. */
+  pdfReplaceWarning: (id: string, path: string) => invoke<string>('pdf_replace_warning', { id, path }),
   makeReadingView: (id: string) => invoke<void>('make_reading_view', { id }),
   findPdf: (id: string) => invoke<string | null>('find_pdf', { id }),
   /** Find PDF, and without one where the paper is free to read (a site that doesn't let apps download its PDFs). */
@@ -105,9 +107,10 @@ export const api = {
   deleteAnnotation: (paper: string, id: string) => invoke<void>('delete_annotation', { paper, id }),
   positionLatest: (id: string) => invoke<{ offset: number; device: string; mine: boolean; from: string | null } | null>('position_latest', { id }),
   positionSave: (id: string, offset: number) => invoke<void>('position_save', { id, offset }),
-  /** The PDF's page last read on any device (0 is the first); `from`: "your Mac", null if this device's. */
-  positionPageLatest: (id: string) => invoke<{ page: number; mine: boolean; from: string | null } | null>('position_page_latest', { id }),
-  positionPageSave: (id: string, page: number) => invoke<void>('position_page_save', { id, page }),
+  /** The PDF's page last read on any device (0 is the first) and how far down it (`y`, 0 to 1);
+   *  `from`: "your Mac", null if this device's; `ago`: "2 hours ago". */
+  positionPageLatest: (id: string) => invoke<{ page: number; y: number; mine: boolean; from: string | null; ago: string } | null>('position_page_latest', { id }),
+  positionPageSave: (id: string, page: number, y: number | null) => invoke<void>('position_page_save', { id, page, y }),
 };
 
 export interface SmartFolder {

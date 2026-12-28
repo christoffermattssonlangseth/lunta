@@ -15,6 +15,11 @@ pub struct AddOutcome {
     pub paper: Paper,
     /// Set when the paper was added but no reading view could be made (the converter's reason).
     pub note: Option<String>,
+    /// A PDF added for a paper already in the library that has another PDF: the paper kept its
+    /// own (and its reading view), as adding never replaces one; Replace PDF changes it, after
+    /// asking. Older apps don't read it.
+    #[uniffi(default = false)]
+    pub kept_other_pdf: bool,
 }
 
 /// What "Use this page's full text" did (pagetext's [`PageOutcome`], for UniFFI).
@@ -211,7 +216,7 @@ impl Library {
             Err(e) => (None, None, Some(e)),
         };
         let paper = self.add_paper(m, None, epub, text)?;
-        Ok(AddOutcome { paper, note })
+        Ok(AddOutcome { paper, note, kept_other_pdf: false })
     }
 
     /// The rest of adding a paper `start_add` put in at once: its details looked up (and the
@@ -297,7 +302,7 @@ impl Library {
             // in the library already by its address (redirected, or its canonical one)
             let now = self.join_into(&old, there.id, &PaperMeta::default())?;
             let paper = self.paper(now.clone()).ok_or(CoreError::NotFound(now))?;
-            return Ok(AddOutcome { paper, note: None });
+            return Ok(AddOutcome { paper, note: None, kept_other_pdf: false });
         }
         let mut m = page.meta.clone();
         if m.title.trim().is_empty() {
@@ -322,7 +327,7 @@ impl Library {
             Err(e) => Some(e),
         };
         let paper = self.paper(id.clone()).ok_or(CoreError::NotFound(id))?;
-        Ok(AddOutcome { paper, note })
+        Ok(AddOutcome { paper, note, kept_other_pdf: false })
     }
 
     /// A paper put in by `start_add` with an identifier (`input`): its details, reading view and PDF.
@@ -410,7 +415,7 @@ impl Library {
                 }
             }
             let paper = self.paper(id.clone()).ok_or(CoreError::NotFound(id))?;
-            Ok(AddOutcome { paper, note })
+            Ok(AddOutcome { paper, note, kept_other_pdf: false })
         })
     }
 }
@@ -440,7 +445,7 @@ impl Library {
         }
         if let Some(p) = self.url_match(&page.url, true) {
             if p.has_epub {
-                return Ok(AddOutcome { paper: p, note: None });
+                return Ok(AddOutcome { paper: p, note: None, kept_other_pdf: false });
             }
         }
         say.say("Making the reading view…");
@@ -460,7 +465,7 @@ impl Library {
             Err(e) => (None, None, Some(e)),
         };
         let paper = self.add_paper(m, None, epub, text)?;
-        Ok(AddOutcome { paper, note })
+        Ok(AddOutcome { paper, note, kept_other_pdf: false })
     }
 
     /// Adds a PDF file as a new paper (the converter reads its metadata and, via the DOI, an open
@@ -494,23 +499,21 @@ impl Library {
         // a paper already in the library (the PDF downloaded after Find PDF pointed to PubMed
         // Central, shared to Lunta): it gets the PDF and the reading view only if it has none, so
         // a PDF it has, and a reading view made from the publisher's text (and the highlights in
-        // them), stay
+        // them), stay. One that keeps another PDF doesn't get this one's reading view either: a
+        // missing one is made from the PDF it keeps.
         if !m.doi.is_empty() {
             if let Some(p) = self.doi_match(&m.doi, true) {
-                self.attach_pdf_if_missing(p.id.clone(), data)?;
-                if !p.has_epub {
-                    if let (Some(e), Some(t)) = (epub, text) {
-                        self.attach_file(p.id.clone(), FileKind::Epub, e)?;
-                        self.attach_file(p.id.clone(), FileKind::Fulltext, t.into_bytes())?;
-                    }
+                let f = self.add_missing_files(p.id.clone(), Some(data), epub, text)?;
+                let mut note = if p.has_epub || f.reading_view_added { None } else { note };
+                if f.kept_other_pdf && !p.has_epub {
+                    note = self.make_reading_view(p.id.clone(), say.0.clone()).err().map(|e| e.to_string());
                 }
-                let note = if p.has_epub { None } else { note };
                 let paper = self.paper(p.id.clone()).ok_or(CoreError::NotFound(p.id))?;
-                return Ok(AddOutcome { paper, note });
+                return Ok(AddOutcome { paper, note, kept_other_pdf: f.kept_other_pdf });
             }
         }
         let paper = self.add_paper(m, Some(data), epub, text)?;
-        Ok(AddOutcome { paper, note })
+        Ok(AddOutcome { paper, note, kept_other_pdf: false })
     }
 
     /// Add Without Online Lookups, from a PDF file: a new paper (never joined with one in the
@@ -537,7 +540,7 @@ impl Library {
             Err(e) => (None, None, Some(e)),
         };
         let paper = self.add_protected_paper(m, Some(data), epub, text, keep_from_ai, true)?;
-        Ok(AddOutcome { paper, note })
+        Ok(AddOutcome { paper, note, kept_other_pdf: false })
     }
 
     /// Makes the reading view for a paper that has none: arXiv's HTML for arXiv papers, else the

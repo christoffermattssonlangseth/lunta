@@ -33,6 +33,8 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
+pub mod stamps;
+
 /// The on-device model, as the app gives it (blocking).
 #[uniffi::export(with_foreign)]
 pub trait ClaimJudge: Send + Sync {
@@ -421,6 +423,11 @@ pub fn strip_citations(s: &str) -> String {
 /// citations in the paragraph, taken out of the claim too. A citation with no letters ("[3]",
 /// a superscript "3") that starts a sentence is the sentence before's: "…microglia.³ Next…".
 pub fn citing_sentence(text: &str, start: u32, end: u32, others: &[CiteSpan], before: &str) -> CitingSentence {
+    citing_parts(text, start, end, others, before).0
+}
+
+/// `citing_sentence`, and the sentence with this citation's place kept (`stamps::placed`).
+pub(crate) fn citing_parts(text: &str, start: u32, end: u32, others: &[CiteSpan], before: &str) -> (CitingSentence, String) {
     let chars: Vec<char> = text.chars().collect();
     let (s, e) = (utf16_to_char(&chars, start), utf16_to_char(&chars, end.max(start)));
     let mut spans: Vec<(usize, usize)> = others.iter().map(|o| (utf16_to_char(&chars, o.start), utf16_to_char(&chars, o.end.max(o.start)))).collect();
@@ -438,7 +445,7 @@ pub fn citing_sentence(text: &str, start: u32, end: u32, others: &[CiteSpan], be
     }
     let bounds = sentence_bounds(&masked);
     if bounds.is_empty() {
-        return CitingSentence::default();
+        return (CitingSentence::default(), String::new());
     }
     let mut k = bounds.iter().position(|&(a, b)| s < b && e > a).or_else(|| bounds.iter().rposition(|&(a, _)| a <= s)).unwrap_or(0);
     let cite: String = chars[s..e.min(chars.len())].iter().collect();
@@ -472,7 +479,8 @@ pub fn citing_sentence(text: &str, start: u32, end: u32, others: &[CiteSpan], be
         let bc: Vec<char> = before.chars().collect();
         sentence_bounds(&bc).last().map(|&(pa, pb)| bc[pa..pb].iter().collect::<String>()).unwrap_or_default()
     };
-    CitingSentence { sentence: tidy_spaces(&sentence), previous: strip_citations(&previous), claim: strip_citations(&kept) }
+    let placed = stamps::placed(&chars, (a, b), (s, e), &spans);
+    (CitingSentence { sentence: tidy_spaces(&sentence), previous: strip_citations(&previous), claim: strip_citations(&kept) }, placed)
 }
 
 // ---------------------------------------------------------------- passages
@@ -1301,35 +1309,40 @@ impl Library {
     ///   document cites under another library's id is found by DOI or title); judge? (default true)
     ///   → {claim, sentence, context, judged, note, privacy, results: [{id, libraryId?, title, label,
     ///      source, verdict, verdictLabel, byModel, reason, note, evidence: [{quote, section, link}],
-    ///      passages: [{text, section, score, link}]}]}
+    ///      passages: [{text, section, score, link}], stamp}], placed}
+    /// `placed` and each result's `stamp` are for the panels' approvals (`stamps`); a body with
+    /// `revalidate` asks whether approved evidence is still in the papers (`revalidate_answer`).
     pub fn claims_answer(&self, body: &str, judge: Option<&dyn ClaimJudge>) -> (u16, Value) {
         let Ok(Value::Object(j)) = serde_json::from_str::<Value>(body) else {
             return (400, json!({"error": "Expected {text, start, end, ids} or {claim, ids}."}));
         };
         let s = |k: &str| j.get(k).and_then(Value::as_str).map(|v| v.chars().take(20_000).collect::<String>()).unwrap_or_default();
+        let given = j.get("papers").and_then(Value::as_object).cloned().unwrap_or_default();
+        if let Some(list) = j.get("revalidate").and_then(Value::as_array) {
+            return (200, self.revalidate_answer(list, &given));
+        }
         let ids: Vec<String> = j.get("ids").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).take(50).collect()).unwrap_or_default();
         if ids.is_empty() {
             return (400, json!({"error": "Expected ids."}));
         }
-        let (claim, sentence, context) = if j.get("text").is_some() {
+        let (claim, sentence, context, placed) = if j.get("text").is_some() {
             let num = |k: &str| j.get(k).and_then(Value::as_u64).unwrap_or(0) as u32;
             let others: Vec<CiteSpan> = j
                 .get("others")
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(|o| Some(CiteSpan { start: o.get(0)?.as_u64()? as u32, end: o.get(1)?.as_u64()? as u32 })).take(500).collect())
                 .unwrap_or_default();
-            let cs = citing_sentence(&s("text"), num("start"), num("end"), &others, &s("before"));
-            (cs.claim, cs.sentence, cs.previous)
+            let (cs, placed) = citing_parts(&s("text"), num("start"), num("end"), &others, &s("before"));
+            (cs.claim, cs.sentence, cs.previous, placed)
         } else {
             let c = s("claim");
-            (strip_citations(&c), c, s("context"))
+            (strip_citations(&c), c, s("context"), String::new())
         };
         if terms(&claim).is_empty() {
             return (200, json!({"claim": claim, "sentence": sentence, "context": context, "judged": false, "privacy": PRIVACY,
-                "note": "The sentence has no words to check (only the citation?).", "results": []}));
+                "note": "The sentence has no words to check (only the citation?).", "results": [], "placed": placed}));
         }
         // a paper the document has under another library's id: the library's copy
-        let given = j.get("papers").and_then(Value::as_object).cloned().unwrap_or_default();
         let mut swap: HashMap<String, String> = HashMap::new();
         let lib_ids: Vec<String> = ids
             .iter()
@@ -1361,6 +1374,7 @@ impl Library {
                     "reason": r.reason, "note": r.note,
                     "evidence": r.evidence.iter().map(|e| json!({"quote": e.quote, "section": e.section, "link": e.link})).collect::<Vec<_>>(),
                     "passages": r.passages.iter().map(|p| json!({"text": p.text, "section": p.section, "score": p.score, "link": p.link})).collect::<Vec<_>>(),
+                    "stamp": self.evidence_stamp(r),
                 });
                 if swap.contains_key(&r.paper_id) {
                     d["libraryId"] = json!(r.paper_id);
@@ -1369,7 +1383,7 @@ impl Library {
             })
             .collect();
         (200, json!({"claim": report.claim, "sentence": sentence, "context": report.context, "judged": report.judged,
-            "note": if report.judged { BY_MODEL } else { NO_MODEL }, "privacy": PRIVACY, "results": results}))
+            "note": if report.judged { BY_MODEL } else { NO_MODEL }, "privacy": PRIVACY, "results": results, "placed": placed}))
     }
 }
 

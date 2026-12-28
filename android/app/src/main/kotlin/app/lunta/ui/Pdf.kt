@@ -53,9 +53,23 @@ fun PdfReader(model: AppModel, paper: Paper) {
     // pages are saved once the page to open at is settled: the first page would otherwise become
     // the newest, on every device
     var settled by remember { mutableStateOf(false) }
-    var offer by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    // "Continue on page 12 (from your Mac, 2 hours ago)": the page, how far down it, from where
+    var offer by remember { mutableStateOf<Triple<Int, Double, String>?>(null) }
     var note by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    // how far down the page at the top the screen's top is (0 its top, 1 its bottom)
+    fun pageY(): Double? {
+        val first = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == list.firstVisibleItemIndex } ?: return null
+        return if (first.size > 0) (list.firstVisibleItemScrollOffset.toDouble() / first.size).coerceIn(0.0, 1.0) else null
+    }
+    // to a page, `y` of the way down it, once it is laid out
+    suspend fun goTo(page: Int, y: Double) {
+        list.scrollToItem(page)
+        if (y <= 0.02) return
+        delay(250)     // (the page drawn: its own height)
+        val size = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == page }?.size ?: return
+        list.scrollToItem(page, (y * size).toInt())
+    }
     LaunchedEffect(paper.id, pages) {
         if (pages == 0 || settled) return@LaunchedEffect
         val spot = withContext(Dispatchers.IO) { model.positions?.latestPage(paper.id) }
@@ -63,12 +77,12 @@ fun PdfReader(model: AppModel, paper: Paper) {
         if (spot == null || spot.page <= 0 || spot.page >= pages || list.firstVisibleItemIndex == spot.page) return@LaunchedEffect
         val from = spot.from
         if (from != null) {
-            // "Continue on page 12 (from your Mac)"
-            offer = spot.page to from
+            // "Continue on page 12 (from your Mac, 2 hours ago)"
+            offer = Triple(spot.page, spot.y, "$from, ${spot.ago}")
             delay(12_000)
             if (offer?.first == spot.page) offer = null
         } else if (list.firstVisibleItemIndex == 0) {
-            list.scrollToItem(spot.page)
+            goTo(spot.page, spot.y)
             note = "Continuing on page ${spot.page + 1}"
             delay(3000)
             note = null
@@ -79,14 +93,16 @@ fun PdfReader(model: AppModel, paper: Paper) {
             if (offer?.first == p) offer = null
             if (!settled) return@collectLatest
             delay(2000)
-            withContext(Dispatchers.IO) { model.positions?.savePage(paper.id, p) }
+            val y = pageY()
+            withContext(Dispatchers.IO) { model.positions?.savePage(paper.id, p, y) }
         }
     }
     // leaving the app or the PDF: the page now (on the app's scope, which outlives this screen)
     fun savePage() {
         if (!settled) return
         val p = list.firstVisibleItemIndex
-        model.scope.launch { withContext(Dispatchers.IO) { model.positions?.savePage(paper.id, p) } }
+        val y = pageY()
+        model.scope.launch { withContext(Dispatchers.IO) { model.positions?.savePage(paper.id, p, y) } }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { savePage() }
     DisposableEffect(paper.id) { onDispose { savePage() } }
@@ -118,10 +134,10 @@ fun PdfReader(model: AppModel, paper: Paper) {
         } else {
             Box(Modifier.padding(pad).fillMaxSize()) {
                 PdfPages(File(path), zoom, list, { pages = it }, Modifier.fillMaxSize())
-                offer?.let { (page, from) ->
+                offer?.let { (page, y, from) ->
                     Surface(Modifier.align(Alignment.TopCenter).padding(16.dp), shape = MaterialTheme.shapes.large, tonalElevation = 6.dp, shadowElevation = 3.dp) {
                         Row(Modifier.padding(start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            TextButton({ offer = null; scope.launch { list.scrollToItem(page) } }) { Text("Continue on page ${page + 1} (from $from)") }
+                            TextButton({ offer = null; scope.launch { goTo(page, y) } }) { Text("Continue on page ${page + 1} (from $from)") }
                             IconButton({ offer = null }) { Icon(Icons.Filled.Close, "Stay here") }
                         }
                     }

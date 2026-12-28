@@ -113,7 +113,7 @@ impl Terms {
 }
 
 /// Words and two-word phrases of a text (not across punctuation).
-fn add_text(t: &mut Terms, text: &str, strong: bool) {
+pub(crate) fn add_text(t: &mut Terms, text: &str, strong: bool) {
     let text = crate::metadata::strip_tags(text);
     for seg in segment_re().split(&text) {
         let toks: Vec<(String, &str)> = token_re().find_iter(seg).map(|m| (word_key(m.as_str()), m.as_str())).collect();

@@ -769,17 +769,40 @@ pub(crate) fn suggest_with(lib: &Library, cite: &PlaceholderCite, external: bool
     CitationSuggestions { exact: c.first().is_some_and(|x| x.exact), candidates: c, note }
 }
 
-pub(crate) fn search_with(lib: &Library, query: &str, external: bool, fetch: Fetch) -> CitationSuggestions {
+/// Looks up one identifier's details (a stand-in in tests).
+pub(crate) type Lookup<'a> = &'a dyn Fn(&str) -> Result<PaperMeta>;
+
+pub(crate) fn search_with(lib: &Library, query: &str, external: bool, fetch: Fetch, lookup: Lookup) -> CitationSuggestions {
     let q = query.trim();
     if q.is_empty() {
         return CitationSuggestions::default();
     }
-    if let Some(cite) = parse_cite(q).and_then(|v| v.into_iter().next()) {
-        return suggest_with(lib, &cite, external, fetch);
+    let identifier = metadata::has_identifier(q);
+    if !identifier {
+        if let Some(cite) = parse_cite(q).and_then(|v| v.into_iter().next()) {
+            return suggest_with(lib, &cite, external, fetch);
+        }
     }
     let mut c: Vec<CitationCandidate> = vec![];
     if let Some(p) = lib.find_by_doi(q.to_string()) {
         c.push(CitationCandidate { paper_id: p.id, cite_key: p.cite_key, meta: p.meta, source: "library".into(), confidence: 1.0, exact: false });
+    }
+    // a DOI, PubMed ID, PMCID or arXiv ID the writer typed into Search, not in the library: looked
+    // up by that identifier alone (nothing else from the manuscript goes with it), so also when
+    // searching outside the library is off
+    if identifier {
+        let mut note = String::new();
+        if c.is_empty() {
+            match lookup(q) {
+                Ok(m) => match lib.find_cited(m.doi.clone(), m.title.clone()) {
+                    Some(p) => c.push(CitationCandidate { paper_id: p.id, cite_key: p.cite_key, meta: p.meta, source: "library".into(), confidence: 1.0, exact: false }),
+                    None if !m.title.trim().is_empty() => c.push(CitationCandidate { paper_id: String::new(), meta: m, source: "identifier".into(), confidence: 0.95, exact: false, cite_key: String::new() }),
+                    None => note = "Nothing was found for that identifier.".into(),
+                },
+                Err(e) => note = format!("That identifier couldn’t be looked up ({e})."),
+            }
+        }
+        return CitationSuggestions { candidates: c, exact: false, note };
     }
     let hits = lib.search(q.to_string(), MAX_CANDIDATES as u32).unwrap_or_default();
     let n = hits.len().max(1) as f64;
@@ -819,15 +842,18 @@ pub(crate) fn search_with(lib: &Library, query: &str, external: bool, fetch: Fet
 impl Library {
     /// Up to 5 papers a placeholder's cite may mean, best first: the library's (family names,
     /// year, hint words, a LaTeX key), then, with `external`, Crossref's (OpenAlex's when Crossref
-    /// has none). Blocking with `external`. Nothing is added to the library.
+    /// has none). `external` sends the cite's names, year and words (from the manuscript) to
+    /// them: only with the writer's OK (the citation servers default to the library alone).
+    /// Blocking with `external`. Nothing is added to the library.
     pub fn suggest_citation(&self, cite: PlaceholderCite, external: bool) -> CitationSuggestions {
         suggest_with(self, &cite, external, &|u| metadata::get_json(u))
     }
 
     /// The panel's Search for a placeholder: "Name 2025 words" as a cite, otherwise the library's
-    /// search and Crossref's (blocking with `external`).
+    /// search and Crossref's (blocking with `external`). A DOI, PubMed ID, PMCID or arXiv ID typed
+    /// there is looked up by itself when the library doesn't have it, `external` or not (blocking).
     pub fn search_citation(&self, query: String, external: bool) -> CitationSuggestions {
-        search_with(self, &query, external, &|u| metadata::get_json(u))
+        search_with(self, &query, external, &|u| metadata::get_json(u), &metadata::resolve)
     }
 
     /// Adds a paper the writer confirmed (a candidate from outside the library): its full record

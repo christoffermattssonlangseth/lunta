@@ -14,14 +14,17 @@
 //!        unmatched, backup?, notes, reader, dryRun}; 422 + {error} if the page can't be made
 //!        into a reading view.
 //!   GET/POST /cite/…   citing in Google Docs from the extension: the citation API (citeapi.rs)
+//!   POST /pair/begin {browser}, POST /pair {code, browser} → {key}, GET /pair/status → {paired},
+//!   POST /pair/forget: pairing (pairing.rs)
 //!
-//! Only requests from a browser extension are accepted: a request with a web page's Origin is
-//! refused, and the extension's own header (X-Margins-Client), which a web page can't send
-//! without a CORS preflight we never approve, is required.
+//! Only the paired browser extension is answered: every request but /pair… must carry the key it
+//! got when it paired (X-Lunta-Key; 401 {error, pair: true} without it), a request with a web
+//! page's Origin is refused, and so is any Host but 127.0.0.1 / localhost on this port (a web
+//! page's name pointed here, DNS rebinding).
 
 use crate::{add, AppState};
 use lunta_core::convert::{Options, PageImage};
-use lunta_core::model::{FileKind, Paper, PaperMeta};
+use lunta_core::model::{Paper, PaperMeta};
 use lunta_core::pagetext::{self, PageSubmission};
 use lunta_core::Library;
 use serde_json::{json, Map, Value};
@@ -32,6 +35,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
+use crate::pairing::{self, Pairing};
 
 
 pub const PORT: u16 = 47480;
@@ -56,7 +60,27 @@ pub fn start(app: AppHandle) {
             return;
         }
     };
-    serve(listener, Arc::new(move || app_context(&app)));
+    let pair = pairings(&app);
+    serve(listener, Arc::new(move || app_context(&app, port, pair.clone())));
+}
+
+static PAIRING: OnceLock<Arc<Pairing>> = OnceLock::new();
+
+/// The browsers paired with this app (kept in the settings), shared by the endpoint and the window.
+pub(crate) fn pairings(app: &AppHandle) -> Arc<Pairing> {
+    PAIRING
+        .get_or_init(|| {
+            let state = app.state::<AppState>();
+            let list = state.settings.lock().unwrap().extension_pairings.clone();
+            let a = app.clone();
+            Arc::new(Pairing::new(list, move |l: &[pairing::Paired]| {
+                let state = a.state::<AppState>();
+                let mut s = state.settings.lock().unwrap();
+                s.extension_pairings = l.to_vec();
+                let _ = crate::settings::save(&state.config_dir, &s);
+            }))
+        })
+        .clone()
 }
 
 /// What a request works with: the open library, where backups go, and how the window hears of it.
@@ -71,9 +95,13 @@ pub(crate) struct Ctx {
     pub forget_book: Arc<dyn Fn(&str) + Send + Sync>,
     /// no network lookups (tests)
     pub offline: bool,
+    /// the port this endpoint is on (the Host requests must name)
+    pub port: u16,
+    /// the paired browsers (pairing.rs)
+    pub pairing: Arc<Pairing>,
 }
 
-fn app_context(app: &AppHandle) -> Ctx {
+fn app_context(app: &AppHandle, port: u16, pairing: Arc<Pairing>) -> Ctx {
     let state = app.state::<AppState>();
     let (a, b) = (app.clone(), app.clone());
     Ctx {
@@ -81,8 +109,8 @@ fn app_context(app: &AppHandle) -> Ctx {
         backups: app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("Lunta")).join("backups"),
         csl_cache: app.path().app_cache_dir().unwrap_or_else(|_| std::env::temp_dir().join("Lunta")).join("citations"),
         notify: Arc::new(move |event: &str, payload: &str| {
-            // the extension's "Open": bring the window to the front too
-            if event == "open" {
+            // the extension's "Open", and the code to pair it: bring the window to the front too
+            if event == "open" || event == "extension-pairing" {
                 if let Some(w) = a.get_webview_window("main") {
                     let _ = w.unminimize();
                     let _ = w.show();
@@ -95,6 +123,8 @@ fn app_context(app: &AppHandle) -> Ctx {
             b.state::<AppState>().books.lock().unwrap().remove(id);
         }),
         offline: false,
+        port,
+        pairing,
     }
 }
 
@@ -194,7 +224,7 @@ fn respond(conn: &mut TcpStream, status: u16, json: &Value, origin: Option<&str>
     );
     if let Some(o) = origin.filter(|o| o.starts_with("chrome-extension://") || o.starts_with("safari-web-extension://") || o.starts_with("moz-extension://")) {
         head += &format!("Access-Control-Allow-Origin: {o}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n");
-        head += "Access-Control-Allow-Headers: Content-Type, X-Margins-Client\r\nAccess-Control-Allow-Private-Network: true\r\n";
+        head += "Access-Control-Allow-Headers: Content-Type, X-Margins-Client, X-Lunta-Key\r\nAccess-Control-Allow-Private-Network: true\r\n";
     }
     head += "\r\n";
     conn.write_all(head.as_bytes())?;
@@ -204,25 +234,82 @@ fn respond(conn: &mut TcpStream, status: u16, json: &Value, origin: Option<&str>
 
 // ---- routes ----
 
-/// Whether the request may use the endpoint: (status, error) if not.
-pub(crate) fn gate(r: &Request) -> Option<(u16, Value)> {
-    // Web pages cannot send custom headers to another origin without a CORS preflight, which we
-    // never approve for web origins; the extension sends this header. Pages with an http(s)
-    // Origin are refused outright.
+/// Whether the request may use the endpoint: (status, error) if not. /pair… needs no key (it is
+/// how the key is got); everything else needs the paired extension's.
+pub(crate) fn gate(r: &Request, port: u16, pairing: &Pairing) -> Option<(u16, Value)> {
     let origin = r.headers.get("origin").map(String::as_str).unwrap_or("");
-    let from_web_page = origin.starts_with("http://") || origin.starts_with("https://") || origin == "null";
-    if r.method == "OPTIONS" {
-        return Some(if from_web_page { (403, json!({})) } else { (200, json!({})) });
-    }
-    if from_web_page || r.headers.get("x-margins-client").map(String::as_str) != Some("extension") {
+    // Pages with an http(s) Origin (or a sandboxed one, "null") are refused outright, and so is a
+    // Host other than this computer's (a web page's own name made to point here)
+    let from_web_page = !origin.is_empty() && !pairing::is_extension_origin(origin);
+    if from_web_page || !pairing::host_allowed(r.headers.get("host").map(String::as_str), port) {
         return Some((403, json!({"error": "only the Lunta browser extension may use this endpoint"})));
+    }
+    if r.method == "OPTIONS" {
+        return Some((200, json!({})));
+    }
+    if r.path == "/pair" || r.path.starts_with("/pair/") {
+        return None;
+    }
+    let key = r.headers.get("x-lunta-key").map(String::as_str).unwrap_or("");
+    if pairing.check(key, origin).is_none() {
+        return Some((401, json!({"error": NOT_PAIRED, "pair": true})));
     }
     None
 }
 
+/// What an extension from before pairing (1.4.3) shows; the updated one says it with its own button.
+pub(crate) const NOT_PAIRED: &str = "Lunta now pairs with the browser extension once. Update the Lunta extension (or reload it), then click Pair with Lunta.";
+
+/// /pair…: the extension asks for a code to be shown, sends the code typed, checks or forgets its key.
+fn pair_route(cx: &Ctx, r: &Request) -> (u16, Value) {
+    let body: Value = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
+    let browser = body.get("browser").and_then(Value::as_str).unwrap_or("");
+    let origin = r.headers.get("origin").map(String::as_str).unwrap_or("");
+    let key = r.headers.get("x-lunta-key").map(String::as_str).unwrap_or("");
+    match (r.method.as_str(), r.path.as_str()) {
+        ("GET", "/pair/status") => (200, json!({"pairing": true, "paired": cx.pairing.check(key, origin).is_some()})),
+        ("POST", "/pair/begin") => match cx.pairing.begin(browser, false) {
+            Ok(shown) => {
+                (cx.notify)("extension-pairing", &serde_json::to_string(&shown).unwrap_or_default());
+                (200, json!({"ok": true, "expiresIn": shown.expires_in}))
+            }
+            Err(e) => (403, json!({"error": e.message(), "kind": "again"})),
+        },
+        ("POST", "/pair") => match cx.pairing.finish(body.get("code").and_then(Value::as_str).unwrap_or(""), browser, origin) {
+            Ok((key, p)) => {
+                (cx.notify)("extension-paired", &p.browser);
+                (200, json!({"key": key, "id": p.id, "browser": p.browser}))
+            }
+            Err(e) => {
+                if e == pairing::PairError::TooMany {
+                    (cx.notify)("extension-pairing", "");
+                }
+                let again = matches!(e, pairing::PairError::TooMany | pairing::PairError::Locked);
+                (403, json!({"error": e.message(), "kind": if again { "again" } else { "code" }}))
+            }
+        },
+        ("POST", "/pair/forget") => match cx.pairing.check(key, origin) {
+            Some(p) => {
+                cx.pairing.unpair(&p.id);
+                (cx.notify)("extension-paired", "");
+                (200, json!({"ok": true}))
+            }
+            None => (200, json!({"ok": true})),
+        },
+        _ => (404, json!({"error": "not found"})),
+    }
+}
+
 fn route(cx: &Ctx, r: &Request) -> (u16, Value) {
-    if let Some(refused) = gate(r) {
+    // test hook, debug builds in scripted runs only (LUNTA_DEV_EVAL_DIR): the code shown, as on the Mac
+    if cfg!(debug_assertions) && r.method == "GET" && r.path == "/debug/paircode" && std::env::var("LUNTA_DEV_EVAL_DIR").is_ok() {
+        return (200, json!({"code": cx.pairing.shown().map(|s| s.code).unwrap_or_default()}));
+    }
+    if let Some(refused) = gate(r, cx.port, &cx.pairing) {
         return refused;
+    }
+    if r.path == "/pair" || r.path.starts_with("/pair/") {
+        return pair_route(cx, r);
     }
     let Some(lib) = cx.lib.clone() else { return (503, json!({"error": "library not open"})) };
     if r.path.starts_with("/cite/") {
@@ -316,7 +403,9 @@ fn route(cx: &Ctx, r: &Request) -> (u16, Value) {
             if lib.paper(id.clone()).is_none() {
                 return (404, json!({"error": "unknown paper"}));
             }
-            if let Err(e) = lib.attach_file(id.clone(), FileKind::Pdf, r.body.clone()) {
+            // only if it has none: saving from the browser never replaces a PDF (and the highlights
+            // made in it); Replace PDF… in the app does, after asking
+            if let Err(e) = lib.add_missing_files(id.clone(), Some(r.body.clone()), None, None) {
                 return (500, json!({"error": e.to_string()}));
             }
             changed(cx, "PDF saved from the browser.");
@@ -365,7 +454,7 @@ fn save(cx: &Ctx, lib: &Library, j: &Map<String, Value>) -> Result<Paper, String
     if !doi.is_empty() && !cx.offline {
         match add::add(lib, &doi, &logger(cx)) {
             Ok(_) => {
-                if let Some(p) = lib.find_by_doi(doi.clone()) {
+                if let Some(p) = lib.find_by_doi_to_add(doi.clone()) {
                     return Ok(p);
                 }
             }
@@ -568,18 +657,45 @@ mod tests {
         parse_head(head).unwrap()
     }
 
+    fn paired() -> (Pairing, String) {
+        let p = Pairing::new(vec![], |_: &[pairing::Paired]| {});
+        let code = p.begin("Chrome", false).unwrap().code;
+        let (key, _) = p.finish(&code, "Chrome", "chrome-extension://abc").unwrap();
+        (p, key)
+    }
+
     #[test]
-    fn only_the_extension_may_use_it() {
-        let ok = req("GET /status?doi=10.1%2Fx&title=A+title HTTP/1.1\r\nOrigin: chrome-extension://abc\r\nX-Margins-Client: extension");
+    fn only_the_paired_extension_may_use_it() {
+        let (p, key) = paired();
+        let h = |extra: &str| format!("Host: 127.0.0.1:47480\r\nOrigin: chrome-extension://abc\r\n{extra}");
+        let ok = req(&format!("GET /status?doi=10.1%2Fx&title=A+title HTTP/1.1\r\n{}", h(&format!("X-Lunta-Key: {key}"))));
         assert_eq!(ok.query["doi"], "10.1/x");
         assert_eq!(ok.query["title"], "A title");
-        assert!(gate(&ok).is_none());
-        let page = req("GET /status HTTP/1.1\r\nOrigin: https://evil.example\r\nX-Margins-Client: extension");
-        assert_eq!(gate(&page).unwrap().0, 403);
-        let no_header = req("POST /save HTTP/1.1\r\nContent-Type: application/json");
-        assert_eq!(gate(&no_header).unwrap().0, 403);
-        assert_eq!(gate(&req("OPTIONS /fulltext HTTP/1.1\r\nOrigin: chrome-extension://abc")).unwrap().0, 200);
-        assert_eq!(gate(&req("OPTIONS /fulltext HTTP/1.1\r\nOrigin: null")).unwrap().0, 403);
+        assert!(gate(&ok, PORT, &p).is_none());
+        // the old fixed header alone (what any program on this computer could send): pair first
+        let old = req(&format!("GET /status HTTP/1.1\r\n{}", h("X-Margins-Client: extension")));
+        let (st, j) = gate(&old, PORT, &p).unwrap();
+        assert_eq!((st, j["pair"].clone()), (401, json!(true)));
+        // no Origin (curl) with the old header: the same
+        assert_eq!(gate(&req("POST /save HTTP/1.1\r\nHost: 127.0.0.1:47480\r\nX-Margins-Client: extension"), PORT, &p).unwrap().0, 401);
+        // no Origin with the key: fine (the key is what counts)
+        assert!(gate(&req(&format!("GET /status HTTP/1.1\r\nHost: localhost:47480\r\nX-Lunta-Key: {key}")), PORT, &p).is_none());
+        // a wrong key, another extension's Origin, a web page, another Host
+        assert_eq!(gate(&req(&format!("GET /status HTTP/1.1\r\n{}", h("X-Lunta-Key: 00"))), PORT, &p).unwrap().0, 401);
+        let other = format!("GET /status HTTP/1.1\r\nHost: 127.0.0.1:47480\r\nOrigin: chrome-extension://zzz\r\nX-Lunta-Key: {key}");
+        assert_eq!(gate(&req(&other), PORT, &p).unwrap().0, 401);
+        let page = format!("GET /status HTTP/1.1\r\nHost: 127.0.0.1:47480\r\nOrigin: https://evil.example\r\nX-Lunta-Key: {key}");
+        assert_eq!(gate(&req(&page), PORT, &p).unwrap().0, 403);
+        let rebound = format!("GET /status HTTP/1.1\r\nHost: evil.example:47480\r\nX-Lunta-Key: {key}");
+        assert_eq!(gate(&req(&rebound), PORT, &p).unwrap().0, 403);
+        assert_eq!(gate(&req(&format!("GET /status HTTP/1.1\r\nX-Lunta-Key: {key}")), PORT, &p).unwrap().0, 403);
+        // Google Docs citing (/cite/…) is the same
+        assert_eq!(gate(&req(&format!("POST /cite/bibliography HTTP/1.1\r\n{}", h("X-Margins-Client: extension"))), PORT, &p).unwrap().0, 401);
+        // pairing itself needs no key, but still the extension's Origin and Host
+        assert!(gate(&req(&format!("POST /pair/begin HTTP/1.1\r\n{}", h(""))), PORT, &p).is_none());
+        assert_eq!(gate(&req("POST /pair HTTP/1.1\r\nHost: 127.0.0.1:47480\r\nOrigin: https://evil.example"), PORT, &p).unwrap().0, 403);
+        assert_eq!(gate(&req(&format!("OPTIONS /fulltext HTTP/1.1\r\n{}", h(""))), PORT, &p).unwrap().0, 200);
+        assert_eq!(gate(&req("OPTIONS /fulltext HTTP/1.1\r\nHost: 127.0.0.1:47480\r\nOrigin: null"), PORT, &p).unwrap().0, 403);
     }
 
     #[test]
@@ -611,6 +727,8 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let events: Arc<Mutex<Vec<String>>> = Arc::default();
         let (l2, ev, backups) = (lib.clone(), events.clone(), dir.join("backups"));
+        let pair = Arc::new(Pairing::new(vec![], |_: &[pairing::Paired]| {}));
+        let p2 = pair.clone();
         serve(
             listener,
             Arc::new(move || {
@@ -622,13 +740,18 @@ mod tests {
                     notify: Arc::new(move |e: &str, p: &str| ev.lock().unwrap().push(format!("{e}: {p}"))),
                     forget_book: Arc::new(|_: &str| {}),
                     offline: true,
+                    port,
+                    pairing: p2.clone(),
                 }
             }),
         );
-        let call = |method: &str, path: &str, origin: &str, body: &[u8]| -> (u16, Value) {
+        let key: Arc<Mutex<String>> = Arc::default();
+        let k2 = key.clone();
+        let call = move |method: &str, path: &str, origin: &str, body: &[u8]| -> (u16, Value) {
             let mut c = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
             let head = format!(
-                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {origin}\r\nX-Margins-Client: extension\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {origin}\r\nX-Margins-Client: extension\r\nX-Lunta-Key: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                k2.lock().unwrap(),
                 body.len()
             );
             c.write_all(head.as_bytes()).unwrap();
@@ -646,6 +769,23 @@ mod tests {
         let filler = (0..600).map(|i| format!("word{}", i % 97)).collect::<Vec<_>>().join(" ");
         let html = include_str!("../../../core/src/convert/testdata/page-atypon-cell.html").replace("{{FILLER}}", &filler);
         let ext = "chrome-extension://abcdefgh";
+        // not paired yet: said so; pairing with the code the app shows
+        let (st, j) = call("GET", "/status?doi=x", ext, b"");
+        assert_eq!((st, j["pair"].clone()), (401, json!(true)));
+        assert_eq!(call("GET", "/pair/status", ext, b"").1, json!({"pairing": true, "paired": false}));
+        let (st, j) = call("POST", "/pair/begin", ext, br#"{"browser":"Chrome"}"#);
+        assert_eq!((st, j["ok"].clone()), (200, json!(true)));
+        let code = pair.shown().unwrap().code;
+        assert!(events.lock().unwrap().iter().any(|e| e.starts_with("extension-pairing: ") && e.contains(&code)));
+        let wrong = if code == "000000" { "111111" } else { "000000" };
+        let (st, j) = call("POST", "/pair", ext, format!(r#"{{"code":"{wrong}","browser":"Chrome"}}"#).as_bytes());
+        assert_eq!(st, 403);
+        assert!(j["error"].as_str().unwrap().contains("isn’t the code"), "{j}");
+        let (st, j) = call("POST", "/pair", ext, format!(r#"{{"code":"{code}","browser":"Chrome"}}"#).as_bytes());
+        assert_eq!(st, 200, "{j}");
+        *key.lock().unwrap() = j["key"].as_str().unwrap().to_string();
+        assert_eq!(pair.list()[0].origin, ext);
+        assert_eq!(call("GET", "/pair/status", ext, b"").1["paired"], true);
         let body = json!({"url": "https://www.cell.com/cell/fulltext/S0092-8674(26)00001-1", "html": html, "images": []});
         let (st, j) = call("POST", "/fulltext", ext, &serde_json::to_vec(&body).unwrap());
         assert_eq!(st, 200, "{j}");
@@ -687,6 +827,10 @@ mod tests {
         let (st, j) = call("POST", "/save", ext, br#"{"title":"","authors":[]}"#);
         assert_eq!(st, 422);
         assert!(j["error"].as_str().unwrap().contains("no title or DOI"), "{j}");
+        // Unpair from the extension: its key no longer works
+        assert_eq!(call("POST", "/pair/forget", ext, b"").0, 200);
+        assert!(pair.list().is_empty());
+        assert_eq!(call("GET", "/status?doi=x", ext, b"").0, 401);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

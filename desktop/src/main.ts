@@ -16,10 +16,11 @@ import { showForYou, hideForYou, forYouCount, setForYouHooks, startForYou, watch
 import { importLibrary, importPdfFolder, importZotero, makeMissingReadingViews, setImportReload } from './importer';
 import { resolveTexCitations } from './texresolve';
 import { checkTexCitations } from './claims';
-import { loadUpdates, updatesBadge, updatesBanner, checkMenuItems, paperCheckItems, folderCheckItem, setChecksReload, citeWarning } from './checks';
+import { loadUpdates, updatesBadge, updatesBanner, checkMenuItems, paperCheckItems, folderCheckItem, setChecksReload, citeWarning, updateChecksDialog } from './checks';
 import { openTidy, setTidyReload } from './tidy';
 import { outlineDialog, setOutlineOpener } from './outline';
 import { citationsDialog } from './citations';
+import { browserExtensionDialog } from './extpair';
 import { agentsDialog, agentChangesDialog, setAgentUndoReload } from './agents';
 import { checkStatistics } from './statcheck';
 import { openConnected, openMissing, setConnectedHooks, canConnect } from './connected';
@@ -691,7 +692,11 @@ async function choosePdf(p: Paper) {
 }
 
 async function attachPdf(p: Paper, path: string) {
-  if (p.has_pdf && !(await ask(`Replace the PDF of “${p.meta.title}”?`, { title: 'Replace PDF', kind: 'warning' }))) return;
+  if (p.has_pdf) {
+    // what happens to the highlights made in the PDF it has
+    const warning = await api.pdfReplaceWarning(p.id, path).catch(() => '');
+    if (!(await ask(`Replace the PDF of “${p.meta.title}”?${warning ? `\n\n${warning}` : ''}`, { title: 'Replace PDF', kind: 'warning' }))) return;
+  }
   const note = await work('Adding the PDF…', () => api.attachPdf(p.id, path));
   await reload();
   if (note === undefined) return;
@@ -958,6 +963,8 @@ $('#settings').onclick = async () => {
     '-',
     { label: 'Natural Voice for Listening…', action: voiceDialog },
     { label: 'Citations in Word & Google Docs…', action: citationsDialog },
+    { label: 'Retraction Checks…', action: updateChecksDialog },
+    { label: 'Browser Extension…', action: browserExtensionDialog },
     '-',
     { label: 'On-Device AI…', action: aiSettingsDialog },
     { label: 'Connect AI Agents…', action: agentsDialog },
