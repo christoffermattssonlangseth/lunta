@@ -1236,7 +1236,8 @@ impl Library {
         for t in top.iter_mut() {
             t.link = passage_link(&p.id, &t.text);
         }
-        let prompt = (!top.is_empty()).then(|| ModelPrompt { instructions: instructions(), prompt: prompt_for(claim, context, &p, &label, source, &top), max_tokens: 220, ids: vec![p.id.clone()] });
+        // a paper kept away from AI: its passages for the writer, no model's verdict
+        let prompt = (!top.is_empty() && !p.keep_from_ai).then(|| ModelPrompt { instructions: instructions(), prompt: prompt_for(claim, context, &p, &label, source, &top), max_tokens: 220, ids: vec![p.id.clone()] });
         ClaimPaper { paper_id: p.id.clone(), title: p.meta.title.clone(), label, source, passages: top, prompt }
     }
 

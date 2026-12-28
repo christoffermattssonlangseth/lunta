@@ -17,6 +17,7 @@ import app.lunta.ai.OnDeviceAi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.lunta_core.keptFromAiMessage
 import uniffi.lunta_core.AiException
 import uniffi.lunta_core.AiTextListener
 import uniffi.lunta_core.AskSource
@@ -121,7 +122,9 @@ fun AskSheet(lib: Library, paperId: String, onDismiss: () -> Unit) {
         stop[0] = flag
         scope.launch {
             val prompt = withContext(Dispatchers.IO) { runCatching { lib.askPaperPrompt(paperId, q, history, null) } }
-            val p = prompt.getOrElse { msgs += AskMsg("notice", it.message ?: "$it"); busy = false; return@launch }
+            // (kept away from AI: the core refuses; its words, as on the other apps)
+            val kept = withContext(Dispatchers.IO) { runCatching { lib.paper(paperId)?.keepFromAi == true }.getOrDefault(false) }
+            val p = prompt.getOrElse { msgs += AskMsg("notice", if (kept) keptFromAiMessage() else it.message ?: "$it"); busy = false; return@launch }
             val a = AskMsg("assistant", "", p.sources)
             msgs += a
             val engine = OnDeviceAi.engine()
