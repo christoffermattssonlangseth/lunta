@@ -7,11 +7,13 @@ import Combine
 // The core (core/src/agent_changes.rs) lists them and undoes them by writing, as this device,
 // what was there before; a change made again since is left as it is and said so.
 // Mac: Lunta › Agent Changes… (and Connect AI Agents). iPhone and iPad: the library's last
-// section, while the library has agent changes.
+// section, while the library has agent changes. Changes an agent proposed rather than made wait
+// at the top (AgentProposals.swift).
 
 struct AgentChangesView: View {
     @EnvironmentObject var model: LibraryModel
     @State private var runs: [AgentRun] = []
+    @State private var proposals: [AgentProposal] = []
     @State private var loaded = false
     @State private var working: String?
     @State private var report: UndoReport?
@@ -24,6 +26,7 @@ struct AgentChangesView: View {
 
     var body: some View {
         List {
+            AgentProposalsSection(proposals: proposals)
             if loaded && runs.isEmpty {
                 Text("No agent has changed this library yet. Changes an agent makes (tags, folders, notes, details, papers added) are listed here, with Undo.")
                     .foregroundStyle(.secondary)
@@ -135,6 +138,7 @@ struct AgentChangesView: View {
 
     private func load() {
         runs = (try? model.lib.agentChanges(maxRuns: 100)) ?? []
+        proposals = model.lib.agentProposals(decided: false)
         loaded = true
     }
 

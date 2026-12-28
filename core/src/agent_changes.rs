@@ -114,7 +114,7 @@ struct Entry {
     before: Before,
 }
 
-fn is_agent(device: &str) -> bool {
+pub(crate) fn is_agent(device: &str) -> bool {
     device.starts_with("agent-")
 }
 
@@ -241,7 +241,7 @@ fn flag(before: bool, after: bool) -> Option<Before> {
 }
 
 /// The same highlight or note, whenever it was saved.
-fn same_annotation(a: &Annotation, b: &Annotation) -> bool {
+pub(crate) fn same_annotation(a: &Annotation, b: &Annotation) -> bool {
     Annotation { modified: 0, ..a.clone() } == Annotation { modified: 0, ..b.clone() }
 }
 
@@ -271,7 +271,7 @@ const FIELDS: [&str; 19] = [
     "abstract_text", "keywords", "license", "work_type", "series", "accessed",
 ];
 
-fn field_label(k: &str) -> &str {
+pub(crate) fn field_label(k: &str) -> &str {
     match k {
         "title" => "Title",
         "authors" => "Authors",
@@ -296,7 +296,7 @@ fn field_label(k: &str) -> &str {
     }
 }
 
-fn short(s: &str, n: usize) -> String {
+pub(crate) fn short(s: &str, n: usize) -> String {
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if s.chars().count() <= n {
         s
@@ -305,7 +305,7 @@ fn short(s: &str, n: usize) -> String {
     }
 }
 
-fn value_text(v: &serde_json::Value) -> String {
+pub(crate) fn value_text(v: &serde_json::Value) -> String {
     match v {
         serde_json::Value::String(s) => short(s, 120),
         serde_json::Value::Array(a) => short(&a.iter().map(value_text).collect::<Vec<_>>().join("; "), 120),
