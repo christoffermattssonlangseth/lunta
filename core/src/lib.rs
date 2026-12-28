@@ -14,6 +14,7 @@ mod tls;
 pub mod adder;
 pub mod agent_changes;
 pub mod agent_home;
+pub mod agent_tools;
 pub mod bibimport;
 /// Checks against the published record: reference lists, retractions, published preprints.
 pub mod checks;
