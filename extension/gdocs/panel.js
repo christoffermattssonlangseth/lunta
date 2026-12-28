@@ -14,7 +14,7 @@
   // journal styles used before and Check Citations' decisions (under keyed digests, not the
   // sentences): in the extension's storage, not Google's localStorage
   const journals = { data: {} };
-  const KEPT = ["luntaJournals", "luntaClaims", "luntaClaimsKey"];
+  const KEPT = ["luntaJournals", "luntaClaims", "luntaClaimsKey", "luntaVersionNote"];
   LuntaCite.useStorage({
     getItem: (k) => journals.data[k] || null,
     setItem: (k, v) => { journals.data[k] = v; chrome.storage.local.set({ [k]: v }).catch(() => {}); },
@@ -125,6 +125,8 @@
       .cl-badge { font-size: 11px; font-weight: 600; color: #fff; border-radius: 9px; padding: 1px 7px; white-space: nowrap; }
       .cl-ok { background: #2e7d4f; } .cl-part { background: #c77c12; } .cl-bad { background: #b3261e; }
       .cl-none { background: #7a7a80; } .cl-maybe { background: #2a6478; }
+      .vs-item { border-top: 1px solid #8883; padding: 6px 0 4px; }
+      .vs-l { font-size: 11.5px; margin: 3px 0; overflow-wrap: anywhere; } .vs-diff { opacity: .75; } .vs-note { font-size: 11.5px; opacity: .8; margin: 4px 0; }
       .cl-paper { font-size: 11.5px; opacity: .8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
       .cl-by, .cl-rnote { font-size: 11.5px; opacity: .75; margin: 3px 0; }
       .cl-err { font-size: 12px; color: #b3261e; }
@@ -193,6 +195,10 @@
           <div class="cvbox box" hidden>
             <div class="row"><strong>Convert Citations</strong><button class="link cvclose">Close</button></div>
             <div class="cvlist"></div>
+          </div>
+          <div class="vbox box" hidden>
+            <div class="row"><strong>Cited Papers to Check</strong><button class="link vclose">Close</button></div>
+            <div class="vlist"></div>
           </div>
           <div class="clbox box" hidden>
             <div class="row"><strong>Check Citations</strong><button class="link clstop" hidden>Stop</button><button class="link clclose">Close</button></div>
@@ -494,7 +500,9 @@
       const row = rows[e.id]; if (!row) return;
       if (e.missing) { row.querySelector(".t").textContent = "Not in your library"; row.querySelector(".m").textContent = "Remove it, or add the paper to Lunta."; return; }
       row.querySelector(".t").textContent = e.title || "Untitled";
-      row.querySelector(".m").textContent = LuntaCite.hitMeta(e);
+      // the document's copy of a paper whose version may have changed (Update All lets the writer choose)
+      const mark = e.source && e.source.state === "version_changed" ? "Version may have changed · " : e.source && e.source.how === "kept" ? "Kept as cited · " : "";
+      row.querySelector(".m").textContent = mark + LuntaCite.hitMeta(e);
     });
   }
 
@@ -587,11 +595,23 @@
     if (ids) { picked = []; renderPicked(); }
   }
 
-  async function update(newStyle, newTitle) {
+  async function update(newStyle, newTitle, decide) {
     status("Updating…");
-    const r = check(await send({ op: "update", docId: docId(), ...(newStyle ? { style: newStyle, styleTitle: newTitle || "" } : styleSaved ? {} : { style, styleTitle }) }));
+    const r = check(await send({ op: "update", docId: docId(), ...(decide ? { decide } : {}), ...(newStyle ? { style: newStyle, styleTitle: newTitle || "" } : styleSaved ? {} : { style, styleTitle }) }));
     done(r);
   }
+
+  // ---- cited papers whose version may have changed (common.js sourcesReview; Lunta's core/src/docsource.rs) ----
+  function showSources(list) {
+    if (!list) return;
+    const box = $(".vbox");
+    if (!list.length) { box.hidden = true; $(".vlist").innerHTML = ""; return; }
+    LuntaCite.sourcesReview(document, $(".vlist"), list, (id, decision) => exclusive(async () => {
+      await update(null, null, { [id]: decision });
+    }), LuntaCite.versionNoteOnce());
+    box.hidden = false;
+  }
+  $(".vclose").onclick = () => { $(".vbox").hidden = true; };
 
   // ---- reference and length limits (kept in the document's store; flow.js setLimits) ----
   let limits = null;
@@ -626,6 +646,7 @@
 
   function done(r) {
     showUsage(r);
+    showSources(r.sources);
     style = r.style || style; styleTitle = r.styleTitle || ""; styleSaved = true; needsStyle = false;
     fillStyles();
     status(r.summary || "");
@@ -798,7 +819,7 @@
       claimItems = [];
       $(".cllist").textContent = LuntaCite.CLAIM_PRIVACY;
       claimItems = await LuntaCite.runClaims(sites, async (body) => check(await send({ op: "claims", body })),
-        (i, n) => status("Checking citation " + (i + 1) + " of " + n + "…"), () => stopChecking, Object.fromEntries(Object.entries(r.papers || {}).map(([k, m]) => [k, { m }])));
+        (i, n) => status("Checking citation " + (i + 1) + " of " + n + "…"), () => stopChecking, Object.fromEntries(Object.entries(r.papers || {}).map(([k, m]) => [k, { m }])), true, r.links || {});
       showClaims();
       status(LuntaCite.claimSummary(LuntaCite.claimCounts(claimItems, LuntaCite.claimDecisions())) + (stopChecking ? " (stopped)." : "."));
     } catch (e) {

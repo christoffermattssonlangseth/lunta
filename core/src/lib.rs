@@ -25,6 +25,7 @@ pub mod comments;
 /// Connected papers: cited by, references and similar papers (OpenAlex), and what a collection is missing.
 pub mod connected;
 pub mod csl;
+pub mod docsource;
 #[cfg(feature = "convert")]
 pub mod convert;
 /// Without the converter (the Apple build): only its forgiving HTML parser and DOM, which the

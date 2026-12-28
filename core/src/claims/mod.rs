@@ -220,6 +220,10 @@ pub const TOP: usize = 3;
 /// What the panels and windows say about privacy.
 pub const PRIVACY: &str = "Checked on this device: the document's sentences and the papers stay on it, nothing is sent anywhere.";
 pub const NO_MODEL: &str = "No on-device model here, so Lunta shows the passages that share the most words with each sentence (word overlap). Read them and judge for yourself.";
+/// A cited source whose library record is another version than the document's copy.
+pub const VERSION_CHANGED: &str = "The document cites another version of this paper than the one in your library (a preprint since published, or a record whose identifiers changed), so Lunta gives no verdict.";
+/// A switched paper's text may be the preprint's.
+pub const SWITCHED_TEXT: &str = "This paper was switched to its published version; the text Lunta has may still be the preprint’s.";
 pub const BY_MODEL: &str = "Suggested by the on-device model from the passages shown, and checked: every quote is word for word in the paper. It can be wrong; read the passages and decide.";
 
 // ---------------------------------------------------------------- words
@@ -1327,46 +1331,89 @@ impl Library {
             return (200, json!({"claim": claim, "sentence": sentence, "context": context, "judged": false, "privacy": PRIVACY,
                 "note": "The sentence has no words to check (only the citation?).", "results": []}));
         }
-        // a paper the document has under another library's id: the library's copy
-        let given = j.get("papers").and_then(Value::as_object).cloned().unwrap_or_default();
-        let mut swap: HashMap<String, String> = HashMap::new();
-        let lib_ids: Vec<String> = ids
-            .iter()
-            .map(|id| {
-                if self.paper(id.clone()).is_some() {
-                    return id.clone();
-                }
-                let m = given.get(id);
-                let f = |k: &str| m.and_then(|m| m.get(k)).and_then(Value::as_str).unwrap_or("").to_string();
-                match self.find_cited(f("doi"), f("title")) {
-                    Some(p) => {
-                        swap.insert(p.id.clone(), id.clone());
-                        p.id
-                    }
-                    None => id.clone(),
-                }
-            })
-            .collect();
+        // each cited source as the document has it (crate::docsource): the library's paper is checked
+        // only when it is the one cited; a version that may have changed gets its passages without a
+        // verdict, one Lunta can't tell gets candidates; the rest of the citation is checked as usual
+        let ids = {
+            let mut seen = HashSet::new();
+            ids.into_iter().filter(|i| !i.trim().is_empty() && seen.insert(i.clone())).collect::<Vec<_>>()
+        };
+        let sources = self.sources_of(&ids, &j);
+        let lib_ids: Vec<String> = sources.iter().filter_map(|s| s.library_id().map(str::to_string)).collect();
         let use_model = j.get("judge").and_then(Value::as_bool).unwrap_or(true);
         let report = self.check_claim_with(&claim, &context, &lib_ids, if use_model { judge } else { None });
-        let results: Vec<Value> = report
-            .results
-            .iter()
-            .map(|r| {
-                let mut d = json!({
-                    "id": swap.get(&r.paper_id).cloned().unwrap_or_else(|| r.paper_id.clone()),
-                    "title": r.title, "label": r.label, "source": r.source.key(),
-                    "verdict": r.verdict.key(), "verdictLabel": r.verdict.label(r.by_model), "byModel": r.by_model,
-                    "reason": r.reason, "note": r.note,
-                    "evidence": r.evidence.iter().map(|e| json!({"quote": e.quote, "section": e.section, "link": e.link})).collect::<Vec<_>>(),
-                    "passages": r.passages.iter().map(|p| json!({"text": p.text, "section": p.section, "score": p.score, "link": p.link})).collect::<Vec<_>>(),
-                });
-                if swap.contains_key(&r.paper_id) {
-                    d["libraryId"] = json!(r.paper_id);
+        let result_json = |id: &str, r: &ClaimResult| {
+            let mut d = json!({
+                "id": id,
+                "title": r.title, "label": r.label, "source": r.source.key(),
+                "verdict": r.verdict.key(), "verdictLabel": r.verdict.label(r.by_model), "byModel": r.by_model,
+                "reason": r.reason, "note": r.note,
+                "evidence": r.evidence.iter().map(|e| json!({"quote": e.quote, "section": e.section, "link": e.link})).collect::<Vec<_>>(),
+                "passages": r.passages.iter().map(|p| json!({"text": p.text, "section": p.section, "score": p.score, "link": p.link})).collect::<Vec<_>>(),
+            });
+            if r.paper_id != id && !r.paper_id.is_empty() {
+                d["libraryId"] = json!(r.paper_id);
+            }
+            d
+        };
+        let given = j.get("papers").and_then(Value::as_object);
+        let snapshot_title = |id: &str| given.and_then(|g| g.get(id)).and_then(|m| m.get("title")).and_then(Value::as_str).unwrap_or("").to_string();
+        let candidates = |s: &crate::docsource::DocumentSource| {
+            json!(s.candidates.iter().filter_map(|c| self.paper(c.clone())).map(|p| json!({"id": p.id, "title": p.meta.title, "label": crate::outline::author_year(&p.meta), "doi": p.meta.doi})).collect::<Vec<_>>())
+        };
+        let mut results: Vec<Value> = vec![];
+        let mut done: HashSet<String> = HashSet::new();
+        for (id, s) in ids.iter().zip(&sources) {
+            let mut d = match (s.state, s.library_id(), s.target.as_deref()) {
+                (_, Some(lib_id), _) => {
+                    // a paper cited twice under two ids is checked once
+                    let Some(r) = report.results.iter().find(|r| r.paper_id == lib_id) else { continue };
+                    if !done.insert(lib_id.to_string()) {
+                        continue;
+                    }
+                    let mut d = result_json(id, r);
+                    if s.evidence_version == "unknown" && r.source == ClaimTextSource::FullText {
+                        d["note"] = json!(join_notes(&r.note, SWITCHED_TEXT));
+                        if r.verdict == ClaimVerdict::Supported {
+                            d["verdictLabel"] = json!("Supported (version unclear)");
+                        }
+                    }
+                    d
                 }
-                d
-            })
-            .collect();
+                (crate::docsource::SourceState::VersionChanged | crate::docsource::SourceState::IdentityChanged | crate::docsource::SourceState::FromDocument, None, Some(t)) => {
+                    // the library's text may be another version's than the one cited: passages, no verdict
+                    let r = self.check_claim_with(&claim, &context, &[t.to_string()], None).results.remove(0);
+                    let mut d = result_json(id, &r);
+                    d["verdict"] = json!("versionChanged");
+                    d["verdictLabel"] = json!(if s.state == crate::docsource::SourceState::FromDocument { "Kept as cited: another version in your library" } else { "Version may have changed" });
+                    d["byModel"] = json!(false);
+                    d["evidence"] = json!([]);
+                    d["note"] = json!(join_notes(VERSION_CHANGED, if r.passages.is_empty() { "" } else { "The passages are from your library’s version: read them knowing that." }));
+                    d["candidates"] = candidates(s);
+                    d
+                }
+                (crate::docsource::SourceState::Ambiguous, _, _) => json!({
+                    "id": id, "title": snapshot_title(id), "label": "", "source": "missing", "verdict": "unresolved",
+                    "verdictLabel": "Which paper? Not checked", "byModel": false, "reason": "",
+                    "note": format!("{} papers in your library may be the one cited (by {}): Lunta doesn’t choose for you. Update All lets you pick one.", s.candidates.len(), if s.how == "title" { "title only" } else { "identifiers that don’t agree" }),
+                    "evidence": [], "passages": [], "candidates": candidates(s),
+                }),
+                _ => {
+                    // not in the library: nothing to check it against
+                    let r = self.check_claim_with(&claim, &context, std::slice::from_ref(id), None).results.remove(0);
+                    let mut d = result_json(id, &r);
+                    if d["title"].as_str().unwrap_or("").is_empty() {
+                        d["title"] = json!(snapshot_title(id));
+                    }
+                    d
+                }
+            };
+            d["sourceState"] = json!(s.state.key());
+            if !s.evidence_version.is_empty() {
+                d["evidenceVersion"] = json!(s.evidence_version);
+            }
+            results.push(d);
+        }
         (200, json!({"claim": report.claim, "sentence": sentence, "context": report.context, "judged": report.judged,
             "note": if report.judged { BY_MODEL } else { NO_MODEL }, "privacy": PRIVACY, "results": results}))
     }

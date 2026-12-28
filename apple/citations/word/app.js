@@ -464,7 +464,9 @@ function showCurrent() {
   var ask = current.ids.filter(function (id) { return !seen[id]; });
   if (!ask.length) return;
   var st = LuntaCite.isJournal(style) ? 'apa' : style;
-  getJSON('/bibliography', { style: st, ids: ask, papers: LuntaCite.detailsFor(state.papers, ask) }).then(function (res) {
+  var req = { style: st, ids: ask, papers: LuntaCite.detailsFor(state.papers, ask) }, dec = LuntaCite.decisionsFor(state.links, ask);
+  if (dec) req.decisions = dec;
+  getJSON('/bibliography', req).then(function (res) {
     (res.entries || []).forEach(function (e) { if (e && e.id && !e.missing) seen[e.id] = e; });
     if (lastShown !== key) return;
     var put = function (el, text) { if (el.textContent !== text) el.textContent = text; };   // no flicker
@@ -472,7 +474,9 @@ function showCurrent() {
       var row = rows[e.id]; if (!row) return;
       if (e.missing) { put(row.querySelector('.t'), 'Not in your library'); put(row.querySelector('.m'), 'Remove it, or add the paper to Lunta and click Update All.'); return; }
       put(row.querySelector('.t'), e.title || 'Untitled');
-      put(row.querySelector('.m'), LuntaCite.hitMeta(e));
+      // the document's copy of a paper whose version may have changed (Update All lets the writer choose)
+      var mark = e.source && e.source.state === 'version_changed' ? 'Version may have changed · ' : e.source && e.source.state === 'from_document' && e.source.how === 'kept' ? 'Kept as cited · ' : '';
+      put(row.querySelector('.m'), mark + LuntaCite.hitMeta(e));
     });
   }).catch(function (e) {
     // rows with nothing from the document's copy say why
@@ -550,27 +554,34 @@ var setPaperOptions = function (id, o) {
 // ---- updating ----
 
 /** What to write: formatted by Lunta, or from the document's copy when Lunta can't be reached. */
-function compute(lists, options) {
+function compute(lists, options, decide) {
   var ids = LuntaCite.citedIds(lists), papers = LuntaCite.detailsFor(state.papers, ids);
+  var links = LuntaCite.applyDecisions(state.links, decide), decisions = LuntaCite.decisionsFor(links, ids, decide);
+  var confirmed = LuntaCite.confirmedIn(decide);
   if (LuntaCite.isJournal(style)) {
     var body = { style: style.slice(4), citations: lists, papers: papers }, opts = LuntaCite.renderOptions(options, lists);
     if (opts) body.options = opts;
+    if (decisions) body.decisions = decisions;
     return getJSON('/render', body, 90000).then(function (res) {
       if (res.title) state.styleTitle = res.title;
-      var f = LuntaCite.formatJournal(res, lists, state.papers);
+      var f = LuntaCite.formatJournal(res, lists, state.papers, confirmed);
       f.name = res.title || LuntaCite.styleName(style, state.styleTitle);
+      f.links = links;
       return f;
     });
   }
   var offline = false;
-  var ask = ids.length ? getJSON('/bibliography', { style: style, ids: ids, papers: papers }) : Promise.resolve({ entries: [] });
+  var req = { style: style, ids: ids, papers: papers };
+  if (decisions) req.decisions = decisions;
+  var ask = ids.length ? getJSON('/bibliography', req) : Promise.resolve({ entries: [] });
   return ask.catch(function (e) {
     if (e.kind !== 'offline') throw e;
     offline = true;
     return { entries: null };
   }).then(function (res) {
-    var f = LuntaCite.format(style, lists, res.entries, state.papers, options);
+    var f = LuntaCite.format(style, lists, res.entries, state.papers, options, confirmed);
     f.offline = offline;
+    f.links = links;
     f.name = LuntaCite.styleName(style);
     return f;
   });
@@ -627,12 +638,25 @@ function evenBibliography(ctx, bibs, cite) {
   });
 }
 
-/** Update All, then the limits line measured again. */
-function update() {
-  return updateDocument().then(function (r) { refreshLimits(); return r; });
+/** Update All, then the limits line measured again. `decide`: the writer's choices about cited papers
+ *  whose version may have changed ({id: "keep" | "update" | "use:<id>" | "ok"}, common.js applyDecisions). */
+function update(decide) {
+  return updateDocument(decide).then(function (r) { refreshLimits(); return r; });
 }
 
-function updateDocument() {
+// ---- cited papers whose version may have changed (common.js sourcesReview; Lunta's core/src/docsource.rs) ----
+function showSources(list) {
+  var box = $('versionsBox');
+  if (!box || !list) return;
+  if (!list.length) { box.hidden = true; $('vslist').innerHTML = ''; return; }
+  LuntaCite.sourcesReview(document, $('vslist'), list, function (id, decision) {
+    var d = {}; d[id] = decision;
+    exclusive(function () { return update(d); })();
+  }, LuntaCite.versionNoteOnce());
+  box.hidden = false;
+}
+
+function updateDocument(decide) {
   if (styleUnknown) {
     return Promise.reject(new Error('This document’s citation style wasn’t saved with it. Choose its style in the menu above first (Update All would otherwise rewrite every citation in ' + LuntaCite.styleName(style) + ').'));
   }
@@ -659,7 +683,7 @@ function updateDocument() {
           if (!c.text.replace(/[\s​]/g, '')) { empty++; return; }
           cites.push(c); lists.push(ids); options.push(LuntaCite.optionsOfTitle(c.title));
         });
-        return compute(lists, options).then(function (f) {
+        return compute(lists, options, decide).then(function (f) {
           if (f.unknown.length) {
             var first = lists.findIndex(function (l) { return l.some(function (id) { return f.unknown.indexOf(id) >= 0; }); });
             if (first >= 0) cites[first].select();
@@ -707,6 +731,7 @@ function updateDocument() {
           }).then(function () {
             state.style = style;
             state.papers = f.store;
+            if (Object.keys(f.links).length) state.links = f.links; else delete state.links;
             if (bibs.length) state.bibStyle = style;
             remember(style);
             return saveState().then(function () { return ''; }, function (e) {
@@ -716,7 +741,9 @@ function updateDocument() {
           }).then(function (warn) {
             status(LuntaCite.summary(cites.length, f.references, f.name, f.fromDocument, f.offline) +
                    (empty ? ' · ' + empty + ' empty citation' + (empty === 1 ? '' : 's') + ' left out' : '') + warn +
-                   (strays.length ? ' ' + LuntaCite.strayNote(strays) : ''));
+                   (strays.length ? ' ' + LuntaCite.strayNote(strays) : '') +
+                   ((f.sources || []).length ? ' · ' + LuntaCite.sourcesLine(f.sources) : ''));
+            showSources(f.sources || []);
           });
         });
       });
@@ -947,7 +974,7 @@ function checkCitations() {
     $('cllist').textContent = LuntaCite.CLAIM_PRIVACY;
     return LuntaCite.runClaims(sites, function (body) { return getJSON('/claims', body, 180000); },
       function (i, n) { status('Checking citation ' + (i + 1) + ' of ' + n + '…'); },
-      function () { return stopChecking; }, state.papers).then(function (items) {
+      function () { return stopChecking; }, state.papers, true, state.links || {}).then(function (items) {
       claimItems = items;
       showClaims();
       status(LuntaCite.claimSummary(LuntaCite.claimCounts(items, LuntaCite.claimDecisions())) + (stopChecking ? ' (stopped).' : '.'));
@@ -1296,6 +1323,7 @@ Office.onReady(function () {
   if ($('plainCancel')) $('plainCancel').onclick = closePlain;
   if ($('plainClose')) $('plainClose').onclick = closePlain;
   if ($('clclose')) $('clclose').onclick = closeClaims;
+  if ($('vsclose')) $('vsclose').onclick = function () { $('versionsBox').hidden = true; };
   if ($('clstop')) $('clstop').onclick = function () { stopChecking = true; };
   if ($('limitsBtn')) $('limitsBtn').onclick = openLimits;
   if ($('limitsClose')) $('limitsClose').onclick = closeLimits;

@@ -227,6 +227,32 @@ final class CitationAPITests: XCTestCase {
         XCTAssertEqual(e[3]["missing"] as? Bool, true)
     }
 
+    func testADocumentsOwnVersionUntilTheWriterChooses() throws {
+        // the library's paper under the document's id has another DOI now (an edited record; a
+        // preprint switched to its published version works the same, core/src/docsource.rs)
+        let a = try lib.addPaper(meta: meta("Alpha study of cells and more", ["Jane Smith"], "2020", doi: "10.1/a"), pdf: nil, epub: nil, fulltext: nil)
+        let snap: [String: Any] = ["title": "Alpha study, the first version", "authors": ["Jane Smith"], "date": "2019", "doi": "10.1/a-first"]
+        let ask = { (decisions: [String: Any]) -> [String: Any] in
+            let res = self.send(self.request("POST", "/api/bibliography", json: ["style": "apa", "ids": [a.id], "papers": [a.id: snap], "decisions": decisions])).1 as? [String: Any]
+            return ((res?["entries"] as? [[String: Any]]) ?? [[:]])[0]
+        }
+        var e = ask([:])
+        XCTAssertEqual(e["fromDocument"] as? Bool, true)
+        XCTAssertTrue((e["entry"] as? String ?? "").contains("the first version"), "the document's copy, not the library's")
+        XCTAssertEqual((e["source"] as? [String: Any])?["state"] as? String, "identity_changed")
+        e = ask([a.id: "keep"])
+        XCTAssertEqual((e["source"] as? [String: Any])?["state"] as? String, "from_document")
+        e = ask([a.id: "update"])
+        XCTAssertNil(e["fromDocument"])
+        XCTAssertTrue((e["entry"] as? String ?? "").hasPrefix("Smith, J. (2020). Alpha study"))
+        // a title alone is no reason to cite a library paper in its place
+        let res = try XCTUnwrap(send(request("POST", "/api/bibliography", json: ["style": "apa", "ids": ["theirs"], "papers": ["theirs": ["title": "Alpha Study of Cells and More", "authors": ["J. Smith"]]]])).1 as? [String: Any])
+        let t = try XCTUnwrap((res["entries"] as? [[String: Any]])?.first)
+        XCTAssertEqual(t["fromDocument"] as? Bool, true)
+        XCTAssertEqual((t["source"] as? [String: Any])?["state"] as? String, "ambiguous")
+        XCTAssertEqual(((t["source"] as? [String: Any])?["candidates"] as? [[String: Any]])?.first?["id"] as? String, a.id)
+    }
+
     func testJournalStyleOffline() throws {
         try Self.testStyle.write(to: cache.appendingPathComponent("csl/test-author-date.csl"), atomically: true, encoding: .utf8)
         let a = try lib.addPaper(meta: meta("Alpha", ["Jane Smith"], "2020"), pdf: nil, epub: nil, fulltext: nil)
