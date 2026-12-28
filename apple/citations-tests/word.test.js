@@ -914,6 +914,28 @@ test('Check Citations: each citation’s sentence sent with its paragraph; the d
   assert.deepEqual(plainJSON(open.body), { id: 'a', find: 'A passage' });
 });
 
+test('Check Citations again: the approvals kept, said in the status line; Needs Review in the list', async () => {
+  const p = await panel({
+    settings: { luntaStyle: 'apa' },
+    paras: [['Rims have iron ', ['margins:a', '(Smith, 2020)'], '. Lesions grow ', ['margins:b,c', '(Smith, 2020; Wu, 2019)'], '.']]
+  });
+  await p.ctx.updateAll();
+  await p.ctx.checkCitations();
+  await settle();
+  const all = (e, out = []) => { out.push(e); (e.children || []).forEach((c) => all(c, out)); return out; };
+  const buttons = (cls) => all(p.els.cllist).filter((e) => (' ' + e.className + ' ').includes(' ' + cls + ' ') && e.onclick);
+  assert.equal(buttons('cl-only')[0].textContent, 'Needs Review (2)');
+  buttons('cl-ok').filter((b) => b.textContent === 'Looks right')[0].onclick();
+  const n = p.lunta.requests.length;
+  await p.ctx.checkCitations();
+  await settle();
+  // this Lunta gives no stamps (an older one): the approval is kept, untracked; the new one is new
+  const again = p.lunta.requests.slice(n).filter((r) => r.url.endsWith('/api/claims')).map((r) => r.body.judge);
+  assert.deepEqual(again, [false, false, true]);
+  assert.match(p.status(), /^1 new · 1 untracked\. 2 citations checked/);
+  assert.equal(buttons('cl-only')[0].textContent, 'Needs Review (1)');
+});
+
 // ---- the writer's words typed into a citation ----
 
 test('Update All keeps words typed into a citation ("²⁸ with GSEApy"), outside it; the cursor goes after a new citation', async () => {

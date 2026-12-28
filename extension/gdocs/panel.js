@@ -14,7 +14,7 @@
   // journal styles used before and Check Citations' decisions (under keyed digests, not the
   // sentences): in the extension's storage, not Google's localStorage
   const journals = { data: {} };
-  const KEPT = ["luntaJournals", "luntaClaims", "luntaClaimsKey"];
+  const KEPT = ["luntaJournals", "luntaClaims", "luntaClaims2", "luntaClaimsKey"];
   LuntaCite.useStorage({
     getItem: (k) => journals.data[k] || null,
     setItem: (k, v) => { journals.data[k] = v; chrome.storage.local.set({ [k]: v }).catch(() => {}); },
@@ -28,7 +28,7 @@
   // forgotten in the background at Disconnect: forgotten here too
   try {
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area === "local" && changes.luntaClaimsKey && !changes.luntaClaimsKey.newValue) { delete journals.data.luntaClaims; delete journals.data.luntaClaimsKey; }
+      if (area === "local" && changes.luntaClaimsKey && !changes.luntaClaimsKey.newValue) { delete journals.data.luntaClaims; delete journals.data.luntaClaims2; delete journals.data.luntaClaimsKey; }
     });
   } catch (e) { /* this page only */ }
 
@@ -138,6 +138,12 @@
       .cl-btns .btn { flex: 0 0 auto; font-size: 11.5px; padding: 3px 8px; }
       .cl-state { font-size: 11.5px; color: #2e7d4f; }
       .cl-dismissed .cl-state { color: inherit; opacity: .7; }
+      .cl-tools { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0; }
+      .cl-tools .btn { flex: 0 0 auto; font-size: 11.5px; padding: 3px 8px; }
+      .cl-tools .btn.on { background: #2a6478; color: #fff; }
+      .cl-item.cl-changed { border-left: 3px solid #c77c12; padding-left: 6px; }
+      .cl-why { font-size: 11.5px; color: #8a5208; margin: 2px 0 4px; }
+      .cl-untracked .cl-state { color: inherit; opacity: .75; }
       [hidden] { display: none !important; }
       @media (prefers-color-scheme: dark) {
         .card, .tab { background: #2a2a2c; color: #eee; } header strong { color: #9ec9d8; }
@@ -817,8 +823,8 @@
       $(".clbox").hidden = false; $(".clstop").hidden = false;
       claimItems = [];
       $(".cllist").textContent = LuntaCite.CLAIM_PRIVACY;
-      claimItems = await LuntaCite.runClaims(sites, async (body) => check(await send({ op: "claims", body })),
-        (i, n) => status("Checking citation " + (i + 1) + " of " + n + "…"), () => stopChecking, Object.fromEntries(Object.entries(r.papers || {}).map(([k, m]) => [k, { m }])));
+      claimItems = await LuntaCite.checkClaims(sites, async (body) => check(await send({ op: "claims", body })),
+        (i, n, phase) => status(LuntaCite.claimProgress(i, n, phase)), () => stopChecking, Object.fromEntries(Object.entries(r.papers || {}).map(([k, m]) => [k, { m }])));
       showClaims();
       status(LuntaCite.claimSummary(LuntaCite.claimCounts(claimItems, LuntaCite.claimDecisions())) + (stopChecking ? " (stopped)." : "."));
     } catch (e) {

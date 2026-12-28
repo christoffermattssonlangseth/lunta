@@ -946,8 +946,8 @@ function checkCitations() {
     if (!sites.length) { status('This document has no Lunta citations to check.'); return; }
     $('claimsBox').hidden = false; $('clstop').hidden = false;
     $('cllist').textContent = LuntaCite.CLAIM_PRIVACY;
-    return LuntaCite.runClaims(sites, function (body) { return getJSON('/claims', body, 180000); },
-      function (i, n) { status('Checking citation ' + (i + 1) + ' of ' + n + '…'); },
+    return LuntaCite.checkClaims(sites, function (body) { return getJSON('/claims', body, 180000); },
+      function (i, n, phase) { status(LuntaCite.claimProgress(i, n, phase)); },
       function () { return stopChecking; }, state.papers).then(function (items) {
       claimItems = items;
       showClaims();

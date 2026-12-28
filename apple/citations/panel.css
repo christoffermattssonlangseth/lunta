@@ -104,3 +104,9 @@ a.cl-p:hover { background: #8881; }
 .cl-btns .btn { flex: 0 0 auto; font-size: 11.5px; padding: 3px 8px; }
 .cl-state { font-size: 11.5px; color: #2e7d4f; }
 .cl-dismissed .cl-state { color: inherit; opacity: .7; }
+.cl-tools { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0; }
+.cl-tools .btn { flex: 0 0 auto; font-size: 11.5px; padding: 3px 8px; }
+.cl-tools .btn.on { background: var(--teal, #2a6478); color: #fff; }
+.cl-item.cl-changed { border-left: 3px solid #c77c12; padding-left: 6px; }
+.cl-why { font-size: 11.5px; color: #8a5208; margin: 2px 0 4px; }
+.cl-untracked .cl-state { color: inherit; opacity: .75; }
