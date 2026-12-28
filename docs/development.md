@@ -498,7 +498,7 @@ sentences about it), and a reason or From your library's list that names a paper
 instead (`Library::hidden_from_agent`).
 
 Prompts (`prompts/list`, `prompts/get`): `evidence_table` (folder, questions), `check_manuscript_citations` (a file's path
-or the text), `whats_new_for_me` (focus), `explain_what_im_reading` (passage), `journal_club` (paper) and `challenge` (claim, collection or tag; `core/src/bin/lunta-mcp/passages.rs`), each a user
+or the text), `whats_new_for_me` (focus), `explain_what_im_reading` (passage), `journal_club` (paper) `challenge` (claim, collection or tag; `core/src/bin/lunta-mcp/passages.rs`), `shared_datasets` (folder, claim) and `response_letter` (the letter, the final PDF's path), each a user
 message telling the agent which tools to use and to quote rather than infer. Resources: the papers read recently
 (`resources/list`) and any paper by the template `lunta://paper/{id}` (`resources/templates/list`, `resources/read`): its
 details, abstract and text by section in Markdown, at most about 200,000 characters; the same view of the library, so a
@@ -526,6 +526,21 @@ stored. The measurement harness (ignored tests in `core/src/evidence/trace_eval.
 `eval/trace/fetch.py`, hand-traced claims in `eval/trace/cases.json`) measures marker resolution, library
 identification, primary-source retrieval and highlighting separately, by reading view (JATS, with links), PDF
 reading view and PDF text.
+
+Shared datasets and response letters (`core/src/bin/lunta-mcp/datasets_letters.rs`, read-only, local):
+`dataset_ids` (`evidence/datasets.rs`: the repository accessions and dataset DOIs a collection's, tag's or ids'
+papers name — GEO, SRA/ENA/DDBJ, BioProject, BioSample, ArrayExpress, BioStudies, ProteomeXchange, MassIVE,
+MetaboLights, EGA, dbGaP, EMDB, EMPIAR, PDB codes named as such, OpenNeuro, Synapse; Zenodo, Figshare, Dryad, OSF,
+Mendeley Data, Dataverse, PANGAEA, ICPSR DOIs, and any DOI in a Data availability statement — each with its section,
+section kind and sentence, and the identifiers two papers or more share; every section is read, Data availability and
+references too, without `claims::skipped`, which still leaves them out of claims and passages; nothing looked up, so no
+shared identifier says nothing about independence; papers kept away from AI never read) and `verify_quotes` with
+`locate: "pdf"` (`comments_locate.rs`, `PdfLocator` on Export Comments' page and line reading: each quote in a typeset
+manuscript PDF at `path`, or a paper's own PDF, exact / near / ambiguous with every candidate / missing, by the printed
+page and margin line numbers, else the PDF's page and counted lines, and with `claimed` — "page 12, line 4" as a
+response letter states it — checked: correct, close, other numbering, wrong, not found). A `path` is read only inside
+a folder approved for agents and never in the library's folder (`manuscript_pdf` through `read_scope`). Prompts:
+`shared_datasets` and `response_letter`.
 
 user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), `search_figures` (the captions of the reading views' figures and tables, across the library or a collection; read-only, see Find a paper by its figure), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).
 

@@ -33,6 +33,9 @@ mod passages;
 /// Tracing a claim to its primary evidence: cited_references and the trace_claim prompt.
 #[path = "lunta-mcp/trace.rs"]
 mod trace;
+/// Shared datasets and response letters: dataset_ids, verify_quotes with locate "pdf", and their prompts.
+#[path = "lunta-mcp/datasets_letters.rs"]
+mod datasets_letters;
 
 fn library_root() -> PathBuf {
     if let Ok(p) = std::env::var("LUNTA_LIBRARY") {
@@ -1334,7 +1337,7 @@ fn hints(name: &str) -> Option<(bool, bool, bool, bool)> {
         | "list_linked_findings" | "outline_from_highlights" | "check_citation" | "search_figures" | "check_statistics"
         | "library_status" | "paper_outline" | "read_section" | "check_manuscript_citations" | "verify_quotes"
         | "citing_sentences" | "proposal_status" | "current_reading" | "get_figure" | "find_passages"
-        | "cited_references" => (true, false, true, false),
+        | "cited_references" | "dataset_ids" => (true, false, true, false),
         // new_for_you: `refresh` looks at the followed sites' feeds
         "find_new_papers" | "connected_papers" | "resolve_citations" | "check_references" | "new_for_you" => (true, false, true, true),
         // a web page can be added twice; a PDF found is attached once
@@ -1522,6 +1525,7 @@ fn tools() -> Value {
     list.as_array_mut().unwrap().extend(passages::tools());
     list.as_array_mut().unwrap().extend(writing_tools());
     list.as_array_mut().unwrap().extend(trace::tools());
+    datasets_letters::amend_tools(list.as_array_mut().unwrap());
     list
 }
 
@@ -1579,6 +1583,9 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
         return r;
     }
     if let Some(r) = trace::call_tool(lib, name, a) {
+        return r;
+    }
+    if let Some(r) = datasets_letters::call_tool(lib, name, a) {
         return r;
     }
     match name {
@@ -3032,6 +3039,7 @@ fn serve() {
                 let mut list = prompts();
                 list.as_array_mut().unwrap().extend(passages::prompts());
                 list.as_array_mut().unwrap().extend(trace::prompts());
+                list.as_array_mut().unwrap().extend(datasets_letters::prompts());
                 json!({"prompts": list})
             }),
             "prompts/get" if params.get("name").and_then(|v| v.as_str()) == Some("challenge") => {
@@ -3040,7 +3048,7 @@ fn serve() {
             "prompts/get" => {
                 let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
-                trace::get_prompt(name, &args).unwrap_or_else(|| get_prompt(name, &args)).map_err(|e| json!({"code": -32602, "message": e}))
+                trace::get_prompt(name, &args).or_else(|| datasets_letters::get_prompt(name, &args)).unwrap_or_else(|| get_prompt(name, &args)).map_err(|e| json!({"code": -32602, "message": e}))
             }
             "resources/list" => Ok(json!({"resources": resources(&lib)})),
             "resources/templates/list" => Ok(json!({"resourceTemplates": [{

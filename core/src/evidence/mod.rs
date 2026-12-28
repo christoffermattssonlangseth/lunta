@@ -19,6 +19,7 @@
 //! - [`claimdiff`]: what a revision changed in a manuscript's cited claims.
 //! - [`handout`]: a handout's quotations checked against the highlights they come from.
 //! - [`references`]: a reading list against the library, and what importing a reference list would do.
+//! - [`datasets`]: the repository accessions and dataset DOIs papers name, and the ones they share.
 //!
 //! The text returned is the papers' own, which is untrusted: the MCP server hands it over in
 //! fields named for it and says so in its instructions.
@@ -27,6 +28,7 @@ use crate::model::*;
 use crate::Library;
 
 pub mod citing;
+pub mod datasets;
 pub mod manuscript;
 pub mod passages;
 pub mod quotes;
