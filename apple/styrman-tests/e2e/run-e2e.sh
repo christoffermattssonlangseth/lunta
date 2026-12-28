@@ -33,7 +33,7 @@ for i in {1..100}; do [[ -S "$STYR_SOCKET" ]] && break; sleep 0.1; done
 sleep 1
 
 # the driver (Lunta's side) keeps the real HOME for its own Keychain item; styr children get the test HOME
-E2E_HOME="$HOME" HOME="$REAL_HOME" "$E/lunta-styrman-e2e"; status=$?
+E2E_HOME="$HOME" HOME="$REAL_HOME" "$E/lunta-styrman-e2e"; rc=$?
 kill $D; wait $D 2>/dev/null
 grep -iE 'error|warn|panic' "$E/styrd.log" | grep -v 'tailscale' | tail -20
-exit $status
+exit $rc
