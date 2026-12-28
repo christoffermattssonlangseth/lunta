@@ -7,6 +7,7 @@
 //!   lunta-mcp read <id> [query]   full text (or the passages matching a query)
 //!   lunta-mcp cite <id>… [--style apa|harvard|chicago|cell|mla|vancouver|ieee|ama|nature|science|pnas|acs|bibtex|latex|ris]
 //!   lunta-mcp path <id> [pdf|epub|text]
+//!   lunta-mcp folders [add|remove <folder>]   the folders agents may have manuscripts read from
 //!
 //! The agent writes through its own change log (ops/agent-….jsonl), exactly like another device,
 //! so it can work while the apps are open, and its changes sync everywhere.
@@ -617,6 +618,18 @@ fn verify_one(lib: &Library, quote: &str, paper: Option<&str>) -> Result<Value, 
     Ok(out)
 }
 
+/// Where an agent may have files read for it: the folders the user approved in Connect AI Agents,
+/// never the library (lunta_core::agent_folders). Tests set their own folders (none by default),
+/// never the user's.
+fn read_scope(lib: &Library) -> lunta_core::agent_folders::Scope {
+    use lunta_core::agent_folders::{always_refused, Scope};
+    #[cfg(test)]
+    let approved = tests::TEST_FOLDERS.with(|t| t.borrow().clone());
+    #[cfg(not(test))]
+    let approved = lunta_core::agent_folders::approved_folders();
+    Scope::new(&approved, &always_refused(&lib.root_dir()))
+}
+
 /// The manuscript files check_manuscript_citations reads (nothing else on the computer).
 const MANUSCRIPT_EXTENSIONS: &[&str] = &["docx", "md", "markdown", "qmd", "rmd", "tex", "txt"];
 
@@ -626,14 +639,24 @@ fn check_manuscript(lib: &Library, a: &Value) -> Result<Value, String> {
         Some(f) => Some(Format::from_key(&f).ok_or(format!("format: latex, markdown, plain or docx, not {f}"))?),
         None => None,
     };
+    let mut bib_not_read: Vec<Value> = vec![];
     let m = if let Some(path) = arg_str(a, "path") {
         let path = PathBuf::from(path.trim());
         if !path.is_absolute() {
             return Err("path: the manuscript file's absolute path".into());
         }
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        let ext_of = |p: &std::path::Path| p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        let ext = ext_of(&path);
         if !MANUSCRIPT_EXTENSIONS.contains(&ext.as_str()) {
             return Err(format!("path: a manuscript file ({}), not .{ext}", MANUSCRIPT_EXTENSIONS.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(", ")));
+        }
+        // only inside a folder the user approved, never the library (agent_folders.rs); read
+        // where it really is, with links resolved, and that file must be a manuscript too
+        let scope = read_scope(lib);
+        let path = scope.check(&path)?;
+        let ext = ext_of(&path);
+        if !MANUSCRIPT_EXTENSIONS.contains(&ext.as_str()) {
+            return Err(format!("path: {} is a link to a .{ext} file, not a manuscript", path.display()));
         }
         let meta = std::fs::metadata(&path).map_err(|e| format!("can't read {}: {e}", path.display()))?;
         if !meta.is_file() || meta.len() > 50_000_000 {
@@ -649,11 +672,22 @@ fn check_manuscript(lib: &Library, a: &Value) -> Result<Value, String> {
             manuscript::parse_docx(&std::fs::read(&path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?
         } else {
             let text = std::fs::read_to_string(&path).map_err(|e| format!("can't read {}: {e}", path.display()))?;
-            // a .tex file's own .bib files, next to it
+            // a .tex file's own .bib files, next to it, under the same rule as the manuscript
             if fmt == Format::Latex && bib.is_empty() {
                 let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
                 for name in lunta_core::claims::tex_bib_files(&text) {
                     let f = dir.join(if name.ends_with(".bib") { name.clone() } else { format!("{name}.bib") });
+                    let f = match scope.check(&f) {
+                        Ok(f) if ext_of(&f) == "bib" => f,
+                        Ok(f) => {
+                            bib_not_read.push(json!({"bibliography": name, "why": format!("{} isn't a .bib file", f.display())}));
+                            continue;
+                        }
+                        Err(e) => {
+                            bib_not_read.push(json!({"bibliography": name, "why": e}));
+                            continue;
+                        }
+                    };
                     if std::fs::metadata(&f).is_ok_and(|m| m.is_file() && m.len() < 20_000_000) {
                         bib.push_str(&std::fs::read_to_string(&f).unwrap_or_default());
                         bib.push('\n');
@@ -724,6 +758,7 @@ fn check_manuscript(lib: &Library, a: &Value) -> Result<Value, String> {
         "reference_list_entries": m.references.len(),
         "support_on_this_page": {"supported": count("supported"), "unclear": count("unclear"), "not_found_in_paper": count("not_found_in_paper"), "no_text": count("no_text"), "not_in_library": count("not_in_library")},
         "sentences": sentences,
+        "bib_not_read": bib_not_read,
         "note": "Checked on this computer: the manuscript wasn't sent anywhere or stored. support is lexical (word overlap of the best passage), not a verdict: read the passages, quote them exactly, and say how sure you are. not_found_in_paper only means no passage shares the sentence's words; the paper may still say it in other words.",
     }))
 }
@@ -874,9 +909,9 @@ fn tools() -> Value {
           json!({"id": {"type": "string", "description": "Paper id"}, "section": {"type": "string", "description": "Section id (s1, s2, … from paper_outline) or heading"},
                  "include_subsections": {"type": "boolean", "default": true},
                  "offset": {"type": "integer", "default": 0}, "max_chars": {"type": "integer", "default": 12000}}), &["id", "section"], true),
-        t("check_manuscript_citations", "Check every citation in a manuscript against the cited papers in the library, on this computer (the manuscript is not sent anywhere or stored; no Crossref, no model). Pass `text` or `path` (a .docx, .md, .qmd, .tex or .txt file). Reads LaTeX \\cite{keys} (with the .bib: `bib`, or the \\bibliography files next to a .tex path), Pandoc [@key], Lunta citations (lunta:// links; in Word, citations made with Lunta), Zotero and Mendeley citations in Word, numbered citations [3] with the manuscript's own reference list, and author-year citations (Smith et al., 2019). Per citing sentence (line or Word paragraph): each citation resolved to a library paper (resolved_by says how; candidates when an author and year fit several papers), the paper's best-matching passages word for word with section and word_overlap, and support: supported (best passage has at least 60% of the sentence's content words, and its numbers), unclear (30-60%, or a number missing), not_found_in_paper, no_text or not_in_library. Support is lexical, not a verdict: read the passages and judge, quote them exactly, and never report a citation as wrong with certainty. Pages with offset/limit.",
+        t("check_manuscript_citations", "Check every citation in a manuscript against the cited papers in the library, on this computer (the manuscript is not sent anywhere or stored; no Crossref, no model). Pass `text` or `path` (a .docx, .md, .qmd, .tex or .txt file in a folder the user approved for agents in Lunta's Connect AI Agents; nothing in the library folder; without an approved folder, pass `text`). Reads LaTeX \\cite{keys} (with the .bib: `bib`, or the \\bibliography files next to a .tex path), Pandoc [@key], Lunta citations (lunta:// links; in Word, citations made with Lunta), Zotero and Mendeley citations in Word, numbered citations [3] with the manuscript's own reference list, and author-year citations (Smith et al., 2019). Per citing sentence (line or Word paragraph): each citation resolved to a library paper (resolved_by says how; candidates when an author and year fit several papers), the paper's best-matching passages word for word with section and word_overlap, and support: supported (best passage has at least 60% of the sentence's content words, and its numbers), unclear (30-60%, or a number missing), not_found_in_paper, no_text or not_in_library. Support is lexical, not a verdict: read the passages and judge, quote them exactly, and never report a citation as wrong with certainty. Pages with offset/limit.",
           json!({"text": {"type": "string", "description": "The manuscript's text"},
-                 "path": {"type": "string", "description": "Absolute path of the manuscript file (.docx, .md, .qmd, .rmd, .tex, .txt)"},
+                 "path": {"type": "string", "description": "Absolute path of the manuscript file (.docx, .md, .qmd, .rmd, .tex, .txt), inside a folder the user approved for agents. A .tex file's \\bibliography files are read only from approved folders too (bib_not_read lists any that weren't)."},
                  "format": {"type": "string", "enum": ["latex", "markdown", "plain", "docx"], "description": "Default: by the file's extension, else by the text's look"},
                  "bib": {"type": "string", "description": "The .bib file's contents, to find citation keys by DOI and title"},
                  "passages": {"type": "integer", "default": 2, "description": "Passages per cited paper (1-3)"},
@@ -1680,8 +1715,38 @@ fn cli(args: &[String]) -> Result<(), String> {
             let k = match rest.get(1).map(|s| s.as_str()) { Some("epub") => FileKind::Epub, Some("text") => FileKind::Fulltext, _ => FileKind::Pdf };
             println!("{}", lib.file_path(id.clone(), k).ok_or("no such file")?)
         }
-        "help" | "--help" | "-h" => println!("{}", include_str!("lunta-mcp.rs").lines().take(10).map(|l| l.trim_start_matches("//!").trim_start_matches(' ')).collect::<Vec<_>>().join("\n")),
+        "help" | "--help" | "-h" => println!("{}", include_str!("lunta-mcp.rs").lines().take(11).map(|l| l.trim_start_matches("//!").trim_start_matches(' ')).collect::<Vec<_>>().join("\n")),
         other => return Err(format!("unknown command {other} (try: help)")),
+    }
+    Ok(())
+}
+
+/// `lunta-mcp folders [add|remove <folder>]`: the folders the user lets agents have manuscripts
+/// read from (as Connect AI Agents… sets them), for a computer without the app. Needs no library.
+fn folders_cli(rest: &[String]) -> Result<(), String> {
+    use lunta_core::agent_folders as af;
+    let f = af::folders_file();
+    let dir = || -> Result<PathBuf, String> {
+        let d = rest.get(1).ok_or("usage: folders [add|remove <folder>]")?;
+        let d = PathBuf::from(d);
+        Ok(if d.is_absolute() { d } else { std::env::current_dir().map_err(|e| e.to_string())?.join(d) })
+    };
+    let list = match rest.first().map(|s| s.as_str()) {
+        None | Some("list") => af::read_list(&f),
+        Some("add") => af::add_folder(&f, &dir()?, &af::always_refused(&library_root()))?,
+        Some("remove") => af::remove_folder(&f, &dir()?)?,
+        Some(x) => return Err(format!("folders {x}: try folders, folders add <folder> or folders remove <folder>")),
+    };
+    if list.is_empty() {
+        println!("No folders approved: agents can pass a manuscript's text, but Lunta reads no files for them.");
+    } else {
+        println!("Agents may have manuscripts read from (never the library folder):");
+        for p in list {
+            println!("  {}", p.display());
+        }
+    }
+    if let Some(e) = std::env::var_os(af::ENV) {
+        println!("and from {} (this shell): {}", af::ENV, e.to_string_lossy());
     }
     Ok(())
 }
@@ -1690,6 +1755,11 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args[0] == "serve" {
         serve();
+    } else if args[0] == "folders" {
+        if let Err(e) = folders_cli(&args[1..]) {
+            eprintln!("lunta-mcp: {e}");
+            std::process::exit(1);
+        }
     } else if let Err(e) = cli(&args) {
         eprintln!("lunta-mcp: {e}");
         std::process::exit(1);
@@ -1699,6 +1769,79 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// The approved folders read_scope uses in a test (on its own thread): none unless set.
+        pub(super) static TEST_FOLDERS: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(vec![]) };
+    }
+
+    fn approve(folders: &[PathBuf]) {
+        TEST_FOLDERS.with(|t| *t.borrow_mut() = folders.to_vec());
+    }
+
+    /// check_manuscript_citations reads a path only inside an approved folder: with none, a
+    /// first-use error that says how; outside, by `..` or by a link, refused alike; the library's
+    /// own files never, even inside an approved folder; a .tex file's \\bibliography outside the
+    /// folders not read, and said so.
+    #[test]
+    fn manuscript_paths_stay_in_approved_folders() {
+        let dir = std::env::temp_dir().join(format!("lunta-mcp-folders-{}", uuid_like()));
+        let lib = Library::open(dir.join("lib").display().to_string(), dir.join("cache").display().to_string(), "t".into()).unwrap();
+        let p = lib
+            .add_paper(PaperMeta { title: "Iron rim lesions predict disability progression".into(), authors: vec!["Anna Kukanja".into()], date: "2024".into(), doi: "10.1234/rim.2024".into(), ..Default::default() }, None, None, Some("Results\nRim lesions predict progression.\n".into()))
+            .unwrap();
+        let ms = dir.join("Grant");
+        let other = dir.join("Other");
+        std::fs::create_dir_all(&ms).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let draft = ms.join("draft.md");
+        std::fs::write(&draft, format!("Rim lesions predict progression [@{}].\n", p.cite_key)).unwrap();
+        std::fs::write(other.join("secret.md"), "Secret text.\n").unwrap();
+        let path = |p: &std::path::Path| json!({"path": p.display().to_string()});
+
+        approve(&[]);
+        let e = call(&lib, "check_manuscript_citations", &path(&draft)).unwrap_err();
+        assert!(e.contains("none is approved yet") && e.contains("Connect AI Agents"), "{e}");
+        // pasted text needs no folder
+        assert!(call(&lib, "check_manuscript_citations", &json!({"text": "Rim lesions predict progression."})).is_ok());
+
+        approve(std::slice::from_ref(&ms));
+        assert_eq!(call(&lib, "check_manuscript_citations", &path(&draft)).unwrap()["resolved"].as_u64(), Some(1));
+        for bad in [other.join("secret.md"), ms.join("../Other/secret.md"), other.join("missing.md")] {
+            let e = call(&lib, "check_manuscript_citations", &path(&bad)).unwrap_err();
+            assert!(e.contains("isn't in a folder the user has approved"), "{}: {e}", bad.display());
+        }
+        // the library's files, even with the whole folder around it approved
+        approve(std::slice::from_ref(&dir));
+        let text = lib.file_path(p.id.clone(), FileKind::Fulltext).unwrap();
+        let in_lib = std::path::Path::new(&text).with_file_name("notes.md");
+        std::fs::write(&in_lib, "x").unwrap();
+        assert!(call(&lib, "check_manuscript_citations", &path(&in_lib)).unwrap_err().contains("library folder"));
+        #[cfg(unix)]
+        {
+            approve(std::slice::from_ref(&ms));
+            std::os::unix::fs::symlink(other.join("secret.md"), ms.join("link.md")).unwrap();
+            std::os::unix::fs::symlink(&in_lib, ms.join("lib.md")).unwrap();
+            assert!(call(&lib, "check_manuscript_citations", &path(&ms.join("link.md"))).unwrap_err().contains("isn't in a folder"));
+            assert!(call(&lib, "check_manuscript_citations", &path(&ms.join("lib.md"))).unwrap_err().contains("library folder"));
+            // a link with a manuscript's name to a file that isn't one
+            std::fs::write(ms.join("data.json"), "{}").unwrap();
+            std::os::unix::fs::symlink(ms.join("data.json"), ms.join("data.md")).unwrap();
+            assert!(call(&lib, "check_manuscript_citations", &path(&ms.join("data.md"))).unwrap_err().contains("not a manuscript"));
+        }
+        // a .tex manuscript's bibliographies: beside it read, outside the folder not, and listed
+        approve(std::slice::from_ref(&ms));
+        std::fs::write(ms.join("refs.bib"), "@article{kuk24, title={Iron rim lesions predict disability progression}, doi={10.1234/rim.2024}, year={2024}}\n").unwrap();
+        std::fs::write(other.join("private.bib"), "@article{x, title={Private}}\n").unwrap();
+        let tex = ms.join("paper.tex");
+        std::fs::write(&tex, "Rim lesions predict progression \\cite{kuk24}.\n\\bibliography{refs,../Other/private}\n").unwrap();
+        let r = call(&lib, "check_manuscript_citations", &path(&tex)).unwrap();
+        assert_eq!(r["resolved"].as_u64(), Some(1), "{r}");
+        assert_eq!(r["bib_not_read"].as_array().map(|a| a.len()), Some(1), "{r}");
+        assert_eq!(r["bib_not_read"][0]["bibliography"], json!("../Other/private.bib"));
+        approve(&[]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn ids_and_flags_as_assistants_send_them() {
@@ -1899,6 +2042,7 @@ mod tests {
         assert!(c["passages"][0]["paper_text"].as_str().unwrap().contains("42% higher"));
         assert_eq!(r["sentences"][0]["line"], json!(1));
         std::fs::create_dir_all(&dir).unwrap();
+        approve(std::slice::from_ref(&dir));
         let f = dir.join("draft.md");
         std::fs::write(&f, &ms).unwrap();
         let r = call(&lib, "check_manuscript_citations", &json!({"path": f.display().to_string()})).unwrap();
