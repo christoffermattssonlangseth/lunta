@@ -101,10 +101,14 @@ function revokeToken(token) {
 async function forgetGoogle() {
   const t = await savedToken();
   await saveToken(null);
+  // Check Citations' approvals with what they rest on (luntaClaims2), with the decisions below
+  const claims2 = localStore();
+  if (claims2) await claims2.remove("luntaClaims2").catch(() => {});
   await forgetGrants();
-  // Check Citations' decisions go too (the panel keeps them in this extension's storage)
+  // Check Citations' decisions and Resolve Citations' "search outside the library" choices go too
+  // (the panel keeps them in this extension's storage)
   const s = localStore();
-  if (s) await s.remove(["luntaClaims", "luntaClaimsKey"]).catch(() => {});
+  if (s) await s.remove(["luntaClaims", "luntaClaimsKey", "luntaOutside"]).catch(() => {});
   if (t) revokeToken(t.token).catch(() => {});
 }
 
@@ -183,11 +187,20 @@ const gdocsAPI = makeLuntaGDocs.docsAPI((method, url, body) => docsSend(method, 
 
 // ---- Lunta ----
 
-function luntaCite(path, body, timeout) {
+/* global luntaHeaders */
+/** The headers for Lunta: the pairing key (pairing.js, loaded before this in the background). */
+function appHeaders(extra) {
+  return typeof luntaHeaders === "function" ? luntaHeaders(extra) : Promise.resolve({ ...(extra || {}), "X-Margins-Client": "extension" });
+}
+const PAIR_FIRST = "This browser isn’t paired with Lunta yet. Click Pair with Lunta, then type the code Lunta shows.";
+
+async function luntaCite(path, body, timeout) {
   // this script's fetch (LuntaCite's own is the one of where it was loaded)
   const f = (url, init) => fetch(url, init);
-  return LuntaCite.request(LUNTA_CITE + path, { body, timeout, fetch: f, headers: { "X-Margins-Client": "extension" } }).catch((e) => {
-    if (e.kind === "offline") e.message = "Can’t reach Lunta. Open the Lunta app (for Mac, Windows or Linux) and try again.";
+  const headers = await appHeaders();
+  return LuntaCite.request(LUNTA_CITE + path, { body, timeout, fetch: f, headers }).catch((e) => {
+    if (e.kind === "http" && e.status === 401) { e.message = PAIR_FIRST; e.kind = "pair"; }
+    else if (e.kind === "offline") e.message = "Can’t reach Lunta. Open the Lunta app (for Mac, Windows or Linux) and try again.";
     else if (e.kind === "http" && e.status === 404) e.message = "This version of Lunta can’t format citations for the browser extension. Update Lunta and try again.";
     throw e;
   });
@@ -223,12 +236,13 @@ async function askApp(msg) {
   let r;
   try {
     r = await fetch(LUNTA_APP_GDOCS, {
-      method: "POST", headers: { "Content-Type": "application/json", "X-Margins-Client": "extension" }, body: JSON.stringify(msg),
+      method: "POST", headers: await appHeaders({ "Content-Type": "application/json" }), body: JSON.stringify(msg),
     });
   } catch (_) {
     throw gdocsError("Can’t reach Lunta. Open Lunta for Mac and try again: in Safari, the Lunta app is what signs in to Google and writes the citations.", "offline");
   }
   const j = await r.json().catch(() => null);
+  if (r.status === 401 && j && j.pair) throw gdocsError(PAIR_FIRST, "pair");
   if (r.status === 404 && !(j && j.kind)) {
     throw gdocsError("This version of Lunta for Mac can’t cite in Google Docs for Safari. Update Lunta and try again.", "http");
   }
@@ -246,7 +260,7 @@ async function handleGDocs(msg) {
         const iOS = !identityAPI();   // here without the identity API: Safari on iPhone and iPad
         const out = { configured: !!LUNTA_GOOGLE_CLIENT_ID, supported: !iOS, connected: false, ...(iOS ? { iOS: true } : {}) };
         if (out.configured && out.supported) out.connected = await googleToken(false).then(() => true, () => false);
-        out.lunta = await luntaCite("/status", null, 8000).then((s) => ({ papers: s.papers, api: s.api }), (e) => ({ error: e.message }));
+        out.lunta = await luntaCite("/status", null, 8000).then((s) => ({ papers: s.papers, api: s.api }), (e) => ({ error: e.message, ...(e.kind === "pair" ? { pair: true } : {}) }));
         return out;
       }
       case "connect":
@@ -263,7 +277,8 @@ async function handleGDocs(msg) {
         return { hits: await luntaCite("/styles?q=" + encodeURIComponent(msg.q || ""), null, 60000) };
       // Resolve Citations: Lunta's candidates for a placeholder, and adding one the writer confirmed
       case "suggest":
-        return await luntaCite("/suggest", msg.query ? { query: String(msg.query) } : { cite: msg.cite || {} }, 60000);
+        // external: the writer allowed Crossref and OpenAlex (it sends the citation text); else the library only
+        return await luntaCite("/suggest", Object.assign(msg.query ? { query: String(msg.query) } : { cite: msg.cite || {} }, { external: msg.external === true }), 60000);
       case "addPaper":
         return await luntaCite("/add", { meta: msg.meta || {} }, 60000);
       // converting Zotero's citations: the library's papers for their works

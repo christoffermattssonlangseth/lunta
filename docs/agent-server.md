@@ -62,6 +62,27 @@ env = { LUNTA_LIBRARY = "/home/you/OneDrive/Lunta" }
 { "mcpServers": { "lunta": { "command": "/path/to/lunta-mcp", "env": { "LUNTA_LIBRARY": "/home/you/OneDrive/Lunta" } } } }
 ```
 
+## Folders the agent may have files read from
+
+`check_manuscript_citations` can read a manuscript from a file (`path`), and a `.tex` file's
+`\bibliography` files beside it. Lunta reads such files only inside folders you approve, and never
+from the library folder, even inside an approved one. Paths are resolved (`..` and symbolic links)
+before they are compared. With no folder approved, the agent passes the manuscript's text instead.
+
+```sh
+lunta-mcp folders add ~/papers/grant-2027     # approve a folder
+lunta-mcp folders remove ~/papers/grant-2027
+lunta-mcp folders                             # list them
+```
+
+The list is kept in `~/.config/Lunta/agent-folders.json` (or `$XDG_CONFIG_HOME/Lunta`). You can
+also set `LUNTA_AGENT_FOLDERS` (folders separated by `:`) in the client's `env`, beside
+`LUNTA_LIBRARY`. On a Mac, Windows or Linux computer with the app, use Connect AI Agents… ›
+Manuscript Folders.
+
+This limits what Lunta reads for an agent. It is not a sandbox: an agent that has its own shell or
+file tools can read files with those, without Lunta.
+
 ## How the agent's changes reach your devices
 
 The agent writes as a device of its own: its changes (papers added, tags, notes, highlights) go into

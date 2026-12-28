@@ -15,6 +15,7 @@ import app.lunta.foryou.ForYouModel
 import app.lunta.foryou.ForYouWorker
 import app.lunta.data.Positions
 import app.lunta.data.Settings
+import app.lunta.data.TokenVault
 import app.lunta.data.SmartFolder
 import app.lunta.update.Updater
 import kotlinx.coroutines.CoroutineScope
@@ -218,8 +219,11 @@ class AppModel(val app: Application) {
     // false = follow the core's narrow-access switch (narrowDriveAccess(), on since 1.3): drive.file,
     // only the files Lunta made or the user picked. A token from 1.2 or earlier keeps the full scope
     // until "Sign in again" (Settings sheet) replaces it.
-    private fun makeAuth() = DriveAuth(
-        BuildConfig.GOOGLE_CLIENT_ID, File(app.noBackupFilesDir, "google-tokens.json").absolutePath, false,
+    // The tokens are encrypted with a Keystore key (data/TokenVault.kt); google-tokens.json, where
+    // 1.4.3 and earlier kept them in the clear, is moved in and deleted once that worked.
+    private fun makeAuth() = DriveAuth.withVault(
+        BuildConfig.GOOGLE_CLIENT_ID, TokenVault.forApp(app),
+        File(app.noBackupFilesDir, "google-tokens.json").absolutePath, false,
     )
 
     /** Called at start-up. */

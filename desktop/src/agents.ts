@@ -2,6 +2,7 @@
 // server (lunta-mcp, shipped beside the app) to Claude Code, Claude Desktop, Codex or Cursor, so an
 // agent can search, read, cite, add and annotate papers. Backend: src-tauri/src/agents.rs.
 import { invoke } from '@tauri-apps/api/core';
+import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { h, fill, copy } from './ui';
 
 interface Client { id: string; name: string; connected: boolean; missing: string | null }
@@ -9,6 +10,7 @@ interface Status { server: string; serverFound: boolean; clients: Client[]; conf
 
 export async function agentsDialog() {
   let st: Status | null = null;
+  let folders: string[] = [];
   let message = '', isError = false, working: string | null = null;
   const body = h('div.citations-body');
   const close = () => back.remove();
@@ -25,6 +27,7 @@ export async function agentsDialog() {
 
   async function refresh() {
     try { st = await invoke<Status>('agents_status'); } catch (e) { message = String(e); isError = true; }
+    try { folders = await invoke<string[]>('agents_folders'); } catch { folders = []; }
     render();
   }
 
@@ -40,6 +43,36 @@ export async function agentsDialog() {
     try { message = await invoke<string>('agents_install_cli'); isError = false; }
     catch (e) { message = String(e); isError = true; }
     await refresh();
+  }
+
+  // Manuscript Folders: where Lunta reads a manuscript file for an agent (core/src/agent_folders.rs)
+  async function addFolder() {
+    const dir = await openDialog({ directory: true, title: 'Approve a folder for AI agents' });
+    if (typeof dir !== 'string') return;
+    try { folders = await invoke<string[]>('agents_add_folder', { dir }); message = ''; isError = false; }
+    catch (e) { message = String(e); isError = true; }
+    render();
+  }
+
+  async function removeFolder(dir: string) {
+    try { folders = await invoke<string[]>('agents_remove_folder', { dir }); message = ''; isError = false; }
+    catch (e) { message = String(e); isError = true; }
+    render();
+  }
+
+  function foldersSection() {
+    return h('div', {},
+      h('div.cite-step', {},
+        h('div.cite-text', {},
+          h('strong', { text: 'Manuscript Folders' }),
+          h('div', { style: 'color:var(--dim)', text: folders.length
+            ? 'Lunta reads manuscript files for agents only from these folders, never from the library folder.'
+            : 'No folder yet: agents can pass a manuscript’s text, but Lunta reads no files for them.' })),
+        h('div.cite-actions', {}, h('button', { text: 'Add Folder…', onclick: addFolder }))),
+      ...folders.map((f) => h('div.cite-step', {},
+        h('div.cite-text.zotero-path', { text: f }),
+        h('div.cite-actions', {}, h('button', { text: 'Remove', onclick: () => removeFolder(f) })))),
+      h('p.cite-text', { style: 'color:var(--dim);font-size:12px', text: 'This limits what Lunta reads for an agent. An agent with its own shell or file access reads files without Lunta.' }));
   }
 
   function row(c: Client) {
@@ -59,6 +92,7 @@ export async function agentsDialog() {
       h('p.cite-text', { text: 'Give an AI agent access to your papers: it can search and read them, cite them, add new papers, and tag, collect or annotate them. Its changes show up here and on your other devices.' }),
       st.serverFound ? '' : h('p.cite-problem', { text: `The agent server isn't where it should be (${st.server}). Reinstall Lunta.` }),
       ...st.clients.map(row),
+      foldersSection(),
       st.cli === null ? '' : h('div.cite-step', {},
         h('div.cite-text', {}, h('strong', { text: 'Command-line tool' }), h('div', { text: 'lunta search … · lunta read <id> … · lunta cite <id>' })),
         h('div.cite-actions', {}, st.cli ? h('span', { text: '✓ Installed' }) : h('button.primary', { text: 'Install', disabled: !st.serverFound, onclick: installCli }))),

@@ -2,17 +2,22 @@
 // copy, extension/gdocs/citations-resolve.js; a test fails when they differ). Write first, cite
 // later: placeholders typed while writing ("(Langseth et al. 2025)", "[Langseth 2025 spatial]",
 // "{Langseth 2025}") are found by Lunta (core/src/placeholders, /placeholders), and for each part
-// Lunta proposes papers (/suggest: the library first, then Crossref or OpenAlex). Lunta proposes,
+// Lunta proposes papers (/suggest: the library's; Crossref's or OpenAlex's too only when the writer
+// allows it, since that sends the part's text from the manuscript to them: for this document, with
+// the box at the top of the list, or for one part, with its Search Crossref and OpenAlex button;
+// a DOI or PubMed ID typed into Search is looked up by itself either way). Lunta proposes,
 // the writer decides: nothing is written into the document or added to the library until the
 // writer confirms each one (Confirm, or Confirm All Exact Matches for parts with exactly one
 // library paper that fits). A placeholder becomes a citation once each of its parts is confirmed
 // or skipped, with at least one confirmed; parts skipped stay in the text after it, as written.
-//   LuntaResolve.create({box, doc, api, status, changed}) → controller
-//     api.suggest(cite), api.search(query) → {candidates, exact, note}
+//   LuntaResolve.create({box, doc, api, status, changed, outside}) → controller
+//     api.suggest(cite, external), api.search(query, external) → {candidates, exact, note}
+//     outside: {get() → bool (or a promise of it), set(bool)}: the writer's choice for this
+//       document, remembered by the panel (not in the document); none: asked each time
 //     api.add(candidate) → the library's item for a paper from outside it (POST /add)
 //     api.apply(placeholder, ids, leftover) → writes the citation in place of the placeholder
 //   controller.load(placeholders) [{text, cites, …the panel's own fields}], confirm(i, j, k),
-//   skip(i, j), search(i, j, query), confirmExact(), items
+//   skip(i, j), search(i, j, query), searchOutside(i, j), setOutside(on), confirmExact(), items
 var LuntaResolve = (function () {
   /** "(Smith 2019)" for the parts left as written ("" when none), in the placeholder's brackets. */
   function leftover(ph, cites) {
@@ -31,8 +36,12 @@ var LuntaResolve = (function () {
     return [who, c.year, c.journal].filter(Boolean).join(' · ');
   }
 
+  var OUTSIDE_LABEL = 'Also search Crossref and OpenAlex for citations not in my library (sends the citation text)';
+  var OUTSIDE_NOTE = 'Remembered for this document. Off: only your library is searched (a DOI or PubMed ID you type into Search is still looked up, by itself).';
+
   function sourceLine(c) {
-    var where = c.inLibrary ? 'In your library' : (c.source === 'openalex' ? 'OpenAlex' : 'Crossref') + ' · added to your library when confirmed';
+    var from = c.source === 'openalex' ? 'OpenAlex' : c.source === 'identifier' ? 'Found by its identifier' : 'Crossref';
+    var where = c.inLibrary ? 'In your library' : from + ' · added to your library when confirmed';
     return where + ' · ' + Math.round((c.confidence || 0) * 100) + '%' + (c.exact ? ' · exact match' : '');
   }
 
@@ -40,6 +49,14 @@ var LuntaResolve = (function () {
     var api = opts.api, doc = opts.doc || (typeof document !== 'undefined' ? document : null);
     var items = [], queue = Promise.resolve(), generation = 0;
     var status = opts.status || function () {};
+    // searching outside the library: the writer's choice, for this document (off until allowed)
+    var outside = false, outsideKnown = !opts.outside;
+    function knowOutside() {
+      if (outsideKnown) return Promise.resolve(outside);
+      return Promise.resolve().then(function () { return opts.outside.get(); }).then(function (v) {
+        outside = v === true; outsideKnown = true; return outside;
+      }, function () { outsideKnown = true; return outside; });
+    }
 
     function el(tag, cls, text) {
       var e = doc.createElement(tag);
@@ -57,20 +74,28 @@ var LuntaResolve = (function () {
       generation++;
       items = (list || []).map(function (ph) {
         return { ph: ph, state: 'pending', error: '', cites: ph.cites.map(function (c) {
-          return { cite: c, state: 'loading', candidates: [], pick: 0, exact: false, note: '', chosen: null, searching: false };
+          return { cite: c, state: 'loading', candidates: [], pick: 0, exact: false, note: '', chosen: null, searching: false, outside: false };
         }) };
       });
       render();
-      var mine = generation, jobs = [];
-      items.forEach(function (it, i) { it.cites.forEach(function (c, j) { jobs.push([i, j]); }); });
-      // two at a time: Crossref is asked for parts the library can't settle
+      var mine = generation;
+      return knowOutside().then(function () { return ask(mine, null); });
+    }
+
+    /** Asks Lunta about the parts (all of them, or those `which` picks), two at a time. */
+    function ask(mine, which) {
+      var jobs = [];
+      items.forEach(function (it, i) { it.cites.forEach(function (c, j) { if (!which || which(it, c)) jobs.push([i, j]); }); });
+      // two at a time: Crossref is asked (when allowed) for parts the library can't settle
       function next() {
         var job = jobs.shift();
         if (!job || mine !== generation) return Promise.resolve();
         var c = items[job[0]].cites[job[1]];
-        return Promise.resolve().then(function () { return api.suggest(c.cite); }).then(function (r) {
+        var external = outside || c.outside;
+        if (which) { c.state = 'loading'; render(); }
+        return Promise.resolve().then(function () { return api.suggest(c.cite, external); }).then(function (r) {
           if (mine !== generation) return;
-          fill(c, r);
+          fill(c, r, external);
         }, function (e) {
           if (mine !== generation) return;
           c.state = 'open'; c.note = (e && e.message) || String(e);
@@ -79,12 +104,34 @@ var LuntaResolve = (function () {
       return Promise.all([next(), next()]).then(function () { if (mine === generation) summarize(); });
     }
 
-    function fill(c, r) {
+    function fill(c, r, external) {
       c.candidates = (r && r.candidates) || [];
       c.exact = !!(r && r.exact) && !!c.candidates.length && !!c.candidates[0].exact && !!c.candidates[0].inLibrary;
-      c.note = (r && r.note) || (c.candidates.length ? '' : 'No paper found. Search, or skip it.');
+      c.asked = !!external;
+      c.note = (r && r.note) || (c.candidates.length ? '' : external ? 'No paper found. Search, or skip it.' : 'Not found in your library. Search, or skip it.');
       c.pick = 0;
       c.state = 'open';
+    }
+
+    /** Whether a part may still be found outside the library: open, not settled, not asked there. */
+    function outsideHelps(it, c) { return it.state === 'pending' && c.state === 'open' && !c.exact && !c.asked; }
+
+    /** For one part: Crossref and OpenAlex asked about it (the writer's OK for this part). */
+    function searchOutside(i, j) {
+      var it = items[i], c = it && it.cites[j];
+      if (!c || !outsideHelps(it, c)) return Promise.resolve();
+      c.outside = true;
+      return ask(generation, function (x, y) { return x === it && y === c; }).then(render);
+    }
+
+    /** The box at the top: for this document, Crossref and OpenAlex asked about the parts the
+     *  library can't settle (remembered by the panel); off again: only the library. */
+    function setOutside(on) {
+      outside = !!on; outsideKnown = true;
+      if (opts.outside) { try { opts.outside.set(outside); } catch (e) { /* this time only */ } }
+      render();
+      if (!outside) return Promise.resolve();
+      return ask(generation, outsideHelps).then(function () { render(); summarize(); });
     }
 
     function decided(it) { return it.cites.every(function (c) { return c.state === 'confirmed' || c.state === 'skipped'; }); }
@@ -192,8 +239,9 @@ var LuntaResolve = (function () {
       if (!c || it.state !== 'pending' || !String(q || '').trim()) return Promise.resolve();
       c.state = 'loading';
       render();
-      return Promise.resolve().then(function () { return api.search(String(q).trim()); }).then(function (r) {
-        fill(c, r);
+      var external = outside || c.outside;
+      return Promise.resolve().then(function () { return api.search(String(q).trim(), external); }).then(function (r) {
+        fill(c, r, external);
         c.exact = false;   // chosen by searching: confirmed one by one
         c.searching = false;
         render();
@@ -232,6 +280,17 @@ var LuntaResolve = (function () {
       var box = opts.box;
       if (!box || !doc) return;
       box.innerHTML = '';
+      if (items.length) {
+        var ob = el('label', 'rs-outside');
+        var cb0 = el('input');
+        cb0.type = 'checkbox';
+        cb0.checked = outside;
+        cb0.onchange = function () { setOutside(cb0.checked); };
+        ob.appendChild(cb0);
+        ob.appendChild(el('span', null, ' ' + OUTSIDE_LABEL));
+        box.appendChild(ob);
+        box.appendChild(el('div', 'rs-note rs-outside-note', OUTSIDE_NOTE));
+      }
       var n = counts();
       if (n.exact) {
         var row = el('div', 'buttons');
@@ -283,6 +342,11 @@ var LuntaResolve = (function () {
           row.appendChild(ok);
           row.appendChild(button('Skip', 'btn', function () { skip(i, j); }));
           row.appendChild(button('Search…', 'btn', function () { c.searching = !c.searching; render(); }));
+          if (!outside && outsideHelps(it, c)) {
+            var so = button('Search Crossref and OpenAlex', 'btn rs-ask-outside', function () { searchOutside(i, j); });
+            so.title = 'Sends “' + c.cite.text + '” to Crossref and OpenAlex, for this citation only';
+            row.appendChild(so);
+          }
           cb.appendChild(row);
           if (c.searching) {
             var q = el('input', 'rs-q');
@@ -302,11 +366,12 @@ var LuntaResolve = (function () {
     }
 
     return {
-      load: load, confirm: confirm, skip: skip, search: search, confirmExact: confirmExact, retry: retry, reopen: reopen,
-      get items() { return items; }, idle: function () { return queue; }, render: render
+      load: load, confirm: confirm, skip: skip, search: search, searchOutside: searchOutside, setOutside: setOutside,
+      confirmExact: confirmExact, retry: retry, reopen: reopen,
+      get items() { return items; }, get outside() { return outside; }, idle: function () { return queue; }, render: render
     };
   }
 
-  return { create: create, leftover: leftover };
+  return { create: create, leftover: leftover, OUTSIDE_LABEL: OUTSIDE_LABEL };
 })();
 if (typeof module !== 'undefined') module.exports = LuntaResolve;

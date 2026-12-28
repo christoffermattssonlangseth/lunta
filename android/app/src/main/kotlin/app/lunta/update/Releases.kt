@@ -1,6 +1,8 @@
 package app.lunta.update
 
 import org.json.JSONObject
+import java.io.InputStream
+import java.net.URI
 
 /**
  * A release on GitHub, from https://api.github.com/repos/<repo>/releases/latest: its version (the
@@ -22,6 +24,59 @@ object Releases {
     const val REPO = "christoffermattssonlangseth/lunta"
     const val LATEST = "https://api.github.com/repos/$REPO/releases/latest"
 
+    /** The largest APK Lunta downloads (1.4.3's is 61 MB); anything bigger is refused. */
+    const val MAX_APK_BYTES = 250L * 1024 * 1024
+
+    /** The largest answer read from GitHub's releases API. */
+    const val MAX_JSON_BYTES = 2L * 1024 * 1024
+
+    /**
+     * The hosts the updater talks to: GitHub's API, the release page (which redirects) and the
+     * hosts GitHub serves release files from. Redirects anywhere else are refused.
+     */
+    val RELEASE_HOSTS = setOf(
+        "api.github.com",
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com",
+    )
+
+    /** Whether [url] is https on one of [RELEASE_HOSTS], on the usual port and without a user name. */
+    fun isReleaseHost(url: String): Boolean {
+        val u = try { URI(url) } catch (e: Exception) { return false }
+        if (!u.scheme.equals("https", ignoreCase = true)) return false
+        if (u.rawUserInfo != null) return false
+        if (u.port != -1 && u.port != 443) return false
+        val host = u.host?.lowercase()?.trimEnd('.') ?: return false
+        return host in RELEASE_HOSTS
+    }
+
+    /** Whether [url] is a file attached to one of this repository's releases on github.com. */
+    fun isReleaseAsset(url: String): Boolean {
+        if (!isReleaseHost(url)) return false
+        val u = URI(url)
+        return u.host.lowercase().trimEnd('.') == "github.com" &&
+            u.rawPath.startsWith("/$REPO/releases/download/") && !u.rawPath.contains("..")
+    }
+
+    /**
+     * Why the downloaded APK (its [versionCode] and [versionName]) can't replace the installed one
+     * ([installedCode]) as [release], or null when it can: it must be newer than what is installed
+     * and be the version the release says it is.
+     */
+    fun versionProblem(installedCode: Long, versionCode: Long, versionName: String?, release: Release): String? {
+        if (versionCode <= installedCode) return "the download is not newer than the installed copy"
+        if (versionName == null || compare(versionName, release.version) != 0) {
+            return "the download is version ${versionName ?: "unknown"}, not ${release.version}"
+        }
+        return null
+    }
+
+    /** Whether the APK's signers ([theirs]) are exactly this copy's ([mine]), and there are some. */
+    fun <T> sameSigners(theirs: Collection<T>, mine: Collection<T>): Boolean =
+        theirs.isNotEmpty() && theirs.toSet() == mine.toSet()
+
     /**
      * The release in GitHub's JSON, or null when it isn't one to offer: a draft or prerelease, or
      * one without its APK yet (the release exists a while before the builds are attached).
@@ -41,7 +96,8 @@ object Releases {
         }
         apk ?: return null
         val url = apk.optString("browser_download_url")
-        if (!url.startsWith("https://")) return null
+        if (!isReleaseAsset(url)) return null
+        if (apk.optLong("size", -1) > MAX_APK_BYTES) return null
         return Release(
             tag = tag,
             version = tag.removePrefix("v").removePrefix("V"),
@@ -98,4 +154,19 @@ object Releases {
             .replace("`", "")
             .replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
     }.trim()
+}
+
+/** Reads the whole stream if it is at most [max] bytes, else null (reading stops just past [max]). */
+internal fun InputStream.readNBytesCapped(max: Long): ByteArray? {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(16 * 1024)
+    var total = 0L
+    while (true) {
+        val n = read(buf)
+        if (n < 0) break
+        total += n
+        if (total > max) return null
+        out.write(buf, 0, n)
+    }
+    return out.toByteArray()
 }

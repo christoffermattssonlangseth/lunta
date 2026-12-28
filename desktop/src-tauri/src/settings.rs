@@ -24,6 +24,9 @@ pub struct Settings {
     /// The Google Docs sidebar's pairing key for the citation server (citeserver.rs).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub citation_token: String,
+    /// The browsers paired with the extension endpoint (pairing.rs): digests of their keys.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extension_pairings: Vec<crate::pairing::Paired>,
     /// Where the library lives (Library Storage, drivesync.rs): "drive" (in the app's data folder,
     /// synced with the "Lunta" folder in Google Drive through the API) or "folder" (`library`).
     /// Unset: "folder", as before the choice existed.

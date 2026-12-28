@@ -10,7 +10,7 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import { ask } from '@tauri-apps/plugin-dialog';
 import { api, isExplanation, type Annotation, type Paper, type PageSelection, type TocItem } from './api';
 import { fill, h, $, status, copy, menu, authorsShort, type MenuItem } from './ui';
-import { showPdf, closePdf, pdfZoom, pdfFind, pdfFindStep, pdfFindClear, pdfPage, pdfGoToPage, pdfPageCount } from './pdf';
+import { showPdf, closePdf, pdfZoom, pdfFind, pdfFindStep, pdfFindClear, pdfPage, pdfPageY, pdfGoToPage, pdfPageCount } from './pdf';
 import { closeFigureOverlay, figMarks, figureList, figureOpen, refreshFigureMarks, shownCaption, showFigureGrid, showFigureViewer, type CaptionHighlights, type Fig } from './figures';
 import { cropStyle, fileName, hashBytes, markTitle, placeMarks, regionOf, type FigureRegion, type Mark } from './figure-marks';
 import { openFind, closeFind, findOpen, findStep, findUpdate, type FindResult, type FindTarget } from './find';
@@ -390,7 +390,8 @@ let pageSaver: number | undefined;
 let pageOffer: number | null = null;
 
 /** The PDF's pages are laid out: the page last read on this device is gone to, the one last read
- *  on another device offered ("Continue on page 12 (from your Mac)"), as the Apple apps do. */
+ *  on another device offered ("Continue on page 12 (from your Mac, 2 hours ago)"), as the Apple
+ *  apps do. */
 async function pdfReady(id: string) {
   pdfSettled = false;
   const spot = await api.positionPageLatest(id).catch(() => null);
@@ -398,9 +399,9 @@ async function pdfReady(id: string) {
   pdfSettled = true;
   if (!spot || spot.page <= 0 || spot.page >= pdfPageCount() || pdfPage() === spot.page) return;
   if (spot.from) {
-    offerPage(spot.page, spot.from);
+    offerPage(spot.page, spot.y, `${spot.from}, ${spot.ago}`);
   } else if ((pdfPage() ?? 0) === 0) {
-    pdfGoToPage(spot.page);
+    pdfGoToPage(spot.page, spot.y);
     resumeNote(`Continuing on page ${spot.page + 1}`);
   }
 }
@@ -409,14 +410,14 @@ function pdfPageChanged(id: string, page: number) {
   if (pageOffer === page) closePageOffer();
   window.clearTimeout(pageSaver);
   if (!pdfSettled) return;
-  pageSaver = window.setTimeout(() => { if (paper?.id === id && mode === 'pdf') api.positionPageSave(id, page).catch(() => {}); }, 2000);
+  pageSaver = window.setTimeout(() => { if (paper?.id === id && mode === 'pdf') api.positionPageSave(id, page, pdfPageY()).catch(() => {}); }, 2000);
 }
 
 /** Saves the page shown now (leaving the PDF, closing the reader). */
 function savePdfPage() {
   window.clearTimeout(pageSaver);
   const n = pdfPage();
-  if (paper && pdfSettled && n !== null) api.positionPageSave(paper.id, n).catch(() => {});
+  if (paper && pdfSettled && n !== null) api.positionPageSave(paper.id, n, pdfPageY()).catch(() => {});
 }
 
 /** The PDF is going away (another view or paper): nothing more saved from it. */
@@ -426,11 +427,12 @@ function pdfStopped() {
   closePageOffer();
 }
 
-function offerPage(page: number, from: string) {
+/** `from`: "your Mac, 2 hours ago". */
+function offerPage(page: number, y: number, from: string) {
   closePageOffer();
   pageOffer = page;
   const offer = h('div#page-offer.rv-ready.page-offer', {},
-    h('button.primary', { text: `Continue on page ${page + 1} (from ${from})`, onclick: () => { closePageOffer(); pdfGoToPage(page); } }),
+    h('button.primary', { text: `Continue on page ${page + 1} (from ${from})`, onclick: () => { closePageOffer(); pdfGoToPage(page, y); } }),
     h('button.icon', { text: '×', title: 'Stay here', onclick: () => closePageOffer() }));
   $('#reader').append(offer);
   window.setTimeout(() => { if (pageOffer === page) closePageOffer(); }, 12000);
