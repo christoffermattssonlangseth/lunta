@@ -1174,7 +1174,7 @@ struct DropHint: View {
                     Text("Drop to add to your library").font(.title3.weight(.semibold))
                     Text("Lunta reads each PDF, finds its details and makes a reading view.")
                         .font(.callout).foregroundStyle(.secondary)
-                    Text("Hold ⌥ while dropping to add privately (nothing is looked up online).")
+                    Text("Hold ⌥ while dropping to add without online lookups, kept away from AI.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 .padding(24)

@@ -189,6 +189,10 @@ pub fn add_web_page(lib: &Library, url: &str, html: Option<String>, log: &Logger
 /// itself is not in the Rust converter yet), else the PMCID / DOI, else an open-access PDF.
 pub fn make_reading_view(lib: &Library, id: &str, log: &Logger) -> Result<(), String> {
     let p = lib.paper(id.to_string()).ok_or("No such paper")?;
+    if p.no_lookups {
+        // from its own PDF only, offline (the core's)
+        return lib.make_reading_view(id.to_string(), None).map_err(|e| e.to_string());
+    }
     let arxiv = if !p.meta.arxiv.is_empty() {
         p.meta.arxiv.clone()
     } else if p.meta.doi.to_lowercase().starts_with("10.48550/arxiv.") {

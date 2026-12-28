@@ -126,6 +126,7 @@ struct PaperDto {
     cite_key: String,
     has_audio: bool,
     keep_from_ai: bool,
+    no_lookups: bool,
 }
 
 impl From<Paper> for PaperDto {
@@ -146,6 +147,7 @@ impl From<Paper> for PaperDto {
             cite_key: p.cite_key,
             has_audio: p.has_audio,
             keep_from_ai: p.keep_from_ai,
+            no_lookups: p.no_lookups,
         }
     }
 }
@@ -712,6 +714,20 @@ struct AddResult {
     existing: bool,
     /// Its details, PDF and reading view are on their way ("adding" events).
     adding: bool,
+}
+
+/// Add PDF Without Online Lookups…: a new paper from a PDF, kept away from AI, nothing about it
+/// looked up online, now or later (`Library::add_protected_from_pdf`).
+#[tauri::command]
+async fn add_protected_pdf(app: AppHandle, state: State<'_, AppState>, path: String) -> R<AddResult> {
+    let lib = state.lib()?;
+    let log = logger(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        log.say("Adding the PDF without online lookups…");
+        lib.add_protected_from_pdf(path, true, None).map(|a| AddResult { paper: a.paper.into(), note: a.note, existing: false, adding: false }).map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Add a Paper…: by an id, a link (to an article or a web page) or a title, in the library at
@@ -1340,6 +1356,7 @@ pub fn run() {
             resume_adds,
             cite_paper,
             attach_pdf,
+            add_protected_pdf,
             pdf_replace_warning,
             make_reading_view,
             importer::import_open,

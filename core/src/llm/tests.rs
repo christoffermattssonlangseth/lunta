@@ -104,7 +104,7 @@ fn paper(id: &str, title: &str, abs: &str) -> Paper {
         id: id.into(),
         meta: PaperMeta { title: title.into(), authors: vec!["Smith, J".into(), "Doe, A".into()], date: "2021-02".into(), journal: "J Things".into(), abstract_text: abs.into(), ..Default::default() },
         added: 0, modified: 0, has_pdf: false, has_epub: true, has_audio: false, read: false, starred: true, must_read: false,
-        collections: vec![], tags: vec!["growth".into()], annotation_count: 0, cite_key: String::new(), keep_from_ai: false,
+        collections: vec![], tags: vec!["growth".into()], annotation_count: 0, cite_key: String::new(), keep_from_ai: false, no_lookups: false,
     }
 }
 

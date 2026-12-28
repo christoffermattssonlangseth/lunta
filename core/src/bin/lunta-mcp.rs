@@ -2889,6 +2889,61 @@ fn index_in_background(lib: &Arc<Library>) -> Arc<std::sync::atomic::AtomicBool>
     stop
 }
 
+/// A tool call's answer when the library can't be brought up to date.
+fn unavailable(why: &str) -> String {
+    format!("Lunta's library is unavailable right now, so nothing was read or changed ({why}). This is usually brief (a sync going on): try again in a moment.")
+}
+
+/// Brings the server's library up to date before a tool call: opened again where the app has it
+/// now (`now`, when it moved), and changes from the apps and other devices read (`refresh`).
+/// Each is tried a second time if it fails; if it still fails, the error is the call's answer,
+/// never the library as it was (a paper kept away from AI on another device since would still be
+/// in it). `stale`: a refresh failed before, so the library is opened again in full first. Also
+/// fails while the library can't be used safely (`Library::agent_unavailable`: a change log not
+/// downloaded yet, a lock in a damaged record).
+fn up_to_date(
+    lib: &mut Arc<Library>,
+    root: &mut PathBuf,
+    now: &std::path::Path,
+    stale: &mut bool,
+    open: &dyn Fn(&std::path::Path) -> Result<Arc<Library>, String>,
+) -> Result<(), String> {
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
+    if now != root.as_path() || *stale {
+        let l = open(now).or_else(|_| {
+            pause();
+            open(now)
+        });
+        match l {
+            Ok(l) => {
+                *lib = l;
+                *root = now.to_path_buf();
+                *stale = false;
+            }
+            Err(e) if now != root.as_path() => return Err(unavailable(&format!("it moved to {}, and couldn't be opened there: {e}", now.display()))),
+            Err(e) => return Err(unavailable(&e)),
+        }
+    } else if let Err(e) = lib.refresh().or_else(|_| {
+        pause();
+        lib.refresh()
+    }) {
+        *stale = true;
+        return Err(unavailable(&format!("its change logs couldn't be read: {e}")));
+    }
+    if lib.agent_unavailable().is_some() {
+        // a log still downloading: once more, after a moment
+        pause();
+        if let Err(e) = lib.refresh() {
+            *stale = true;
+            return Err(unavailable(&format!("its change logs couldn't be read: {e}")));
+        }
+        if let Some(why) = lib.agent_unavailable() {
+            return Err(why);
+        }
+    }
+    Ok(())
+}
+
 /// What the server tells the agent at `initialize`.
 const INSTRUCTIONS: &str = "Lunta is the user's reference manager (scientific papers). Search or list papers to get ids, \
     read_paper to read full texts (use `query` for long papers), cite for references. Prefer reading the paper \
@@ -2980,6 +3035,7 @@ fn serve() {
         Err(e) => { eprintln!("lunta-mcp: {e}"); std::process::exit(1); }
     };
     let mut indexing = index_in_background(&lib);
+    let mut stale = false;
     SERVING.store(true, std::sync::atomic::Ordering::Relaxed);
     let input = std::rc::Rc::new(std::cell::RefCell::new(Incoming { lines: Box::new(std::io::stdin().lock().lines().map_while(|l| l.ok())), queued: Default::default() }));
     let can_ask = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -3006,23 +3062,21 @@ fn serve() {
         // an answer to a question that was given up on (the client went on): nothing to do
         let Some(method) = msg.get("method").and_then(|m| m.as_str()) else { continue };
         let params = msg.get("params").cloned().unwrap_or(json!({}));
+        let mut ready: Result<(), String> = Ok(());
         if matches!(method, "tools/call" | "resources/list" | "resources/read") {
             // the user may have moved the library in the app (iCloud, Google Drive, this Mac)
-            // since this server started: follow it, or changes would go to the old folder
-            let now = library_root();
-            if now != root {
-                match open_at(&now) {
-                    Ok(l) => {
-                        indexing.store(true, std::sync::atomic::Ordering::Relaxed);
-                        lib = l;
-                        root = now;
-                        indexing = index_in_background(&lib);
-                    }
-                    Err(e) => eprintln!("lunta-mcp: the library moved to {}, but it couldn't be opened there: {e}", now.display()),
-                }
+            // since this server started: follow it, or changes would go to the old folder; and
+            // see changes made in the apps since the last call. If either fails, nothing is
+            // answered from the library as it was (it may lack a lock set since): `up_to_date`
+            let before = Arc::as_ptr(&lib);
+            ready = up_to_date(&mut lib, &mut root, &library_root(), &mut stale, &|r| open_at(r));
+            if !std::ptr::eq(before, Arc::as_ptr(&lib)) {
+                indexing.store(true, std::sync::atomic::Ordering::Relaxed);
+                indexing = index_in_background(&lib);
             }
-            let _ = lib.refresh(); // see changes made in the apps since the last call
-            apply_remote_files(&lib, &root);
+            if ready.is_ok() {
+                apply_remote_files(&lib, &root);
+            }
         }
         let result = match method {
             "initialize" => Ok({
@@ -3050,19 +3104,19 @@ fn serve() {
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
                 trace::get_prompt(name, &args).or_else(|| datasets_letters::get_prompt(name, &args)).unwrap_or_else(|| get_prompt(name, &args)).map_err(|e| json!({"code": -32602, "message": e}))
             }
-            "resources/list" => Ok(json!({"resources": resources(&lib)})),
+            "resources/list" => ready.clone().map(|_| json!({"resources": resources(&lib)})).map_err(|e| json!({"code": -32002, "message": e})),
             "resources/templates/list" => Ok(json!({"resourceTemplates": [{
                 "uriTemplate": "lunta://paper/{id}", "name": "paper", "title": "A paper in the Lunta library",
                 "description": "A paper's details, abstract and text (its reading view's, by section), read-only. Ids from search_papers or list_papers.",
                 "mimeType": "text/markdown"}]})),
             "resources/read" => {
                 let uri = params.get("uri").and_then(|v| v.as_str()).unwrap_or("");
-                read_resource(&lib, uri).map_err(|e| json!({"code": -32002, "message": e, "data": {"uri": uri}}))
+                ready.clone().and_then(|_| read_resource(&lib, uri)).map_err(|e| json!({"code": -32002, "message": e, "data": {"uri": uri}}))
             }
             "tools/call" => {
                 let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
-                Ok(match call(&lib, name, &args) {
+                Ok(match ready.clone().and_then(|_| call(&lib, name, &args)) {
                     Ok(v) => tool_result(v),
                     Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),
                 })
@@ -3085,6 +3139,9 @@ fn send(out: &mut std::io::Stdout, v: Value) {
 
 fn cli(args: &[String]) -> Result<(), String> {
     let lib = open()?;
+    if let Some(why) = lib.agent_unavailable() {
+        return Err(why);
+    }
     let rest = &args[1..];
     let print = |v: Value| match v { Value::String(s) => println!("{s}"), v => println!("{}", serde_json::to_string_pretty(&v).unwrap()) };
     match args[0].as_str() {
@@ -3396,6 +3453,60 @@ mod tests {
         let _ = agent.refresh();
         assert_eq!(agent.paper(secret.id.clone()).unwrap().meta.title, "Confidential zebrafish regrowth manuscript");
         assert_eq!(agent.find_annotations(Default::default()).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The server answers nothing from the library as it was when it can't read it again: a
+    /// refresh that fails (twice), a library moved where it can't be opened, a change log not
+    /// downloaded yet. A paper added protected is never there for it.
+    #[test]
+    fn fails_closed_when_the_library_cant_be_read_again() {
+        let dir = std::env::temp_dir().join(format!("lunta-mcp-closed-{}", uuid_like()));
+        let root = dir.join("lib");
+        let mac = Library::open(root.display().to_string(), dir.join("mac").display().to_string(), "mac".into()).unwrap();
+        let open = mac.add_paper(PaperMeta { title: "Open paper".into(), ..Default::default() }, None, None, None).unwrap();
+        let secret = mac
+            .add_protected_paper(PaperMeta { title: "Confidential manuscript".into(), doi: "10.5555/conf.1".into(), ..Default::default() }, None, None, Some("Secret text.\n".into()), true, true)
+            .unwrap();
+        let cache = dir.join("agent");
+        let opener = |r: &std::path::Path| Library::open_for_agent(r.display().to_string(), cache.display().to_string(), "agent-t".into()).map_err(|e| e.to_string());
+        let mut lib = opener(&root).unwrap();
+        let (mut at, mut stale) = (root.clone(), false);
+        up_to_date(&mut lib, &mut at, &root, &mut stale, &opener).unwrap();
+        assert!(lib.paper(secret.id.clone()).is_none() && lib.paper(open.id.clone()).is_some());
+        assert_eq!(call(&lib, "add_paper", &json!({"identifier": "10.5555/conf.1"})).unwrap_err(), "This paper is already in the library.");
+
+        // the logs can't be read (here: ops/ is not a folder) while a lock is set: no answer
+        mac.set_keep_from_ai(open.id.clone(), true).unwrap();
+        let ops = root.join("ops");
+        let aside = dir.join("ops-aside");
+        std::fs::rename(&ops, &aside).unwrap();
+        std::fs::write(&ops, b"").unwrap();
+        let e = up_to_date(&mut lib, &mut at, &root, &mut stale, &opener).unwrap_err();
+        assert!(e.contains("unavailable"), "{e}");
+        assert!(stale);
+        // still failing: still no answer (the old state, with the paper unlocked, is never used)
+        assert!(up_to_date(&mut lib, &mut at, &root, &mut stale, &opener).is_err());
+        std::fs::remove_file(&ops).unwrap();
+        std::fs::rename(&aside, &ops).unwrap();
+        up_to_date(&mut lib, &mut at, &root, &mut stale, &opener).unwrap();
+        assert!(!stale);
+        assert!(lib.paper(open.id.clone()).is_none(), "the lock set meanwhile holds");
+
+        // moved where it can't be opened: no answer, and the old folder isn't used either
+        let gone = dir.join("not-there");
+        let opener2 = |r: &std::path::Path| if r.exists() { opener(r) } else { Err("not there".to_string()) };
+        let e = up_to_date(&mut lib, &mut at, &gone, &mut stale, &opener2).unwrap_err();
+        assert!(e.contains("unavailable") && e.contains("moved"), "{e}");
+        assert_eq!(at, root);
+
+        // a change log still in iCloud: no answer until it is downloaded
+        let ph = ops.join(".ipad.jsonl.icloud");
+        std::fs::write(&ph, b"").unwrap();
+        let e = up_to_date(&mut lib, &mut at, &root, &mut stale, &opener).unwrap_err();
+        assert!(e.contains("syncing"), "{e}");
+        std::fs::remove_file(&ph).unwrap();
+        up_to_date(&mut lib, &mut at, &root, &mut stale, &opener).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

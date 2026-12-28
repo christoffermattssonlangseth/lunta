@@ -664,6 +664,32 @@ every device; older versions skip the op and show the paper as before.
 
 What it can't do: an agent with access to the files themselves (a shell in the library's folder) can still open them.
 
+**Add Without Online Lookups** (Mac: File ▸ Add PDF Without Online Lookups… ⌥⌘O, and ⌥ while dropping PDFs; Windows and
+Linux: Import ▸ Add PDF Without Online Lookups…; Android: + ▸ PDF without online lookups…; not on iPhone and iPad yet)
+adds a PDF as a new paper in one op, `AddProtectedPaper { paper, meta, keep_from_ai, no_lookups }`
+(`Library::add_protected_paper`, `add_protected_from_pdf`), so no log, however much of it is written or synced, has the
+paper without its protection, and versions before 1.4.4 skip the whole record (they never show it, nor look anything up
+for it; the sheet says so). Locking a paper later (`SetKeepFromAi`) is still seen by older agent servers as unlocked.
+
+- **No online lookups** (`Paper.no_lookups`; no op turns it off yet): details are read from the PDF offline only; the
+  core refuses `find_pdf`, `find_pdf_or_page`, `paper_connections`, `finish_add` and `fill_in` for it
+  (`no_lookups_message()`), and leaves it out of the update checks (`subjects`), New for You's citing seeds, Connected's
+  collection gaps and Tidy's DOI, PDF and published-version suggestions; `make_reading_view` converts its own PDF
+  offline. The Mac and iPhone/iPad metadata editor and Clean Up don't look its DOI up.
+- **Never merged automatically**, in either direction: adds, imports (BibTeX/RIS, Zotero, PDF folders), `fill_in` and
+  Tidy's DOI suggestions use `doi_match`/`url_match`/`title_match` with `to_merge` and `find_by_other_id`, which leave
+  out protected papers (kept away from AI or no lookups); `find_by_doi_to_add` is the apps' version. Tidy never pairs
+  papers protected differently (`duplicates::alike`), and `merge_papers` refuses them, checking again with every log read
+  just before copying anything.
+- **Citation keys**: a paper added so takes no part in automatic keys (`State::assign_cite_keys`), so every other paper
+  has the same key as on older devices; it has `store::protected_key` ("lunta-3f2a9c1e", from its id, never written)
+  until the user sets one. A key the user sets can still collide on an older device, which doesn't know the paper.
+- **The agent server fails closed** (`up_to_date` in lunta-mcp): if reading the logs again or following a moved library
+  fails twice, or a change log is still an iCloud placeholder (`Library::agent_unavailable`), the tool call is answered
+  with "Lunta's library is unavailable right now…", never from the state before. A damaged or cut-short lock record
+  hides the paper it names (or every paper whose id starts with what is there); one naming no readable paper makes the
+  library unavailable to agents until it is repaired. A damaged record whose op name can't be read is not counted.
+
 ### Linked findings
 
 Two highlights, in one paper or two, can be linked as findings that **disagree**, **agree**, or where one **extends** the

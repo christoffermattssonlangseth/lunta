@@ -160,7 +160,7 @@ fn long_sets_in_parts_keep_the_original_numbers() {
         .iter()
         .map(|s| OutlineItem { annotation_id: s.annotation_id.clone(), paper_id: s.paper_id.clone(), quote: s.quote.clone(), note: s.note.clone(), section: String::new(), order: s.number as u64, context: s.context.clone() })
         .collect();
-    let paper = |id: &str, a: &str, y: &str| Paper { id: id.into(), meta: PaperMeta { title: "T".into(), authors: vec![a.into()], date: y.into(), ..Default::default() }, added: 0, modified: 0, has_pdf: false, has_epub: false, has_audio: false, read: false, starred: false, must_read: false, collections: vec![], tags: vec![], annotation_count: 0, cite_key: String::new(), keep_from_ai: false };
+    let paper = |id: &str, a: &str, y: &str| Paper { id: id.into(), meta: PaperMeta { title: "T".into(), authors: vec![a.into()], date: y.into(), ..Default::default() }, added: 0, modified: 0, has_pdf: false, has_epub: false, has_audio: false, read: false, starred: false, must_read: false, collections: vec![], tags: vec![], annotation_count: 0, cite_key: String::new(), keep_from_ai: false, no_lookups: false };
     let papers = vec![paper("p1", "Petra Kukanja", "2024"), paper("p2", "Rongqin Ke", "2013")];
     let plan = plan(&items, &papers, "", SummaryLength::Short, SummaryStyle::Bullets, 2, 6, String::new());
     let part_ids: Vec<Vec<String>> = plan.parts.iter().map(|p| p.ids.clone()).collect();

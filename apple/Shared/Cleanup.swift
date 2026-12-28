@@ -110,7 +110,8 @@ extension LibraryModel {
         guard let p = paper(id) else { return "Paper not found." }
         var meta = p.meta
         var how: [String] = []
-        if meta.doi.isEmpty || !Self.problems(meta).isEmpty, p.hasPdf,
+        // Keep Away from AI: not even the on-device model reads it
+        if !p.keepFromAi, meta.doi.isEmpty || !Self.problems(meta).isEmpty, p.hasPdf,
            let url = await ensureLocal(id, .pdf), let data = try? Data(contentsOf: url),
            let x = await PDFDetails.extract(fromPDF: data) {
             let bad = Set(Self.problems(meta))
@@ -124,7 +125,8 @@ extension LibraryModel {
             how.append("read from the PDF")
         }
         let doi = meta.doi.trimmingCharacters(in: .whitespaces)
-        if !doi.isEmpty, let r = await Task.detached(operation: { try? resolveMetadata(input: doi) }).value, !r.title.isEmpty {
+        // added without online lookups: its DOI is never looked up
+        if !doi.isEmpty, !p.noLookups, let r = await Task.detached(operation: { try? resolveMetadata(input: doi) }).value, !r.title.isEmpty {
             var fixed = r
             fixed.fillEmpty(from: meta)
             meta = fixed

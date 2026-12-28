@@ -87,6 +87,8 @@ enum Conv {
     File(PathBuf),
     /// A library paper's PDF, with the paper's DOI (an XML version is looked for by it first).
     PaperPdf(PathBuf, String),
+    /// A PDF converted without going online (a paper added without online lookups).
+    OfflinePdf(PathBuf),
 }
 
 type Converted = (Vec<u8>, String, ConversionResult);
@@ -98,10 +100,11 @@ fn run(input: Conv, say: &Say) -> std::result::Result<Converted, String> {
         Conv::PaperPdf(_, d) if !d.is_empty() => Some(d.clone()),
         _ => None,
     };
-    let opts = Options { log: Some(Box::new(move |m: &str| s.say(m))), offline: false, doi, work_type: None, ..Default::default() };
+    let offline = matches!(input, Conv::OfflinePdf(_));
+    let opts = Options { log: Some(Box::new(move |m: &str| s.say(m))), offline, doi, work_type: None, ..Default::default() };
     let r = match &input {
         Conv::Input(s) => convert::convert_with(s, &tmp, &opts),
-        Conv::File(p) | Conv::PaperPdf(p, _) => convert::convert_file_with(p, &tmp, &opts),
+        Conv::File(p) | Conv::PaperPdf(p, _) | Conv::OfflinePdf(p) => convert::convert_file_with(p, &tmp, &opts),
     };
     let out = match r {
         Ok(r) => std::fs::read(&r.file).map(|d| (d, r.fulltext.clone(), r)).map_err(|e| e.to_string()),
@@ -232,6 +235,9 @@ impl Library {
     /// Blocks (network).
     pub fn finish_add(&self, id: String, input: String, find_pdf: bool, stage: Option<Arc<dyn ProgressListener>>) -> Result<AddOutcome> {
         let input = input.trim().to_string();
+        if self.paper(id.clone()).is_some_and(|p| p.no_lookups) {
+            return Err(crate::no_lookups_error());
+        }
         if !self.claim_add(&id) {
             return Err(inv("This paper is being added already."));
         }
@@ -292,7 +298,7 @@ impl Library {
             return self.finish_paper_add(id, page.scholarly_id.clone(), find_pdf, say);
         }
         let old = self.paper(id.clone()).ok_or(CoreError::NotFound(id.clone()))?;
-        if let Some(there) = self.find_by_url(page.url.clone()).filter(|p| p.id != id) {
+        if let Some(there) = self.url_match(&page.url, true).filter(|p| p.id != id) {
             // in the library already by its address (redirected, or its canonical one)
             let now = self.join_into(&old, there.id, &PaperMeta::default())?;
             let paper = self.paper(now.clone()).ok_or(CoreError::NotFound(now))?;
@@ -437,7 +443,7 @@ impl Library {
             say.say(&format!("The page is a paper's: {}", page.scholarly_id));
             return self.add_from_input(page.scholarly_id.clone(), progress);
         }
-        if let Some(p) = self.find_by_url(page.url.clone()) {
+        if let Some(p) = self.url_match(&page.url, true) {
             if p.has_epub {
                 return Ok(AddOutcome { paper: p, note: None, kept_other_pdf: false });
             }
@@ -496,7 +502,7 @@ impl Library {
         // them), stay. One that keeps another PDF doesn't get this one's reading view either: a
         // missing one is made from the PDF it keeps.
         if !m.doi.is_empty() {
-            if let Some(p) = self.find_by_doi(m.doi.clone()) {
+            if let Some(p) = self.doi_match(&m.doi, true) {
                 let f = self.add_missing_files(p.id.clone(), Some(data), epub, text)?;
                 let mut note = if p.has_epub || f.reading_view_added { None } else { note };
                 if f.kept_other_pdf && !p.has_epub {
@@ -510,11 +516,47 @@ impl Library {
         Ok(AddOutcome { paper, note, kept_other_pdf: false })
     }
 
+    /// Add Without Online Lookups, from a PDF file: a new paper (never joined with one in the
+    /// library) with the details the PDF itself has and its reading view made from it, offline;
+    /// nothing about it is looked up, now or later (`Library::add_protected_paper`, with
+    /// `keep_from_ai` as given). For manuscripts under review.
+    pub fn add_protected_from_pdf(&self, path: String, keep_from_ai: bool, progress: Option<Arc<dyn ProgressListener>>) -> Result<AddOutcome> {
+        let say = Say(progress);
+        let data = std::fs::read(&path).map_err(|e| inv(format!("Couldn't read the file: {e}")))?;
+        if !data.starts_with(b"%PDF") {
+            return Err(inv("That isn't a readable PDF."));
+        }
+        say.say("Reading the PDF (nothing is looked up online)…");
+        let conv = run(Conv::OfflinePdf(PathBuf::from(&path)), &say);
+        let mut m = match &conv {
+            Ok((_, _, r)) => meta_from(r),
+            Err(_) => PaperMeta::default(),
+        };
+        if m.title.trim().is_empty() {
+            m.title = Path::new(&path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Untitled".into());
+        }
+        let (epub, text, note) = match conv {
+            Ok((e, t, _)) => (Some(e), Some(t), None),
+            Err(e) => (None, None, Some(e)),
+        };
+        let paper = self.add_protected_paper(m, Some(data), epub, text, keep_from_ai, true)?;
+        Ok(AddOutcome { paper, note, kept_other_pdf: false })
+    }
+
     /// Makes the reading view for a paper that has none: arXiv's HTML for arXiv papers, else the
-    /// converter on the PDF, else the PMCID / DOI, else an open-access PDF.
+    /// converter on the PDF, else the PMCID / DOI, else an open-access PDF. For a paper added
+    /// without online lookups: from its own PDF only, offline.
     pub fn make_reading_view(&self, id: String, progress: Option<Arc<dyn ProgressListener>>) -> Result<()> {
         let say = Say(progress);
         let p = self.paper(id.clone()).ok_or(CoreError::NotFound(id.clone()))?;
+        if p.no_lookups {
+            // from its own PDF only, offline (no XML version looked for by its DOI)
+            let pdf = self.file_path(id.clone(), FileKind::Pdf).ok_or_else(|| inv("This paper has no PDF on this device to make its reading view from."))?;
+            let (epub, text, _) = run(Conv::OfflinePdf(PathBuf::from(pdf)), &say).map_err(inv)?;
+            self.attach_file(id.clone(), FileKind::Epub, epub)?;
+            self.attach_file(id, FileKind::Fulltext, text.into_bytes())?;
+            return Ok(());
+        }
         let arxiv = if !p.meta.arxiv.is_empty() {
             p.meta.arxiv.clone()
         } else if p.meta.doi.to_lowercase().starts_with("10.48550/arxiv.") {

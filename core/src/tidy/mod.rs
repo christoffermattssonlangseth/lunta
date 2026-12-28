@@ -288,12 +288,13 @@ impl Library {
             self.collect(ids.to_vec())
         };
         let mut r = DoiReport::default();
-        let todo: Vec<&Paper> = papers.iter().filter(|p| p.meta.doi.trim().is_empty()).collect();
+        // (nothing is looked up for a paper added without online lookups)
+        let todo: Vec<&Paper> = papers.iter().filter(|p| p.meta.doi.trim().is_empty() && !p.no_lookups).collect();
         for (n, p) in todo.iter().enumerate() {
             progress(format!("Looking up DOIs ({} of {})…", n + 1, todo.len()));
             match doi::find(net, &p.id, &p.meta) {
                 Ok(Some(mut s)) => {
-                    s.duplicate_of = self.find_by_doi(s.doi.clone()).map(|x| x.id).filter(|x| x != &p.id);
+                    s.duplicate_of = self.doi_match(&s.doi, true).map(|x| x.id).filter(|x| x != &p.id);
                     r.suggestions.push(s);
                 }
                 Ok(None) => r.not_found.push(p.id.clone()),
@@ -314,6 +315,14 @@ impl Library {
         let updates = self.all_paper_updates();
         let mut m = MissingDetails::default();
         for p in papers {
+            if p.no_lookups {
+                // nothing is looked up for it (a DOI, a PDF, its published version); its reading
+                // view is made from its own PDF
+                if p.has_pdf && !p.has_epub && !dismissed.contains(&format!("epub:{}", p.id)) {
+                    m.no_reading_view.push(p.id.clone());
+                }
+                continue;
+            }
             if p.meta.doi.trim().is_empty() && wants_doi(&p.meta) && !dismissed.contains(&format!("doi:{}", p.id)) {
                 m.no_doi.push(p.id.clone());
             }
@@ -331,6 +340,34 @@ impl Library {
             }
         }
         m
+    }
+
+    /// Merging needs every paper protected alike: kept away from AI, or added without online
+    /// lookups, all or none of them. Else the kept paper would get the highlights, notes and files
+    /// of a paper protected otherwise (a confidential manuscript's, in an unprotected paper).
+    fn same_protection(&self, keep: &str, others: &[String]) -> Result<()> {
+        let g = self.inner.lock().unwrap();
+        let of = |id: &str| g.state.papers.get(id).map(|p| p.protection());
+        let Some(want) = of(keep) else { return Err(CoreError::NotFound(keep.to_string())) };
+        for o in others {
+            if let Some(have) = of(o).filter(|h| *h != want) {
+                let title = |id: &str| g.state.papers.get(id).map(|p| p.meta.title.clone()).unwrap_or_default();
+                let (prot, plain) = if have.0 || have.1 { (o.as_str(), keep) } else { (keep, o.as_str()) };
+                let what = match (g.state.papers[prot].keep_from_ai, g.state.papers[prot].no_lookups) {
+                    (true, true) => "is kept away from AI and was added without online lookups",
+                    (true, false) => "is kept away from AI",
+                    _ => "was added without online lookups",
+                };
+                return Err(CoreError::Invalid(format!(
+                    "These papers can't be merged: “{}” {what}, and “{}” isn't protected the same way. Merging would give its \
+                     highlights, notes and files to a paper without that protection. Keep them as they are, or turn Keep Away \
+                     from AI on or off for both first.",
+                    title(prot),
+                    title(plain)
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// The files `merge_papers` copies into `keep`'s folder: (the other paper, file name), or why
@@ -580,7 +617,7 @@ impl Library {
     /// all, before the logs are written, and the others stay in the library until then, so
     /// merging again after a failure or a quit finishes it), when another has Pencil drawings
     /// made on a PDF other than the one kept, or when both have different drawings on the same
-    /// page.
+    /// page. Nor when they aren't all protected alike (`same_protection`).
     pub fn merge_papers(&self, keep: String, others: Vec<String>) -> Result<Paper> {
         let keeper = self.paper(keep.clone()).ok_or_else(|| CoreError::NotFound(keep.clone()))?;
         let mut list: Vec<String> = vec![];
@@ -604,6 +641,7 @@ impl Library {
                 )));
             }
         }
+        self.same_protection(&keep, &others)?;
         // before anything is written: what to copy, or why the merge can't be done
         let copies = self.merge_files_plan(&keep, &others)?;
         let mut meta = keeper.meta.clone();
@@ -683,6 +721,10 @@ impl Library {
                 }
             }
         }
+        // checked again right before anything is copied, with every log read again: Keep Away
+        // from AI may have been turned on for one of them on another device meanwhile
+        self.refresh()?;
+        self.same_protection(&keep, &others)?;
         // every file, whole, in the kept paper's folder before anything is written in the logs
         self.copy_merged_files(&keep, &copies)?;
         self.write_batch(ops)?;

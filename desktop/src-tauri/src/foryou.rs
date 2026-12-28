@@ -310,7 +310,7 @@ pub async fn foryou_add(app: AppHandle, state: State<'_, AppState>, key: String,
     let lib = state.lib()?;
     tauri::async_runtime::spawn_blocking(move || -> R<String> {
         let meta: PaperMeta = f.find_meta(&key).ok_or("That paper is no longer in New for You.")?;
-        let existing = (!meta.doi.is_empty()).then(|| lib.find_by_doi(meta.doi.clone())).flatten();
+        let existing = (!meta.doi.is_empty()).then(|| lib.find_by_doi_to_add(meta.doi.clone())).flatten();
         let id = match existing {
             Some(p) => p.id,
             None => {
@@ -418,7 +418,7 @@ pub async fn foryou_highlight_add(app: AppHandle, state: State<'_, AppState>, ke
     let lib = state.lib()?;
     tauri::async_runtime::spawn_blocking(move || -> R<String> {
         let meta: PaperMeta = j.find_meta(key.clone()).ok_or("That paper is no longer in the highlights.")?;
-        let existing = (!meta.doi.is_empty()).then(|| lib.find_by_doi(meta.doi.clone())).flatten();
+        let existing = (!meta.doi.is_empty()).then(|| lib.find_by_doi_to_add(meta.doi.clone())).flatten();
         let id = match existing {
             Some(p) => p.id,
             None => {
@@ -544,7 +544,7 @@ pub async fn foryou_site_add(app: AppHandle, state: State<'_, AppState>, key: St
     let log = crate::logger(&app);
     tauri::async_runtime::spawn_blocking(move || -> R<String> {
         let id = match x.item_meta(key.clone()) {
-            Some(meta) => match lib.find_by_doi(meta.doi.clone()) {
+            Some(meta) => match lib.find_by_doi_to_add(meta.doi.clone()) {
                 Some(p) => p.id,
                 None => {
                     // in the library at once with the post's details; its own, its PDF and reading view after
@@ -646,7 +646,7 @@ pub async fn foryou_across_add(app: AppHandle, state: State<'_, AppState>, key: 
     let lib = state.lib()?;
     tauri::async_runtime::spawn_blocking(move || -> R<String> {
         let meta: PaperMeta = a.find_meta(key.clone()).ok_or("That paper is no longer in Across science.")?;
-        let existing = (!meta.doi.is_empty()).then(|| lib.find_by_doi(meta.doi.clone())).flatten();
+        let existing = (!meta.doi.is_empty()).then(|| lib.find_by_doi_to_add(meta.doi.clone())).flatten();
         let id = match existing {
             Some(p) => p.id,
             None => {
@@ -759,7 +759,7 @@ pub async fn foryou_fromlib_add(app: AppHandle, state: State<'_, AppState>, key:
     let lib = state.lib()?;
     tauri::async_runtime::spawn_blocking(move || -> R<String> {
         let meta: PaperMeta = f.find_meta(key.clone()).ok_or("That paper is no longer in From your library.")?;
-        let existing = (!meta.doi.is_empty()).then(|| lib.find_by_doi(meta.doi.clone())).flatten();
+        let existing = (!meta.doi.is_empty()).then(|| lib.find_by_doi_to_add(meta.doi.clone())).flatten();
         let id = match existing {
             Some(p) => p.id,
             None => {

@@ -454,7 +454,7 @@ fn save(cx: &Ctx, lib: &Library, j: &Map<String, Value>) -> Result<Paper, String
     if !doi.is_empty() && !cx.offline {
         match add::add(lib, &doi, &logger(cx)) {
             Ok(_) => {
-                if let Some(p) = lib.find_by_doi(doi.clone()) {
+                if let Some(p) = lib.find_by_doi_to_add(doi.clone()) {
                     return Ok(p);
                 }
             }

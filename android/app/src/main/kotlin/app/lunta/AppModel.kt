@@ -691,6 +691,19 @@ class AppModel(val app: Application) {
         }) { added(it) }
     }
 
+    /** Add PDF Without Online Lookups (a manuscript under review): a new paper, kept away from AI,
+     *  nothing about it looked up online, now or later; its reading view made offline. */
+    fun addProtectedPdf(stream: InputStream) {
+        val lib = library ?: return
+        busy("Reading the PDF (nothing is looked up online)…", {
+            withContext(Dispatchers.IO) {
+                val f = File(app.cacheDir, "import-${System.nanoTime()}.pdf")
+                stream.use { i -> f.outputStream().use { o -> i.copyTo(o) } }
+                try { lib.addProtectedFromPdf(f.absolutePath, true, progress) } finally { f.delete() }
+            }
+        }) { added(it) }
+    }
+
     /** A file's bytes, read off the main thread (null if it can't be read). */
     suspend fun readBytes(resolver: android.content.ContentResolver, uri: android.net.Uri): ByteArray? =
         withContext(Dispatchers.IO) { runCatching { resolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull() }

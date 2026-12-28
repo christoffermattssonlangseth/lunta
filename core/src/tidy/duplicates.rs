@@ -49,6 +49,12 @@ fn titles_alike(a: &Paper, b: &Paper, threshold: f64) -> bool {
 
 /// Why two papers look like one, if they do.
 fn alike(a: &Paper, b: &Paper, ua: Option<&PaperUpdates>, ub: Option<&PaperUpdates>) -> Option<DuplicateReason> {
+    // a protected paper (kept away from AI, added without online lookups) is never offered to
+    // merge with one protected otherwise, even by its DOI: a manuscript under review and its
+    // published version look alike, and merging gives one's highlights and files to the other
+    if (a.keep_from_ai, a.no_lookups) != (b.keep_from_ai, b.no_lookups) {
+        return None;
+    }
     let (da, db) = (doi(a), doi(b));
     if !da.is_empty() && da == db {
         return Some(DuplicateReason::SameDoi);

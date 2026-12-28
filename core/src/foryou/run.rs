@@ -531,7 +531,8 @@ pub fn run(r: &Run) -> Result<RunReport> {
     }
     let own_keys: HashSet<String> = me.as_ref().map(|m| m.papers.iter().map(OwnPaper::key).collect()).unwrap_or_default();
     let every = r.lib.papers(PaperFilter::default(), SortKey::Added);
-    for p in every.iter().filter(|p| !p.meta.doi.is_empty() && !own_keys.contains(&text::doi_key(&p.meta.doi))).take(8) {
+    // (never a paper added without online lookups: its DOI would be asked about)
+    for p in every.iter().filter(|p| !p.no_lookups && !p.meta.doi.is_empty() && !own_keys.contains(&text::doi_key(&p.meta.doi))).take(8) {
         let title: String = p.meta.title.chars().take(80).collect();
         jobs.push(Job { not_by: me.as_ref().map(|m| m.author.clone()), ..job(WatchKind::Citing, &p.meta.doi, format!("Cites “{title}” in your library."), false, 10) });
     }
