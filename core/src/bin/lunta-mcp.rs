@@ -30,6 +30,9 @@ use lunta_core::agent_home::{self, home};
 /// Passages across papers and the Challenge prompt: find_passages, prompts/list, prompts/get.
 #[path = "lunta-mcp/passages.rs"]
 mod passages;
+/// Tracing a claim to its primary evidence: cited_references and the trace_claim prompt.
+#[path = "lunta-mcp/trace.rs"]
+mod trace;
 
 fn library_root() -> PathBuf {
     if let Ok(p) = std::env::var("LUNTA_LIBRARY") {
@@ -1330,7 +1333,8 @@ fn hints(name: &str) -> Option<(bool, bool, bool, bool)> {
         "search_papers" | "list_papers" | "get_paper" | "read_paper" | "cite" | "library_overview" | "list_highlights"
         | "list_linked_findings" | "outline_from_highlights" | "check_citation" | "search_figures" | "check_statistics"
         | "library_status" | "paper_outline" | "read_section" | "check_manuscript_citations" | "verify_quotes"
-        | "citing_sentences" | "proposal_status" | "current_reading" | "get_figure" | "find_passages" => (true, false, true, false),
+        | "citing_sentences" | "proposal_status" | "current_reading" | "get_figure" | "find_passages"
+        | "cited_references" => (true, false, true, false),
         // new_for_you: `refresh` looks at the followed sites' feeds
         "find_new_papers" | "connected_papers" | "resolve_citations" | "check_references" | "new_for_you" => (true, false, true, true),
         // a web page can be added twice; a PDF found is attached once
@@ -1517,6 +1521,7 @@ fn tools() -> Value {
     ]);
     list.as_array_mut().unwrap().extend(passages::tools());
     list.as_array_mut().unwrap().extend(writing_tools());
+    list.as_array_mut().unwrap().extend(trace::tools());
     list
 }
 
@@ -1571,6 +1576,9 @@ fn arg_u(a: &Value, k: &str, d: u64) -> u64 {
 fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
     let need = |id: &str| lib.paper(id.to_string()).ok_or(format!("no paper with id {id}"));
     if let Some(r) = passages::call_tool(lib, name, a) {
+        return r;
+    }
+    if let Some(r) = trace::call_tool(lib, name, a) {
         return r;
     }
     match name {
@@ -3023,6 +3031,7 @@ fn serve() {
             "prompts/list" => Ok({
                 let mut list = prompts();
                 list.as_array_mut().unwrap().extend(passages::prompts());
+                list.as_array_mut().unwrap().extend(trace::prompts());
                 json!({"prompts": list})
             }),
             "prompts/get" if params.get("name").and_then(|v| v.as_str()) == Some("challenge") => {
@@ -3031,7 +3040,7 @@ fn serve() {
             "prompts/get" => {
                 let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
-                get_prompt(name, &args).map_err(|e| json!({"code": -32602, "message": e}))
+                trace::get_prompt(name, &args).unwrap_or_else(|| get_prompt(name, &args)).map_err(|e| json!({"code": -32602, "message": e}))
             }
             "resources/list" => Ok(json!({"resources": resources(&lib)})),
             "resources/templates/list" => Ok(json!({"resourceTemplates": [{

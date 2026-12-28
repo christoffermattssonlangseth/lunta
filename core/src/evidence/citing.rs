@@ -71,7 +71,7 @@ pub fn entry_for(paper: &PaperMeta, entries: &[String]) -> Option<(usize, &'stat
 }
 
 /// The number an entry has: its own label ("12.", "[12]", "12 Smith"), else its place in the list.
-fn entry_number(entry: &str, index: usize) -> u32 {
+pub(super) fn entry_number(entry: &str, index: usize) -> u32 {
     re!(r"^\s*(?:\[(\d{1,4})\]|\((\d{1,4})\)|(\d{1,4})[.)]?\s)")
         .captures(entry)
         .and_then(|c| c.get(1).or(c.get(2)).or(c.get(3)).and_then(|m| m.as_str().parse().ok()))
@@ -79,7 +79,7 @@ fn entry_number(entry: &str, index: usize) -> u32 {
 }
 
 /// Numbered citations in a line: (char start, char end) of "[…]" / "(…)" holding only numbers.
-fn bracket_numbers(line: &str) -> Vec<(usize, usize)> {
+pub(super) fn bracket_numbers(line: &str) -> Vec<(usize, usize)> {
     re!(r"[\[(]\s*\d{1,3}[a-z]?(?:\s*[,–—\-;]\s*\d{1,3}[a-z]?)*\s*[\])]")
         .find_iter(line)
         .map(|m| (line[..m.start()].chars().count(), line[..m.end()].chars().count()))
@@ -88,7 +88,7 @@ fn bracket_numbers(line: &str) -> Vec<(usize, usize)> {
 
 /// Superscript-like numbers glued to a word or punctuation ("cells12,13", "disease.3"): candidates
 /// for `citation_at`, which tells them from "H2O" and "IL-6".
-fn glued_numbers(line: &str) -> Vec<(usize, usize)> {
+pub(super) fn glued_numbers(line: &str) -> Vec<(usize, usize)> {
     re!(r"[\p{L}.,;:)\]’”]((?:\d{1,3})(?:[,–—\-]\d{1,3})*)")
         .captures_iter(line)
         .map(|c| {

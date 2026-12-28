@@ -13,6 +13,159 @@ use crate::model::*;
 /// Text of the <body> of an XHTML document: every text node in document order (script and style
 /// left out), entities decoded — what the reader's `textNodes()` concatenates.
 pub fn dom_text(xhtml: &str) -> String {
+    dom_walk(xhtml, false).text
+}
+
+/// [`dom_text`]'s text with what tracing a citation needs from the same walk (`dom_walk` with
+/// `collect`): where blocks start and end, the in-page links and their targets, and the entries
+/// of the reference list those links can point to. All offsets are bytes of `text`.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct DomText {
+    pub text: String,
+    /// Where block elements (p, li, headings, table cells, …, and `<br>`) open and close, sorted.
+    pub blocks: Vec<usize>,
+    /// `<a href="…#id">` links in document order: their text's range and the decoded id.
+    pub links: Vec<DomLink>,
+    /// The reference list's entries, in document order.
+    pub refs: Vec<DomRef>,
+    /// Element id → index in `refs`, for the ids that are (or are inside) a reference entry.
+    pub ref_ids: std::collections::HashMap<String, usize>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DomLink {
+    pub start: usize,
+    pub end: usize,
+    pub target: String,
+}
+
+/// An entry of a reference list: its text's range, and its place in its list (from 0).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DomRef {
+    pub start: usize,
+    pub end: usize,
+    pub ordinal: usize,
+}
+
+/// An open element while walking (only with `collect`).
+struct Open {
+    name: String,
+    node: usize,
+    start: usize,
+    href: Option<String>,
+    lis: usize,
+}
+
+/// An element with an id, and what the reader's `refTarget` (CitationPopover.swift) asks of it.
+struct IdTarget {
+    id: String,
+    node: usize,
+    li: Option<usize>,
+    excluded: bool,
+    in_list: bool,
+    section: Option<usize>,
+}
+
+const BLOCKS: &[&str] = &[
+    "p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "figcaption", "td", "th", "tr", "caption", "blockquote", "pre", "dt", "dd", "section", "figure",
+    "table", "ol", "ul", "aside", "br", "header", "footer", "article", "nav", "dl", "hr",
+];
+const VOID: &[&str] = &["br", "img", "hr", "meta", "link", "input", "wbr", "col", "area", "base", "source", "embed", "param", "track"];
+
+/// An attribute's value in a start tag (entities decoded), if it has it.
+fn attr(tag: &str, name: &str) -> Option<String> {
+    let b = tag.as_bytes();
+    let mut i = 1;
+    while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'>' && b[i] != b'/' {
+        i += 1;
+    }
+    loop {
+        while i < b.len() && (b[i].is_ascii_whitespace() || b[i] == b'/') {
+            i += 1;
+        }
+        if i >= b.len() || b[i] == b'>' {
+            return None;
+        }
+        let ns = i;
+        while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'=' && b[i] != b'>' && b[i] != b'/' {
+            i += 1;
+        }
+        let key = &tag[ns..i];
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let mut value = String::new();
+        if i < b.len() && b[i] == b'=' {
+            i += 1;
+            while i < b.len() && b[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < b.len() && (b[i] == b'"' || b[i] == b'\'') {
+                let q = b[i];
+                let vs = i + 1;
+                i = vs;
+                while i < b.len() && b[i] != q {
+                    i += 1;
+                }
+                decode_into(&tag[vs..i.min(tag.len())], &mut value);
+                i += 1;
+            } else {
+                let vs = i;
+                while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'>' {
+                    i += 1;
+                }
+                decode_into(&tag[vs..i], &mut value);
+            }
+        }
+        if key.eq_ignore_ascii_case(name) {
+            return Some(value);
+        }
+    }
+}
+
+/// `decodeURIComponent`, forgiving: %XX sequences that make UTF-8, the rest as written.
+fn percent_decode(s: &str) -> String {
+    if !s.contains('%') {
+        return s.to_string();
+    }
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
+/// Whether an element (its name and classes, id) is one of the reader's reference lists:
+/// `ol.refs, ol.references, ul.references, .ref-list, .references, .bibliography, #references,
+/// .ltx_bibliography, .ltx_biblist`.
+fn is_ref_list(name: &str, class: &str, id: &str) -> bool {
+    let has = |c: &str| class.split_whitespace().any(|x| x == c);
+    (name == "ol" && has("refs"))
+        || ((name == "ol" || name == "ul") && has("references"))
+        || ["ref-list", "references", "bibliography", "ltx_bibliography", "ltx_biblist"].iter().any(|c| has(c))
+        || id == "references"
+}
+
+/// A section heading that names a reference list (the reader's rule).
+fn names_references(heading: &str) -> bool {
+    let h = heading.trim().to_lowercase();
+    ["references and notes", "references", "bibliography", "literature cited", "works cited"].iter().any(|w| {
+        h.strip_prefix(w).is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+    })
+}
+
+/// The walk behind [`dom_text`]; with `collect`, also blocks, links and reference entries.
+pub fn dom_walk(xhtml: &str, collect: bool) -> DomText {
     let start = match xhtml.find("<body") {
         Some(i) => xhtml[i..].find('>').map(|j| i + j + 1).unwrap_or(xhtml.len()),
         None => 0,
@@ -20,6 +173,17 @@ pub fn dom_text(xhtml: &str) -> String {
     let end = xhtml.rfind("</body>").filter(|e| *e >= start).unwrap_or(xhtml.len());
     let s = &xhtml[start..end];
     let mut out = String::with_capacity(s.len() / 2);
+    // with `collect`
+    let mut d = DomText::default();
+    let mut stack: Vec<Open> = vec![];
+    let mut nodes = 0usize;
+    let mut ranges: std::collections::HashMap<usize, (usize, usize)> = Default::default();
+    let mut ordinals: std::collections::HashMap<usize, usize> = Default::default();
+    let mut list_nodes: std::collections::HashSet<usize> = Default::default();
+    let mut excluded_nodes: std::collections::HashSet<usize> = Default::default();
+    let mut section_of: std::collections::HashMap<usize, usize> = Default::default(); // section node → its number
+    let mut headings: Vec<Option<String>> = vec![];
+    let mut targets: Vec<IdTarget> = vec![];
     let mut i = 0;
     while i < s.len() {
         let rest = &s[i..];
@@ -62,10 +226,122 @@ pub fn dom_text(xhtml: &str) -> String {
                 let at = r.to_lowercase().find(&close).unwrap_or(r.len());
                 i += at;
                 i += s[i..].find('>').map(|k| k + 1).unwrap_or(s.len() - i);
+                continue;
             }
+            if !collect {
+                continue;
+            }
+            let pos = out.len();
+            if let Some(closing) = tag.strip_prefix("</") {
+                let cname: String = closing.chars().take_while(|c| c.is_alphanumeric() || *c == ':' || *c == '-').collect::<String>().to_lowercase();
+                if BLOCKS.contains(&cname.as_str()) {
+                    d.blocks.push(pos);
+                }
+                if let Some(at) = stack.iter().rposition(|o| o.name == cname) {
+                    while stack.len() > at {
+                        let o = stack.pop().unwrap();
+                        ranges.insert(o.node, (o.start, pos));
+                        if let Some(t) = o.href {
+                            d.links.push(DomLink { start: o.start, end: pos, target: t });
+                        }
+                        if matches!(o.name.as_str(), "h1" | "h2" | "h3") {
+                            if let Some(sec) = stack.iter().rev().find(|x| x.name == "section").and_then(|x| section_of.get(&x.node)) {
+                                if headings[*sec].is_none() {
+                                    headings[*sec] = Some(out[o.start..pos].to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if name.is_empty() {
+                continue;
+            }
+            if BLOCKS.contains(&name.as_str()) {
+                d.blocks.push(pos);
+            }
+            let node = nodes;
+            nodes += 1;
+            let class = attr(tag, "class").unwrap_or_default();
+            let id = attr(tag, "id").unwrap_or_default();
+            if is_ref_list(&name, &class, &id) {
+                list_nodes.insert(node);
+            }
+            if matches!(name.as_str(), "figure" | "table" | "h1" | "h2" | "h3" | "h4") || class.split_whitespace().any(|c| c == "table-wrap") {
+                excluded_nodes.insert(node);
+            }
+            if name == "section" {
+                section_of.insert(node, headings.len());
+                headings.push(None);
+            }
+            if name == "li" {
+                if let Some(parent) = stack.last_mut() {
+                    ordinals.insert(node, parent.lis);
+                    parent.lis += 1;
+                }
+            }
+            let void = VOID.contains(&name.as_str()) || tag.ends_with("/>");
+            if !id.is_empty() {
+                let chain = || stack.iter().map(|o| o.node).chain(std::iter::once(node));
+                let li = if name == "li" { Some(node) } else { stack.iter().rev().find(|o| o.name == "li").map(|o| o.node) };
+                let section = if name == "section" { section_of.get(&node).copied() } else { stack.iter().rev().find(|o| o.name == "section").and_then(|o| section_of.get(&o.node).copied()) };
+                targets.push(IdTarget {
+                    id: id.clone(),
+                    node,
+                    li,
+                    excluded: chain().any(|n| excluded_nodes.contains(&n)),
+                    in_list: chain().any(|n| list_nodes.contains(&n)),
+                    section,
+                });
+            }
+            if void {
+                ranges.insert(node, (pos, pos));
+                continue;
+            }
+            let href = if name == "a" {
+                attr(tag, "href").and_then(|h| h.split_once('#').map(|(_, f)| percent_decode(f))).filter(|f| !f.is_empty())
+            } else {
+                None
+            };
+            stack.push(Open { name, node, start: pos, href, lis: 0 });
         }
     }
-    out
+    if collect {
+        let pos = out.len();
+        while let Some(o) = stack.pop() {
+            ranges.insert(o.node, (o.start, pos));
+            if let Some(t) = o.href {
+                d.links.push(DomLink { start: o.start, end: pos, target: t });
+            }
+        }
+        d.links.sort_by_key(|l| (l.start, l.end));
+        d.blocks.sort_unstable();
+        d.blocks.dedup();
+        // the reference entries the ids are in (the reader's `refTarget`)
+        let mut entry_of: std::collections::HashMap<usize, usize> = Default::default();
+        let mut found: Vec<(usize, String)> = vec![];
+        for t in &targets {
+            let named = t.section.and_then(|s| headings[s].as_deref()).is_some_and(names_references);
+            if t.excluded || !(t.in_list || named) {
+                continue;
+            }
+            found.push((t.li.unwrap_or(t.node), t.id.clone()));
+        }
+        let mut entries: Vec<usize> = found.iter().map(|(n, _)| *n).collect();
+        entries.sort_by_key(|n| ranges.get(n).map(|r| r.0).unwrap_or(0));
+        entries.dedup();
+        for n in entries {
+            let (a, b) = ranges.get(&n).copied().unwrap_or((0, 0));
+            entry_of.insert(n, d.refs.len());
+            d.refs.push(DomRef { start: a, end: b, ordinal: ordinals.get(&n).copied().unwrap_or(0) });
+        }
+        for (n, id) in found {
+            d.ref_ids.entry(id).or_insert(entry_of[&n]);
+        }
+    }
+    d.text = out;
+    d
 }
 
 pub(crate) fn decode_into(s: &str, out: &mut String) {

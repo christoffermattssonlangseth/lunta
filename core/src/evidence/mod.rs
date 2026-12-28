@@ -37,6 +37,9 @@ pub mod handout;
 pub mod references;
 #[cfg(test)]
 mod writing_tests;
+pub mod trace;
+#[cfg(all(test, feature = "convert"))]
+mod trace_eval;
 
 #[cfg(test)]
 mod tests;
