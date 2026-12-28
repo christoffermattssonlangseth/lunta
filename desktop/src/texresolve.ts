@@ -1,7 +1,8 @@
 // Resolve Citations in a .tex file (Windows, Linux), as on the Mac (apple/Mac/TexResolve.swift):
 // write \cite{?langseth2025} (or (Langseth et al. 2025), [Langseth 2025 spatial]) while writing,
-// then Lunta lists the placeholders with its candidates (the library first, then Crossref /
-// OpenAlex) and the writer confirms or skips each one. Lunta proposes, the writer decides: the
+// then Lunta lists the placeholders with its candidates (the library's; Crossref's and OpenAlex's
+// too only when the writer allows it, for the file or one part, since that sends the part's text to
+// them) and the writer confirms or skips each one. Lunta proposes, the writer decides: the
 // file is written, and outside papers added, only on Write. The work: src-tauri/src/texresolve.rs
 // on core/src/placeholders.
 import { invoke } from '@tauri-apps/api/core';
@@ -17,7 +18,19 @@ interface Candidate {
 }
 interface Suggestions { candidates: Candidate[]; exact: boolean; note: string; }
 type State = 'loading' | 'open' | 'confirmed' | 'skipped';
-interface Part { cite: Cite; state: State; candidates: Candidate[]; pick: number; exact: boolean; note: string; searching: boolean; }
+interface Part { cite: Cite; state: State; candidates: Candidate[]; pick: number; exact: boolean; note: string; searching: boolean; outside?: boolean; asked?: boolean; }
+
+export const OUTSIDE_LABEL = 'Also search Crossref and OpenAlex for citations not in my library (sends the citation text)';
+const OUTSIDE_NOTE = 'Remembered for this file. Off: only your library is searched (a DOI or PubMed ID you type into Search is still looked up, by itself).';
+
+/** Where the choice for a file is kept on this computer: under a digest of its path, not the path. */
+export function outsideKey(path: string): string {
+  let h = 5381;
+  for (let i = 0; i < path.length; i++) h = ((h * 33) ^ path.charCodeAt(i)) >>> 0;
+  return `texResolveOutside:${h.toString(36)}:${path.length.toString(36)}`;
+}
+/** Whether a part may still be found outside the library: open, not settled, not asked there. */
+export const outsideHelps = (p: Part) => p.state === 'open' && !p.exact && !p.asked;
 interface Item { ph: Placeholder; parts: Part[]; }
 
 const decided = (it: Item) => it.parts.every((p) => p.state === 'confirmed' || p.state === 'skipped');
@@ -29,7 +42,8 @@ function byline(c: Candidate) {
   return [who, c.year, c.journal].filter(Boolean).join(' · ');
 }
 function source(c: Candidate) {
-  const where = c.inLibrary ? `In your library · \\cite{${c.citeKey}}` : `${c.source === 'openalex' ? 'OpenAlex' : 'Crossref'} · added to your library when written`;
+  const from = c.source === 'openalex' ? 'OpenAlex' : c.source === 'identifier' ? 'Found by its identifier' : 'Crossref';
+  const where = c.inLibrary ? `In your library · \\cite{${c.citeKey}}` : `${from} · added to your library when written`;
   return `${where} · ${Math.round(c.confidence * 100)}%${c.exact ? ' · exact match' : ''}`;
 }
 
@@ -52,6 +66,8 @@ export async function resolveTexCitations(folders: Folder[], kept: string[], fol
   const items: Item[] = found.map((ph) => ({ ph, parts: ph.cites.map((cite) => ({ cite, state: 'loading', candidates: [], pick: 0, exact: false, note: '', searching: false })) }));
   let target = folder ?? folders.find((f) => kept.includes(f.id))?.id ?? '';
   let report = '', writing = false;
+  const key = outsideKey(path);
+  let outside = (() => { try { return localStorage.getItem(key) === '1'; } catch { return false; } })();
 
   const list = h('div.tex-list');
   const foot = h('div.tex-foot');
@@ -67,13 +83,14 @@ export async function resolveTexCitations(folders: Folder[], kept: string[], fol
   function fillPart(p: Part, s: Suggestions) {
     p.candidates = s.candidates || [];
     p.exact = !!s.exact && !!p.candidates[0]?.exact && !!p.candidates[0]?.inLibrary;
-    p.note = s.note || (p.candidates.length ? '' : 'No paper found. Search, or skip it.');
+    p.note = s.note || (p.candidates.length ? '' : p.asked ? 'No paper found. Search, or skip it.' : 'Not found in your library. Search, or skip it.');
     p.pick = 0; p.state = 'open';
   }
   async function search(p: Part, q: string) {
     if (!q.trim()) return;
     p.state = 'loading'; render();
-    try { fillPart(p, await invoke<Suggestions>('tex_suggest', { cite: null, query: q.trim() })); p.exact = false; p.searching = false; }
+    p.asked = outside || !!p.outside;
+    try { fillPart(p, await invoke<Suggestions>('tex_suggest', { cite: null, query: q.trim(), external: p.asked })); p.exact = false; p.searching = false; }
     catch (e) { p.state = 'open'; p.note = String(e); }
     render();
   }
@@ -116,7 +133,9 @@ export async function resolveTexCitations(folders: Folder[], kept: string[], fol
       h('div.buttons.left', {},
         h('button.primary', { type: 'button', text: 'Confirm', disabled: !p.candidates.length, onclick: () => { p.state = 'confirmed'; render(); } }),
         h('button', { type: 'button', text: 'Skip', onclick: () => { p.state = 'skipped'; render(); } }),
-        h('button', { type: 'button', text: 'Search…', onclick: () => { p.searching = !p.searching; render(); } })),
+        h('button', { type: 'button', text: 'Search…', onclick: () => { p.searching = !p.searching; render(); } }),
+        !outside && outsideHelps(p) ? h('button', { type: 'button', text: 'Search Crossref and OpenAlex', title: `Sends “${p.cite.text}” to Crossref and OpenAlex, for this citation only`,
+          onclick: () => { p.outside = true; ask([p]); } }) : null),
       p.searching ? h('div.buttons.left', {}, q, h('button', { type: 'button', text: 'Search', onclick: () => search(p, q.value) })) : null);
   }
 
@@ -128,7 +147,16 @@ export async function resolveTexCitations(folders: Folder[], kept: string[], fol
       folders.map((f) => h('option', { value: f.id, text: kept.includes(f.id) ? `${f.name} (.bib kept)` : f.name }))) as HTMLSelectElement;
     select.value = target;
     const n = items.filter(confirmed).length;
+    const box = h('input', { type: 'checkbox' }) as HTMLInputElement;
+    box.checked = outside;
+    box.addEventListener('change', () => {
+      outside = box.checked;
+      try { if (outside) localStorage.setItem(key, '1'); else localStorage.removeItem(key); } catch { /* this time only */ }
+      if (outside) ask(items.flatMap((it) => it.parts).filter(outsideHelps)); else render();
+    });
     fill(foot,
+      h('label.tex-outside', {}, box, ' ' + OUTSIDE_LABEL),
+      h('p.hint', { text: OUTSIDE_NOTE }),
       h('label.tex-folder', {}, 'Put the papers in ', select),
       exact ? h('button', { type: 'button', text: `Confirm All Exact Matches (${exact})`, onclick: () => {
         items.forEach((it) => it.parts.forEach((p) => { if (p.state === 'open' && p.exact) { p.pick = 0; p.state = 'confirmed'; } }));
@@ -142,15 +170,21 @@ export async function resolveTexCitations(folders: Folder[], kept: string[], fol
   }
   render();
 
-  // two at a time: Crossref is asked for the parts the library can't settle
-  const jobs = items.flatMap((it) => it.parts);
-  const next = async (): Promise<void> => {
-    const p = jobs.shift();
-    if (!p) return;
-    try { fillPart(p, await invoke<Suggestions>('tex_suggest', { cite: p.cite, query: null })); }
-    catch (e) { p.state = 'open'; p.note = String(e); }
-    if (back.isConnected) render();
-    return next();
-  };
-  await Promise.all([next(), next()]);
+  // two at a time: Crossref is asked (when allowed) for the parts the library can't settle
+  async function ask(parts: Part[]) {
+    const jobs = parts.slice();
+    jobs.forEach((p) => { p.state = 'loading'; });
+    render();
+    const next = async (): Promise<void> => {
+      const p = jobs.shift();
+      if (!p) return;
+      p.asked = outside || !!p.outside;
+      try { fillPart(p, await invoke<Suggestions>('tex_suggest', { cite: p.cite, query: null, external: p.asked })); }
+      catch (e) { p.state = 'open'; p.note = String(e); }
+      if (back.isConnected) render();
+      return next();
+    };
+    await Promise.all([next(), next()]);
+  }
+  await ask(items.flatMap((it) => it.parts));
 }

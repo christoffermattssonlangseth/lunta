@@ -1591,16 +1591,6 @@ var LuntaCite = (function () {
     saveClaims(all);
     return all;
   }
-  /** Forgets every decision and the key (Disconnect). */
-  function forgetClaims() {
-    var s = storage();
-    claimSecretInMemory = null;
-    if (!s) return;
-    ['luntaClaims', 'luntaClaimsKey'].forEach(function (k) {
-      try { if (s.removeItem) s.removeItem(k); else s.setItem(k, ''); } catch (e) {}
-    });
-  }
-
   /**
    * Checks the citations one after another: ask(body) → Lunta's answer (a promise); progress(i, n)
    * before each; stopped() true ends early. → [{site, answer | null, error | null}].
@@ -1622,6 +1612,262 @@ var LuntaCite = (function () {
     return next();
   }
 
+  /** Forgets every decision and the key (Disconnect). */
+  function forgetClaims() {
+    var s = storage();
+    claimSecretInMemory = null;
+    if (!s) return;
+    ['luntaClaims', 'luntaClaims2', 'luntaClaimsKey'].forEach(function (k) {
+      try { if (s.removeItem) s.removeItem(k); else s.setItem(k, ''); } catch (e) {}
+    });
+  }
+
+  // ---- approvals that survive revisions (luntaClaims2) ----
+  // A decision is kept under a keyed digest of the citation's papers (in any order) and its
+  // sentence as Lunta places it (`placed`: this citation's place in it, the other citations taken
+  // out, case and symbols as written; core/src/claims/stamps.rs). So a coauthor's comma or an
+  // unrelated citation added keeps an approval, while a swapped citation, a changed sign, unit or
+  // genotype is a new sentence to decide on. With "Looks right" is kept, per paper, what it rested
+  // on (Lunta's stamp): the paper's identity and notices (as keyed digests too), which text was
+  // checked, its fingerprint and the evidence sentences' hashes. When the manuscript is checked
+  // again, an approval whose paper was switched, got a notice, or whose approved sentences are no
+  // longer in its text needs review again. Its own storage key: older versions never read or
+  // change it (their migration drops what they don't know in luntaClaims). Forgotten at Disconnect.
+
+  var CLAIMS2 = 'luntaClaims2', MAX_CLAIMS = 2000;
+  function keyed(what) { return hmacSha256Hex(claimSecret(), what); }
+  /** Where a decision is kept now: the sorted papers and the placed sentence (else, from an older Lunta, the claim). */
+  function claimKey2(ids, answer) {
+    answer = answer || {};
+    var sorted = unique(ids).slice().sort().join(',');
+    var placed = String(answer.placed || '').replace(/\s+/g, ' ').trim();
+    var what = placed ? 'p|' + sorted + '|' + placed : 'c|' + sorted + '|' + String(answer.claim || '').replace(/\s+/g, ' ').trim();
+    return 'h2:' + keyed(what).slice(0, 32);
+  }
+  function checkValue() { return keyed('luntaClaims2').slice(0, 8); }
+  /** The decisions kept now: {key: {d: "right" | "dismissed", at, o: "review" | "baseline", p: {paper digest: stamp}}}. */
+  function claimDecisions2() {
+    var raw, s = storage();
+    try { raw = JSON.parse((s && s.getItem(CLAIMS2)) || '{}') || {}; } catch (e) { return {}; }
+    // made with another key (Disconnect in an older version took the key): unreadable, so none
+    if (!raw || raw.k !== checkValue() || typeof raw.d !== 'object' || !raw.d) return {};
+    return raw.d;
+  }
+  function saveClaims2(all) {
+    var keys = Object.keys(all);
+    if (keys.length > MAX_CLAIMS) {
+      keys.sort(function (a, b) { return (all[a].at || 0) - (all[b].at || 0); });
+      keys.slice(0, keys.length - MAX_CLAIMS).forEach(function (k) { delete all[k]; });
+    }
+    try { storage().setItem(CLAIMS2, JSON.stringify({ v: 2, k: checkValue(), d: all })); } catch (e) {}
+  }
+  function identityOf(st) { return String(st.doi || '').toLowerCase() + '|' + (st.switchedAt || 0); }
+  function noticesOf(st) { return (st.notices || []).map(function (n) { return n.kind + ':' + String(n.doi || '').toLowerCase(); }).sort().join(';'); }
+  /** A result's stamp as kept: the identity and notices as keyed digests, the rest as Lunta gave it. */
+  function keptStamp(st) {
+    return { s: st.source || '', i: keyed('i|' + identityOf(st)).slice(0, 16), n: keyed('n|' + noticesOf(st)).slice(0, 16),
+      t: st.text || '', e: (st.evidence || []).slice(0, 12) };
+  }
+  function paperKey(id) { return keyed('paper|' + id).slice(0, 16); }
+  /** What a decision keeps for an answer: per paper the stamp, for those Lunta gave one. */
+  function stampsOf(answer) {
+    var p = {};
+    ((answer && answer.results) || []).forEach(function (r) { if (r.stamp) p[paperKey(r.id)] = keptStamp(r.stamp); });
+    return p;
+  }
+  /**
+   * Remembers a decision about a checked citation (an item: {site, answer}): "right" with what it
+   * rested on, "dismissed", or nothing (null; the earlier version's decision goes too). `origin`
+   * "baseline": Track Current Evidence for an approval made before evidence was kept.
+   */
+  function decideClaim(it, state, origin) {
+    var all = claimDecisions2(), key = claimKey2(it.site.ids, it.answer);
+    if (state) all[key] = { d: state, at: Date.now(), o: origin || 'review', p: state === 'right' ? stampsOf(it.answer) : {} };
+    else {
+      delete all[key];
+      var old = claimKey(it.site.ids, it.answer.claim);
+      if (claimDecisions()[old]) rememberClaim(old, null);
+    }
+    saveClaims2(all);
+    return all;
+  }
+
+  function longDay(d) {
+    var m = /^(\d{4})-(\d{2})(?:-(\d{2}))?/.exec(String(d || ''));
+    if (!m) return String(d || '');
+    var months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    return (m[3] ? Number(m[3]) + ' ' : '') + months[Number(m[2]) - 1] + ' ' + m[1];
+  }
+  function noticeWords(st) {
+    return (st.notices || []).map(function (n) { return (n.label || n.kind) + (n.date ? ' (' + longDay(n.date) + ')' : ''); }).join(', ');
+  }
+
+  /** What changed for one paper since it was approved: [reason] ([] nothing). `recheck`: Lunta's answer for its approved sentences. */
+  function stampChanges(kept, st, label, recheck) {
+    var out = [], who = label ? label + ': ' : '';
+    if (!kept) return [who + 'not tracked when it was approved'];
+    if (kept.s !== st.source) {
+      if (st.source === 'missing') out.push(who + 'no longer in your Lunta library');
+      else if (st.source === 'fullText') out.push(who + 'the full text is in Lunta now (only the abstract was checked)');
+      else if (kept.s === 'fullText') out.push(who + 'the full text that was checked is no longer in Lunta');
+      else out.push(who + 'Lunta has no text of it now');
+    }
+    if (kept.i !== keyed('i|' + identityOf(st)).slice(0, 16)) {
+      out.push(who + ((st.switchedAt || 0) > 0 ? 'switched to its published version since it was approved' : 'its DOI changed since it was approved'));
+    }
+    if (kept.n !== keyed('n|' + noticesOf(st)).slice(0, 16)) {
+      out.push(who + ((st.notices || []).length ? 'new notice: ' + noticeWords(st) : 'its notices changed'));
+    }
+    if (!out.length && kept.t !== (st.text || '')) {
+      var e = (kept.e || []).join(',');
+      if (!e) out.push(who + 'its text changed since it was approved');
+      else if (!recheck || recheck.e !== e) out.push(who + 'its text changed, and the approved passages couldn’t be checked again');
+      else if (!recheck.ok) out.push(who + 'a passage it was approved on is no longer in its text');
+    }
+    return out;
+  }
+
+  /**
+   * Where a checked citation stands: {state: "new" | "right" | "changed" | "untracked" |
+   * "dismissed", why: [reason], origin}. "right": approved, and its evidence is unchanged;
+   * "changed": approved before, but its evidence changed (needs review); "untracked": approved by
+   * an earlier version, which kept no evidence. `legacy`: the earlier version's decisions (else
+   * this storage's).
+   */
+  function claimState(it, decisions2, legacy) {
+    var a = it && it.answer;
+    if (!a) return { state: 'none', why: [] };
+    decisions2 = decisions2 || claimDecisions2();
+    var d = decisions2[claimKey2(it.site.ids, a)];
+    var results = a.results || [];
+    if (d && d.d === 'dismissed') return { state: 'dismissed', why: [] };
+    if (d && d.d === 'right') {
+      var why = [];
+      var untracked = !results.some(function (r) { return r.stamp; }) || !Object.keys(d.p || {}).length;
+      if (untracked && results.length) return { state: 'untracked', why: [], origin: d.o };
+      results.forEach(function (r) {
+        if (!r.stamp) return;
+        why = why.concat(stampChanges((d.p || {})[paperKey(r.id)], r.stamp, results.length > 1 ? (r.label || 'A paper') : '', (it.recheck || {})[r.id]));
+      });
+      return { state: why.length ? 'changed' : 'right', why: why, origin: d.o, at: d.at };
+    }
+    // decided in an earlier version (no evidence kept): reopened when the paper was switched or has a notice
+    var old = (legacy || claimDecisions())[claimKey(it.site.ids, a.claim)];
+    if (old === 'dismissed') return { state: 'dismissed', why: [], origin: 'legacy' };
+    if (old === 'right') {
+      var since = [];
+      results.forEach(function (r) {
+        var st = r.stamp;
+        if (!st) return;
+        var who = results.length > 1 ? (r.label || 'A paper') + ': ' : '';
+        if ((st.switchedAt || 0) > 0) since.push(who + 'switched to its published version');
+        if ((st.notices || []).length) since.push(who + 'has a notice: ' + noticeWords(st));
+      });
+      if (since.length) return { state: 'changed', why: since, origin: 'legacy' };
+      return { state: 'untracked', why: [], origin: 'legacy' };
+    }
+    return { state: 'new', why: [] };
+  }
+  function needsReview(s) { return s === 'new' || s === 'changed'; }
+
+  /**
+   * Check Citations, for a manuscript that may have been checked before: every citation first
+   * without the model (quick; Lunta's stamps), then, in one request, whether the approved
+   * passages are still in the papers whose text changed, then the on-device model only for the
+   * citations that need review (new ones and those whose evidence changed), unless opts.judge is
+   * false or Lunta turns out to have no model. progress(i, n, phase): "check" | "recheck" | "model".
+   * opts.recheckAll: the model for every citation. → the items, as runClaims, each with `prior`
+   * (where it stood before this check) and, after the model, `judgedAgain`.
+   */
+  function checkClaims(sites, ask, progress, stopped, store, opts) {
+    opts = opts || {};
+    var phase = function (p) { return function (i, n) { if (progress) progress(i, n, p); }; };
+    // nothing decided on this computer yet: one pass, as before
+    if (opts.judge !== false && !Object.keys(claimDecisions2()).length && !Object.keys(claimDecisions()).length) {
+      return runClaims(sites, ask, phase('check'), stopped, store, true, opts.links).then(function (items) {
+        items.forEach(function (it) { if (it.answer) { it.prior = 'new'; it.judgedAgain = true; } });
+        return items;
+      });
+    }
+    return runClaims(sites, ask, phase('check'), stopped, store, false, opts.links).then(function (items) {
+      var d2 = claimDecisions2(), list = [], seen = {}, papers = {};
+      items.forEach(function (it) {
+        var a = it.answer;
+        if (!a) return;
+        var d = d2[claimKey2(it.site.ids, a)];
+        if (!d || d.d !== 'right') return;
+        (a.results || []).forEach(function (r) {
+          var kept = (d.p || {})[paperKey(r.id)], st = r.stamp;
+          if (!kept || !st || kept.t === (st.text || '') || kept.s !== st.source || !(kept.e || []).length) return;
+          var e = kept.e.join(','), k = r.id + '|' + e;
+          if (!seen[k]) { seen[k] = []; list.push({ id: r.id, evidence: kept.e }); }
+          seen[k].push(it);
+          if (store && store[r.id] && store[r.id].m) papers[r.id] = store[r.id].m;
+        });
+      });
+      var rechecked = Promise.resolve();
+      if (list.length && !(stopped && stopped())) {
+        phase('recheck')(0, list.length);
+        rechecked = Promise.resolve().then(function () { return ask({ revalidate: list, papers: papers }); }).then(function (r) {
+          ((r && r.papers) || []).forEach(function (p, i) {
+            var q = list[i];
+            if (!q || p.id !== q.id) return;
+            var e = q.evidence.join(','), ok = (p.present || []).length === q.evidence.length && p.present.every(Boolean);
+            seen[q.id + '|' + e].forEach(function (it) { (it.recheck = it.recheck || {})[q.id] = { e: e, ok: ok }; });
+          });
+        }, function (e) { if (e && e.kind === 'offline') throw e; });
+      }
+      return rechecked.then(function () {
+        var legacy = claimDecisions();
+        items.forEach(function (it) { if (it.answer) it.prior = claimState(it, d2, legacy).state; });
+        if (opts.judge === false) return items;
+        var todo = items.filter(function (it) {
+          var a = it.answer;
+          if (!a || !(opts.recheckAll || needsReview(it.prior))) return false;
+          return (a.results || []).some(function (r) { return (r.source === 'fullText' || r.source === 'abstract') && (r.passages || []).length; });
+        });
+        var i = 0, misses = 0;
+        function next() {
+          if (i >= todo.length || (stopped && stopped())) return Promise.resolve(items);
+          var it = todo[i];
+          phase('model')(i, todo.length);
+          i++;
+          return Promise.resolve().then(function () { return ask(claimBody(it.site, store, true, opts.links)); }).then(function (a) {
+            if (!a) return;
+            it.answer = a; it.judgedAgain = true;
+            misses = a.judged ? 0 : misses + 1;
+          }, function (e) {
+            if (e && e.kind === 'offline') throw e;   // else the answer without the model stays
+          }).then(function () { return misses >= 2 ? items : next(); });   // no model in Lunta after all: the rest as they are
+        }
+        return next();
+      });
+    });
+  }
+
+  /** What the panels say while checking (checkClaims' progress). */
+  function claimProgress(i, n, phase) {
+    if (phase === 'recheck') return 'Checking whether the approved passages are still in ' + n + ' paper' + (n === 1 ? '' : 's') + '…';
+    if (phase === 'model') return 'Asking the on-device model about citation ' + (i + 1) + ' of ' + n + '…';
+    return 'Checking citation ' + (i + 1) + ' of ' + n + '…';
+  }
+
+  /**
+   * Track Current Evidence: approvals from an earlier version (no evidence kept) kept as approved,
+   * with what they rest on now. Only those shown as untracked. → how many.
+   */
+  function trackCurrentEvidence(items) {
+    var d2 = claimDecisions2(), legacy = claimDecisions(), n = 0;
+    items.forEach(function (it) {
+      if (!it.answer || claimState(it, d2, legacy).state !== 'untracked') return;
+      if (!(it.answer.results || []).some(function (r) { return r.stamp; })) return;
+      d2[claimKey2(it.site.ids, it.answer)] = { d: 'right', at: Date.now(), o: 'baseline', p: stampsOf(it.answer) };
+      n++;
+    });
+    if (n) saveClaims2(d2);
+    return n;
+  }
+
   /** The verdict's class and name: "Not found in this paper" is the model's; without one, "No matching passage". */
   function claimVerdict(r) {
     var v = r && r.verdict;
@@ -1632,17 +1878,28 @@ var LuntaCite = (function () {
     return { cls: cls[v] || 'none', name: r.verdictLabel || names[v] || 'Checked', key: v || 'noText' };
   }
 
-  /** How the citations came out: {citations, checked, papers, byVerdict: {key: n}, judged, right, dismissed, failed}. */
+  /**
+   * How the citations came out: {citations, checked, papers, byVerdict: {key: n}, judged, right,
+   * dismissed, failed, open (need review), untracked, prior: {state: n} (before this check),
+   * revisited (any decided before)}. `decisions`: the earlier version's (else this storage's).
+   */
   function claimCounts(items, decisions) {
-    decisions = decisions || {};
-    var c = { citations: items.length, checked: 0, papers: 0, byVerdict: {}, judged: false, right: 0, dismissed: 0, failed: 0 };
+    var d2 = claimDecisions2(), legacy = decisions || claimDecisions();
+    var c = { citations: items.length, checked: 0, papers: 0, byVerdict: {}, judged: false, right: 0, dismissed: 0, failed: 0,
+      open: 0, untracked: 0, prior: { right: 0, changed: 0, 'new': 0, untracked: 0, dismissed: 0 }, revisited: false };
     items.forEach(function (it) {
       if (!it.answer) { c.failed++; return; }
       c.checked++;
       if (it.answer.judged) c.judged = true;
-      var d = decisions[claimKey(it.site.ids, it.answer.claim)];
-      if (d === 'right') c.right++;
-      if (d === 'dismissed') c.dismissed++;
+      var st = claimState(it, d2, legacy).state;
+      if (st === 'right' || st === 'untracked') c.right++;
+      if (st === 'untracked') c.untracked++;
+      if (st === 'dismissed') c.dismissed++;
+      if (needsReview(st)) c.open++;
+      if (it.prior && it.prior in c.prior) {
+        c.prior[it.prior]++;
+        if (it.prior !== 'new') c.revisited = true;
+      }
       (it.answer.results || []).forEach(function (r) {
         c.papers++;
         var k = claimVerdict(r).key;
@@ -1652,7 +1909,19 @@ var LuntaCite = (function () {
     return c;
   }
 
-  /** "12 citations checked (14 papers): 7 supported, 2 partly supported, … · 3 marked Looks right". */
+  /** A manuscript checked again: "61 unchanged · 3 evidence changes · 8 new · 12 untracked" ("" the first time). */
+  function revisionSummary(c) {
+    if (!c.revisited) return '';
+    var p = c.prior, parts = [];
+    if (p.right) parts.push(p.right + ' unchanged');
+    if (p.changed) parts.push(p.changed + ' evidence change' + (p.changed === 1 ? '' : 's'));
+    if (p['new']) parts.push(p['new'] + ' new');
+    if (p.untracked) parts.push(p.untracked + ' untracked');
+    if (p.dismissed) parts.push(p.dismissed + ' dismissed before');
+    return parts.join(' · ');
+  }
+
+  /** "12 citations checked (14 papers): 7 supported, 2 partly supported, … · 3 marked Looks right", after revisionSummary when there is one. */
   function claimSummary(c) {
     var s = c.checked + ' citation' + (c.checked === 1 ? '' : 's') + ' checked';
     if (c.papers !== c.checked) s += ' (' + c.papers + ' paper' + (c.papers === 1 ? '' : 's') + ')';
@@ -1665,18 +1934,20 @@ var LuntaCite = (function () {
     if (c.right) tail.push(c.right + ' marked Looks right');
     if (c.dismissed) tail.push(c.dismissed + ' dismissed');
     if (c.failed) tail.push(c.failed + ' couldn’t be checked');
-    return s + (tail.length ? ' · ' + tail.join(', ') : '');
+    s += tail.length ? ' · ' + tail.join(', ') : '';
+    var rev = c.prior ? revisionSummary(c) : '';
+    return rev ? rev + '. ' + s : s;
   }
 
-  /** The lunta:// link's paper and words: {id, find}. */
+  /** The lunta:// link's paper, words and highlight: {id, find, highlight}. */
   function parseOpenLink(link) {
     var m = /^lunta:\/\/open\?(.*)$/.exec(String(link || ''));
     if (!m) return null;
-    var out = { id: '', find: '' };
+    var out = { id: '', find: '', highlight: '' };
     m[1].split('&').forEach(function (kv) {
       var i = kv.indexOf('='), k = i < 0 ? kv : kv.slice(0, i), v = i < 0 ? '' : kv.slice(i + 1);
       try { v = decodeURIComponent(v.replace(/\+/g, ' ')); } catch (e) {}
-      if (k === 'id') out.id = v; else if (k === 'find') out.find = v;
+      if (k === 'id') out.id = v; else if (k === 'find') out.find = v; else if (k === 'highlight') out.highlight = v;
     });
     return out.id ? out : null;
   }
@@ -1690,18 +1961,38 @@ var LuntaCite = (function () {
   }
 
   /**
-   * The results in `box`: the summary, what to know (privacy, model or not), and per citation the
-   * sentence, each paper's verdict badge, the model's reason, the quotes and passages (click: the
-   * paper at that passage in Lunta, opts.open(link)), "Looks right" / "Dismiss". opts: {open(link),
-   * onlyOpen, sort ('rank' | 'document'), changed()}. Returns {rows}.
+   * The results in `box`: the summary, Needs Review (only the citations to look at: new ones and
+   * approvals whose evidence changed) and Track Current Evidence (approvals from an earlier
+   * version), what to know (privacy, model or not), and per citation the sentence, what changed
+   * since it was approved, each paper's verdict badge, the model's reason, the quotes and passages
+   * (click: the paper at that passage in Lunta, opts.open(link)), "Looks right" / "Dismiss".
+   * opts: {open(link), onlyOpen, sort ('rank' | 'document'), changed()}. Returns {rows, counts}.
    */
   function claimsReview(doc, box, items, opts) {
     opts = opts || {};
-    var decisions = claimDecisions();
+    var d2 = claimDecisions2(), legacy = claimDecisions();
     var el = function (tag, cls, text) { var e = doc.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+    var redraw = function () { claimsReview(doc, box, items, opts); if (opts.changed) opts.changed(); };
     box.innerHTML = '';
-    var counts = claimCounts(items, decisions);
+    var counts = claimCounts(items, legacy);
     box.appendChild(el('p', 'cl-sum', claimSummary(counts) + '.'));
+    if (counts.checked) {
+      var tools = el('div', 'cl-tools');
+      var only = el('button', 'btn cl-only' + (opts.onlyOpen ? ' on' : ''), opts.onlyOpen ? 'Show All' : 'Needs Review (' + (counts.open + counts.failed) + ')');
+      only.title = opts.onlyOpen ? 'Show every citation checked' : 'Show only the citations to look at: new ones, and those marked Looks right whose evidence changed since';
+      only.onclick = function () { opts.onlyOpen = !opts.onlyOpen; claimsReview(doc, box, items, opts); };
+      tools.appendChild(only);
+      var trackable = items.filter(function (it) {
+        return it.answer && claimState(it, d2, legacy).state === 'untracked' && (it.answer.results || []).some(function (r) { return r.stamp; });
+      }).length;
+      if (trackable) {
+        var track = el('button', 'btn cl-track', 'Track Current Evidence (' + trackable + ')');
+        track.title = 'These citations were marked Looks right before Lunta kept what an approval rests on. Keep them approved and remember their papers and passages as they are now, so a later correction, switch or changed passage brings them back for review.';
+        track.onclick = function () { trackCurrentEvidence(items); redraw(); };
+        tools.appendChild(track);
+      }
+      box.appendChild(tools);
+    }
     box.appendChild(el('p', 'cl-note', CLAIM_PRINCIPLE));
     if (counts.checked && !counts.judged) {
       box.appendChild(el('p', 'cl-note', 'No on-device model in Lunta here, so the passages that share the most words with each sentence are shown, with their word overlap, for you to judge.'));
@@ -1710,14 +2001,17 @@ var LuntaCite = (function () {
     var list = items.map(function (it, i) { return { it: it, i: i }; });
     if (opts.sort !== 'document') list.sort(function (a, b) { return claimRank(a.it) - claimRank(b.it) || a.i - b.i; });
     var rows = [];
+    var CLS = { right: ' cl-right', untracked: ' cl-right cl-untracked', dismissed: ' cl-dismissed', changed: ' cl-changed' };
     list.forEach(function (x) {
       var it = x.it, a = it.answer;
-      var key = a ? claimKey(it.site.ids, a.claim) : '';
-      var state = key ? decisions[key] : null;
-      if (opts.onlyOpen && state) return;
-      var row = el('div', 'cl-item' + (state ? ' cl-' + state : ''));
+      var where = a ? claimState(it, d2, legacy) : { state: 'none', why: [] };
+      var state = where.state;
+      if (opts.onlyOpen && !needsReview(state) && state !== 'none') return;
+      var row = el('div', 'cl-item' + (CLS[state] || ''));
       row.appendChild(el('div', 'cl-cite', it.site.cite));
       row.appendChild(el('div', 'cl-s', a ? (a.claim || a.sentence) : it.site.text.slice(Math.max(0, it.site.start - 160), it.site.end)));
+      if (state === 'changed') row.appendChild(el('div', 'cl-why', 'Marked Looks right before. Since then: ' + where.why.join('; ') + '.'));
+      if (state === 'right' && it.prior === 'right' && !it.judgedAgain) row.appendChild(el('div', 'cl-rnote', 'Marked Looks right before, and its evidence is unchanged, so it wasn’t checked again.'));
       if (!a) {
         row.appendChild(el('div', 'cl-err', it.error || 'Couldn’t be checked.'));
       } else if (!(a.results || []).length) {
@@ -1761,21 +2055,23 @@ var LuntaCite = (function () {
       }
       if (a) {
         var b = el('div', 'cl-btns');
-        if (state) {
-          b.appendChild(el('span', 'cl-state', state === 'right' ? '✓ Looks right' : 'Dismissed'));
+        if (state === 'right' || state === 'untracked' || state === 'dismissed') {
+          var shown = el('span', 'cl-state', state === 'dismissed' ? 'Dismissed' : state === 'untracked' ? '✓ Looks right · evidence not tracked' : '✓ Looks right');
+          if (state === 'untracked') shown.title = 'Marked Looks right before Lunta kept what an approval rests on: a later change to its papers can’t bring it back for review. Track Current Evidence starts now.';
+          b.appendChild(shown);
           var undo = el('button', 'btn cl-undo', 'Undo');
-          undo.onclick = function () { rememberClaim(key, null); claimsReview(doc, box, items, opts); if (opts.changed) opts.changed(); };
+          undo.onclick = function () { decideClaim(it, null); redraw(); };
           b.appendChild(undo);
         } else {
           var ok = el('button', 'btn cl-ok', 'Looks right'), no = el('button', 'btn cl-no', 'Dismiss');
-          ok.onclick = function () { rememberClaim(key, 'right'); claimsReview(doc, box, items, opts); if (opts.changed) opts.changed(); };
-          no.onclick = function () { rememberClaim(key, 'dismissed'); claimsReview(doc, box, items, opts); if (opts.changed) opts.changed(); };
+          ok.onclick = function () { decideClaim(it, 'right'); redraw(); };
+          no.onclick = function () { decideClaim(it, 'dismissed'); redraw(); };
           b.appendChild(ok); b.appendChild(no);
         }
         row.appendChild(b);
       }
       box.appendChild(row);
-      rows.push({ el: row, item: it, key: key, state: state });
+      rows.push({ el: row, item: it, key: a ? claimKey2(it.site.ids, a) : '', state: state, why: where.why });
     });
     return { rows: rows, counts: counts };
   }
@@ -1933,6 +2229,50 @@ var LuntaCite = (function () {
     hitEl.appendChild(box);
   }
 
+  /** Cite from a Finding: a search hit's `findings` (the reader's highlights and notes that match, from
+   *  Lunta's /search) under the hit in `hitEl`, each with Open at Highlight (opts.open(finding, open):
+   *  the paper in Lunta at it, open as /open's body) and Cite Paper (opts.cite(h): the paper cited).
+   *  Only shown: nothing of a finding (passage, note, id) goes into the document. Returns the list's
+   *  element, or null for a hit without findings. */
+  function showFindings(doc, hitEl, h, opts) {
+    var fs = (h && Array.isArray(h.findings)) ? h.findings : [];
+    if (!fs.length) return null;
+    var el = function (tag, cls, text) { var e = doc.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+    var box = el('div', 'findings');
+    fs.forEach(function (f) {
+      var row = el('div', 'finding finding-' + (/^[a-z]+$/.test(f.color || '') ? f.color : 'yellow'));
+      if (f.quote) row.appendChild(el('div', 'fq', '“' + f.quote + '”'));
+      if (f.note) row.appendChild(el('div', 'fn', (f.quote ? 'Note: ' : '') + f.note));
+      var b = el('div', 'buttons');
+      var open = el('button', 'btn finding-open', 'Open at Highlight'), cite = el('button', 'btn finding-cite', 'Cite Paper');
+      open.type = 'button'; cite.type = 'button';
+      open.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); if (opts && opts.open) opts.open(f, findingOpen(h, f)); };
+      cite.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); if (opts && opts.cite) opts.cite(h); };
+      b.appendChild(open); b.appendChild(cite);
+      row.appendChild(b);
+      box.appendChild(row);
+    });
+    hitEl.appendChild(box);
+    return box;
+  }
+
+  /** /open's body for a finding: the highlight, and its passage's words for a Lunta that opens by words only
+   *  (Windows and Linux, and Macs from before). */
+  function findingOpen(h, f) {
+    var l = parseOpenLink(f && f.link) || { id: h && h.id, find: '', highlight: '' };
+    var words = String((f && f.quote) || '').replace(/…$/, '').split(/\s+/).slice(0, 30).join(' ').slice(0, 200).trim();
+    return { id: l.id || (h && h.id) || '', highlight: l.highlight || (f && f.id) || '', find: words };
+  }
+
+  /** Cite Paper on a finding: the paper picked (asking first for a retracted one, as togglePick does),
+   *  then `insert()`; a paper already picked is inserted with the others. */
+  function citeFinding(doc, hitEl, h, picked, done, insert) {
+    var list = function () { return typeof picked === 'function' ? picked() : picked; };
+    var has = function () { return list().some(function (p) { return p.id === h.id; }); };
+    if (has()) { done(); insert(); return; }
+    togglePick(doc, hitEl, h, picked, function () { done(); if (has()) insert(); });
+  }
+
   /** "Smith 2020; Lee 2021" for the papers picked for a citation. */
   function pickedLabel(list) {
     return list.map(function (p) {
@@ -1958,7 +2298,10 @@ var LuntaCite = (function () {
     request: request, describe: describe,
     isJournal: isJournal, isStyle: isStyle, styleName: styleName, fillStyles: fillStyles, showJournals: showJournals,
     rememberJournal: rememberJournal, hitMeta: hitMeta, pickedLabel: pickedLabel, citeWarning: citeWarning, togglePick: togglePick, useStorage: useStorage,
+    showFindings: showFindings, findingOpen: findingOpen, citeFinding: citeFinding,
     claimSites: claimSites, claimBody: claimBody, claimKey: claimKey, claimDecisions: claimDecisions, rememberClaim: rememberClaim, forgetClaims: forgetClaims, hmacSha256Hex: hmacSha256Hex, runClaims: runClaims,
+    claimKey2: claimKey2, claimDecisions2: claimDecisions2, decideClaim: decideClaim, claimState: claimState, checkClaims: checkClaims, claimProgress: claimProgress,
+    trackCurrentEvidence: trackCurrentEvidence, revisionSummary: revisionSummary,
     claimVerdict: claimVerdict, claimCounts: claimCounts, claimSummary: claimSummary, claimsReview: claimsReview, parseOpenLink: parseOpenLink,
     CLAIM_PRIVACY: CLAIM_PRIVACY, strayText: strayText, strayNote: strayNote, PLAIN_WARNING: PLAIN_WARNING, plainDone: plainDone,
     cleanLimits: cleanLimits, countText: countText, countParagraphs: countParagraphs, measure: measure, thousands: thousands,

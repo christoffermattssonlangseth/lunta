@@ -82,6 +82,9 @@ impl Library {
     /// `equation`: the LaTeX of an equation in the passage, or "".
     pub fn explanation_prompt(&self, paper: String, quote: String, start: u64, about_me: String, equation: String) -> Result<ModelPrompt> {
         let p = self.paper(paper.clone()).ok_or(CoreError::NotFound(paper.clone()))?;
+        if p.keep_from_ai {
+            return Err(crate::kept_from_ai_error());
+        }
         if quote.trim().is_empty() {
             return Err(CoreError::Invalid("select a passage to explain".into()));
         }

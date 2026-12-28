@@ -77,7 +77,11 @@ What comes across:
   are listed in the report, not attached.
 - **Highlights and underlines made in Zotero's reader** (Zotero 6 and later), with their comment and
   colour (the nearest of Lunta's four), as highlights on the PDF. Zotero's sticky notes and text boxes
-  become notes on the paper beginning "Page N:".
+  become notes on the paper beginning "Page N:". They come only from the PDF that is the paper's PDF in
+  Lunta (the one the import copied, or one byte for byte the same), since Lunta finds them by their words
+  in that file. A paper that already had another PDF in Lunta keeps it, and the highlights made in
+  Zotero's PDF wait: the report counts them and names the papers. To bring them, give the paper Zotero's
+  PDF (**Replace PDF…**) and import again.
 - **Group libraries** only with **Include group libraries**: each group's papers go into a folder named
   after the group.
 

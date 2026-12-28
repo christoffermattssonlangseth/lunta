@@ -53,8 +53,17 @@ fun InfoScreen(model: AppModel, id: String) {
     val files by produceState(emptySet<String>(), p.id, p.hasEpub, p.hasPdf) { value = model.availableFiles(p.id) }
     val hasEpub = p.hasEpub || "book.epub" in files
     val hasPdf = p.hasPdf || "paper.pdf" in files
+    // Replace PDF…: the file picked, and what replacing does to the highlights made in the PDF it has
+    var replacing by remember { mutableStateOf<Pair<ByteArray, String>?>(null) }
     val pickPdf = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let { u -> ctx.contentResolver.openInputStream(u)?.let { model.attachPdf(p.id, it) } }
+        val u = uri ?: return@rememberLauncherForActivityResult
+        if (!hasPdf) {
+            ctx.contentResolver.openInputStream(u)?.let { model.attachPdf(p.id, it) }
+        } else scope.launch {
+            val data = model.readBytes(ctx.contentResolver, u)
+            if (data == null) model.error = "Couldn't read that PDF."
+            else replacing = data to model.pdfReplaceWarning(p.id, data)
+        }
     }
     val folders = model.collections.filter { it.id in p.collections }
 
@@ -254,6 +263,15 @@ fun InfoScreen(model: AppModel, id: String) {
         confirmButton = { TextButton({ remaking = false; model.makeReadingView(p.id, again = true) }) { Text("Remake") } },
         dismissButton = { TextButton({ remaking = false }) { Text("Cancel") } },
     )
+    replacing?.let { (data, warning) ->
+        AlertDialog(
+            onDismissRequest = { replacing = null },
+            title = { Text("Replace the PDF of “${p.meta.title}”?") },
+            text = { Text(warning) },
+            confirmButton = { TextButton({ replacing = null; model.attachPdf(p.id, data.inputStream()) }) { Text("Replace PDF") } },
+            dismissButton = { TextButton({ replacing = null }) { Text("Cancel") } },
+        )
+    }
     if (deleting) AlertDialog(
         onDismissRequest = { deleting = false },
         title = { Text("Move to Recently Deleted?") },

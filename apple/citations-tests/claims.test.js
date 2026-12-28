@@ -93,8 +93,8 @@ test('verdicts, counts and the summary line', () => {
 });
 
 test('the lunta:// link to a passage', () => {
-  assert.deepEqual(C.parseOpenLink('lunta://open?id=p-1&find=chronic%20active%20lesions'), { id: 'p-1', find: 'chronic active lesions' });
-  assert.deepEqual(C.parseOpenLink('lunta://open?id=p-1'), { id: 'p-1', find: '' });
+  assert.deepEqual(C.parseOpenLink('lunta://open?id=p-1&find=chronic%20active%20lesions'), { id: 'p-1', find: 'chronic active lesions', highlight: '' });
+  assert.deepEqual(C.parseOpenLink('lunta://open?id=p-1'), { id: 'p-1', find: '', highlight: '' });
   assert.equal(C.parseOpenLink('https://evil.example/?id=x'), null);
 });
 
@@ -131,12 +131,13 @@ test('the results list: badges, quotes and passages open the paper, Looks right 
   // Looks right: remembered, the row redrawn with Undo
   byClass(box, 'cl-ok').find((b) => b.tag === 'button').onclick();
   assert.equal(changes, 1);
-  assert.equal(C.claimDecisions()[C.claimKey(['p2'], 'Old lesions.')], 'right');
+  assert.equal(C.claimDecisions2()[C.claimKey2(['p2'], items[1].answer)].d, 'right');
+  assert.equal(C.claimState(items[1]).state, 'untracked');   // an answer without Lunta's stamps (an older Lunta)
   assert.match(text(box), /✓ Looks right/);
   assert.match(text(box), /1 marked Looks right/);
   // Dismiss the other: its results are folded away
   byClass(box, 'cl-no')[0].onclick();
-  assert.equal(C.claimDecisions()[C.claimKey(['p1'], 'Rims have iron.')], 'dismissed');
+  assert.equal(C.claimDecisions2()[C.claimKey2(['p1'], items[0].answer)].d, 'dismissed');
   assert.equal(byClass(box, 'cl-badge').length, 1);
   // only those not decided
   C.claimsReview(doc, box, items, { onlyOpen: true });
@@ -144,7 +145,7 @@ test('the results list: badges, quotes and passages open the paper, Looks right 
   // Undo
   C.claimsReview(doc, box, items, {});
   byClass(box, 'cl-undo')[0].onclick();
-  assert.equal(Object.keys(C.claimDecisions()).length, 1);
+  assert.equal(Object.keys(C.claimDecisions2()).length, 1);
   C.useStorage(null);
 });
 

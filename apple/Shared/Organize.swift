@@ -254,6 +254,7 @@ struct OrganizeView: View {
                             ids.allSatisfy { model.paper($0)?.tags.contains(t) == true }
                         } toggle: { t, on in model.setTag(ids, t, on, undo: undo) }
                     }
+                    VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Image(systemName: "tag").foregroundStyle(.secondary)
                         TextField("New tag", text: $newTag)
@@ -263,6 +264,9 @@ struct OrganizeView: View {
                             .autocorrectionDisabled()
                             .onSubmit(addTag)
                         Button("Add", action: addTag).disabled(newTag.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                    // the user's tags on papers like this one (Categorize.swift)
+                    if ids.count == 1, let id = ids.first { SuggestedTags(paperID: id) }
                     }
                 } header: { Text("Tags") }
             }

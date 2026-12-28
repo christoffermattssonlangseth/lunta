@@ -110,6 +110,15 @@ function search(q) {
       el.querySelector('.m').textContent = LuntaCite.hitMeta(h);
       // a retracted paper (or one with an expression of concern) is picked only once the writer says so
       el.onclick = function () { LuntaCite.togglePick(document, el, h, function () { return picked; }, renderPicked); };
+      // the reader's highlights and notes that match (Cite from a Finding): shown, never inserted
+      LuntaCite.showFindings(document, el, h, {
+        open: function (f, body) { api('/open', body, 8000).catch(showError); },
+        cite: function () {
+          LuntaCite.citeFinding(document, el, h, function () { return picked; }, renderPicked, function () {
+            if (!$('insert').disabled) insert();
+          });
+        }
+      });
       $('results').appendChild(el);
     });
     renderPicked();
@@ -342,9 +351,9 @@ function checkCitations() {
     if (!sites.length) { status('This document has no Lunta citations to check.'); return; }
     $('claimsBox').hidden = false; $('clstop').hidden = false;
     $('cllist').textContent = LuntaCite.CLAIM_PRIVACY;
-    return LuntaCite.runClaims(sites, function (body) { return api('/claims', body, 180000); },
-      function (i, n) { status('Checking citation ' + (i + 1) + ' of ' + n + '…'); },
-      function () { return stopChecking; }, x[1].papers, true, x[1].links || {}).then(function (items) {
+    return LuntaCite.checkClaims(sites, function (body) { return api('/claims', body, 180000); },
+      function (i, n, phase) { status(LuntaCite.claimProgress(i, n, phase)); },
+      function () { return stopChecking; }, x[1].papers, { links: x[1].links || {} }).then(function (items) {
       claimItems = items;
       showClaims();
       status(LuntaCite.claimSummary(LuntaCite.claimCounts(items, LuntaCite.claimDecisions())) + (stopChecking ? ' (stopped).' : '.'));

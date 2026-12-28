@@ -25,6 +25,7 @@ struct AdaptiveLibrary: View {
         .outlineSheet()   // Outline from Highlights (Outline.swift)
         .figuresSheet()   // Figures and Find by Figure (FigureSearch.swift)
         .missingPapersSheet()   // a folder's Find Missing Papers… (ConnectedPapers.swift)
+        .categorizeSheet()   // Organize…: groups to tag or file, an agent's proposal (Categorize.swift)
         .selectedPublicationsSheet()   // Selected Publications (SelectedPublications.swift)
     }
 }

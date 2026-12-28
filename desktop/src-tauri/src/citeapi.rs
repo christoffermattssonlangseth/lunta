@@ -5,7 +5,9 @@
 //!
 //!   GET  /cite/status                       → {ok, papers, api}
 //!   GET  /cite/search?q=…[&limit=n]         → [item]  (item: id, title, authors, families, year, journal, doi, meta;
-//!                                                       retracted, concern, notice when the checks found one)
+//!                                                       retracted, concern, notice when the checks found one;
+//!                                                       findings: [{id, kind, quote, note, color, link}], the
+//!                                                       reader's highlights and notes that match)
 //!   POST /cite/bibliography {style, ids, papers?, decisions?}
 //!        → {entries: [item + entry]}; each id resolved with the details the document keeps
 //!          (`papers[id]`) by lunta_core::docsource: the library's paper ({libraryId} when found
@@ -21,7 +23,7 @@
 //!   POST /cite/placeholders {texts: [text], latex?}
 //!        → {placeholders: [[{start, end, text, kind, cites: [cite]}]]} (UTF-16 offsets; cite:
 //!          text, surnames, etAl, year, hints, key)
-//!   POST /cite/suggest {cite} | {query}, external? (default true)
+//!   POST /cite/suggest {cite} | {query}, external? (default false: the library only; true sends the cite to Crossref/OpenAlex)
 //!        → {candidates: [item + {source, confidence, exact, inLibrary, citeKey}], exact, note};
 //!          a candidate from outside the library has id "" and its details in meta
 //!   POST /cite/add {meta} → item + {added}: a paper the writer confirmed, added (or the library's)
@@ -33,7 +35,8 @@
 //!        → {claim, sentence, context, judged, note, privacy, results: [{id, libraryId?, title, label,
 //!          source, verdict, verdictLabel, byModel, reason, note, evidence, passages}]}: Qwen3 on this
 //!          computer when downloaded (claims.rs sets the hook), else the passages and their word overlap
-//!   POST /cite/open {id, find?} → {ok}: the paper shown, found at those words
+//!   POST /cite/open {id, find?, highlight?} → {ok}: the paper shown, found at those words (here a
+//!        highlight is found by its words, which the add-ins send as `find` too)
 
 use lunta_core::model::{Paper, PaperFilter, PaperMeta, SortKey};
 use lunta_core::{placeholders, Library};
@@ -57,9 +60,17 @@ pub(crate) fn route(lib: &Library, cache_dir: &str, method: &str, path: &str, qu
             if text.is_empty() {
                 return (200, json!([]));
             }
-            // a pasted DOI, the search's hits, and the software versions kept with them
-            let papers = lib.search_citable(text, limit);
-            (200, Value::Array(papers.iter().take(limit as usize + 10).map(|p| with_notice(lib, item(p), &p.id)).collect()))
+            // a pasted DOI, the search's hits, and the software versions kept with them, each with
+            // the reader's highlights and notes that match; then papers found by those alone
+            let hits = lib.search_citable_findings(text, limit, 3);
+            (200, Value::Array(hits.iter().take(limit as usize + 20).map(|h| {
+                let mut d = with_notice(lib, item(&h.paper), &h.paper.id);
+                if !h.findings.is_empty() {
+                    d["findings"] = Value::Array(h.findings.iter().map(|f| json!({"id": f.annotation_id, "kind": f.kind, "quote": f.quote,
+                        "note": f.note, "color": f.color, "link": f.link})).collect());
+                }
+                d
+            }).collect()))
         }
         // the document's sources resolved as everywhere else (core/src/docsource.rs)
         ("POST", "/cite/bibliography") => lib.cite_bibliography_answer(&String::from_utf8_lossy(body)),
@@ -83,7 +94,8 @@ pub(crate) fn route(lib: &Library, cache_dir: &str, method: &str, path: &str, qu
         }
         ("POST", "/cite/suggest") => {
             let Some(j) = object(body) else { return error(400, "Expected {cite} or {query}.") };
-            let external = j.get("external").and_then(Value::as_bool).unwrap_or(true);
+            // the library only, unless the writer allowed more (it sends the citation text)
+            let external = j.get("external").and_then(Value::as_bool).unwrap_or(false);
             let found = if let Some(c) = j.get("cite").and_then(Value::as_object) {
                 lib.suggest_citation(cite_of(c), external)
             } else if let Some(q) = j.get("query").and_then(Value::as_str) {
@@ -346,6 +358,10 @@ mod tests {
         assert_eq!((j["candidates"][0]["id"].clone(), j["exact"].clone(), j["candidates"][0]["inLibrary"].clone()), (json!(p.id), json!(true), json!(true)));
         let (_, j) = call("/cite/suggest", json!({"query": "islet", "external": false}));
         assert_eq!(j["candidates"][0]["id"], json!(p.id));
+        // without the writer's OK (no "external"), a cite the library doesn't have isn't sent anywhere
+        let (st, j) = call("/cite/suggest", json!({"cite": {"text": "Smith 2019", "surnames": ["Smith"], "year": "2019", "hints": ["grid", "cells"]}}));
+        assert_eq!((st, j["candidates"].clone()), (200, json!([])), "{j}");
+        assert!(!j["note"].as_str().unwrap_or("").contains("Crossref"), "{j}");
         assert_eq!(call("/cite/suggest", json!({})).0, 400);
         // a paper the library has is not added again
         let (st, j) = call("/cite/add", json!({"meta": {"title": "Alpha cells in the islet", "doi": "10.1234/ALPHA"}}));

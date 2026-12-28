@@ -85,7 +85,7 @@ class Updater(private val app: Application, private val settings: Settings, priv
         scope.launch {
             try {
                 val apk = withContext(Dispatchers.IO) { fetchApk(r) }
-                withContext(Dispatchers.IO) { checkApk(apk) }
+                withContext(Dispatchers.IO) { checkApk(apk, r) }
                 downloaded = apk
                 install()
             } catch (e: Exception) {
@@ -123,20 +123,44 @@ class Updater(private val app: Application, private val settings: Settings, priv
         )
     }
 
-    private fun connect(url: String): HttpURLConnection =
-        (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 30_000
-            instanceFollowRedirects = true   // the APK is served from GitHub's download host
-            setRequestProperty("User-Agent", "Lunta-Android/$current")
+    /**
+     * Opens [url], following GitHub's redirects by hand so that each hop must be one of GitHub's
+     * release hosts (Releases.isReleaseHost); answers with the connection to the last one.
+     */
+    private fun connect(url: String, accept: String? = null): HttpURLConnection {
+        var next = url
+        repeat(MAX_REDIRECTS + 1) {
+            if (!Releases.isReleaseHost(next)) throw Exception("refused to download from ${hostOf(next)}")
+            val c = (URL(next).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                instanceFollowRedirects = false   // followed here, host by host
+                setRequestProperty("User-Agent", "Lunta-Android/$current")
+                if (accept != null) setRequestProperty("Accept", accept)
+            }
+            val code = c.responseCode
+            if (code !in 300..399) return c
+            val location = c.getHeaderField("Location")
+            c.disconnect()
+            if (location.isNullOrBlank()) throw Exception("GitHub answered $code without a new address")
+            next = URL(URL(next), location).toString()
         }
+        throw Exception("too many redirects")
+    }
+
+    private fun hostOf(url: String): String =
+        try { URL(url).host.ifEmpty { url } } catch (e: Exception) { "an address that isn't GitHub" }
 
     private fun fetchLatest(): Release? {
-        val c = connect(Releases.LATEST)
-        c.setRequestProperty("Accept", "application/vnd.github+json")
+        val c = connect(Releases.LATEST, accept = "application/vnd.github+json")
         try {
             return when (c.responseCode) {
-                200 -> Releases.parse(c.inputStream.bufferedReader().use { it.readText() })
+                200 -> {
+                    if (c.contentLengthLong > Releases.MAX_JSON_BYTES) throw Exception("GitHub's answer was too large")
+                    val bytes = c.inputStream.use { it.readNBytesCapped(Releases.MAX_JSON_BYTES) }
+                        ?: throw Exception("GitHub's answer was too large")
+                    Releases.parse(String(bytes, Charsets.UTF_8))
+                }
                 404 -> null   // no release yet
                 else -> throw Exception("GitHub answered ${c.responseCode}")
             }
@@ -153,6 +177,10 @@ class Updater(private val app: Application, private val settings: Settings, priv
         val c = connect(r.apkUrl)
         try {
             if (c.responseCode != 200) throw Exception("GitHub answered ${c.responseCode}")
+            if (c.contentLengthLong > Releases.MAX_APK_BYTES) throw Exception("the download is larger than Lunta can be")
+            if (r.apkSize > 0 && c.contentLengthLong > 0 && c.contentLengthLong != r.apkSize) {
+                throw Exception("the download isn't the size GitHub lists for it")
+            }
             val total = c.contentLengthLong.takeIf { it > 0 } ?: r.apkSize
             c.inputStream.use { input ->
                 part.outputStream().use { output ->
@@ -162,8 +190,9 @@ class Updater(private val app: Application, private val settings: Settings, priv
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
-                        output.write(buf, 0, n)
                         done += n
+                        if (done > Releases.MAX_APK_BYTES) throw Exception("the download is larger than Lunta can be")
+                        output.write(buf, 0, n)
                         if (total > 0) {
                             val pct = (done * 100 / total).toInt()
                             if (pct != shown) { shown = pct; scope.launch { progress = pct / 100f } }
@@ -172,6 +201,9 @@ class Updater(private val app: Application, private val settings: Settings, priv
                 }
             }
             if (r.apkSize > 0 && part.length() != r.apkSize) throw Exception("the download was incomplete")
+        } catch (e: Exception) {
+            part.delete()
+            throw e
         } finally {
             c.disconnect()
         }
@@ -179,26 +211,37 @@ class Updater(private val app: Application, private val settings: Settings, priv
         return out
     }
 
-    /** The APK must be Lunta, signed with the key this copy was signed with (else Android refuses it anyway). */
+    /**
+     * The APK must be Lunta, signed with the key this copy was signed with, newer than this copy
+     * (by version code) and the version the release says it is. Android refuses another key at
+     * install anyway; this says so before handing it over, on every Android version Lunta runs on.
+     */
     @Suppress("DEPRECATION")
-    private fun checkApk(apk: File) {
+    private fun checkApk(apk: File, r: Release) {
         val pm = app.packageManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val flags = PackageManager.GET_SIGNING_CERTIFICATES
-            val archive = pm.getPackageArchiveInfo(apk.path, flags) ?: throw Exception("the file isn't an Android app")
-            if (archive.packageName != app.packageName) throw Exception("the file isn't Lunta")
-            val theirs = archive.signingInfo?.apkContentsSigners?.toSet().orEmpty()
-            val mine = pm.getPackageInfo(app.packageName, flags).signingInfo?.apkContentsSigners?.toSet().orEmpty()
-            if (theirs.isEmpty() || theirs != mine) {
-                throw Exception("it is signed with another key than this copy of Lunta" + if (BuildConfig.DEBUG) " (this is a development build)" else "")
-            }
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) PackageManager.GET_SIGNING_CERTIFICATES
+            else PackageManager.GET_SIGNATURES
+        val archive = pm.getPackageArchiveInfo(apk.path, flags) ?: throw Exception("the file isn't an Android app")
+        if (archive.packageName != app.packageName) throw Exception("the file isn't Lunta")
+        val installed = pm.getPackageInfo(app.packageName, flags)
+        val same = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val theirs = archive.signingInfo?.apkContentsSigners.orEmpty().toList()
+            val mine = installed.signingInfo?.apkContentsSigners.orEmpty().toList()
+            Releases.sameSigners(theirs, mine)
         } else {
-            val archive = pm.getPackageArchiveInfo(apk.path, 0) ?: throw Exception("the file isn't an Android app")
-            if (archive.packageName != app.packageName) throw Exception("the file isn't Lunta")
+            Releases.sameSigners(archive.signatures.orEmpty().toList(), installed.signatures.orEmpty().toList())
         }
+        if (!same) {
+            throw Exception("it is signed with another key than this copy of Lunta" + if (BuildConfig.DEBUG) " (this is a development build)" else "")
+        }
+        val code = { p: android.content.pm.PackageInfo ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) p.longVersionCode else p.versionCode.toLong()
+        }
+        Releases.versionProblem(code(installed), code(archive), archive.versionName, r)?.let { throw Exception(it) }
     }
 
     companion object {
         const val DAY = 24L * 60 * 60 * 1000
+        const val MAX_REDIRECTS = 5
     }
 }

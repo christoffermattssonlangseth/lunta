@@ -14,6 +14,14 @@ input[type=search] { width: 100%; box-sizing: border-box; padding: 7px 9px; bord
 .cite-warn { margin-top: 6px; padding: 7px 8px; border-radius: 7px; border: 1px solid #c0392b66; background: #c0392b12; cursor: default; }
 .cite-warn-t { font-weight: 600; color: #c0392b; font-size: 12px; }
 .cite-warn-n { font-size: 11.5px; opacity: .75; margin-top: 2px; }
+/* Cite from a Finding: the reader's highlights and notes that match, under their paper (common.js showFindings) */
+.findings { margin-top: 5px; cursor: default; }
+.finding { border-left: 3px solid #e6c229; padding: 3px 0 3px 8px; margin-top: 5px; font-size: 12px; }
+.finding-green { border-left-color: #4caf50; } .finding-blue { border-left-color: #4a90d9; } .finding-pink { border-left-color: #e0679b; }
+.finding .fq { line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.finding .fn { color: #888; font-style: italic; margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.finding .buttons { margin-top: 4px; }
+.finding button { flex: 0 0 auto; padding: 3px 8px; font-size: 11.5px; }
 .picked { margin: 8px 0; color: #888; font-size: 12px; min-height: 1em; }
 .buttons { display: flex; gap: 6px; margin-top: 6px; }
 button { flex: 1; padding: 7px; border-radius: 7px; border: 1px solid #9996; background: transparent; cursor: pointer; }
@@ -106,3 +114,9 @@ a.cl-p:hover { background: #8881; }
 .cl-btns .btn { flex: 0 0 auto; font-size: 11.5px; padding: 3px 8px; }
 .cl-state { font-size: 11.5px; color: #2e7d4f; }
 .cl-dismissed .cl-state { color: inherit; opacity: .7; }
+.cl-tools { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0; }
+.cl-tools .btn { flex: 0 0 auto; font-size: 11.5px; padding: 3px 8px; }
+.cl-tools .btn.on { background: var(--teal, #2a6478); color: #fff; }
+.cl-item.cl-changed { border-left: 3px solid #c77c12; padding-left: 6px; }
+.cl-why { font-size: 11.5px; color: #8a5208; margin: 2px 0 4px; }
+.cl-untracked .cl-state { color: inherit; opacity: .75; }

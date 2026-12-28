@@ -299,6 +299,9 @@ impl Library {
     /// question (from `text`, else its fulltext.txt, else just the abstract) and the user's highlights.
     pub fn ask_paper_prompt(&self, id: String, question: String, history: Vec<ChatTurn>, text: Option<String>) -> CoreResult<AskPrompt> {
         let paper = self.paper(id.clone()).ok_or_else(|| crate::model::CoreError::NotFound(id.clone()))?;
+        if paper.keep_from_ai {
+            return Err(crate::kept_from_ai_error());
+        }
         let text = match text.filter(|t| !t.trim().is_empty()) {
             Some(t) => t,
             None => self
@@ -312,7 +315,8 @@ impl Library {
 
     /// What to give the model for a question about the library: the papers a search for it finds.
     pub fn ask_library_prompt(&self, question: String, history: Vec<ChatTurn>) -> AskPrompt {
-        let papers = self.papers(crate::model::PaperFilter::default(), crate::model::SortKey::Added);
+        // the papers kept away from AI aren't given to the model, nor counted for it
+        let papers: Vec<_> = self.papers(crate::model::PaperFilter::default(), crate::model::SortKey::Added).into_iter().filter(|p| !p.keep_from_ai).collect();
         let facts = LibraryFacts {
             all: papers.len(),
             unread: papers.iter().filter(|p| !p.read).count(),
@@ -321,7 +325,7 @@ impl Library {
             collections: self.collections().into_iter().map(|c| c.name).collect(),
         };
         let search = |q: &str, n: u32| -> Vec<(crate::model::Paper, String)> {
-            self.search(q.to_string(), n).unwrap_or_default().into_iter().map(|h| (h.paper, h.snippet)).collect()
+            self.search(q.to_string(), n).unwrap_or_default().into_iter().filter(|h| !h.paper.keep_from_ai).map(|h| (h.paper, h.snippet)).collect()
         };
         // "what did I read last" has no search words: the latest papers then
         let mut found = ask::search_for(&search, &question, 8);

@@ -1876,7 +1876,41 @@ fn old_continuous_views_are_made_again_with_lazy_images() {
     std::fs::write(&book.combined, "<html><body class=\"continuous\">\n<p>old</p></body></html>").unwrap();
     let again = epub::combine(&book.chapters).unwrap();
     let t = std::fs::read_to_string(again).unwrap();
-    assert!(t.contains("data-lunta-view=\"2\"") && t.contains("loading=\"lazy\"") && !t.contains("old"), "{t}");
+    assert!(t.contains("data-lunta-view=\"3\"") && t.contains("loading=\"lazy\"") && !t.contains("old"), "{t}");
+}
+
+/// A reading view loads nothing from the web (an imported book's images on the web aren't
+/// fetched): its policy comes first in <head>, in the continuous page and in every part, and a view
+/// made before it (mark 2) is made again.
+#[test]
+fn reading_views_load_nothing_from_the_web() {
+    let book = sample_book(&[
+        ("ch01.xhtml", "<p>One <img src=\"https://tracker.example/a.png\"/></p>"),
+        ("ch02.xhtml", "<p>Two</p>"),
+        ("ch03.xhtml", "<p>Three</p>"),
+        ("ch04.xhtml", "<p>Four</p>"),
+    ]);
+    let meta = format!("<meta http-equiv=\"Content-Security-Policy\" content=\"{}\"/>", epub::NO_REMOTE);
+    let t = std::fs::read_to_string(&book.combined).unwrap();
+    assert!(t.contains(&format!("<head>{meta}<meta charset=")), "{t}");
+    for d in ["img-src 'self' data: blob:", "media-src 'self'", "font-src 'self'", "style-src 'self' 'unsafe-inline'", "frame-src 'none'"] {
+        assert!(epub::NO_REMOTE.contains(d), "{d}");
+    }
+    assert!(!epub::NO_REMOTE.contains("script-src"), "scripts are each reader's own policy");
+    // the page's text is unchanged (highlights and positions)
+    assert!(crate::highlight::dom_text(&t).contains("One"));
+    for part in epub::reading_parts(&book, true).unwrap().parts {
+        let p = std::fs::read_to_string(&part.path).unwrap();
+        assert!(p.contains(&format!("<head>{meta}")), "{p}");
+    }
+    // a view of 1.4.3's (mark 2): made again, with the policy
+    std::fs::write(&book.combined, "<html><head></head><body class=\"continuous\" data-lunta-view=\"2\">\n<p>old</p></body></html>").unwrap();
+    let again = std::fs::read_to_string(epub::combine(&book.chapters).unwrap()).unwrap();
+    assert!(again.contains(&meta) && !again.contains("old"), "{again}");
+    // heads written in other ways
+    assert_eq!(epub::with_no_remote("<html><HEAD lang=\"en\"><title>t</title></HEAD>"), format!("<html><HEAD lang=\"en\">{meta}<title>t</title></HEAD>"));
+    assert_eq!(epub::with_no_remote("<html><head/>"), format!("<html><head>{meta}</head>"));
+    assert_eq!(epub::with_no_remote("<html xmlns=\"x\"><header>"), format!("<html xmlns=\"x\"><head>{meta}</head><header>"));
 }
 
 #[test]
@@ -2859,6 +2893,7 @@ fn an_append_after_a_cut_short_last_record_starts_a_new_line() {
     assert!(phone.paper(second.id.clone()).is_some() && phone.paper(third.id).is_some());
     assert_eq!(phone.log_problems().len(), 1);
 }
+
 // ---- Keep Away from AI ----
 
 #[test]
@@ -2878,6 +2913,21 @@ fn keep_away_from_ai_syncs_and_hides_the_paper_from_agents() {
     mac.set_keep_from_ai(secret.id.clone(), true).unwrap();
     mac.set_keep_from_ai(secret.id.clone(), true).unwrap(); // already so: nothing written
     mac.set_keep_from_ai("not-a-paper".into(), true).unwrap();
+
+    // no model is given any of it, on this device or online
+    let msg = kept_from_ai_message();
+    let e = mac.explanation_prompt(secret.id.clone(), "grow at the rim".into(), 0, String::new(), String::new()).unwrap_err();
+    assert_eq!(e.to_string(), msg);
+    assert_eq!(mac.summary_prompt(secret.id.clone(), String::new(), String::new(), 0).unwrap_err().to_string(), msg);
+    let both = vec![secret.id.clone(), other.id.clone()];
+    let o = mac.outline_prompt(both.clone(), String::new(), 40);
+    assert!(!o.prompt.contains("ask the authors") && !o.prompt.contains("grow at the rim"), "{}", o.prompt);
+    let plan = mac.summary_plan(both.clone(), String::new(), crate::outline::summary::SummaryLength::Short, crate::outline::summary::SummaryStyle::Prose, 25, 6);
+    assert!(plan.sources.is_empty(), "only the locked paper has highlights");
+    let t = mac.tidy_topic_prompt(60);
+    assert!(!t.prompt.contains("manuscript under review") && !t.ids.contains(&secret.id), "{}", t.prompt);
+    // the outline without a model still lists its highlights (the user's own view)
+    assert_eq!(mac.outline_from_highlights(both, String::new(), None, None).items, 1);
 
     // on another device: the same paper, marked, and nothing else changed
     let phone = open(&root, "phone");
@@ -2912,4 +2962,56 @@ fn keep_away_from_ai_syncs_and_hides_the_paper_from_agents() {
     assert_eq!(agent.annotations(secret.id.clone()).len(), 1);
     let ops = std::fs::read_to_string(root.join("ops/mac.jsonl")).unwrap();
     assert_eq!(ops.matches("\"op\":\"set_keep_from_ai\"").count(), 2, "{ops}");
+}
+
+#[test]
+fn citation_search_shows_the_readers_findings() {
+    let root = tmp().join("lib");
+    let lib = open(&root, "mac");
+    let mark = |paper: &str, kind: AnnotationKind, color: &str, quote: &str, note: &str| {
+        lib.save_annotation(Annotation {
+            id: String::new(), paper_id: paper.into(), kind, color: color.into(), location: "epub".into(), position: "0".into(),
+            quote: quote.into(), prefix: String::new(), suffix: String::new(), note: note.into(), created: 0, modified: 0, spans: String::new(),
+        }).unwrap()
+    };
+    let a = lib.add_paper(PaperMeta { title: "Microglia and remyelination".into(), doi: "10.1/a".into(), ..Default::default() }, None, None, None).unwrap();
+    let b = lib.add_paper(PaperMeta { title: "Oligodendrocyte precursors".into(), doi: "10.1/b".into(), ..Default::default() }, None, None, None).unwrap();
+    let c = lib.add_paper(PaperMeta { title: "Unrelated".into(), doi: "10.1/c".into(), ..Default::default() }, None, None, None).unwrap();
+    let h1 = mark(&a.id, AnnotationKind::Highlight, "yellow", "Microglia   cleared myelin debris before remyelination.", "");
+    let n1 = mark(&b.id, AnnotationKind::Note, "green", "Depleting microglia slowed remyelination", "Use for the grant, aim 2");
+    mark(&b.id, AnnotationKind::Explanation, "Qwen3 4B", "microglia remyelination", "A model's words");
+    mark(&b.id, AnnotationKind::Note, "agent", "", "microglia remyelination, from an agent");
+    mark(&c.id, AnnotationKind::Highlight, "pink", "Nothing to see here", "");
+
+    let hits = lib.search_citable_findings("microglia remyelination".into(), 10, 3);
+    let ids: Vec<&str> = hits.iter().map(|h| h.paper.id.as_str()).collect();
+    assert!(ids.contains(&a.id.as_str()) && ids.contains(&b.id.as_str()) && !ids.contains(&c.id.as_str()), "{ids:?}");
+    let of = |id: &str| hits.iter().find(|h| h.paper.id == id).unwrap().findings.clone();
+    let fa = of(&a.id);
+    assert_eq!(fa.len(), 1);
+    assert_eq!((fa[0].kind.as_str(), fa[0].quote.as_str()), ("highlight", "Microglia cleared myelin debris before remyelination."));
+    assert_eq!(fa[0].link, format!("lunta://open?id={}&highlight={}", a.id, h1.id));
+    // the reader's own note only: no explanation, no agent's note
+    let fb = of(&b.id);
+    assert_eq!(fb.len(), 1);
+    assert_eq!((fb[0].annotation_id.as_str(), fb[0].note.as_str(), fb[0].color.as_str()), (n1.id.as_str(), "Use for the grant, aim 2", "green"));
+
+    // a paper the search itself left out (here by the limit) still comes with its findings
+    let one = lib.search_citable_findings("microglia remyelination".into(), 1, 3);
+    assert_eq!(one.len(), 2);
+    assert!(one.iter().all(|h| h.findings.len() == 1));
+    // per paper at most `per_paper`, newest first
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    mark(&a.id, AnnotationKind::Underline, "blue", "Remyelination failed without microglia", "");
+    let two = lib.search_citable_findings("microglia remyelination".into(), 10, 1);
+    let fa = &two.iter().find(|h| h.paper.id == a.id).unwrap().findings;
+    assert_eq!((fa.len(), fa[0].kind.as_str()), (1, "underline"));
+    // long passages are shortened; papers in Recently Deleted are left out
+    let long = format!("microglia remyelination {}", "word ".repeat(300));
+    mark(&c.id, AnnotationKind::Highlight, "pink", &long, "");
+    let fc = lib.search_citable_findings("microglia remyelination".into(), 10, 3).into_iter().find(|h| h.paper.id == c.id).unwrap().findings;
+    assert!(fc[0].quote.chars().count() <= 601 && fc[0].quote.ends_with('…'));
+    lib.delete_paper(b.id.clone()).unwrap();
+    assert!(!lib.search_citable_findings("microglia remyelination".into(), 10, 3).iter().any(|h| h.paper.id == b.id));
+    assert!(lib.search_citable_findings("  ".into(), 10, 3).is_empty());
 }
