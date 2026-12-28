@@ -21,7 +21,7 @@
 //!   POST /cite/placeholders {texts: [text], latex?}
 //!        → {placeholders: [[{start, end, text, kind, cites: [cite]}]]} (UTF-16 offsets; cite:
 //!          text, surnames, etAl, year, hints, key)
-//!   POST /cite/suggest {cite} | {query}, external? (default true)
+//!   POST /cite/suggest {cite} | {query}, external? (default false: the library only; true sends the cite to Crossref/OpenAlex)
 //!        → {candidates: [item + {source, confidence, exact, inLibrary, citeKey}], exact, note};
 //!          a candidate from outside the library has id "" and its details in meta
 //!   POST /cite/add {meta} → item + {added}: a paper the writer confirmed, added (or the library's)
@@ -174,7 +174,8 @@ pub(crate) fn route(lib: &Library, cache_dir: &str, method: &str, path: &str, qu
         }
         ("POST", "/cite/suggest") => {
             let Some(j) = object(body) else { return error(400, "Expected {cite} or {query}.") };
-            let external = j.get("external").and_then(Value::as_bool).unwrap_or(true);
+            // the library only, unless the writer allowed more (it sends the citation text)
+            let external = j.get("external").and_then(Value::as_bool).unwrap_or(false);
             let found = if let Some(c) = j.get("cite").and_then(Value::as_object) {
                 lib.suggest_citation(cite_of(c), external)
             } else if let Some(q) = j.get("query").and_then(Value::as_str) {
@@ -456,6 +457,10 @@ mod tests {
         assert_eq!((j["candidates"][0]["id"].clone(), j["exact"].clone(), j["candidates"][0]["inLibrary"].clone()), (json!(p.id), json!(true), json!(true)));
         let (_, j) = call("/cite/suggest", json!({"query": "islet", "external": false}));
         assert_eq!(j["candidates"][0]["id"], json!(p.id));
+        // without the writer's OK (no "external"), a cite the library doesn't have isn't sent anywhere
+        let (st, j) = call("/cite/suggest", json!({"cite": {"text": "Smith 2019", "surnames": ["Smith"], "year": "2019", "hints": ["grid", "cells"]}}));
+        assert_eq!((st, j["candidates"].clone()), (200, json!([])), "{j}");
+        assert!(!j["note"].as_str().unwrap_or("").contains("Crossref"), "{j}");
         assert_eq!(call("/cite/suggest", json!({})).0, 400);
         // a paper the library has is not added again
         let (st, j) = call("/cite/add", json!({"meta": {"title": "Alpha cells in the islet", "doi": "10.1234/ALPHA"}}));

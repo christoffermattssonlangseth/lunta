@@ -18,6 +18,7 @@ export interface DriveStatus {
   needs_sign_in: boolean; full_access: boolean;
   download_on_open: boolean; pending_uploads: number; pending_downloads: number; not_downloaded: number;
   here_bytes: number; drive_only_bytes: number; progress: string | null; dev_remote: string | null;
+  tokens_in_file: boolean;
 }
 
 export const driveApi = {
@@ -254,6 +255,8 @@ export async function storageDialog() {
       h('p' + (sum.error ? '.cite-problem' : '.hint'), { text: sum.text }),
       s.dev_remote ? h('p.hint', { text: `Test mode: the folder ${s.dev_remote} stands in for Google Drive.` }) : null,
       s.notice ? h('p.hint', { text: s.notice }) : null,
+      s.signed_in && s.tokens_in_file
+        ? h('p.hint', { text: 'This computer has no keyring (Secret Service), so your Google sign-in is kept in a file in Lunta’s folder that only your user account can read. With GNOME Keyring or KWallet running, Lunta moves it there.' }) : null,
       s.needs_sign_in && s.error ? h('p.cite-problem', { text: s.error }) : null,
       s.folder_not_visible
         ? h('p.cite-problem', { text: s.narrow

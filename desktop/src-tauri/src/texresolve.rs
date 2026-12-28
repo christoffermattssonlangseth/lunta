@@ -22,14 +22,16 @@ pub async fn tex_open(path: String) -> R<Value> {
 }
 
 /// Lunta's candidates for a placeholder's part ({cite}) or for the writer's search ({query}),
-/// as the citation API's /cite/suggest answers them.
+/// as the citation API's /cite/suggest answers them: the library's, and Crossref's and OpenAlex's
+/// only with `external` (the writer allowed it: it sends the citation text).
 #[tauri::command]
-pub async fn tex_suggest(state: State<'_, AppState>, cite: Option<Map<String, Value>>, query: Option<String>) -> R<Value> {
+pub async fn tex_suggest(state: State<'_, AppState>, cite: Option<Map<String, Value>>, query: Option<String>, external: Option<bool>) -> R<Value> {
     let lib = state.lib()?;
+    let external = external.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
         let s = match (cite, query) {
-            (Some(c), _) => lib.suggest_citation(citeapi::cite_of(&c), true),
-            (None, Some(q)) => lib.search_citation(q, true),
+            (Some(c), _) => lib.suggest_citation(citeapi::cite_of(&c), external),
+            (None, Some(q)) => lib.search_citation(q, external),
             _ => Default::default(),
         };
         json!({"candidates": s.candidates.iter().map(citeapi::candidate_json).collect::<Vec<_>>(), "exact": s.exact, "note": s.note})

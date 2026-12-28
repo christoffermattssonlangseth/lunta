@@ -99,10 +99,15 @@ pub enum OpKind {
     /// imported before; never offered again. Older versions skip this op.
     PdfMarksImported { paper: String, marks: Vec<crate::pdfmarks::ImportedMark> },
     /// Keep Away from AI (`keep`): a confidential paper, such as a manuscript under review. Agents
-    /// (lunta-mcp, which opens the library with `Store::hide_from_ai`) never see it, and the apps
-    /// send none of it to a cloud model. The latest wins. Older versions skip this op (they show
+    /// (lunta-mcp, which opens the library with `Store::hide_from_ai`) never see it, and no AI
+    /// model is given any of it. The latest wins. Older versions skip this op (they show
     /// the paper as before), which is why the agent server enforces it itself.
     SetKeepFromAi { paper: String, keep: bool },
+    /// The weekly check for retractions and published versions (`checks::updates`), which sends
+    /// the library's DOIs to Crossref and others: on (`automatic`) or only when asked (Check Now).
+    /// For the whole library, so every device agrees; never set: on. The latest wins. Older
+    /// versions skip this op (they go on checking every week).
+    SetUpdateChecks { automatic: bool },
 }
 
 impl OpKind {
@@ -131,7 +136,7 @@ impl OpKind {
             | SetKeepFromAi { paper, .. } => vec![paper.as_str()],
             AnnotationUpsert { annotation } => vec![annotation.paper_id.as_str()],
             LinkUpsert { link } => vec![link.from_paper.as_str(), link.to_paper.as_str()],
-            CollectionUpsert { .. } | CollectionDelete { .. } | CollectionBib { .. } | SetBibtexOptions { .. } | LinkDelete { .. } | AgentUndone { .. } => vec![],
+            CollectionUpsert { .. } | CollectionDelete { .. } | CollectionBib { .. } | SetBibtexOptions { .. } | LinkDelete { .. } | AgentUndone { .. } | SetUpdateChecks { .. } => vec![],
         }
     }
 }
@@ -229,6 +234,8 @@ pub struct State {
     pub bib_fields: BTreeMap<String, Vec<(String, String)>>,
     /// The latest `SetBibtexOptions`, if any.
     pub bibtex_options: Option<crate::export::BibtexOptions>,
+    /// The latest `SetUpdateChecks`, if any (None: the weekly check is on).
+    pub update_checks: Option<bool>,
     /// Papers in Recently Deleted (`SetTrashed`), id -> what they had. They are not in `papers`
     /// (nor their annotations in `annotations`, nor their checks, BibTeX fields or citation
     /// keys), so every list, count, search, folder, export and lookup leaves them out.
@@ -248,8 +255,9 @@ pub struct State {
     /// Paper id -> the marks of its PDF imported (`PdfMarksImported`), by their keys.
     pub pdf_marks: BTreeMap<String, BTreeMap<String, crate::pdfmarks::ImportedMark>>,
     /// Papers kept away from AI that this state leaves out (`Store::hide_from_ai`, the agent's
-    /// view): not in `papers`, `trashed` or anything else but their citation keys.
-    pub hidden_from_ai: BTreeSet<String>,
+    /// view): not in `papers`, `trashed` or anything else but their citation keys. Id -> its
+    /// details, kept only so an agent can't add the paper again (`Library::kept_from_ai_has`).
+    pub hidden_from_ai: BTreeMap<String, PaperMeta>,
 }
 
 impl State {
@@ -370,6 +378,9 @@ impl State {
             OpKind::SetBibtexOptions { max_authors, shown_authors } => {
                 self.bibtex_options = Some(crate::export::BibtexOptions { max_authors: *max_authors, shown_authors: *shown_authors });
             }
+            OpKind::SetUpdateChecks { automatic } => {
+                self.update_checks = Some(*automatic);
+            }
             OpKind::SetSoftware { paper, entries } => {
                 if !self.papers.contains_key(paper) {
                     return;
@@ -462,7 +473,11 @@ impl State {
     fn hide_kept_from_ai(&mut self) {
         let mut hidden: Vec<String> = self.papers.iter().filter(|(_, p)| p.keep_from_ai).map(|(id, _)| id.clone()).collect();
         hidden.extend(self.trashed.iter().filter(|(_, t)| t.paper.keep_from_ai).map(|(id, _)| id.clone()));
+        let mut kept = BTreeMap::new();
         for id in &hidden {
+            if let Some(m) = self.papers.get(id).map(|p| &p.meta).or_else(|| self.trashed.get(id).map(|t| &t.paper.meta)) {
+                kept.insert(id.clone(), m.clone());
+            }
             self.papers.remove(id);
             self.trashed.remove(id);
             self.annotations.remove(id);
@@ -475,7 +490,7 @@ impl State {
         let set: BTreeSet<String> = hidden.into_iter().collect();
         self.reviews.retain(|_, (paper, _)| !set.contains(paper));
         self.links.retain(|_, l| !set.contains(&l.from_paper) && !set.contains(&l.to_paper));
-        self.hidden_from_ai = set;
+        self.hidden_from_ai = kept;
     }
 
     /// A paper deleted for good (`DeletePaper`).

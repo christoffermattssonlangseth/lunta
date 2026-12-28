@@ -212,6 +212,11 @@ final class SummaryMaker: ObservableObject {
             show("done", saved.text, note: SummaryModel.note(saved.model, source: full))
             return
         }
+        // kept away from AI: no model writes one (one written before stays, said so on Regenerate)
+        if paper.keepFromAi {
+            if force, let s = shown, s.state == "done" { show("done", s.text, note: keptFromAiMessage()) } else if !force { hide() }
+            return
+        }
         guard !Task.isCancelled, let engine = SummaryModel.current, #available(macOS 26.0, iOS 26.0, *),
               force || SummaryBudget.allowsAutomatic() else {
             if !force { hide() }

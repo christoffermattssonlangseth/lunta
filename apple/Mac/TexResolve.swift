@@ -1,12 +1,14 @@
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
+import CryptoKit
 import LuntaCore
 
 /// "Resolve Citations in a .tex File…": write first, cite later in LaTeX. The writer types
 /// `\cite{?langseth2025}` (or `\cite{langseth2025?}`, "(Langseth et al. 2025)", "[Langseth 2025
 /// spatial]") while writing; Lunta finds them (core/src/placeholders), proposes papers for each
-/// (the library first, then Crossref / OpenAlex) and the writer confirms or skips each one. Then
+/// (the library's; Crossref's and OpenAlex's too only when the writer allows it, for the file or one
+/// part, since that sends the part's text to them) and the writer confirms or skips each one. Then
 /// the confirmed papers are put in the chosen folder (outside papers added to the library first),
 /// whose .bib Lunta keeps updated, and the .tex is written back with the papers' citation keys,
 /// the original kept next to it as .tex.bak. Nothing is written before the writer clicks Write.
@@ -51,6 +53,10 @@ struct TexCite: Identifiable {
     var note = ""
     var query = ""
     var searching = false
+    /// Crossref and OpenAlex allowed for this part alone (Search Crossref and OpenAlex).
+    var outside = false
+    /// Its candidates came with Crossref and OpenAlex asked.
+    var asked = false
 }
 
 struct TexPlaceholder: Identifiable {
@@ -71,6 +77,17 @@ final class TexResolveModel: ObservableObject {
     @Published var writing = false
     @Published var report: String?
     @Published var error: String?
+    /// "Also search Crossref and OpenAlex…": the writer's choice for this file (remembered on this
+    /// Mac under a digest of its path; off until allowed).
+    @Published private(set) var outside: Bool
+
+    static let outsideLabel = "Also search Crossref and OpenAlex for citations not in my library (sends the citation text)"
+    static let outsideNote = "Remembered for this file. Off: only your library is searched (a DOI or PubMed ID you type into Search is still looked up, by itself)."
+
+    private static func outsideKey(_ file: URL) -> String {
+        let d = SHA256.hash(data: Data(file.standardizedFileURL.path.utf8))
+        return "texResolveOutside." + d.prefix(12).map { String(format: "%02x", $0) }.joined()
+    }
 
     init(file: URL, text: String, placeholders: [Placeholder], folder: String?, library: LibraryModel) {
         self.file = file
@@ -82,26 +99,51 @@ final class TexResolveModel: ObservableObject {
         // the folder asked for, else the first whose .bib Lunta keeps
         let kept = BibFiles.shared.links.filter { !$0.isCSL }.map(\.source).filter { $0 != BibFiles.allPapers }
         self.folder = folder ?? library.collections.first { kept.contains($0.id) }?.id ?? ""
+        outside = UserDefaults.standard.bool(forKey: Self.outsideKey(file))
+    }
+
+    /// Whether Crossref and OpenAlex may still help a part: open, not settled, not asked there.
+    func outsideHelps(_ c: TexCite) -> Bool { c.state == .open && !c.exact && !c.asked }
+
+    /// The box: for this file, the parts the library can't settle asked outside too; off: forgotten.
+    func setOutside(_ on: Bool) {
+        outside = on
+        if on { UserDefaults.standard.set(true, forKey: Self.outsideKey(file)) } else { UserDefaults.standard.removeObject(forKey: Self.outsideKey(file)) }
+        if on { ask(items.flatMap { it in it.cites.indices.filter { outsideHelps(it.cites[$0]) }.map { (it.id, $0) } }) }
+    }
+
+    /// One part only: Search Crossref and OpenAlex.
+    func searchOutside(_ i: Int, _ j: Int) {
+        guard outsideHelps(items[i].cites[j]) else { return }
+        items[i].cites[j].outside = true
+        ask([(i, j)])
     }
 
     /// Asks Lunta for each part's candidates, two at a time.
     func load() {
+        ask(items.flatMap { it in it.cites.indices.map { (it.id, $0) } })
+    }
+
+    /// Asks Lunta about these parts, two at a time (outside the library when allowed).
+    private func ask(_ jobs: [(Int, Int)]) {
         let lib = library.lib
-        let jobs = items.flatMap { it in it.cites.indices.map { (it.id, $0) } }
+        for (i, j) in jobs { items[i].cites[j].state = .loading }
         Task {
             await withTaskGroup(of: (Int, Int, CitationSuggestions).self) { group in
                 var it = jobs.makeIterator()
                 for _ in 0..<2 {
                     if let (i, j) = it.next() {
-                        let c = items[i].cites[j].cite
-                        group.addTask { (i, j, await Task.detached { lib.suggestCitation(cite: c, external: true) }.value) }
+                        let c = items[i].cites[j].cite, ext = outside || items[i].cites[j].outside
+                        items[i].cites[j].asked = ext
+                        group.addTask { (i, j, await Task.detached { lib.suggestCitation(cite: c, external: ext) }.value) }
                     }
                 }
                 for await (i, j, s) in group {
                     fill(i, j, s)
                     if let (i2, j2) = it.next() {
-                        let c = items[i2].cites[j2].cite
-                        group.addTask { (i2, j2, await Task.detached { lib.suggestCitation(cite: c, external: true) }.value) }
+                        let c = items[i2].cites[j2].cite, ext = outside || items[i2].cites[j2].outside
+                        items[i2].cites[j2].asked = ext
+                        group.addTask { (i2, j2, await Task.detached { lib.suggestCitation(cite: c, external: ext) }.value) }
                     }
                 }
             }
@@ -112,7 +154,7 @@ final class TexResolveModel: ObservableObject {
         var c = items[i].cites[j]
         c.candidates = s.candidates
         c.exact = s.exact && s.candidates.first.map { $0.exact && !$0.paperId.isEmpty } == true
-        c.note = !s.note.isEmpty ? s.note : (s.candidates.isEmpty ? "No paper found. Search, or skip it." : "")
+        c.note = !s.note.isEmpty ? s.note : (s.candidates.isEmpty ? (c.asked ? "No paper found. Search, or skip it." : "Not found in your library. Search, or skip it.") : "")
         c.pick = 0
         c.state = .open
         items[i].cites[j] = c
@@ -143,8 +185,10 @@ final class TexResolveModel: ObservableObject {
         guard !q.isEmpty else { return }
         items[i].cites[j].state = .loading
         let lib = library.lib
+        let ext = outside || items[i].cites[j].outside
+        items[i].cites[j].asked = ext
         Task {
-            let s = await Task.detached { lib.searchCitation(query: q, external: true) }.value
+            let s = await Task.detached { lib.searchCitation(query: q, external: ext) }.value
             fill(i, j, s)
             items[i].cites[j].exact = false
             items[i].cites[j].searching = false
@@ -274,6 +318,8 @@ struct TexResolveView: View {
                     Button("Confirm All Exact Matches (\(m.exactCount))") { m.confirmExact() }
                 }
             }
+            Toggle(TexResolveModel.outsideLabel, isOn: Binding(get: { m.outside }, set: { m.setOutside($0) }))
+            Text(TexResolveModel.outsideNote).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             List {
                 ForEach(m.items) { it in
                     VStack(alignment: .leading, spacing: 6) {
@@ -344,6 +390,10 @@ struct TexResolveView: View {
                         m.items[i].cites[j].searching.toggle()
                         if m.items[i].cites[j].query.isEmpty { m.items[i].cites[j].query = (c.cite.surnames + c.cite.hints).joined(separator: " ") }
                     }
+                    if !m.outside && m.outsideHelps(c) {
+                        Button("Search Crossref and OpenAlex") { m.searchOutside(i, j) }
+                            .help("Sends “\(c.cite.text)” to Crossref and OpenAlex, for this citation only")
+                    }
                 }
                 if c.searching {
                     HStack {
@@ -362,7 +412,8 @@ struct TexResolveView: View {
     }
 
     static func source(_ c: CitationCandidate) -> String {
-        let where_ = c.paperId.isEmpty ? (c.source == "openalex" ? "OpenAlex" : "Crossref") + " · added to your library when written" : "In your library · \\cite{\(c.citeKey)}"
+        let from = c.source == "openalex" ? "OpenAlex" : c.source == "identifier" ? "Found by its identifier" : "Crossref"
+        let where_ = c.paperId.isEmpty ? from + " · added to your library when written" : "In your library · \\cite{\(c.citeKey)}"
         return where_ + " · \(Int((c.confidence * 100).rounded()))%" + (c.exact ? " · exact match" : "")
     }
 }
