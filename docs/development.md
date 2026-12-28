@@ -2095,7 +2095,10 @@ runs on macOS, for testing.
   changes every ten seconds. The search index lives in the app's cache folder.
 - **Google Drive** (`src-tauri/src/drivesync.rs`, `src/drive.ts`): the library lives in the app's local data
   folder (`DriveLibrary`; Windows `%LOCALAPPDATA%\com.cmlangseth.lunta.desktop`, Linux `~/.local/share/com.cmlangseth.lunta.desktop`;
-  with `drive-library-state.json` and `google-tokens.json` next to it) and the core's `Syncer` keeps it in
+  with `drive-library-state.json` next to it; the Google sign-in in Windows Credential Manager or the Linux
+  Secret Service, `src-tauri/src/tokenvault.rs` and the core's `drive/vault.rs`, which moves the
+  `google-tokens.json` of 1.4.3 and earlier in and deletes it once the store has it; a Linux desktop without a
+  Secret Service keeps that file, and Library Storage says so) and the core's `Syncer` keeps it in
   sync with the "Lunta" folder in Drive through the API, like Android and the Apple apps (same layout, same
   folder, so they share one library). Sign-in: OAuth for installed apps in the system browser, loopback
   redirect on `127.0.0.1:<random port>` with PKCE (`Authenticator::connect_loopback_with`, cancellable from
@@ -2300,8 +2303,11 @@ library, optionally synced with a plain folder as the "remote":
 `.github/workflows/android.yml` builds the debug APK on GitHub Actions.
 
 Not in the Android app yet: highlighting in the PDF, Discover, Ask about the library, import,
-Clean Up, creating or editing smart folders, editing metadata, Keystore-backed token storage (tokens
-are in the app's private, non-backed-up folder).
+Clean Up, creating or editing smart folders, editing metadata.
+
+The Google sign-in is encrypted with an AES key in the Android Keystore (`data/TokenVault.kt`,
+`google-tokens.enc` in the no-backup folder); the plain `google-tokens.json` of 1.4.3 and earlier is moved in
+and deleted once that worked (`core/src/drive/vault.rs`).
 
 ## On-device AI (Windows, Linux, Android)
 

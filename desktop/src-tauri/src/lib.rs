@@ -22,6 +22,7 @@ mod connected;
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod devsnap;
 mod drivesync;
+mod tokenvault;
 mod pdfcite;
 mod extension;
 mod foryou;
