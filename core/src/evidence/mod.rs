@@ -20,6 +20,10 @@
 //! - [`handout`]: a handout's quotations checked against the highlights they come from.
 //! - [`references`]: a reading list against the library, and what importing a reference list would do.
 //! - [`datasets`]: the repository accessions and dataset DOIs papers name, and the ones they share.
+//! - [`tables`]: a paper's tables as cells, with headers, merged cells, caption and footnotes.
+//! - [`corpus`]: chosen sections of every paper in a folder searched for terms, with coverage;
+//!   a review's corpus as a portable manifest, and what changed since an earlier one.
+//! - [`extractions`]: two evidence tables of the same studies compared value by value.
 //!
 //! The text returned is the papers' own, which is untrusted: the MCP server hands it over in
 //! fields named for it and says so in its instructions.
@@ -42,6 +46,11 @@ mod writing_tests;
 pub mod trace;
 #[cfg(all(test, feature = "convert"))]
 mod trace_eval;
+// literature reviews and evidence tables: tables as cells, scanning a corpus's sections, a
+// review's manifest, reconciling two extractions
+pub mod corpus;
+pub mod extractions;
+pub mod tables;
 
 #[cfg(test)]
 mod tests;

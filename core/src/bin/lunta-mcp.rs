@@ -36,6 +36,10 @@ mod trace;
 /// Shared datasets and response letters: dataset_ids, verify_quotes with locate "pdf", and their prompts.
 #[path = "lunta-mcp/datasets_letters.rs"]
 mod datasets_letters;
+/// Literature reviews and evidence tables: read_table, scan_sections, review_snapshot,
+/// reconcile_extractions, library_activity, tidy_report, merge_duplicates.
+#[path = "lunta-mcp/review.rs"]
+mod review;
 
 fn library_root() -> PathBuf {
     if let Ok(p) = std::env::var("LUNTA_LIBRARY") {
@@ -1337,7 +1341,8 @@ fn hints(name: &str) -> Option<(bool, bool, bool, bool)> {
         | "list_linked_findings" | "outline_from_highlights" | "check_citation" | "search_figures" | "check_statistics"
         | "library_status" | "paper_outline" | "read_section" | "check_manuscript_citations" | "verify_quotes"
         | "citing_sentences" | "proposal_status" | "current_reading" | "get_figure" | "find_passages"
-        | "cited_references" | "dataset_ids" => (true, false, true, false),
+        | "cited_references" | "dataset_ids"
+        | "read_table" | "scan_sections" | "review_snapshot" | "reconcile_extractions" | "library_activity" | "tidy_report" => (true, false, true, false),
         // new_for_you: `refresh` looks at the followed sites' feeds
         "find_new_papers" | "connected_papers" | "resolve_citations" | "check_references" | "new_for_you" => (true, false, true, true),
         // a web page can be added twice; a PDF found is attached once
@@ -1351,6 +1356,8 @@ fn hints(name: &str) -> Option<(bool, bool, bool, bool)> {
         // overwrite (a link's relation, a highlight's note, a paper's details) or delete
         "update_highlight" | "update_paper" | "add_link" => (false, true, true, false),
         "fix_cite_keys" => (false, false, true, false),
+        // moves one paper's work into another and trashes it (undoable in Agent Changes); asks first
+        "merge_duplicates" => (false, true, false, false),
         // writes a proposal for the user, not the library
         "propose_changes" => (false, false, false, false),
         // Organize: suggest reads only; propose writes a proposal file for the user, not the library
@@ -1526,6 +1533,7 @@ fn tools() -> Value {
     list.as_array_mut().unwrap().extend(writing_tools());
     list.as_array_mut().unwrap().extend(trace::tools());
     datasets_letters::amend_tools(list.as_array_mut().unwrap());
+    list.as_array_mut().unwrap().extend(review::tools());
     list
 }
 
@@ -1586,6 +1594,9 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
         return r;
     }
     if let Some(r) = datasets_letters::call_tool(lib, name, a) {
+        return r;
+    }
+    if let Some(r) = review::call_tool(lib, name, a) {
         return r;
     }
     match name {
