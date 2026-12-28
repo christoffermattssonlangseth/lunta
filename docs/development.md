@@ -1556,6 +1556,31 @@ reading views in the app's data folder, `backups/`). A debug desktop build takes
 `LUNTA_EXTENSION_PORT`; on macOS, where the port is Lunta for Mac's, the desktop app opens the
 endpoint only then.
 
+**Pairing (1.4.4).** The endpoint answers only the paired extension. Each browser pairs once: the
+extension's **Pair with Lunta** (in its panels, and the page `extension/pair.html` that opens after an
+update when the app asks for pairing) has the app show a 6-digit code (`POST /pair/begin`; the app
+comes to the front with it), the user types it on the page (`POST /pair {code, browser}` → `{key}`),
+and the extension keeps the key (`chrome.storage.local`, `extension/pairing.js`) and sends it on every
+request as `X-Lunta-Key`. A code lasts 10 minutes and 5 wrong tries (after those, only the app's own Pair Browser Extension…
+shows a new code: a program guessing gets 5 tries, not a million); the app keeps only the key's
+SHA-256 (Mac: `ExtensionPairing.swift`, user defaults `extensionPairings`; Windows/Linux:
+`pairing.rs`, `extension_pairings` in settings.json) and compares in constant time. Without a valid key
+everything but `/pair…` gets `401 {error, pair: true}` (the panels then show Pair with Lunta); a
+request with a web page's Origin, or a Host other than `127.0.0.1`/`localhost` on the port (DNS
+rebinding), gets 403; an Origin other than the extension's that paired gets 401 (Safari's
+`safari-web-extension://` id changes between launches: only the scheme is checked there). Settings ›
+Browser Extension (Mac Settings; Windows/Linux ⚙ › Browser Extension…) lists the paired browsers with
+Unpair and has Pair Browser Extension…; the pairing page has Unpair too (`POST /pair/forget`). The
+extension still sends `X-Margins-Client: extension`, so it keeps working with a Lunta from before
+pairing (which answers 404 to `/pair…`: the page says no pairing is needed). Safari on iPhone and iPad
+has no server and doesn't pair. The Word and Google Docs add-ins use the citation server
+(`https://localhost:47481`, its own pairing key for the Apps Script sidebar), not this endpoint. A
+Debug Mac build with `-testLibrary` (and a debug desktop build with `LUNTA_DEV_EVAL_DIR` set) answers
+`GET /debug/paircode` with the code shown (scripted checks).
+Tests: `apple/citations-tests/extension-pairing.test.js` (the extension against a stand-in app),
+`extension-pairing-swift.test.js` (the Mac side, compiled with swiftc), `pairing.rs` and
+`extension.rs` tests (desktop).
+
 **Safari.** The same files are the Safari extension: `LuntaSafariMac` (embedded in LuntaMac) and
 `LuntaSafari` (embedded in LuntaiOS) copy `extension/` into the extension's bundle at build time
 (`apple/SafariExtension/copy-extension.sh`; only the manifest is adjusted: the app's version, the
@@ -1564,7 +1589,7 @@ Safari › Settings › Extensions (Mac; a development build needs Develop › A
 the Developer ID–signed release doesn't), or Settings › Apps › Safari › Extensions › Lunta on the
 iPhone and iPad (allow it on all websites).
 
-- **Mac:** exactly like Chrome: 127.0.0.1:47480, Origin `safari-web-extension://`.
+- **Mac:** exactly like Chrome: 127.0.0.1:47480, Origin `safari-web-extension://`, paired like Chrome.
   `SafariWebExtensionHandler` is unused there.
 - **iPhone and iPad:** there is no server on the device. `background.js` asks the native handler
   (`browser.runtime.sendNativeMessage`, `{op: "ping"}` → `{platform: "ios"}`) and then sends the same

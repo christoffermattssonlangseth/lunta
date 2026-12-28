@@ -20,6 +20,7 @@ import { loadUpdates, updatesBadge, updatesBanner, checkMenuItems, paperCheckIte
 import { openTidy, setTidyReload } from './tidy';
 import { outlineDialog, setOutlineOpener } from './outline';
 import { citationsDialog } from './citations';
+import { browserExtensionDialog } from './extpair';
 import { agentsDialog, agentChangesDialog, setAgentUndoReload } from './agents';
 import { checkStatistics } from './statcheck';
 import { openConnected, openMissing, setConnectedHooks, canConnect } from './connected';
@@ -936,6 +937,7 @@ $('#settings').onclick = async () => {
     { label: 'Natural Voice for Listening…', action: voiceDialog },
     { label: 'Citations in Word & Google Docs…', action: citationsDialog },
     { label: 'Retraction Checks…', action: updateChecksDialog },
+    { label: 'Browser Extension…', action: browserExtensionDialog },
     '-',
     { label: 'On-Device AI…', action: aiSettingsDialog },
     { label: 'Connect AI Agents…', action: agentsDialog },

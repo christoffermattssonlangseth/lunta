@@ -24,6 +24,7 @@ mod devsnap;
 mod drivesync;
 mod pdfcite;
 mod extension;
+mod pairing;
 mod foryou;
 mod importer;
 mod listen;
@@ -660,6 +661,33 @@ async fn update_notes_folder(state: State<'_, AppState>) -> R<String> {
     })
 }
 
+/// Settings › Browser Extension…: the browsers paired with the extension endpoint (extension.rs).
+#[tauri::command]
+fn extension_pairings(app: AppHandle) -> Vec<serde_json::Value> {
+    extension::pairings(&app)
+        .list()
+        .into_iter()
+        .map(|p| serde_json::json!({"id": p.id, "browser": p.browser, "added": p.added}))
+        .collect()
+}
+
+/// Pair Browser Extension…: the code to type in the extension (the one shown, if still valid).
+#[tauri::command]
+fn extension_pair_begin(app: AppHandle) -> Result<pairing::Shown, String> {
+    extension::pairings(&app).begin("", true).map_err(|e| e.message())
+}
+
+#[tauri::command]
+fn extension_pair_cancel(app: AppHandle) {
+    extension::pairings(&app).cancel()
+}
+
+/// Unpair: that browser's key no longer opens the library (it shows Pair with Lunta again).
+#[tauri::command]
+fn extension_unpair(app: AppHandle, id: String) -> bool {
+    extension::pairings(&app).unpair(&id)
+}
+
 /// Changes a paper's citation key (checked: BibTeX-safe characters, unique); returns it as stored.
 #[tauri::command]
 async fn set_cite_key(state: State<'_, AppState>, id: String, key: String) -> R<String> {
@@ -1235,6 +1263,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             agents::agents_status,
+            extension_pairings,
+            extension_pair_begin,
+            extension_pair_cancel,
+            extension_unpair,
             agents::agents_set,
             agents::agents_install_cli,
             set_cite_key,

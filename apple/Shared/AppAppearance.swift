@@ -82,8 +82,14 @@ struct AppSettingsView: View {
             Text(UpdateChecksSetting.explanation)
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider().padding(.vertical, 6)
+            ExtensionPairingSetting()   // Mac/ExtensionPairing.swift
+            Text(ExtensionPairingSetting.explanation)
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider().padding(.vertical, 6)
             QuickCiteSetting()   // Mac/QuickCite.swift
             Text(QuickCiteSetting.explanation)
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider().padding(.vertical, 6)
             NotesFolderSetting()   // NotesFolder.swift
             Text(NotesFolderSetting.explanation)
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

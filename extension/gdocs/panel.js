@@ -216,6 +216,7 @@
           <p class="note">Click in the document where the citation goes first. <button class="link account">Switch Google account</button></p>
         </div>
         <p class="status"></p>
+        <div class="buttons pairRow" hidden><button class="btn primary pairBtn">Pair with Lunta</button></div>
       </div>
       <button class="tab" title="Lunta: cite from your library" aria-label="Lunta"><span class="logo"></span></button>
     </div>`;
@@ -245,7 +246,9 @@
   let checking = false, stopChecking = false, claimItems = [];   // Check Citations
   let pasting = null;   // Safari, waiting for the reader's ⌘V: {cancelled}
 
-  function status(m, err) { const s = $(".status"); s.textContent = m || ""; s.className = "status" + (err ? " err" : ""); }
+  function status(m, err) { const s = $(".status"); s.textContent = m || ""; s.className = "status" + (err ? " err" : ""); if (!err) pairNeeded(false); }
+  // this browser isn't paired with the Lunta app (pairing.js): the button opens the pairing page
+  function pairNeeded(on) { $(".pairRow").hidden = !on; }
   function setButtons() {
     const can = ready && !busy;
     $(".insert").disabled = !can || !picked.length || needsStyle;
@@ -288,6 +291,7 @@
 
   function check(r) {
     if (r && r.error) {
+      if (r.kind === "pair") pairNeeded(true);
       if (r.kind === "auth") { ready = false; show("connect"); }
       if (r.kind === "access") { ready = false; show("grant"); }
       const e = new Error(r.error); e.kind = r.kind; throw e;
@@ -890,6 +894,9 @@
     }
   }
   $(".grantBtn").onclick = grant;
+  $(".pairBtn").onclick = () => { try { chrome.runtime.sendMessage({ type: "pairOpen" }, () => void chrome.runtime.lastError); } catch (e) { status("The Lunta extension was updated or restarted: reload this page.", true); } };
+  // back from pairing (another tab): try again
+  addEventListener("focus", () => { if (!$(".pairRow").hidden) load(); });
   // Google's picker lists a docs.new document only once it has text and Google has indexed it
   // ("No documents." until then): said when the picker came back without it, and at once for a
   // document still called "Untitled document".
@@ -913,7 +920,7 @@
     ready = false; setButtons();
     status("Loading…");
     const s = await send({ op: "status" });
-    if (s.error) { status(s.error, true); return; }
+    if (s.error) { status(s.error, true); pairNeeded(s.kind === "pair"); return; }
     viaApp = !!s.viaApp;
     luntaApi = (s.lunta && s.lunta.api) || 0;
     if (viaApp) {
@@ -951,7 +958,7 @@
     styleTitle = st.styleTitle || "";
     fillStyles();
     ready = true; setButtons();
-    if (s.lunta && s.lunta.error) status(s.lunta.error + (st.citations.length ? " Update All still works from the copy of the cited papers saved in this document." : ""), true);
+    if (s.lunta && s.lunta.error) { status(s.lunta.error + (st.citations.length ? " Update All still works from the copy of the cited papers saved in this document." : ""), true); pairNeeded(!!s.lunta.pair); }
     else if (needsStyle) status("Choose this document’s citation style above: Lunta didn’t find it saved in the document (written with an older copy of the Apps Script?).", true);
     else status(`Connected to Lunta · ${s.lunta.papers} papers` + (st.pending ? " · Update All finishes citations inserted before" : ""));
   }

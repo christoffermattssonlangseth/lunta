@@ -184,11 +184,20 @@ const gdocsAPI = makeLuntaGDocs.docsAPI((method, url, body) => docsSend(method, 
 
 // ---- Lunta ----
 
-function luntaCite(path, body, timeout) {
+/* global luntaHeaders */
+/** The headers for Lunta: the pairing key (pairing.js, loaded before this in the background). */
+function appHeaders(extra) {
+  return typeof luntaHeaders === "function" ? luntaHeaders(extra) : Promise.resolve({ ...(extra || {}), "X-Margins-Client": "extension" });
+}
+const PAIR_FIRST = "This browser isn’t paired with Lunta yet. Click Pair with Lunta, then type the code Lunta shows.";
+
+async function luntaCite(path, body, timeout) {
   // this script's fetch (LuntaCite's own is the one of where it was loaded)
   const f = (url, init) => fetch(url, init);
-  return LuntaCite.request(LUNTA_CITE + path, { body, timeout, fetch: f, headers: { "X-Margins-Client": "extension" } }).catch((e) => {
-    if (e.kind === "offline") e.message = "Can’t reach Lunta. Open the Lunta app (for Mac, Windows or Linux) and try again.";
+  const headers = await appHeaders();
+  return LuntaCite.request(LUNTA_CITE + path, { body, timeout, fetch: f, headers }).catch((e) => {
+    if (e.kind === "http" && e.status === 401) { e.message = PAIR_FIRST; e.kind = "pair"; }
+    else if (e.kind === "offline") e.message = "Can’t reach Lunta. Open the Lunta app (for Mac, Windows or Linux) and try again.";
     else if (e.kind === "http" && e.status === 404) e.message = "This version of Lunta can’t format citations for the browser extension. Update Lunta and try again.";
     throw e;
   });
@@ -224,12 +233,13 @@ async function askApp(msg) {
   let r;
   try {
     r = await fetch(LUNTA_APP_GDOCS, {
-      method: "POST", headers: { "Content-Type": "application/json", "X-Margins-Client": "extension" }, body: JSON.stringify(msg),
+      method: "POST", headers: await appHeaders({ "Content-Type": "application/json" }), body: JSON.stringify(msg),
     });
   } catch (_) {
     throw gdocsError("Can’t reach Lunta. Open Lunta for Mac and try again: in Safari, the Lunta app is what signs in to Google and writes the citations.", "offline");
   }
   const j = await r.json().catch(() => null);
+  if (r.status === 401 && j && j.pair) throw gdocsError(PAIR_FIRST, "pair");
   if (r.status === 404 && !(j && j.kind)) {
     throw gdocsError("This version of Lunta for Mac can’t cite in Google Docs for Safari. Update Lunta and try again.", "http");
   }
@@ -247,7 +257,7 @@ async function handleGDocs(msg) {
         const iOS = !identityAPI();   // here without the identity API: Safari on iPhone and iPad
         const out = { configured: !!LUNTA_GOOGLE_CLIENT_ID, supported: !iOS, connected: false, ...(iOS ? { iOS: true } : {}) };
         if (out.configured && out.supported) out.connected = await googleToken(false).then(() => true, () => false);
-        out.lunta = await luntaCite("/status", null, 8000).then((s) => ({ papers: s.papers, api: s.api }), (e) => ({ error: e.message }));
+        out.lunta = await luntaCite("/status", null, 8000).then((s) => ({ papers: s.papers, api: s.api }), (e) => ({ error: e.message, ...(e.kind === "pair" ? { pair: true } : {}) }));
         return out;
       }
       case "connect":
