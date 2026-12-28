@@ -239,6 +239,9 @@ struct ReaderView: View {
         .motionAnimation(.easeInOut(duration: 0.25), value: shownSidePanel)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { readerWidth = $0 }
         .onChange(of: showsFigurePanel, initial: true) { _, on in controller.setFigurePanel(on) }
+        // find in paper: over the page, so the page keeps its size (and its pages), and below the
+        // banner, not over it
+        .modifier(FindOverlay(find: find, theme: mode == .reading ? theme : nil))
         // retracted, corrected, or a preprint since published (Checks.swift)
         // Its own space, never over the text: the scrolled page starts below it; in page mode (the page
         // fills the screen) the pages start below it, and while the bars are hidden it keeps its room
@@ -257,8 +260,6 @@ struct ReaderView: View {
         // a paper just added: its PDF shows as soon as it's in (its info page meanwhile), the reading view is offered
         .modifier(AddedPaperReader(paperID: paperID, offered: $readingViewReady, inPDF: mode == .pdf, bottom: 16,
                                    switchNow: reloadBook, pdfArrived: pdfArrived))
-        // find in paper: over the page, so the page keeps its size (and its pages)
-        .modifier(FindOverlay(find: find, theme: mode == .reading ? theme : nil))
         .modifier(goToPageModifier)
         // ⌘F, ⌘G, ⇧⌘G, ⌥⌘G, the pages, ⌘Z: the menu bar's commands (SceneCommands.swift), given
         // what this reader can do while it is on screen
