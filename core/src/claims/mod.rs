@@ -1251,10 +1251,12 @@ impl Library {
 
     /// The library's paper for each citation key (`""` when none): its own key (case aside), else
     /// the .bib's entry for the key (`bib`, the document's .bib text) found by DOI or title.
+    /// Only papers in the library: a paper kept away from AI keeps its key in an agent's view
+    /// (so no other key changes), but no key leads to it there.
     pub fn papers_for_keys(&self, keys: &[String], bib: &str) -> Vec<String> {
         let by_key: HashMap<String, String> = {
             let g = self.inner.lock().unwrap();
-            g.state.cite_keys.iter().map(|(id, k)| (k.to_lowercase(), id.clone())).collect()
+            g.state.cite_keys.iter().filter(|(id, _)| g.state.papers.contains_key(*id)).map(|(k_id, k)| (k.to_lowercase(), k_id.clone())).collect()
         };
         let entries = if bib.trim().is_empty() { vec![] } else { crate::import::parse_bibtex_raw(bib) };
         keys.iter()

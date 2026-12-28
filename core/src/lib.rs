@@ -1844,7 +1844,7 @@ impl Library {
 }
 
 /// A paper that exists only as details (cited in a document, not in the library).
-fn cited_paper(id: &str, meta: PaperMeta) -> Paper {
+pub(crate) fn cited_paper(id: &str, meta: PaperMeta) -> Paper {
     Paper {
         id: id.to_string(),
         meta,

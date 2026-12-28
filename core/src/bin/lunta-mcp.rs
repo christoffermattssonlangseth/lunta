@@ -847,6 +847,236 @@ fn collection_id(lib: &Library, name: &str, create: bool) -> Result<String, Stri
     lib.create_collection(name.to_string(), None).map(|c| c.id).map_err(|e| e.to_string())
 }
 
+// ---------------------------------------------------------------- writing tools
+// sync_bibliography, import_references, audit_cite_keys, diff_cited_claims, audit_handout,
+// reconcile_reading_list (core/src/evidence/{bibsync,claimdiff,handout,references}.rs)
+
+const WRITING_TOOLS: &[&str] = &["sync_bibliography", "import_references", "audit_cite_keys", "diff_cited_claims", "audit_handout", "reconcile_reading_list"];
+
+fn writing_tools() -> Vec<Value> {
+    fn t(name: &str, desc: &str, props: Value, required: &[&str], read_only: bool, open_world: bool) -> Value {
+        let (ro, destructive, idempotent, ow) = hints(name).unwrap_or((read_only, !read_only, false, true));
+        debug_assert_eq!((ro, ow), (read_only, open_world), "{name}: the hints here and in hints() differ");
+        json!({
+            "name": name,
+            "description": desc,
+            "inputSchema": {"type": "object", "properties": props, "required": required},
+            "annotations": {"readOnlyHint": ro, "destructiveHint": destructive, "idempotentHint": idempotent, "openWorldHint": ow},
+        })
+    }
+    let keys = json!({"type": "array", "items": {"type": "string"}, "description": "The citation keys the draft cites"});
+    let text = json!({"type": "string", "description": "The draft's text instead of cited_keys (LaTeX \\cite{…} or Pandoc [@key] are read)"});
+    let bib = json!({"type": "string", "description": "The project's .bib file's contents"});
+    let version = json!({"description": "A version: its text, or a Word file's paragraphs as a list of strings",
+                         "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]});
+    vec![
+        t("sync_bibliography", "The bibliography for the keys a draft cites (LaTeX, Quarto, Markdown), from the library with its fixed citation keys, as BibTeX or CSL-JSON text for you to write to the project's file (nothing is written here). Cited keys the library doesn't have keep the project .bib's own entry (kept_from_file), so writing the text over the file loses none. Also: missing (keys with no library paper, with candidates: the work the .bib entry describes, or papers by the author and year the key spells; ask before using one), changed (fields of the .bib entry that differ from the library's record, for the user to choose), unused (.bib entries the draft no longer cites; left out of the text), retracted (cited papers Lunta's checks found retracted) and other_notices (corrections, expressions of concern). Lunta's tags are never in the output. Read-only, on this computer.",
+          json!({"cited_keys": keys, "text": text, "bib": bib,
+                 "style": {"type": "string", "enum": ["bibtex", "csl-json"], "default": "bibtex"}}), &[], true, false),
+        t("import_references", "Import a reference list into the library (a review's references, a search export, a reading list): pasted references (numbered or one per line), BibTeX or RIS. A dry run by default: says what would be added (would_add, with the details found), what is already_in_library, what was not_found and the duplicates_merged within the list, and changes nothing; show it to the user and import only when they agree, with dry_run false. Each reference is looked for in the library first; BibTeX and RIS entries are added with the file's details; a pasted reference not in the library is looked up on Crossref (only that reference's own text is sent; a DOI in it is fetched from Crossref or DataCite). No PDFs are fetched unless fetch_pdfs. At most 50 references per call (next_offset for the rest); adding more than 25 papers asks the user in the client first (refused when the client can't ask). An import is one run in Lunta's Agent Changes, where the user can undo it in one step. With `collection`, the added papers and the ones already there go into that collection (created when importing).",
+          json!({"text": {"type": "string", "description": "Pasted references, or a .bib or .ris file's contents (told apart by their look)"},
+                 "bibtex": {"type": "string", "description": "A .bib file's contents"},
+                 "ris": {"type": "string", "description": "A .ris file's contents"},
+                 "collection": {"type": "string", "description": "Collection (folder) name or id to put the papers in"},
+                 "dry_run": {"type": "boolean", "default": true, "description": "false: import (after the user agreed to the dry run's list)"},
+                 "fetch_pdfs": {"type": "boolean", "default": false, "description": "Also find legal open-access PDFs for the papers added"},
+                 "offset": {"type": "integer", "default": 0},
+                 "limit": {"type": "integer", "default": 50, "description": "References per call (at most 50)"}}), &[], false, true),
+        t("audit_cite_keys", "Which paper each citation key of a manuscript means, before you check or cite with it: the library paper with the key and the project .bib's entry with it, compared independently by DOI (else title). matched: both agree (or there is no .bib entry). conflicts: the library's key and the .bib's entry are different works (both shown; never pick one yourself: ask the user which is meant). missing: keys the library has no paper for (with the .bib entry, and the library paper that is that work under another key, if any). duplicates: a key the .bib has twice, or two keys that are one work. Without keys or text, every key of the .bib is checked. Read-only, on this computer.",
+          json!({"keys": keys, "text": text, "bib": bib}), &[], true, false),
+        t("diff_cited_claims", "What a revision changed in a manuscript's cited claims (a coauthor's edit against the version before it), so only those need checking again: citing sentences paired across the two versions, each citation resolved to the library paper it means (a key renamed for the same paper is the same citation). changed: before and after, the words that changed (edits) and flags (causal wording added or hedging removed, e.g. associated with → caused; numbers changed; a negation added or removed; citations added or removed); added and removed citing sentences; citation_changes: a work moved onto another sentence, no longer cited, or newly cited. LaTeX, Markdown/Pandoc or plain text; a Word file's paragraphs as a list. Then check the changed claims against their papers (check_citation, verify_quotes). Read-only: the texts are compared in memory, not stored or sent.",
+          json!({"before": version, "after": version,
+                 "format": {"type": "string", "enum": ["latex", "markdown", "plain"], "description": "Default: by the texts' look"},
+                 "bib": bib}), &["before", "after"], true, false),
+        t("audit_handout", "Check a handout or synthesis written from the user's highlights (Markdown, e.g. from outline_from_highlights) before it is shared: each quotation (“…”, \"…\" or a > blockquote) bound to the highlight it is and the paper its citation names (a lunta:// link, [@key] or author-year). verified: word for word a highlight of the cited paper. altered_quotes: nearly a highlight (highlight_text is what to quote instead). wrong_sources: a highlight's words credited to another paper or highlight. unmarked_notes: the user's own note quoted as if it were the paper's words, or written in without being marked as a note (\"Note:\"). missing_sources: a quotation without a citation, or citing something not in the library (with the highlight it is, if any). not_in_highlights: a quotation that is none of the highlights. Pass allowed_highlight_ids to check against only those (else every highlight in the library). Read-only, on this computer.",
+          json!({"markdown": {"type": "string", "description": "The handout"},
+                 "allowed_highlight_ids": {"type": "array", "items": {"type": "string"}, "description": "The highlights it may quote (ids from list_highlights)"}}), &["markdown"], true, false),
+        t("reconcile_reading_list", "Check a reading list (a supervisor's DOIs, PubMed IDs, PMCIDs, arXiv ids, titles or references) against the library, or one collection: present (with the paper), not_in_collection (in the library, not in that collection), missing, alternate_versions (the library has the preprint of an assigned paper, or the published version of an assigned preprint) and ambiguous (several library papers fit: duplicates). Only the papers on the list are named, nothing else in the library. On this computer only: offer to add what's missing with import_references (a dry run first) and add only with the user's agreement.",
+          json!({"items": {"type": "array", "description": "The list: strings (an identifier or a reference each), or {doi, pmid, pmcid, arxiv, title, year} objects",
+                           "items": {"anyOf": [{"type": "string"}, {"type": "object", "properties": {"doi": {"type": "string"}, "pmid": {"type": "string"}, "pmcid": {"type": "string"}, "arxiv": {"type": "string"}, "title": {"type": "string"}, "year": {"type": "string"}}}]}},
+                 "text": {"type": "string", "description": "The list as text, one item per line (instead of items)"},
+                 "collection": {"type": "string", "description": "Collection (folder) name or id to check against"}}), &[], true, false),
+    ]
+}
+
+/// Keys from `cited_keys` (`keys` for audit_cite_keys), else read from `text`.
+fn keys_arg(a: &Value, k: &str) -> Vec<String> {
+    let keys = arg_ids_in(a, k);
+    if !keys.is_empty() {
+        return keys;
+    }
+    arg_str(a, "text").map(|t| lunta_core::evidence::bibsync::cited_keys(&t, None)).unwrap_or_default()
+}
+
+/// A version for diff_cited_claims: text, or paragraphs.
+fn version_arg(a: &Value, k: &str) -> Result<String, String> {
+    match a.get(k) {
+        Some(Value::String(s)) => Ok(s.clone()),
+        Some(Value::Array(v)) => Ok(v.iter().filter_map(|p| p.as_str()).collect::<Vec<_>>().join("\n\n")),
+        _ => Err(format!("{k} is required: the text (or a list of paragraphs)")),
+    }
+}
+
+fn writing_tool(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
+    let to_json = |v: Result<Value, serde_json::Error>| v.map_err(|e| e.to_string());
+    let bib = arg_str(a, "bib").unwrap_or_default();
+    match name {
+        "sync_bibliography" => {
+            let keys = keys_arg(a, "cited_keys");
+            if keys.is_empty() {
+                return Err("cited_keys (or the draft's text) is required: no citation keys found".into());
+            }
+            let csl = match arg_str(a, "style").unwrap_or_else(|| "bibtex".into()).to_lowercase().as_str() {
+                "bibtex" | "bib" => false,
+                "csl-json" | "csl" | "json" => true,
+                s => return Err(format!("style: bibtex or csl-json, not {s}")),
+            };
+            let mut v = to_json(serde_json::to_value(lib.sync_bibliography(&keys, &bib, csl)))?;
+            v["note"] = json!("Write bibliography to the project's file yourself (show the user what changes). Entries for missing keys aren't invented: ask which paper is meant. Retracted papers: tell the user before they cite them. keys_not_fixed could still change in Lunta: fix_cite_keys fixes them once the user keeps them.");
+            Ok(v)
+        }
+        "audit_cite_keys" => {
+            let keys = keys_arg(a, "keys");
+            if keys.is_empty() && bib.is_empty() {
+                return Err("keys (or the manuscript's text, or a bib) is required".into());
+            }
+            let mut v = to_json(serde_json::to_value(lib.audit_cite_keys(&keys, &bib)))?;
+            v["note"] = json!("Conflicts are not resolved here: ask the user which work each conflicting key means before checking or citing with it.");
+            Ok(v)
+        }
+        "diff_cited_claims" => {
+            let (before, after) = (version_arg(a, "before")?, version_arg(a, "after")?);
+            let format = match arg_str(a, "format") {
+                Some(f) => Some(Format::from_key(&f).filter(|f| *f != Format::Docx).ok_or(format!("format: latex, markdown or plain, not {f}"))?),
+                None => None,
+            };
+            let mut v = to_json(serde_json::to_value(lib.diff_cited_claims(&before, &after, format, &bib)))?;
+            v["note"] = json!("Flags point at what usually matters (causal wording, hedges, numbers, negations, citations); they are not verdicts. Check each changed claim against its cited papers.");
+            Ok(v)
+        }
+        "audit_handout" => {
+            let md = arg_str(a, "markdown").ok_or("markdown is required: the handout")?;
+            let allowed = arg_ids_in(a, "allowed_highlight_ids");
+            let mut v = to_json(serde_json::to_value(lib.audit_handout(&md, &allowed)))?;
+            v["note"] = json!("Fix altered quotes with highlight_text, credit wrong sources to the paper given, and mark the user's notes as notes; never present your own words as a quotation.");
+            Ok(v)
+        }
+        "reconcile_reading_list" => {
+            use lunta_core::evidence::references::ListItem;
+            let mut items: Vec<ListItem> = match a.get("items") {
+                Some(Value::Array(v)) => v
+                    .iter()
+                    .filter_map(|x| match x {
+                        Value::String(s) if !s.trim().is_empty() => Some(ListItem::parse(s)),
+                        Value::Object(_) => {
+                            let f = |k: &str| arg_str(x, k).unwrap_or_default();
+                            let it = ListItem::from_fields(&f("doi"), &f("pmid"), &f("pmcid"), &f("arxiv"), &f("title"), &f("year"));
+                            (!it.input.is_empty()).then_some(it)
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+                Some(Value::String(s)) => s.lines().filter(|l| !l.trim().is_empty()).map(ListItem::parse).collect(),
+                _ => vec![],
+            };
+            if items.is_empty() {
+                items = arg_str(a, "text").unwrap_or_default().lines().filter(|l| !l.trim().is_empty()).map(ListItem::parse).collect();
+            }
+            if items.is_empty() {
+                return Err("items (or text) is required: the reading list".into());
+            }
+            if items.len() > 500 {
+                return Err("at most 500 items per call".into());
+            }
+            let coll = match arg_str(a, "collection") {
+                Some(c) => Some(lib.collections().into_iter().find(|x| x.name.eq_ignore_ascii_case(&c) || x.id == c).ok_or(format!("no collection called {c}"))?),
+                None => None,
+            };
+            let mut v = to_json(serde_json::to_value(lib.reconcile_reading_list(&items, coll.as_ref())))?;
+            v["note"] = json!("Checked in the library only. To add what's missing, use import_references (a dry run first) and add only what the user agrees to.");
+            Ok(v)
+        }
+        "import_references" => import_references(lib, a),
+        _ => Err(format!("unknown tool {name}")),
+    }
+}
+
+/// import_references: the plan (dry run), or the import.
+fn import_references(lib: &Library, a: &Value) -> Result<Value, String> {
+    let text = ["text", "bibtex", "ris"].iter().find_map(|k| arg_str(a, k)).ok_or("text, bibtex or ris is required: the references")?;
+    let dry = arg_bool(a, "dry_run").unwrap_or(true);
+    let limit = arg_u(a, "limit", 50).clamp(1, 50) as usize;
+    let offset = arg_u(a, "offset", 0) as usize;
+    let lookup = |t: &str| -> Result<Option<PaperMeta>, String> {
+        let Some(ids) = lunta_core::refcite::resolve_reference(t).map_err(|e| e.to_string())? else { return Ok(None) };
+        let ident = if !ids.doi.is_empty() { ids.doi } else { format!("arXiv:{}", ids.arxiv) };
+        lunta_core::resolve_metadata(ident).map(Some).map_err(|e| e.to_string())
+    };
+    let plan = lunta_core::evidence::references::plan_import(lib, &text, offset, limit, &lookup);
+    let coll_name = arg_str(a, "collection");
+    let existing = coll_name.as_ref().and_then(|c| lib.collections().into_iter().find(|x| x.name.eq_ignore_ascii_case(c) || x.id == *c));
+    let mut out = serde_json::to_value(&plan).map_err(|e| e.to_string())?;
+    out["dry_run"] = json!(dry);
+    if let Some(c) = &coll_name {
+        out["collection"] = json!({"name": existing.as_ref().map(|x| x.name.clone()).unwrap_or(c.clone()), "exists": existing.is_some()});
+    }
+    if dry {
+        out["note"] = json!("Nothing was changed. Show the user would_add (and not_found), and import with dry_run false only if they agree.");
+        return Ok(out);
+    }
+    // a large import: the user says yes in the client, or it isn't done
+    let asked = plan.would_add.len() > ASK_ABOVE_PAPERS;
+    if asked {
+        confirm(&format!("Add {} papers to the library from this reference list{}?", plan.would_add.len(), coll_name.as_ref().map(|c| format!(" (into “{}”)", clip(c, 60))).unwrap_or_default()))?;
+    }
+    out["asked_user"] = json!(asked);
+    let coll = match (&coll_name, existing) {
+        (_, Some(x)) => Some(x.id),
+        (Some(c), None) => Some(collection_id(lib, c, true)?),
+        _ => None,
+    };
+    let mut added: Vec<String> = vec![];
+    let mut failed: Vec<Value> = vec![];
+    for p in &plan.would_add {
+        match lib.add_paper(p.meta.clone(), None, None, None) {
+            Ok(x) => added.push(x.id),
+            Err(e) => failed.push(json!({"input": p.input, "why": e.to_string()})),
+        }
+    }
+    let mut filed = 0;
+    if let Some(c) = &coll {
+        let ids = added.iter().cloned().chain(plan.already_in_library.iter().map(|x| x.paper.id.clone()));
+        for id in ids {
+            if lib.paper(id.clone()).is_some_and(|p| !p.collections.contains(c)) && lib.set_membership(c.clone(), id, true).is_ok() {
+                filed += 1;
+            }
+        }
+    }
+    let mut pdfs: Vec<Value> = vec![];
+    if arg_bool(a, "fetch_pdfs").unwrap_or(false) {
+        for id in &added {
+            let r = match lib.find_pdf_or_page(id.clone()) {
+                Ok(o) => match (o.source, o.readable_at) {
+                    (Some(src), _) => json!(src),
+                    (None, Some(r)) => json!(free_to_read(&r)),
+                    _ => json!("no open-access PDF found"),
+                },
+                _ => json!("no open-access PDF found"),
+            };
+            pdfs.push(json!({"id": id, "pdf": r}));
+        }
+        out["pdfs"] = json!(pdfs);
+    }
+    out["added_ids"] = json!(added);
+    out["added"] = json!(added.len());
+    out["filed_in_collection"] = json!(filed);
+    if !failed.is_empty() {
+        out["failed"] = json!(failed);
+    }
+    out["note"] = json!("Imported. It shows as one run in Lunta's Agent Changes, where the user can undo it.");
+    Ok(out)
+}
+
 // ---------------------------------------------------------------- organize
 
 fn folder_paths(lib: &Library) -> HashMap<String, String> {
@@ -1119,6 +1349,10 @@ fn hints(name: &str) -> Option<(bool, bool, bool, bool)> {
         // Organize: suggest reads only; propose writes a proposal file for the user, not the library
         "suggest_categories" => (true, false, true, false),
         "propose_categories" => (false, false, false, false),
+        // writing tools: all read-only and local but import_references, which adds papers
+        // (looking a pasted reference up on Crossref) and takes nothing away
+        "sync_bibliography" | "audit_cite_keys" | "diff_cited_claims" | "audit_handout" | "reconcile_reading_list" => (true, false, true, false),
+        "import_references" => (false, false, false, true),
         _ => return None,
     })
 }
@@ -1282,6 +1516,7 @@ fn tools() -> Value {
                  "refresh": {"type": "boolean", "default": false, "description": "Look at the followed sites' feeds again first (network)"}}), &[], true),
     ]);
     list.as_array_mut().unwrap().extend(passages::tools());
+    list.as_array_mut().unwrap().extend(writing_tools());
     list
 }
 
@@ -2077,6 +2312,7 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
                     "note": "Only papers with a reading view or full text on this computer, and a reference list in it, can be searched. A paper listed with no sentences has the paper in its references but its citations weren't recognised (superscripts lost in conversion?): read_paper it."},
             }))
         }
+        n if WRITING_TOOLS.contains(&n) => writing_tool(lib, n, a),
         "propose_changes" => {
             let reason = arg_str(a, "reason").ok_or("reason is required: what the changes are for, shown to the user")?;
             let items: Vec<Value> = match a.get("changes") {
@@ -3791,6 +4027,117 @@ mod tests {
         assert!(call(&lib, "read_paper", &json!({"id": p.id, "source": "epub"})).is_err());
         // the default stays the reading view
         assert_eq!(call(&lib, "read_paper", &json!({"id": p.id})).unwrap()["paper_text"], json!("The reading view."));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The writing tools as an agent calls them: listed with their hints, the import a dry run
+    /// until asked (then one run in Agent Changes), and read-only answers from the others.
+    #[test]
+    fn writing_tools_as_an_agent_calls_them() {
+        let dir = std::env::temp_dir().join(format!("lunta-mcp-writing-{}", uuid_like()));
+        let lib = Library::open(dir.join("lib").display().to_string(), dir.join("cache").display().to_string(), "agent-w".into()).unwrap();
+        for n in WRITING_TOOLS {
+            let t = tools().as_array().unwrap().iter().find(|t| t["name"] == *n).cloned().unwrap_or_else(|| panic!("{n} not listed"));
+            let ro = t["annotations"]["readOnlyHint"].as_bool().unwrap();
+            assert_eq!(ro, *n != "import_references", "{n}");
+            assert_eq!(t["annotations"]["openWorldHint"].as_bool(), Some(*n == "import_references"), "{n}");
+        }
+        assert!(tools().as_array().unwrap().iter().any(|t| t["name"] == "search_papers"), "the other tools are still listed");
+        let a = lib.add_paper(PaperMeta { title: "Deep learning of spinal circuits in mice".into(), authors: vec!["John Smith".into()], date: "2019".into(), doi: "10.1000/a".into(), ..Default::default() }, None, None, None).unwrap();
+        let ka = lib.cite_keys(vec![a.id.clone()]).pop().unwrap();
+
+        // import_references: a dry run changes nothing, then the import, filed in a new collection
+        let bib = "@article{x, title={Deep learning of spinal circuits in mice}, doi={10.1000/a}}\n@article{y, title={A new paper for the review}, author={Lee, Kim}, year={2022}, doi={10.1000/new}}\n";
+        let r = call(&lib, "import_references", &json!({"bibtex": bib, "collection": "Review"})).unwrap();
+        assert_eq!((r["dry_run"].as_bool(), r["would_add"].as_array().map(|v| v.len()), r["already_in_library"][0]["paper"]["id"].as_str()), (Some(true), Some(1), Some(a.id.as_str())), "{r}");
+        assert_eq!(r["collection"]["exists"], json!(false));
+        assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).len(), 1);
+        assert!(lib.collections().is_empty());
+        let r = call(&lib, "import_references", &json!({"bibtex": bib, "collection": "Review", "dry_run": false})).unwrap();
+        assert_eq!((r["added"].as_u64(), r["filed_in_collection"].as_u64()), (Some(1), Some(2)), "{r}");
+        assert!(r.get("pdfs").is_none(), "no PDFs unless asked");
+        let new_id = r["added_ids"][0].as_str().unwrap().to_string();
+        let review = lib.collections().into_iter().find(|c| c.name == "Review").unwrap();
+        assert!(lib.paper(new_id.clone()).unwrap().collections.contains(&review.id) && lib.paper(a.id.clone()).unwrap().collections.contains(&review.id));
+        let runs = lib.agent_changes(0).unwrap();
+        assert_eq!(runs.len(), 1, "one run to undo");
+        assert!(runs[0].changes.iter().any(|c| c.paper_id == new_id), "{:?}", runs[0].changes);
+        assert!(call(&lib, "import_references", &json!({})).unwrap_err().contains("text, bibtex or ris"));
+
+        // sync_bibliography and audit_cite_keys, from keys or the draft's text
+        let draft = format!("Circuits recover \\cite{{{ka}, ghost2020}}.\n");
+        let r = call(&lib, "sync_bibliography", &json!({"text": draft, "bib": "@article{ghost2020, title={Only in the project}}"})).unwrap();
+        assert_eq!((r["from_library"][0].as_str(), r["kept_from_file"][0].as_str()), (Some(ka.as_str()), Some("ghost2020")), "{r}");
+        assert!(r["bibliography"].as_str().unwrap().contains("@article{ghost2020"));
+        let r = call(&lib, "sync_bibliography", &json!({"cited_keys": [ka.clone()], "style": "csl-json"})).unwrap();
+        assert!(serde_json::from_str::<Value>(r["bibliography"].as_str().unwrap()).unwrap()[0]["id"] == json!(ka), "{r}");
+        assert!(call(&lib, "sync_bibliography", &json!({"cited_keys": [ka.clone()], "style": "ris"})).is_err());
+        assert!(call(&lib, "sync_bibliography", &json!({})).is_err());
+        let r = call(&lib, "audit_cite_keys", &json!({"keys": [ka.clone()], "bib": format!("@article{{{ka}, title={{x}}, doi={{10.9/other}}}}")})).unwrap();
+        assert_eq!(r["conflicts"][0]["library"]["id"], json!(a.id), "{r}");
+
+        // diff_cited_claims, a Word file's paragraphs as a list
+        let r = call(&lib, "diff_cited_claims", &json!({"before": ["Rims are associated with disability (Smith, 2019)."], "after": ["Rims caused disability (Smith, 2019)."]})).unwrap();
+        assert_eq!(r["changed"][0]["before"]["cites"][0]["paper_id"], json!(a.id), "{r}");
+        assert!(r["changed"][0]["flags"].as_array().unwrap().iter().any(|f| f == "causal wording added: caused"), "{r}");
+        assert!(call(&lib, "diff_cited_claims", &json!({"before": "x"})).unwrap_err().contains("after is required"));
+
+        // audit_handout and reconcile_reading_list
+        let h = lib.add_highlight(a.id.clone(), "Deep learning".into(), None, "yellow".into(), String::new());
+        if let Ok(h) = h {
+            let r = call(&lib, "audit_handout", &json!({"markdown": format!("- “Deep learning of spinal circuits” ([Smith 2019](lunta://open?id={}))", a.id), "allowed_highlight_ids": [h.id]})).unwrap();
+            assert_eq!(r["quotes_checked"], json!(1), "{r}");
+        }
+        let r = call(&lib, "reconcile_reading_list", &json!({"items": ["10.1000/a", {"doi": "10.1000/none"}], "collection": "Review"})).unwrap();
+        assert_eq!((r["present"].as_array().map(|v| v.len()), r["missing"][0]["doi"].as_str()), (Some(1), Some("10.1000/none")), "{r}");
+        let r = call(&lib, "reconcile_reading_list", &json!({"text": "10.1000/new\n\n10.1000/a\n"})).unwrap();
+        assert_eq!(r["items"], json!(2));
+        assert!(call(&lib, "reconcile_reading_list", &json!({"items": ["10.1000/a"], "collection": "No such"})).unwrap_err().contains("no collection called"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The writing tools don't show a paper kept away from AI: its key reads as unknown, its DOI
+    /// as not in the library, its highlights aren't there.
+    #[test]
+    fn writing_tools_never_show_papers_kept_from_ai() {
+        let dir = std::env::temp_dir().join(format!("lunta-mcp-writing-private-{}", uuid_like()));
+        let root = dir.join("lib").display().to_string();
+        let mac = Library::open(root.clone(), dir.join("mac").display().to_string(), "mac".into()).unwrap();
+        let secret = mac
+            .add_paper(PaperMeta { title: "Confidential zebrafish regrowth manuscript".into(), authors: vec!["Ada Reviewed".into()], date: "2026".into(), doi: "10.1000/secret".into(), ..Default::default() }, None, None, Some("The zebrafish spinal cord regrows after injury within six weeks.\n".into()))
+            .unwrap();
+        mac.add_highlight(secret.id.clone(), "regrows after injury within six weeks".into(), None, "yellow".into(), "a reviewer's note about the cohort size here".into()).unwrap();
+        let key = mac.cite_keys(vec![secret.id.clone()]).pop().unwrap();
+        mac.set_keep_from_ai(secret.id.clone(), true).unwrap();
+        let agent = Library::open_for_agent(root.clone(), dir.join("agent").display().to_string(), "agent-t".into()).unwrap();
+        let shown = |r: &Value| {
+            let s = r.to_string();
+            // (the key and the DOI come back as the agent gave them)
+            s.contains("Confidential zebrafish") || s.contains(secret.id.as_str()) || s.contains("reviewer's note") || s.contains("Ada Reviewed")
+        };
+        let bib = format!("@article{{{key}, title={{A manuscript}}, doi={{10.1000/secret}}}}");
+        for (tool, args) in [
+            ("sync_bibliography", json!({"cited_keys": [key.clone()]})),
+            ("sync_bibliography", json!({"cited_keys": [key.clone()], "bib": bib.clone(), "style": "csl-json"})),
+            ("audit_cite_keys", json!({"keys": [key.clone()]})),
+            ("audit_cite_keys", json!({"bib": bib.clone()})),
+            ("diff_cited_claims", json!({"before": format!("The cord regrows \\cite{{{key}}}."), "after": format!("The cord regrows fast \\cite{{{key}}}.")})),
+            ("audit_handout", json!({"markdown": format!("- “regrows after injury within six weeks” ([Reviewed 2026](lunta://open?id={}))\n\nA reviewer's note about the cohort size here.", secret.id)})),
+            ("reconcile_reading_list", json!({"items": ["10.1000/secret", {"title": "Regrowth manuscript of zebrafish"}]})),
+            ("import_references", json!({"bibtex": bib.clone()})),
+        ] {
+            let r = call(&agent, tool, &args).unwrap_or_else(|e| json!(e));
+            assert!(!shown(&r), "{tool} shows the private paper: {r}");
+        }
+        let r = call(&agent, "sync_bibliography", &json!({"cited_keys": [key.clone()]})).unwrap();
+        assert_eq!((r["missing"][0]["key"].as_str(), r["from_library"].as_array().map(|v| v.len())), (Some(key.as_str()), Some(0)), "{r}");
+        let r = call(&agent, "audit_cite_keys", &json!({"keys": [key.clone()]})).unwrap();
+        assert_eq!(r["missing"][0]["key"], json!(key));
+        let r = call(&agent, "reconcile_reading_list", &json!({"items": ["10.1000/secret", {"title": "Confidential zebrafish regrowth manuscript"}]})).unwrap();
+        assert_eq!(r["missing"].as_array().map(|v| v.len()), Some(2), "{r}");
+        assert!(!r.to_string().contains(secret.id.as_str()) && r["alternate_versions"].as_array().unwrap().is_empty(), "{r}");
+        let r = call(&agent, "audit_handout", &json!({"markdown": "- “regrows after injury within six weeks” (Reviewed 2026)"})).unwrap();
+        assert_eq!((r["highlights_compared"].as_u64(), r["verified"].as_array().map(|v| v.len())), (Some(0), Some(0)), "{r}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

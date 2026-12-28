@@ -456,6 +456,28 @@ the server has that tool, else are only suggested. The benchmark (`core/src/evid
 `#[ignore]`) compares paper search plus check_citation, pooled BM25, cue slots and agent phrases on the
 claims in `eval/challenge/` (public open-access text, fetched into a git-ignored folder).
 
+Writing tools (`core/src/evidence/{bibsync,claimdiff,handout,references}.rs`, in lunta-mcp's `writing_tool`; all
+local and read-only but `import_references`): `sync_bibliography` (the BibTeX or CSL-JSON text for the keys a draft
+cites, `cited_keys` or the draft's `text`, from the library with its keys as they are (`bibtex_preview`: nothing
+written; those not fixed yet in `keys_not_fixed`, for `fix_cite_keys`), and the project .bib's own entries for
+keys the library lacks, so the agent can write the file over; missing keys with candidate papers, fields of the .bib
+that differ from the library's record, unused entries, retracted cited papers; tags never in it); `audit_cite_keys`
+(which paper each key means: the library's key and the .bib's entry compared independently by DOI, else title —
+matched, conflicts left for the user, missing, a key twice or two keys for one work); `diff_cited_claims` (two versions
+of a manuscript, LaTeX, Markdown, plain text or a Word file's paragraphs as a list, in memory: citing sentences paired,
+citations resolved to library papers, changed claims with their word edits and flags for causal wording, hedges,
+numbers, negations and citations, added and removed sentences, citations moved to another sentence); `audit_handout`
+(a Markdown handout's quotations bound to the highlight and the paper their citation names: verified, altered, wrong
+source, the user's note quoted or not marked as one, no source, not a highlight; optionally only `allowed_highlight_ids`);
+`reconcile_reading_list` (DOIs, PubMed IDs, PMCIDs, arXiv ids, titles or references against the library or a collection:
+present, not in the collection, missing, another version by the checks' preprint links, ambiguous; only the listed papers
+are named); and `import_references` (`openWorldHint`; a pasted list, BibTeX or RIS: a dry run unless `dry_run: false`,
+at most 50 references a call, each looked for in the library first, file entries added with their details, a pasted
+reference not in the library looked up on Crossref with its own text only; no PDFs unless `fetch_pdfs`; optionally into a
+collection; more than 25 papers to add needs the user's yes, `confirm`; the import's ops are one run in Agent
+Changes). Their lines in `hints()`: the five read-only ones local and idempotent, `import_references` open world. `Library::papers_for_keys` skips papers kept away from AI,
+whose citation keys stay in an agent's state.
+
 Reading and New for You tools (`core/src/agent_tools.rs` and `lunta-mcp.rs`; all but `add_explanation` read-only):
 `add_explanation` (a passage quoted as for `add_highlight`, and the agent's explanation: saved as an
 `AnnotationKind::Explanation` anchored in the reading view, its author in `color` from `by`, so the apps show it under the
