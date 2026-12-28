@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -163,4 +164,24 @@ private fun RefItem(i: RefCheckItem) {
         if (i.link.isNotBlank()) Text(i.link, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         HorizontalDivider(Modifier.padding(top = 6.dp))
     }
+}
+
+/**
+ * Settings: the weekly check for retractions and published versions, which sends the library's
+ * DOIs to Crossref and others (for the whole library: the core's setting, synced), and Check Now
+ * for checking only when asked. The words are the core's, the same on every platform.
+ */
+@Composable
+fun UpdateChecksSettings(model: AppModel, onCheckNow: () -> Unit) {
+    val lib = model.library ?: return
+    var on by remember(lib) { mutableStateOf(lib.automaticUpdateChecks()) }
+    Spacer(Modifier.height(24.dp))
+    Text("Retraction checks", style = MaterialTheme.typography.titleLarge)
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(uniffi.lunta_core.updateChecksTitle(), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+        Switch(on, { v -> runCatching { lib.setAutomaticUpdateChecks(v) }.onSuccess { on = v }.onFailure { model.error = "Couldn't change it: ${it.message}" } })
+    }
+    Text(uniffi.lunta_core.updateChecksExplanation(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Spacer(Modifier.height(8.dp))
+    OutlinedButton(onCheckNow, enabled = !model.checks.running) { Text("Check now") }
 }

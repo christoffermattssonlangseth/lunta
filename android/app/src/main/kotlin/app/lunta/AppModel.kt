@@ -15,6 +15,7 @@ import app.lunta.foryou.ForYouModel
 import app.lunta.foryou.ForYouWorker
 import app.lunta.data.Positions
 import app.lunta.data.Settings
+import app.lunta.data.TokenVault
 import app.lunta.data.SmartFolder
 import app.lunta.update.Updater
 import kotlinx.coroutines.CoroutineScope
@@ -218,8 +219,11 @@ class AppModel(val app: Application) {
     // false = follow the core's narrow-access switch (narrowDriveAccess(), on since 1.3): drive.file,
     // only the files Lunta made or the user picked. A token from 1.2 or earlier keeps the full scope
     // until "Sign in again" (Settings sheet) replaces it.
-    private fun makeAuth() = DriveAuth(
-        BuildConfig.GOOGLE_CLIENT_ID, File(app.noBackupFilesDir, "google-tokens.json").absolutePath, false,
+    // The tokens are encrypted with a Keystore key (data/TokenVault.kt); google-tokens.json, where
+    // 1.4.3 and earlier kept them in the clear, is moved in and deleted once that worked.
+    private fun makeAuth() = DriveAuth.withVault(
+        BuildConfig.GOOGLE_CLIENT_ID, TokenVault.forApp(app),
+        File(app.noBackupFilesDir, "google-tokens.json").absolutePath, false,
     )
 
     /** Called at start-up. */
@@ -532,6 +536,11 @@ class AppModel(val app: Application) {
         push(Screen.Papers(Place.All))
         push(Screen.Info(out.paper.id))
         out.note?.let { info = "Added “${out.paper.meta.title}”, but no reading view could be made: $it" }
+        // (adding never replaces a PDF, which has its highlights)
+        if (out.keptOtherPdf) {
+            info = "“${out.paper.meta.title}” is in your library with another PDF, which it keeps. Replace PDF… on its page changes it."
+            return
+        }
         offerPdfMarks(out.paper.id)
     }
 
@@ -682,7 +691,17 @@ class AppModel(val app: Application) {
         }) { added(it) }
     }
 
-    /** A paper that has none gets this PDF (and, if it has no reading view, one made from it). */
+    /** A file's bytes, read off the main thread (null if it can't be read). */
+    suspend fun readBytes(resolver: android.content.ContentResolver, uri: android.net.Uri): ByteArray? =
+        withContext(Dispatchers.IO) { runCatching { resolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull() }
+
+    /** The "Replace PDF?" message: what replacing the paper's PDF with `data` does to the
+     *  highlights and Pencil drawings made in it (the core's pdfReplaceImpact). */
+    suspend fun pdfReplaceWarning(id: String, data: ByteArray): String =
+        withContext(Dispatchers.IO) { library?.pdfReplaceImpact(id, data)?.warning ?: "" }
+
+    /** A paper that has none gets this PDF (and, if it has no reading view, one made from it);
+     *  one that has a PDF gets this one instead (Replace PDF, asked first in Info.kt). */
     fun attachPdf(id: String, stream: InputStream) {
         val lib = library ?: return
         busy("Adding the PDF…", {

@@ -76,9 +76,8 @@ final class AskContext: @unchecked Sendable {
     var budget = 4200
     private var spent = 0
     let fulltext: @Sendable (String) async -> String?
-    /// Papers kept away from AI (`Paper.keepFromAi`) that this conversation's model may not see,
-    /// because it isn't on the device (Claude, ChatGPT, Private Cloud Compute): every tool leaves
-    /// them out. Empty for a model on the device.
+    /// Papers kept away from AI (`Paper.keepFromAi`), which no model may see, on the device or
+    /// online: every tool leaves them out.
     var hidden: Set<String> = []
     func shows(_ id: String) -> Bool { !hidden.contains(id) }
     /// The library's paper, unless it is hidden from this model.
@@ -797,7 +796,7 @@ final class AskEngine: ObservableObject {
         return p
     }
 
-    /// The panel is about a paper kept away from AI: only a model on the device answers.
+    /// The panel is about a paper kept away from AI: no model answers.
     var paperKeptFromAI: Bool {
         guard case .paper(let id) = scope else { return false }
         return model?.keptFromAI(id) == true
@@ -809,7 +808,7 @@ final class AskEngine: ObservableObject {
     var chatUnavailableReason: String? {
         if cloudProvider != nil { return nil }
         let p = ExplainProvider.chosen
-        if p != .lunta, paperKeptFromAI { return p.keptFromAIRefusal("ask about it") }
+        if paperKeptFromAI { return keptFromAiMessage() }
         if p != .lunta, p.apiKey == nil { return Self.keyMissing }
         return unavailableReason
     }
@@ -913,8 +912,8 @@ final class AskEngine: ObservableObject {
         defer { busy = false; save() }
         // Claude or ChatGPT: once the reader has said this paper's (or the library's) text may go there
         let chosen = ExplainProvider.chosen
-        if chosen != .lunta, paperKeptFromAI {
-            messages.append(AskMessage(role: .notice, text: chosen.keptFromAIRefusal("ask about it")))
+        if paperKeptFromAI {
+            messages.append(AskMessage(role: .notice, text: keptFromAiMessage()))
             return
         }
         if chosen != .lunta, chosen.apiKey != nil, ExplainConsent.answer(consentID) == nil {
@@ -1064,8 +1063,8 @@ final class AskEngine: ObservableObject {
         let c = await Task.detached { AskContext(lib: lib, passages: items, earlier: earlier, emit: emit, fulltext: fulltext) }.value
         ctx = c
         c.budget = budget + 1600
-        // a model off the device never sees the papers kept away from AI
-        if cloudProvider != nil || cloudAvailable { c.hidden = Set(lib.keptFromAi()) }
+        // no model sees the papers kept away from AI
+        c.hidden = Set(lib.keptFromAi())
         let tools: [any Tool]
         var instructions: String
         switch scope {
@@ -1117,6 +1116,7 @@ final class AskEngine: ObservableObject {
     /// off searching). The main conversation then picks it up as earlier context.
     private func answerDirectly(_ prompt: String, shown: String) async {
         guard !busy, #available(macOS 26.0, iOS 26.0, *) else { return }
+        if paperKeptFromAI { messages.append(AskMessage(role: .notice, text: keptFromAiMessage())); return }
         messages.append(AskMessage(role: .user, text: shown))
         busy = true
         defer { busy = false; save() }

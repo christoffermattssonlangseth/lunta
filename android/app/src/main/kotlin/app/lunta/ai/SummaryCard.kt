@@ -88,6 +88,9 @@ class SummaryCard(
             show("done", saved.text, aiSummaryNote(saved.model, text))
             return
         }
+        // kept away from AI: no model writes one (one written before stays, as with no model)
+        val kept = withContext(Dispatchers.IO) { runCatching { lib.paper(paperId)?.keepFromAi == true }.getOrDefault(false) }
+        if (kept) { if (!force) hide(); return }
         // no model here (a summary never starts a download): no card, or the old one stays on Regenerate
         if (!OnDeviceAi.usable) { if (!force) hide(); return }
         show("loading", "Summarizing…")

@@ -34,6 +34,15 @@ impl DriveAuth {
         Arc::new(DriveAuth { auth: Authenticator::new(client, Arc::new(FileTokenStore::new(token_file))) })
     }
 
+    /// `new`, with the tokens kept in the platform's secret store (`vault`; Android: encrypted with
+    /// a Keystore key) instead of a file. `legacy_token_file`: where earlier versions kept them; that
+    /// file is moved into the vault and deleted once the vault has them (see `vault.rs`).
+    #[uniffi::constructor]
+    pub fn with_vault(client_id: String, vault: Arc<dyn SecretVault>, legacy_token_file: String, full_access: bool) -> Arc<Self> {
+        let client = OAuthClient::new(client_id, None).with_scope(sign_in_scope(full_access, auth::narrow_drive_access()));
+        Arc::new(DriveAuth { auth: Authenticator::new(client, Arc::new(VaultTokenStore::new(vault, legacy_token_file))) })
+    }
+
     pub fn is_connected(&self) -> bool {
         self.auth.is_connected()
     }

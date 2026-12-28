@@ -10,6 +10,12 @@ use serde_json::{json, Value};
 
 const SCOPE_REQUIRED: &str = "scope is required: {\"collection\": name}, {\"tag\": tag} or {\"ids\": [...]} (or several of them), at most 300 papers; {\"library\": true} for the whole library when it is that small. find_passages searches a set of papers, not the whole library.";
 
+/// A tool's MCP annotations, from its line in `hints()`.
+fn annotations(name: &str) -> Value {
+    let (ro, destructive, idempotent, open_world) = super::hints(name).unwrap_or((false, true, false, true));
+    json!({"readOnlyHint": ro, "destructiveHint": destructive, "idempotentHint": idempotent, "openWorldHint": open_world})
+}
+
 pub fn tools() -> Vec<Value> {
     let strings = |d: &str| json!({"type": "array", "items": {"type": "string"}, "description": d});
     vec![json!({
@@ -34,7 +40,7 @@ pub fn tools() -> Vec<Value> {
             "per_paper": {"type": "integer", "default": 2, "description": "At most this many passages from one paper (1-10)"},
             "limit": {"type": "integer", "default": 20, "description": "Passages in all (1-50)"},
         }, "required": ["queries", "scope"]},
-        "annotations": {"readOnlyHint": true, "openWorldHint": false},
+        "annotations": annotations("find_passages"),
     })]
 }
 
@@ -268,7 +274,7 @@ mod tests {
             l.set_membership(col.id.clone(), id.clone(), true).unwrap();
         }
         let tool = tools().into_iter().find(|t| t["name"] == "find_passages").unwrap();
-        assert_eq!(tool["annotations"]["readOnlyHint"], json!(true));
+        assert_eq!(tool["annotations"], json!({"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}));
         assert_eq!(tool["inputSchema"]["required"], json!(["queries", "scope"]));
         // the scope is required
         assert!(call(&l, "find_passages", &json!({"queries": ["microglia"]})).unwrap_err().contains("scope is required"));
