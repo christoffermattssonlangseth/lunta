@@ -176,6 +176,24 @@ async function run(busy: string, command: string, args: Record<string, unknown>,
   finally { running = false; }
 }
 
+/** Settings › Retraction Checks…: the weekly check (it sends the library's DOIs), or Check Now only. */
+export async function updateChecksDialog() {
+  let s: { automatic: boolean; title: string; explanation: string };
+  try { s = await invoke('update_checks_setting'); } catch (e) { status(String(e), 'error'); return; }
+  const box = h('input', { type: 'checkbox' }) as HTMLInputElement;
+  box.checked = s.automatic;
+  box.addEventListener('change', () => {
+    invoke('set_update_checks', { automatic: box.checked }).catch((e) => { box.checked = !box.checked; status(String(e), 'error'); });
+  });
+  const close = modal('Retraction Checks', [
+    h('label.check-auto', {}, box, ' ' + s.title),
+    h('p.hint', { text: s.explanation }),
+  ], [
+    h('button', { type: 'button', text: 'Check Now', onclick: () => { close(); checkUpdates([]); } }),
+    h('button.primary', { type: 'button', text: 'Done', onclick: () => close() }),
+  ]);
+}
+
 async function checkUpdates(ids: string[]) {
   if (running) { status('A check is already running.', 'error'); return; }
   running = true;

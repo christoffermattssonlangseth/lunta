@@ -794,9 +794,9 @@ fn tools() -> Value {
                  "max_chars": {"type": "integer", "default": 12000}}), &["id"], true),
         t("cite", "Formatted citations or a bibliography for papers. `bibtex` uses each paper's citation key (fixed, the same as in the Lunta apps); `latex` gives \\cite{key1,key2} to paste into a LaTeX document.",
           json!({"ids": ids, "style": {"type": "string", "enum": CitationStyle::ALL.iter().map(|s| s.key()).chain(["bibtex", "latex", "ris"]).collect::<Vec<_>>(), "default": "apa"}}), &["ids"], true),
-        t("resolve_citations", "Find citation placeholders in a text the user is writing ((Langseth et al. 2025), (Smith 2019; Lee 2020), [Smith 2019 hint words], {Smith 2019}; with latex: \\cite{?smith2019}) and propose, for each, up to 5 papers it may mean: the library's first (family names, year, hint words), then Crossref/OpenAlex. Read-only: nothing is added or changed; show the candidates and let the user confirm each one (then cite them, adding an outside paper with add_paper).",
+        t("resolve_citations", "Find citation placeholders in a text the user is writing ((Langseth et al. 2025), (Smith 2019; Lee 2020), [Smith 2019 hint words], {Smith 2019}; with latex: \\cite{?smith2019}) and propose, for each, up to 5 papers it may mean, from the library (family names, year, hint words); with external, also Crossref/OpenAlex. Read-only: nothing is added or changed; show the candidates and let the user confirm each one (then cite them, adding an outside paper with add_paper).",
           json!({"text": {"type": "string"}, "latex": {"type": "boolean", "default": false, "description": "The text is LaTeX: \\cite{?key} placeholders, comments skipped"},
-                 "external": {"type": "boolean", "default": true, "description": "Also search Crossref/OpenAlex when the library has no exact match"}}), &["text"], true),
+                 "external": {"type": "boolean", "default": false, "description": "Also search Crossref/OpenAlex when the library has no exact match. This sends each placeholder's names, year and words from the user's manuscript to them: only when the user said so"}}), &["text"], true),
         t("library_overview", "Size of the library, its tags and collections.", json!({}), &[], true),
         t("find_new_papers", "Search published literature beyond the library (OpenAlex). Marks results already in the library.",
           json!({"query": {"type": "string"}, "limit": {"type": "integer", "default": 10}}), &["query"], true),
@@ -998,7 +998,8 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
         "resolve_citations" => {
             let text = arg_str(a, "text").ok_or("text is required")?;
             let latex = a.get("latex").and_then(Value::as_bool).unwrap_or(false);
-            let external = a.get("external").and_then(Value::as_bool).unwrap_or(true);
+            // the library only unless asked: outside searches send the manuscript's citation text
+            let external = a.get("external").and_then(Value::as_bool).unwrap_or(false);
             let found = if latex { placeholders::find_tex_placeholders(text) } else { placeholders::find_placeholders(text) };
             Ok(json!(found.iter().take(200).map(|p| json!({
                 "placeholder": p.text, "start": p.start, "end": p.end,

@@ -886,9 +886,10 @@ var resolveCitations = exclusive(function () {
     resolver = resolver || LuntaResolve.create({
       box: $('rslist'), doc: document,
       status: function (m, err) { status(m, err); },
+      outside: { get: outsideAllowed, set: allowOutside },
       api: {
-        suggest: function (cite) { return getJSON('/suggest', { cite: cite }, 60000); },
-        search: function (q) { return getJSON('/suggest', { query: q }, 60000); },
+        suggest: function (cite, external) { return getJSON('/suggest', { cite: cite, external: !!external }, 60000); },
+        search: function (q, external) { return getJSON('/suggest', { query: q, external: !!external }, 60000); },
         add: function (cand) { return getJSON('/add', { meta: cand.meta || cand }, 60000); },
         apply: writePlaceholder
       }
@@ -1236,6 +1237,23 @@ function closeResolve() {
 
 // ---- styles ----
 
+// Resolve Citations' "Also search Crossref and OpenAlex…": the writer's choice for this document,
+// kept in the panel's own storage on this computer (not in the document, which co-authors get),
+// under a digest of the document's address rather than its name. A new, unsaved document: this time only.
+function outsideKey() {
+  var url = '';
+  try { url = Office.context.document.url || ''; } catch (e) {}
+  if (!url) return '';
+  var h = 5381;
+  for (var i = 0; i < url.length; i++) h = ((h * 33) ^ url.charCodeAt(i)) >>> 0;
+  return 'luntaOutside:' + h.toString(36) + ':' + url.length.toString(36);
+}
+function outsideAllowed() { var k = outsideKey(); try { return !!k && localStorage.getItem(k) === '1'; } catch (e) { return false; } }
+function allowOutside(on) {
+  var k = outsideKey();
+  if (!k) return;
+  try { if (on) localStorage.setItem(k, '1'); else localStorage.removeItem(k); } catch (e) {}
+}
 function remember(s) { try { localStorage.setItem('luntaLastStyle', s); } catch (e) {} }
 function lastStyle() { try { var s = localStorage.getItem('luntaLastStyle'); return LuntaCite.isStyle(s) ? s : 'apa'; } catch (e) { return 'apa'; } }
 

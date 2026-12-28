@@ -744,6 +744,52 @@ struct UpdatesReportView: View {
     }
 }
 
+/// Settings: the weekly check for retractions and published versions, which sends the library's
+/// DOIs to Crossref and others (core: `set_automatic_update_checks`, for the whole library), with
+/// Check Now for checking only when asked. Mac: in Settings; iPhone and iPad: Retraction Checks….
+struct UpdateChecksSetting: View {
+    let model: LibraryModel?
+    var checkNow: (() -> Void)? = nil
+    @State private var on = true
+
+    static let title = updateChecksTitle()
+    static let explanation = updateChecksExplanation()
+
+    var body: some View {
+        Toggle(Self.title, isOn: Binding(get: { on }, set: { v in
+            on = v
+            try? model?.lib.setAutomaticUpdateChecks(on: v)
+        }))
+        .disabled(model == nil)
+        .onAppear { on = model?.lib.automaticUpdateChecks() ?? true }
+        if let checkNow {
+            Button("Check Now") { checkNow() }.disabled(model == nil)
+        }
+    }
+}
+
+#if os(iOS)
+/// iPhone and iPad: the sidebar's Retraction Checks….
+struct UpdateChecksSheet: View {
+    @EnvironmentObject var model: LibraryModel
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    UpdateChecksSetting(model: model, checkNow: { dismiss(); Task { await model.checkUpdates([]) } })
+                } footer: {
+                    Text(UpdateChecksSetting.explanation)
+                }
+            }
+            .navigationTitle("Retraction Checks")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+    }
+}
+#endif
+
 /// The + menu's and File menu's entries.
 struct CheckMenuItems: View {
     var check: (() -> Void)? = nil

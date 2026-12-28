@@ -103,6 +103,11 @@ pub enum OpKind {
     /// send none of it to a cloud model. The latest wins. Older versions skip this op (they show
     /// the paper as before), which is why the agent server enforces it itself.
     SetKeepFromAi { paper: String, keep: bool },
+    /// The weekly check for retractions and published versions (`checks::updates`), which sends
+    /// the library's DOIs to Crossref and others: on (`automatic`) or only when asked (Check Now).
+    /// For the whole library, so every device agrees; never set: on. The latest wins. Older
+    /// versions skip this op (they go on checking every week).
+    SetUpdateChecks { automatic: bool },
 }
 
 impl OpKind {
@@ -131,7 +136,7 @@ impl OpKind {
             | SetKeepFromAi { paper, .. } => vec![paper.as_str()],
             AnnotationUpsert { annotation } => vec![annotation.paper_id.as_str()],
             LinkUpsert { link } => vec![link.from_paper.as_str(), link.to_paper.as_str()],
-            CollectionUpsert { .. } | CollectionDelete { .. } | CollectionBib { .. } | SetBibtexOptions { .. } | LinkDelete { .. } | AgentUndone { .. } => vec![],
+            CollectionUpsert { .. } | CollectionDelete { .. } | CollectionBib { .. } | SetBibtexOptions { .. } | LinkDelete { .. } | AgentUndone { .. } | SetUpdateChecks { .. } => vec![],
         }
     }
 }
@@ -229,6 +234,8 @@ pub struct State {
     pub bib_fields: BTreeMap<String, Vec<(String, String)>>,
     /// The latest `SetBibtexOptions`, if any.
     pub bibtex_options: Option<crate::export::BibtexOptions>,
+    /// The latest `SetUpdateChecks`, if any (None: the weekly check is on).
+    pub update_checks: Option<bool>,
     /// Papers in Recently Deleted (`SetTrashed`), id -> what they had. They are not in `papers`
     /// (nor their annotations in `annotations`, nor their checks, BibTeX fields or citation
     /// keys), so every list, count, search, folder, export and lookup leaves them out.
@@ -369,6 +376,9 @@ impl State {
             }
             OpKind::SetBibtexOptions { max_authors, shown_authors } => {
                 self.bibtex_options = Some(crate::export::BibtexOptions { max_authors: *max_authors, shown_authors: *shown_authors });
+            }
+            OpKind::SetUpdateChecks { automatic } => {
+                self.update_checks = Some(*automatic);
             }
             OpKind::SetSoftware { paper, entries } => {
                 if !self.papers.contains_key(paper) {

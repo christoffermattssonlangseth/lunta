@@ -321,6 +321,7 @@ test('the background script: Google sign-in, the Docs API over fetch, Lunta’s 
   const lunta = fakeLunta(LIB);
   const DOC = 'abcdefghijklmnopqrstuvwxyz0123';
   let consented = false, tokenN = 0, revoked = [], valid = new Set(), luntaRoutes = true;
+  const suggested = [];
   const flows = [], pickers = [];
   // drive.file: Google opens for Lunta only the documents given to it in the picker
   const given = new Set();
@@ -348,6 +349,7 @@ test('the background script: Google sign-in, the Docs API over fetch, Lunta’s 
       if (route === '/status') return json(200, { ok: true, papers: 4, api: 2 });
       if (route.startsWith('/search')) return json(200, [item('a', LIB.a)]);
       if (route === '/bibliography') return json(200, await lunta.bibliography(JSON.parse(init.body)));
+      if (route === '/suggest') { suggested.push(JSON.parse(init.body)); return json(200, { candidates: [], exact: false, note: '' }); }
     }
     if (url.startsWith('https://oauth2.googleapis.com/revoke')) { revoked.push({ url, method: init.method, type: h['Content-Type'], body: String(init.body || '') }); return json(200, {}); }
     throw new TypeError('fetch failed: ' + url);
@@ -458,6 +460,11 @@ test('the background script: Google sign-in, the Docs API over fetch, Lunta’s 
   a = await ask({ op: 'state', docId: DOC });
   assert.match(a.error, /can’t open this document yet/);
   given.add(DOC);
+  // Resolve Citations: the library only unless the panel says the writer allowed more
+  await ask({ op: 'suggest', cite: { text: 'Lee 2020', surnames: ['Lee'], year: '2020' } });
+  await ask({ op: 'suggest', query: 'alpha cells', external: true });
+  await ask({ op: 'suggest', query: 'alpha cells', external: 'yes' });
+  assert.deepEqual(suggested.map((b) => b.external), [false, true, false]);
   // an older Lunta; not a document id
   luntaRoutes = false;
   assert.match((await ask({ op: 'search', q: 'alpha' })).error, /Update Lunta/);
@@ -467,11 +474,12 @@ test('the background script: Google sign-in, the Docs API over fetch, Lunta’s 
   assert.deepEqual(grants(), [DOC]);
   local.luntaClaims = JSON.stringify({ ['h1:' + '0'.repeat(32)]: 'right' });
   local.luntaClaimsKey = 'f'.repeat(64);
+  local.luntaOutside = { [DOC]: 1 };
   const lastToken = 'tok' + tokenN;
   await ask({ op: 'disconnect' });
   assert.deepEqual(grants(), []);
   // Check Citations' decisions are forgotten too
-  assert.deepEqual([local.luntaClaims, local.luntaClaimsKey], [undefined, undefined]);
+  assert.deepEqual([local.luntaClaims, local.luntaClaimsKey, local.luntaOutside], [undefined, undefined, undefined]);
   // the token is revoked in a form body, not in the address
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(revoked, [{ url: 'https://oauth2.googleapis.com/revoke', method: 'POST', type: 'application/x-www-form-urlencoded', body: 'token=' + lastToken }]);

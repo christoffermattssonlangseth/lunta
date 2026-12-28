@@ -806,6 +806,14 @@ proposes, the writer decides. Nothing is written into a document or added to the
 - **The citation API** (version 3, now 4; `CitationAPI.swift`, `desktop/src-tauri/src/citeapi.rs`): `POST
   placeholders {texts, latex?}`, `POST suggest {cite} | {query}`, `POST add {meta}` (the app then shows the paper
   and looks for its PDF).
+- **Searching outside the library is the writer's choice.** `/suggest` (and `resolve_citations` in
+  lunta-mcp, `tex_suggest`) defaults to `external: false`: the library only, since Crossref and OpenAlex
+  would get the part's names, year and words from the manuscript. The panels and the .tex windows have
+  "Also search Crossref and OpenAlex for citations not in my library (sends the citation text)",
+  remembered per document on this computer (Word: localStorage under a digest of the document's address;
+  the extension: `luntaOutside` by document id, forgotten at Disconnect; .tex: under a digest of the
+  path), and Search Crossref and OpenAlex for one part. A DOI, PubMed ID, PMCID or arXiv ID typed into
+  Search is looked up by itself either way (`search_with`'s lookup).
 - **Word and Google Docs** share `apple/citations/resolve.js` (the extension's `gdocs/citations-resolve.js` is a
   copy; a test checks): the list, Confirm / Skip / Search… per part, and writing a placeholder once all its parts
   are decided (outside papers added first, the parts skipped left as written after the citation, then Update
@@ -1179,6 +1187,12 @@ without an e-mail address, 429 and 5xx answered by waiting (Retry-After, at most
 are kept in the device's cache (`checks/answers.json` a day for reference lists,
 `checks/updates.json` six days for the weekly check, an hour on demand; "no such thing" is kept,
 errors are not), and batches are asked in a fixed order so the same library asks the same questions.
+The weekly check has its own setting, since it sends the library's DOIs without being asked each time
+(`set_automatic_update_checks`, op `SetUpdateChecks`, for the whole library; never set: on, so existing
+libraries keep their retraction warnings; older versions skip the op and go on checking). Its name and
+explanation are the core's (`update_checks_title`, `update_checks_explanation`), shown in Mac Settings,
+iPhone/iPad's sidebar (Retraction Checks…), Windows/Linux Settings (Retraction Checks…) and Android's
+Settings, each with Check Now.
 
 | | Mac | iPhone, iPad | Windows, Linux | Android |
 |---|---|---|---|---|

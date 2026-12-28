@@ -246,6 +246,32 @@ fn library_retractions_and_published_preprints() {
 }
 
 #[test]
+fn the_weekly_check_can_be_turned_off_for_the_whole_library() {
+    let (d, l) = lib();
+    // never set: on, as before there was a setting
+    assert!(l.automatic_update_checks());
+    l.add_paper(PaperMeta { title: "Deep learning".into(), doi: "10.1038/nature14539".into(), ..Default::default() }, None, None, None).unwrap();
+    l.set_automatic_update_checks(false).unwrap();
+    assert!(!l.automatic_update_checks());
+    // off: not due, nothing asked (it would go to the network), no run noted
+    assert_eq!(l.check_paper_updates_if_due(None).unwrap(), None);
+    assert!(!d.path().join("cache").join("checks").join("schedule.json").exists());
+    // the same again writes nothing
+    let root = l.inner.lock().unwrap().store.root.clone();
+    let log = || std::fs::read_to_string(root.join("ops").join("test.jsonl")).unwrap();
+    let before = log();
+    assert!(before.contains("\"op\":\"set_update_checks\""));
+    l.set_automatic_update_checks(false).unwrap();
+    assert_eq!(log(), before);
+    // another device sees it off (through the log), and can turn it on again
+    let other = Library::open(root.to_string_lossy().into(), d.path().join("cache2").to_string_lossy().into(), "other".into()).unwrap();
+    assert!(!other.automatic_update_checks());
+    other.set_automatic_update_checks(true).unwrap();
+    assert!(other.automatic_update_checks());
+    assert!(updates::update_checks_explanation().contains("Crossref") && updates::update_checks_explanation().contains("DOIs"));
+}
+
+#[test]
 fn switching_to_the_published_version_keeps_highlights_and_undoes() {
     let net = Fixtures::open(fixtures_dir());
     let (_d, l, [retracted, preprint, _, _], _) = updates_library(&net);
