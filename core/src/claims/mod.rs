@@ -416,6 +416,61 @@ pub fn strip_citations(s: &str) -> String {
     tidy_spaces(&out)
 }
 
+/// A paragraph's characters with its citations masked, and its sentences ([`sentence_bounds`]
+/// of the masked text).
+pub(crate) struct Masked {
+    pub masked: Vec<char>,
+    pub bounds: Vec<(usize, usize)>,
+}
+
+/// Citations at `spans` (characters) masked, so their brackets and dots don't end sentences: a
+/// numeric one as space (a full stop before it still ends the sentence), "Smith et al. (2020)"
+/// as a word that may start one.
+pub(crate) fn mask_citations(chars: &[char], spans: &[(usize, usize)]) -> Masked {
+    let mut masked = chars.to_vec();
+    for &(a, b) in spans {
+        let b = b.min(chars.len());
+        let letters = chars[a.min(b)..b].iter().any(|c| c.is_alphabetic());
+        for c in masked.iter_mut().take(b).skip(a) {
+            *c = if letters { 'X' } else { ' ' };
+        }
+    }
+    let bounds = sentence_bounds(&masked);
+    Masked { masked, bounds }
+}
+
+/// The sentence of a citation: its index in `Masked::bounds`, its [start, end) in characters
+/// (a numeric citation after its full stop included), and where it is shown from (a citation
+/// before its first word included).
+pub(crate) struct CiteSentence {
+    pub k: usize,
+    pub start: usize,
+    pub end: usize,
+    pub shown_from: usize,
+}
+
+/// The sentence the citation at characters [s, e) belongs to (see [`citing_sentence`]).
+pub(crate) fn citation_sentence(chars: &[char], m: &Masked, s: usize, e: usize) -> Option<CiteSentence> {
+    let bounds = &m.bounds;
+    if bounds.is_empty() {
+        return None;
+    }
+    let mut k = bounds.iter().position(|&(a, b)| s < b && e > a).or_else(|| bounds.iter().rposition(|&(a, _)| a <= s)).unwrap_or(0);
+    let cite: String = chars[s.min(chars.len())..e.min(chars.len())].iter().collect();
+    let numeric = !cite.chars().any(|c| c.is_alphabetic());
+    if numeric && k > 0 && s <= bounds[k].0 + 1 {
+        k -= 1;
+    }
+    // a numeric citation right after the last sentence's full stop is that sentence's too
+    let (a, mut b) = bounds[k];
+    if numeric && e > b && m.masked[b..e.min(m.masked.len())].iter().all(|c| c.is_whitespace()) {
+        b = e.min(chars.len());
+    }
+    // a citation before the sentence's first word ("Smith et al. (2020) showed…") is in it
+    let shown_from = if s < a && (k == 0 || s >= bounds[k - 1].1) { s } else { a };
+    Some(CiteSentence { k, start: a, end: b, shown_from })
+}
+
 /// The sentence a citation at [start, end) (UTF-16) of a paragraph is in, and the one before it
 /// (in the paragraph, else the last of `before`, the paragraph before). `others`: the other
 /// citations in the paragraph, taken out of the claim too. A citation with no letters ("[3]",
@@ -425,34 +480,11 @@ pub fn citing_sentence(text: &str, start: u32, end: u32, others: &[CiteSpan], be
     let (s, e) = (utf16_to_char(&chars, start), utf16_to_char(&chars, end.max(start)));
     let mut spans: Vec<(usize, usize)> = others.iter().map(|o| (utf16_to_char(&chars, o.start), utf16_to_char(&chars, o.end.max(o.start)))).collect();
     spans.push((s, e));
-    // citations masked, so their brackets and dots don't end sentences: a numeric one as space
-    // (a full stop before it still ends the sentence), "Smith et al. (2020)" as a word that may
-    // start one
-    let mut masked = chars.clone();
-    for &(a, b) in &spans {
-        let b = b.min(chars.len());
-        let letters = chars[a.min(b)..b].iter().any(|c| c.is_alphabetic());
-        for c in masked.iter_mut().take(b).skip(a) {
-            *c = if letters { 'X' } else { ' ' };
-        }
-    }
-    let bounds = sentence_bounds(&masked);
-    if bounds.is_empty() {
+    let m = mask_citations(&chars, &spans);
+    let Some(CiteSentence { k, start: a, end: b, shown_from }) = citation_sentence(&chars, &m, s, e) else {
         return CitingSentence::default();
-    }
-    let mut k = bounds.iter().position(|&(a, b)| s < b && e > a).or_else(|| bounds.iter().rposition(|&(a, _)| a <= s)).unwrap_or(0);
-    let cite: String = chars[s..e.min(chars.len())].iter().collect();
-    let numeric = !cite.chars().any(|c| c.is_alphabetic());
-    if numeric && k > 0 && s <= bounds[k].0 + 1 {
-        k -= 1;
-    }
-    // a numeric citation right after the last sentence's full stop is that sentence's too
-    let (a, mut b) = bounds[k];
-    if numeric && e > b && masked[b..e.min(masked.len())].iter().all(|c| c.is_whitespace()) {
-        b = e.min(chars.len());
-    }
-    // a citation before the sentence's first word ("Smith et al. (2020) showed…") is in it
-    let shown_from = if s < a && (k == 0 || s >= bounds[k - 1].1) { s } else { a };
+    };
+    let bounds = &m.bounds;
     let sentence: String = chars[shown_from..b].iter().collect();
     // the claim: the sentence without the citations in it
     let mut kept = String::new();

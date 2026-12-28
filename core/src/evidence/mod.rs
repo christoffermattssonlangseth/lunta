@@ -23,6 +23,9 @@ use crate::Library;
 pub mod citing;
 pub mod manuscript;
 pub mod quotes;
+pub mod trace;
+#[cfg(all(test, feature = "convert"))]
+mod trace_eval;
 
 #[cfg(test)]
 mod tests;

@@ -254,7 +254,7 @@ fn entries(lines: &[&str]) -> Vec<Reference> {
 const NAME: &str = r"(?:(?:van|von|de|der|den|di|da|du|del|la|le|dos|das|ten|ter)\s+)*\p{Lu}[\p{L}'’\-]+";
 
 /// The citations in a paragraph (`markdown`: Pandoc's too), not overlapping `taken` ones.
-fn find_cites(text: &str, markdown: bool, taken: &[Span]) -> Vec<Span> {
+pub(super) fn find_cites(text: &str, markdown: bool, taken: &[Span]) -> Vec<Span> {
     let chars_at = |b: usize| text[..b].chars().count();
     let mut out: Vec<Span> = taken.to_vec();
     let add = |out: &mut Vec<Span>, a: usize, b: usize, refs: Vec<CiteRef>| {
@@ -318,7 +318,7 @@ fn find_cites(text: &str, markdown: bool, taken: &[Span]) -> Vec<Span> {
 }
 
 /// "3, 5–7" → [3, 5, 6, 7].
-fn numbers(s: &str) -> Vec<u32> {
+pub(super) fn numbers(s: &str) -> Vec<u32> {
     let mut out = vec![];
     for c in re!(r"(\d{1,4})[a-z]?(?:\s*[–—\-]\s*(\d{1,4})[a-z]?)?").captures_iter(s) {
         let a: u32 = c[1].parse().unwrap_or(0);

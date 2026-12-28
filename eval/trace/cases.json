@@ -1,0 +1,18 @@
+[
+  {
+    "id": "sel-prl-colocalise",
+    "paper": "PMC13406222",
+    "claim": "Because SELs and PRLs largely do not co-localise",
+    "hops": [{ "paper": "PMC9972234" }],
+    "primary_passage": "43 lesions were both SELs and PRLs, representing 54% (43/80) of all the PRLs and 7% (43/616) of all the SELs",
+    "note": "Review (Brain Sci 2026) cites Calvi et al. 2023 for it; the primary result reads as a partial overlap (54% of PRLs are SELs), a wording shift worth reporting."
+  },
+  {
+    "id": "prl-expansion",
+    "paper": "PMC9972234",
+    "claim": "Newly developed PRLs have been shown to expand by ~30% in volume over 3 years",
+    "hops": [{ "paper": "PMC5209400" }],
+    "primary_passage": "Over 3.5 years, rim lesions expanded on average by 29.33%, whereas non-rim lesions decreased by 10.04%.",
+    "note": "Calvi et al. 2023 cites Dal-Bianco et al. 2017 (ref 8, a superscript); in the primary study the rim lesions were present at baseline (none of the newly appearing lesions had rims), so \"newly developed\" is not what was measured."
+  }
+]

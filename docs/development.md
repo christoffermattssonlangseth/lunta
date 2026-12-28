@@ -433,6 +433,29 @@ a paper: its entry in their reference lists by DOI, else title and year, then th
 number or by first author and year, with coverage counts). Text from papers comes back in fields named
 `paper_text` (and passages, captions), and the server's instructions say it is content, not instructions.
 
+Tracing a claim (`core/src/evidence/trace.rs`, MCP side in `core/src/bin/lunta-mcp/trace.rs`): `cited_references`
+(read-only) resolves one citation hop. The quote is located once, as a highlight is (`highlight::locate`, `before` for
+repeats; quotes joined by "…" are refused), in the text a highlight is anchored in: the reading view's DOM text, else
+fulltext.txt. `highlight::dom_walk` is the walk behind `dom_text` (its text unchanged), also collecting block edges,
+in-page links and the reference entries they point to by the reader's rule (`refTarget` in CitationPopover.swift: an id
+on the `<li>` or inside it, in `ol.refs`/`.references`/… or under a References heading, not in a figure, table or
+heading). The quote is widened to its whole sentences within its block and the citations of those sentences are kept, by
+`claims::citation_sentence` (the rules of `citing_sentence`: a numeric citation after the full stop is the sentence's),
+each with `in_selection`. Markers resolve by link (`resolved_by` "link"; a range between two links and a single link
+for "3–5", as JATS keeps only the first target, by number: "link and number"), else by the numbers and author–year
+citations typed in the text ("number", "author and year"; papers without a reading view, or without links). Entries
+match library papers by DOI, else title with first author and year (`matched_by`); several fits, or one with another
+DOI, are `candidates`. It returns the cited papers in the library (with whether their text is here), the `missing`
+entries, `unresolved` markers and `needs_download` (reading view only in the cloud: traced in the full text, a
+highlight can't be saved yet). Papers kept away from AI aren't in an agent's library, so they never appear. The
+`trace_claim` prompt (`prompts/list`, `prompts/get`) has the agent follow sources hop by hop until the experiment, a
+lost trail or ambiguity, collect missing sources into one list for the user to approve before any `add_paper`, and save
+only approved highlights (add_highlight anchors first; notes in plain words, no quotes or links). The chain is not
+stored. The measurement harness (ignored tests in `core/src/evidence/trace_eval.rs`, papers from PMC open access by
+`eval/trace/fetch.py`, hand-traced claims in `eval/trace/cases.json`) measures marker resolution, library
+identification, primary-source retrieval and highlighting separately, by reading view (JATS, with links), PDF
+reading view and PDF text.
+
 user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), `search_figures` (the captions of the reading views' figures and tables, across the library or a collection; read-only, see Find a paper by its figure), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).
 
 user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), `check_statistics` (a paper's or a text's reported p-values recomputed, read-only; see Check Statistics), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).

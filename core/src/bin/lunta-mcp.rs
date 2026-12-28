@@ -26,6 +26,10 @@ const PROTOCOL: &str = "2025-06-18";
 
 use lunta_core::agent_home::{self, home};
 
+/// Tracing a claim to its primary evidence: cited_references and the trace_claim prompt.
+#[path = "lunta-mcp/trace.rs"]
+mod trace;
+
 fn library_root() -> PathBuf {
     if let Ok(p) = std::env::var("LUNTA_LIBRARY") {
         return PathBuf::from(p);
@@ -776,7 +780,7 @@ fn tools() -> Value {
         })
     }
     let ids = json!({"type": "array", "items": {"type": "string"}, "description": "Paper ids"});
-    json!([
+    let mut list = json!([
         t("search_papers", "Search the user's Lunta library (titles, authors, abstracts, full text, and the user's highlights and notes). Returns paper summaries with ids.",
           json!({"query": {"type": "string"}, "limit": {"type": "integer", "default": 10}}), &["query"], true),
         t("list_papers", "List papers in the library, optionally filtered (unread, starred, must_read: the user's reading queue, tag, collection) and sorted.",
@@ -888,7 +892,9 @@ fn tools() -> Value {
         t("citing_sentences", "The sentences in other papers of the library that cite a paper: each citing paper's reference-list entry for it (matched by DOI, else title and year) and the sentences that cite that entry (by its number, [12] or superscript, or by first author and year), with the section and a link. Only papers whose reading view or full text is on this computer; coverage says how many were searched and how many had no text or no reference list. `ids` or `collection` limits the search. Read-only.",
           json!({"id": {"type": "string", "description": "The cited paper's id"}, "ids": ids, "collection": {"type": "string", "description": "Only the papers in this collection"},
                  "limit": {"type": "integer", "default": 50, "description": "At most this many sentences (whole papers)"}}), &["id"], true),
-    ])
+    ]);
+    list.as_array_mut().unwrap().extend(trace::tools());
+    list
 }
 
 fn arg_str(a: &Value, k: &str) -> Option<String> {
@@ -941,6 +947,9 @@ fn arg_u(a: &Value, k: &str, d: u64) -> u64 {
 
 fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
     let need = |id: &str| lib.paper(id.to_string()).ok_or(format!("no paper with id {id}"));
+    if let Some(r) = trace::call_tool(lib, name, a) {
+        return r;
+    }
     match name {
         "search_papers" => {
             let q = arg_str(a, "query").ok_or("query is required")?;
@@ -1591,7 +1600,7 @@ fn serve() {
         let result = match method {
             "initialize" => Ok(json!({
                 "protocolVersion": params.get("protocolVersion").and_then(|v| v.as_str()).unwrap_or(PROTOCOL),
-                "capabilities": {"tools": {"listChanged": false}},
+                "capabilities": {"tools": {"listChanged": false}, "prompts": {"listChanged": false}},
                 "serverInfo": {"name": "lunta", "title": "Lunta", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": "Lunta is the user's reference manager (scientific papers). Search or list papers to get ids, \
                     read_paper to read full texts (use `query` for long papers), cite for references. Prefer reading the paper \
@@ -1609,7 +1618,15 @@ fn serve() {
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({"tools": tools()})),
             "resources/list" => Ok(json!({"resources": []})),
-            "prompts/list" => Ok(json!({"prompts": []})),
+            "prompts/list" => Ok(json!({"prompts": trace::prompts()})),
+            "prompts/get" => {
+                let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                match trace::get_prompt(name, &args) {
+                    Some(r) => r.map_err(|e| json!({"code": -32602, "message": e})),
+                    None => Err(json!({"code": -32602, "message": format!("no prompt called {name}")})),
+                }
+            }
             "tools/call" => {
                 let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
