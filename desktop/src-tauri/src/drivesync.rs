@@ -28,7 +28,7 @@
 //! for trying the flows without an account.
 
 use crate::{err, settings, AppState, R};
-use lunta_core::drive::{self, Authenticator, DriveRoot, FileTokenStore, GoogleDrive, LocalDirRemote, OAuthClient, RemoteStore, SyncOptions, SyncReport, Syncer};
+use lunta_core::drive::{self, Authenticator, DriveRoot, FileTokenStore, GoogleDrive, LocalDirRemote, OAuthClient, RemoteStore, SyncOptions, SyncReport, Syncer, TokenStore, VaultTokenStore};
 use lunta_core::librarycopy;
 use lunta_core::model::{now_ms, FileKind, FileStatus};
 use lunta_core::Library;
@@ -36,7 +36,7 @@ use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -97,6 +97,10 @@ pub struct DriveSync {
     sign_in: Mutex<Option<Arc<AtomicBool>>>,
     due_ms: AtomicI64,
     last_attempt_ms: AtomicI64,
+    /// The Google sign-in, made once: its tokens live in the system's secret store (tokenvault.rs),
+    /// or in the file when this computer has none (then `tokens_in_file`). None: no client id built in.
+    auth: OnceLock<Option<Arc<Authenticator>>>,
+    tokens_in_file: AtomicBool,
 }
 
 impl DriveSync {
@@ -109,6 +113,8 @@ impl DriveSync {
             sign_in: Mutex::new(None),
             due_ms: AtomicI64::new(0),
             last_attempt_ms: AtomicI64::new(0),
+            auth: OnceLock::new(),
+            tokens_in_file: AtomicBool::new(false),
         }
     }
 
@@ -119,12 +125,26 @@ impl DriveSync {
     fn state_path(&self) -> PathBuf {
         self.dir.join("drive-library-state.json")
     }
+    /// Where earlier versions kept the tokens (and this one, without a secret store); moved into
+    /// the secret store at the first read.
     fn tokens_path(&self) -> PathBuf {
         self.dir.join("google-tokens.json")
     }
 
     fn auth(&self) -> Option<Arc<Authenticator>> {
-        Some(Authenticator::new(client()?, Arc::new(FileTokenStore::new(self.tokens_path()))))
+        self.auth
+            .get_or_init(|| {
+                let client = client()?;
+                let store: Arc<dyn TokenStore> = match crate::tokenvault::KeyringVault::open() {
+                    Some(v) => Arc::new(VaultTokenStore::new(Arc::new(v), self.tokens_path())),
+                    None => {
+                        self.tokens_in_file.store(true, Ordering::SeqCst);
+                        Arc::new(FileTokenStore::new(self.tokens_path()))
+                    }
+                };
+                Some(Authenticator::new(client, store))
+            })
+            .clone()
     }
 
     pub fn available(&self) -> bool {
@@ -420,6 +440,9 @@ pub struct Status {
     progress: Option<String>,
     /// The test folder standing in for Google Drive (debug builds).
     dev_remote: Option<String>,
+    /// This computer has no secret store (no Secret Service on Linux): the Google sign-in is kept
+    /// in a file in Lunta's folder that only this user can read.
+    tokens_in_file: bool,
 }
 
 fn status_of(app: &AppHandle) -> Status {
@@ -468,6 +491,7 @@ fn status_of(app: &AppHandle) -> Status {
         drive_only_bytes: only,
         progress: info.progress,
         dev_remote: dev_remote().map(|p| p.to_string_lossy().to_string()),
+        tokens_in_file: dev_remote().is_none() && ds.auth().is_some() && ds.tokens_in_file.load(Ordering::SeqCst),
     }
 }
 
