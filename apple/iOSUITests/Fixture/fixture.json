@@ -17,7 +17,7 @@
    "title": "Spatial transcriptomics maps of cell types in the developing mouse cortex reveal layer-specific programmes",
    "authors": [
     "Maja Lindqvist",
-    "Jorge Ramírez Ortega",
+    "Jorge Ram\u00edrez Ortega",
     "Aiko Tanaka",
     "Oluwaseun Adeyemi",
     "Christine M. Hollander"
@@ -45,7 +45,9 @@
     {
      "quote": "switch on layer-specific transcriptional programmes within a day of arriving",
      "color": "yellow",
-     "note": "The main result: quick, by position."
+     "note": "The main result: quick, by position.",
+     "id": "layers",
+     "daysOld": "12"
     },
     {
      "quote": "Interneurons, which arrive from the ganglionic eminences, kept the genes of their birthplace for a week",
@@ -55,7 +57,8 @@
     {
      "quote": "Astrocytes took on the programme of the neurons beside them",
      "color": "blue",
-     "note": ""
+     "note": "",
+     "daysOld": "30"
     }
    ],
    "summary": "The authors mapped 132 cell types across 48 sections of developing mouse cortex [1]. Upper-layer neurons switch on their layer's genes within a day of arriving, while interneurons keep their birthplace's programme for a week [2]. Astrocytes follow the neurons beside them.",
@@ -106,7 +109,7 @@
    "title": "A randomised, double-blind, placebo-controlled, multicentre trial of early high-dose intravenous immunoglobulin versus standard care for children and adolescents with severe multisystem inflammatory syndrome temporally associated with SARS-CoV-2 infection across fourteen paediatric intensive care un",
    "authors": [
     "Grace Okonkwo",
-    "Pierre-Alexandre Dubois-Lefèvre",
+    "Pierre-Alexandre Dubois-Lef\u00e8vre",
     "Sun-Hee Park"
    ],
    "date": "2024-07-01",
@@ -136,10 +139,10 @@
    "title": "A consortium-scale atlas of human brain cell types",
    "authors": [
     "Anna Andersson",
-    "Björn Bergström",
-    "Carla Castellanos-Rodríguez",
+    "Bj\u00f6rn Bergstr\u00f6m",
+    "Carla Castellanos-Rodr\u00edguez",
     "Dmitri Dmitrievich",
-    "Elif Erdoğan",
+    "Elif Erdo\u011fan",
     "Farid Farahani",
     "Greta Gustafsson",
     "Hiroshi Hayashi",
@@ -147,7 +150,7 @@
     "Jonas Johansson",
     "Kwame Kwarteng",
     "Lena Lindgren",
-    "Mateo Martínez de la Vega",
+    "Mateo Mart\u00ednez de la Vega",
     "Nadia Nasser",
     "Olav Olsen",
     "Priya Patel",
@@ -158,9 +161,9 @@
     "Ulla Ulvaeus",
     "Viktor Vasquez",
     "Wen Wang",
-    "Ximena Ximénez",
-    "Yusuf Yılmaz",
-    "Zofia Zieliński",
+    "Ximena Xim\u00e9nez",
+    "Yusuf Y\u0131lmaz",
+    "Zofia Zieli\u0144ski",
     "Aleksandr Aleksandrov",
     "Beatriz Barros",
     "Cheng Cheng",
@@ -168,14 +171,14 @@
     "Emeka Eze",
     "Fatima Fatimah",
     "Gustav Gyllenhammar",
-    "Hana Hanáková",
+    "Hana Han\u00e1kov\u00e1",
     "Ivan Ivanov",
     "Julia Jung",
     "Kenji Kobayashi",
     "Leila Leclerc",
     "Magnus Magnusson",
     "Noor Noorani",
-    "Oscar Österberg",
+    "Oscar \u00d6sterberg",
     "Paula Pereira",
     "Rashid Rashidi",
     "Sakura Sato",
@@ -186,13 +189,13 @@
     "Xiao Xu",
     "Yara Yamamoto",
     "Zainab Zahir",
-    "Arvid Åkesson",
+    "Arvid \u00c5kesson",
     "Bianca Bianchi",
     "Cyrus Cyrus",
     "Daria Dashkova",
     "Erik Eriksson",
     "Freya Fredriksson",
-    "Gabriel García",
+    "Gabriel Garc\u00eda",
     "Hedda Hedlund",
     "Ilse Ilsenstein"
    ],
@@ -251,26 +254,26 @@
   },
   {
    "key": "cjk",
-   "title": "单细胞空间转录组学揭示小鼠大脑皮层发育过程中的细胞类型图谱与层特异性基因表达程序",
+   "title": "\u5355\u7ec6\u80de\u7a7a\u95f4\u8f6c\u5f55\u7ec4\u5b66\u63ed\u793a\u5c0f\u9f20\u5927\u8111\u76ae\u5c42\u53d1\u80b2\u8fc7\u7a0b\u4e2d\u7684\u7ec6\u80de\u7c7b\u578b\u56fe\u8c31\u4e0e\u5c42\u7279\u5f02\u6027\u57fa\u56e0\u8868\u8fbe\u7a0b\u5e8f",
    "authors": [
-    "王小明",
-    "李华",
-    "佐藤 健太郎"
+    "\u738b\u5c0f\u660e",
+    "\u674e\u534e",
+    "\u4f50\u85e4 \u5065\u592a\u90ce"
    ],
    "date": "2024",
-   "journal": "中国科学：生命科学",
+   "journal": "\u4e2d\u56fd\u79d1\u5b66\uff1a\u751f\u547d\u79d1\u5b66",
    "doi": "10.1360/SSV-2024-0001",
-   "abstract": "我们使用基于成像的空间转录组学方法分析了小鼠大脑皮层的一百二十万个细胞。"
+   "abstract": "\u6211\u4eec\u4f7f\u7528\u57fa\u4e8e\u6210\u50cf\u7684\u7a7a\u95f4\u8f6c\u5f55\u7ec4\u5b66\u65b9\u6cd5\u5206\u6790\u4e86\u5c0f\u9f20\u5927\u8111\u76ae\u5c42\u7684\u4e00\u767e\u4e8c\u5341\u4e07\u4e2a\u7ec6\u80de\u3002"
   },
   {
    "key": "rtl",
-   "title": "خرائط الخلايا المكانية في القشرة الدماغية النامية لدى الفئران: دراسة باستخدام النسخ المكاني",
+   "title": "\u062e\u0631\u0627\u0626\u0637 \u0627\u0644\u062e\u0644\u0627\u064a\u0627 \u0627\u0644\u0645\u0643\u0627\u0646\u064a\u0629 \u0641\u064a \u0627\u0644\u0642\u0634\u0631\u0629 \u0627\u0644\u062f\u0645\u0627\u063a\u064a\u0629 \u0627\u0644\u0646\u0627\u0645\u064a\u0629 \u0644\u062f\u0649 \u0627\u0644\u0641\u0626\u0631\u0627\u0646: \u062f\u0631\u0627\u0633\u0629 \u0628\u0627\u0633\u062a\u062e\u062f\u0627\u0645 \u0627\u0644\u0646\u0633\u062e \u0627\u0644\u0645\u0643\u0627\u0646\u064a",
    "authors": [
-    "أحمد الحسن",
-    "שרה כהן"
+    "\u0623\u062d\u0645\u062f \u0627\u0644\u062d\u0633\u0646",
+    "\u05e9\u05e8\u05d4 \u05db\u05d4\u05df"
    ],
    "date": "2025",
-   "journal": "المجلة العربية لعلوم الأعصاب",
+   "journal": "\u0627\u0644\u0645\u062c\u0644\u0629 \u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0644\u0639\u0644\u0648\u0645 \u0627\u0644\u0623\u0639\u0635\u0627\u0628",
    "doi": "10.1000/arab.2025.1"
   },
   {
@@ -348,7 +351,16 @@
    "journal": "Cell",
    "date": "2019",
    "doi": "10.1016/j.cell.2019.05.031",
-   "read": true
+   "read": true,
+   "highlights": [
+    {
+     "id": "anchors",
+     "quote": "Anchors between datasets place cells measured by different technologies in one shared space",
+     "color": "yellow",
+     "note": "",
+     "daysOld": "9"
+    }
+   ]
   },
   {
    "key": "normal3",
@@ -380,5 +392,27 @@
   "watches.json",
   "journal-highlights.json",
   "across-science.json"
+ ],
+ "links": [
+  {
+   "from": "layers",
+   "to": "anchors",
+   "relation": "extends",
+   "note": "Label transfer from a single-cell reference, as in the integration paper, is what places the cells on their layers here."
+  }
+ ],
+ "agentChanges": [
+  {
+   "paper": "normal3",
+   "tag": "spatial transcriptomics"
+  },
+  {
+   "paper": "normal3",
+   "read": true
+  },
+  {
+   "paper": "normal4",
+   "tag": "segmentation"
+  }
  ]
 }

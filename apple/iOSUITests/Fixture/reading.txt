@@ -4,7 +4,7 @@ Cells in the developing cortex are born in the ventricular zone and migrate outw
 
 Introduction
 
-Cells in the developing cortex are born in the ventricular zone and migrate outward, so that each layer is built from the inside out over a few days. Where each cell type sits, and which genes it switches on once it arrives, has been hard to see in intact tissue. Imaging-based methods now read hundreds of genes in single cells in place [1], and sequencing-based ones read the whole transcriptome on a grid [2, 3]. Commercial platforms bring both to many laboratories [4]5, and cell-type atlases from single-cell sequencing give the types to look for [6].
+Cells in the developing cortex are born in the ventricular zone and migrate outward, so that each layer is built from the inside out over a few days. Where each cell type sits, and which genes it switches on once it arrives, has been hard to see in intact tissue. Imaging-based methods such as multiplexed error-robust fluorescence in situ hybridization (MERFISH) now read hundreds of genes in single cells in place [1], and sequencing-based ones read the whole transcriptome on a grid [2, 3]. Commercial platforms bring both to many laboratories [4]5, and cell-type atlases from single-cell sequencing give the types to look for [6].
 
 Here we ask when the layer-specific programmes start [4–6], and whether they depend on where a cell is or where it was born. We answer with maps made every two days across the period in which the layers form.
 
@@ -18,7 +18,7 @@ Figure 1. Spatial atlas of the developing mouse cortex. (a) Sections at twelve a
 
 Layer programmes start within a day of arrival
 
-Upper-layer neurons switched on their layer's genes within 24 hours of arriving (Figure 2), well before they formed synapses. The compound (2S,3R,4S,5S,6R)-2-[(2R,3S,4R,5R,6S)-4,5-dihydroxy-2-(hydroxymethyl)-6-[[(1R,5R,6R,7S,9S,11R,18S,19S)-5,7,9-trihydroxy-1,11-dimethyl-18-oxo-tetracyclooctadecanyl]oxy]oxan-3-yl]oxy-6-(hydroxymethyl)oxane-3,4,5-triol had no effect on the timing.
+Upper-layer neurons switched on their layer's genes within 24 hours of arriving (Figure 2), well before they formed synapses (t(28) = 2.20, p = .036; for deep-layer neurons t(28) = 2.20, p = .36). The compound (2S,3R,4S,5S,6R)-2-[(2R,3S,4R,5R,6S)-4,5-dihydroxy-2-(hydroxymethyl)-6-[[(1R,5R,6R,7S,9S,11R,18S,19S)-5,7,9-trihydroxy-1,11-dimethyl-18-oxo-tetracyclooctadecanyl]oxy]oxan-3-yl]oxy-6-(hydroxymethyl)oxane-3,4,5-triol had no effect on the timing.
 
 Figure 2. Timing of the layer-specific programmes after arrival, for each excitatory type (a very wide panel).
 

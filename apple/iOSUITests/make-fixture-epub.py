@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes the UI tests' reading view: Fixture/reading.epub (as the converters lay one out: title
 page, chapters, numeric and author-year citations linked to the reference list, figures, a wide
-table, a long URL and a long chemical name) and Fixture/reading.txt (its plain text, for search).
+table, a long URL and a long chemical name, an abbreviation defined in brackets, APA-style test statistics) and Fixture/reading.txt (its plain text, for search).
 
     python3 -I apple/iOSUITests/make-fixture-epub.py
 
@@ -54,7 +54,7 @@ CHAPTERS = [
         "neurons they sit beside. The maps, the code and a browser for the data are openly available.</p>",
     ]),
     ("Introduction", "Sec1", [
-        f"<p>{PARA} Imaging-based methods now read hundreds of genes in single cells in place {cite(1)}, and "
+        f"<p>{PARA} Imaging-based methods such as multiplexed error-robust fluorescence in situ hybridization (MERFISH) now read hundreds of genes in single cells in place {cite(1)}, and "
         f"sequencing-based ones read the whole transcriptome on a grid {cite(2, 3)}. Commercial platforms bring "
         f"both to many laboratories {cite(4)}<sup><a href=\"ch06.xhtml#CR5\">5</a></sup>, and cell-type atlases from "
         f"single-cell sequencing give the types to look for {cite(6)}.</p>",
@@ -73,7 +73,7 @@ CHAPTERS = [
         "the single-cell reference.</figcaption></figure>",
         "<h2 id=\"Sec4\">Layer programmes start within a day of arrival</h2>",
         f"<p>Upper-layer neurons switched on their layer's genes within 24 hours of arriving (<a href=\"#Fig2\">Figure 2</a>), "
-        f"well before they formed synapses. The compound {CHEMICAL} had no effect on the timing.</p>",
+        f"well before they formed synapses (t(28) = 2.20, p = .036; for deep-layer neurons t(28) = 2.20, p = .36). The compound {CHEMICAL} had no effect on the timing.</p>",
         "<figure id=\"Fig2\"><img src=\"../images/fig2.png\" alt=\"Figure 2\"/><figcaption><strong>Figure 2.</strong> "
         "Timing of the layer-specific programmes after arrival, for each excitatory type (a very wide panel).</figcaption></figure>",
         "<div class=\"table-wrap\" id=\"Tab1\"><p class=\"caption\"><strong>Table 1</strong> Sections profiled at each age.</p>"
