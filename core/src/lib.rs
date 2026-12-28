@@ -29,6 +29,8 @@ pub mod comments;
 /// Connected papers: cited by, references and similar papers (OpenAlex), and what a collection is missing.
 pub mod connected;
 pub mod csl;
+/// Organize: papers grouped by what they are about, for tags and folders the user (or an agent, proposing) adds.
+pub mod categorize;
 #[cfg(feature = "convert")]
 pub mod convert;
 /// Without the converter (the Apple build): only its forgiving HTML parser and DOM, which the

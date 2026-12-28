@@ -823,6 +823,177 @@ fn collection_id(lib: &Library, name: &str, create: bool) -> Result<String, Stri
     lib.create_collection(name.to_string(), None).map(|c| c.id).map_err(|e| e.to_string())
 }
 
+// ---------------------------------------------------------------- organize
+
+fn folder_paths(lib: &Library) -> HashMap<String, String> {
+    let cs = lib.collections();
+    let by_id: HashMap<&str, &PaperCollection> = cs.iter().map(|c| (c.id.as_str(), c)).collect();
+    cs.iter()
+        .map(|c| {
+            let mut parts = vec![c.name.clone()];
+            let mut cur = c.parent.as_deref();
+            let mut n = 0;
+            while let Some(p) = cur.and_then(|p| by_id.get(p)) {
+                parts.push(p.name.clone());
+                cur = p.parent.as_deref();
+                n += 1;
+                if n > 32 { break; }
+            }
+            parts.reverse();
+            (c.id.clone(), parts.join(" › "))
+        })
+        .collect()
+}
+
+fn paper_line(lib: &Library, id: &str) -> Value {
+    match lib.paper(id.to_string()) {
+        Some(p) => json!({"id": p.id, "title": p.meta.title, "year": p.meta.date.chars().take(4).collect::<String>()}),
+        None => json!({"id": id}),
+    }
+}
+
+fn suggest_categories(lib: &Library, a: &Value) -> Result<Value, String> {
+    use lunta_core::categorize::{CategorizeMode, CategorizeScope};
+    let mode = arg_str(a, "mode").unwrap_or_else(|| "tags".into());
+    let folder = match arg_str(a, "folder") {
+        Some(f) => Some(collection_id(lib, &f, false)?),
+        None => None,
+    };
+    let ids = arg_ids(a);
+    let scope_name = arg_str(a, "scope").unwrap_or_else(|| {
+        if folder.is_some() { "folder" } else if !ids.is_empty() { "papers" } else if mode == "place_new" { "unfiled" } else { "library" }.into()
+    });
+    let scope = match scope_name.as_str() {
+        "library" => CategorizeScope::Library,
+        "folder" => CategorizeScope::Folder { id: folder.clone().ok_or("folder is required for scope folder")? },
+        "unfiled" => CategorizeScope::Unfiled,
+        "papers" => CategorizeScope::Papers { ids: need_ids(lib, a)? },
+        s => return Err(format!("unknown scope {s}: library, folder, unfiled or papers")),
+    };
+    let m = match mode.as_str() {
+        "tags" | "place_new" => CategorizeMode::Tags,
+        "subfolders" => {
+            if folder.is_none() {
+                return Err("mode subfolders needs `folder`: the folder to organize".into());
+            }
+            CategorizeMode::Subfolders
+        }
+        "folders" => CategorizeMode::Folders,
+        s => return Err(format!("unknown mode {s}: tags, subfolders or place_new")),
+    };
+    let s = lib.suggest_categories(scope, m);
+    let paths = folder_paths(lib);
+    let mut existing_folders: Vec<&String> = paths.values().collect();
+    existing_folders.sort();
+    let groups: Vec<Value> = s
+        .groups
+        .iter()
+        .map(|g| {
+            json!({
+                "group": g.key,
+                "suggested_name": g.name,
+                "existing": g.existing,
+                "top_terms": g.top_terms,
+                "fitting_tags": g.tags,
+                "fitting_folders": g.folders.iter().map(|f| json!({"folder": f.path, "id": f.id, "share_already_in": f.share})).collect::<Vec<_>>(),
+                "cohesion": g.cohesion,
+                "paper_count": g.paper_ids.len(),
+                "papers": g.paper_ids.iter().take(60).map(|id| paper_line(lib, id)).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let mut out = json!({
+        "scope": scope_name,
+        "mode": mode,
+        "papers": s.papers,
+        "groups": groups,
+        "ungrouped": s.ungrouped.len(),
+        "ungrouped_ids": s.ungrouped.iter().take(50).collect::<Vec<_>>(),
+        "existing_tags": lib.tags(),
+        "existing_folders": existing_folders,
+        "next": "Name each group (1 to 4 words, sentence case; a fitting tag or folder name of the user's before a new one), drop groups that make no sense, then call propose_categories. Nothing is changed until the user approves it in Lunta.",
+    });
+    if mode == "place_new" {
+        let mut per: Vec<(String, Vec<Value>, Vec<Value>)> = vec![];
+        for t in &s.tag_placements {
+            match per.iter_mut().find(|x| x.0 == t.paper_id) {
+                Some(x) => x.1.push(json!({"tag": t.tag, "because": t.because})),
+                None => per.push((t.paper_id.clone(), vec![json!({"tag": t.tag, "because": t.because})], vec![])),
+            }
+        }
+        for f in &s.folder_placements {
+            let v = json!({"folder": paths.get(&f.folder_id).cloned().unwrap_or(f.folder_name.clone()), "because": f.because});
+            match per.iter_mut().find(|x| x.0 == f.paper_id) {
+                Some(x) => x.2.push(v),
+                None => per.push((f.paper_id.clone(), vec![], vec![v])),
+            }
+        }
+        out["placements"] = json!(per.into_iter().map(|(id, tags, folders)| { let mut p = paper_line(lib, &id); p["tags"] = json!(tags); p["folders"] = json!(folders); p }).collect::<Vec<_>>());
+    }
+    Ok(out)
+}
+
+fn propose_categories(lib: &Library, a: &Value) -> Result<Value, String> {
+    use lunta_core::categorize::CategoryAdd;
+    let mode = arg_str(a, "mode").unwrap_or_else(|| "tags".into());
+    let parent = match (mode.as_str(), arg_str(a, "folder")) {
+        ("subfolders", Some(f)) => Some(collection_id(lib, &f, false)?),
+        ("subfolders", None) => return Err("mode subfolders needs `folder`: the folder to make them in".into()),
+        ("tags" | "place_new" | "folders", _) => None,
+        (m, _) => return Err(format!("unknown mode {m}: tags, subfolders or place_new")),
+    };
+    let groups = a.get("groups").and_then(|g| g.as_array()).ok_or("groups is required: [{name, ids}]")?;
+    if groups.is_empty() {
+        return Err("groups is empty".into());
+    }
+    let cs = lib.collections();
+    let mut adds = vec![];
+    for (i, g) in groups.iter().enumerate() {
+        let name = arg_str(g, "name").ok_or(format!("group {}: name is required", i + 1))?;
+        let ids = need_ids(lib, g).map_err(|e| format!("group {}: {e}", i + 1))?;
+        let key = |s: &str| s.trim().to_lowercase();
+        let (as_folder, par) = match (mode.as_str(), arg_str(g, "as").as_deref()) {
+            ("subfolders", _) => (true, parent.clone()),
+            ("folders", _) => (true, None),
+            ("tags", _) => (false, None),
+            (_, Some("folder")) | (_, None) if cs.iter().any(|c| key(&c.name) == key(&name) || c.id == name) => {
+                let c = cs.iter().find(|c| key(&c.name) == key(&name) || c.id == name).unwrap();
+                (true, c.parent.clone())
+            }
+            (_, Some("folder")) => (true, None),
+            (_, Some("tag")) | (_, None) => (false, None),
+            (_, Some(x)) => return Err(format!("group {}: as is tag or folder, not {x}", i + 1)),
+        };
+        let name = if as_folder { cs.iter().find(|c| c.id == name).map(|c| c.name.clone()).unwrap_or(name) } else { name };
+        adds.push(CategoryAdd { name, as_folder, parent: par, paper_ids: ids });
+    }
+    let reason = arg_str(a, "reason").unwrap_or_else(|| "Organize papers".into());
+    let (p, n) = lib.propose_categories(&reason, adds).map_err(|e| e.to_string())?;
+    let shown = show_proposal_in_app(&p.id);
+    Ok(json!({
+        "proposal": p.id,
+        "status": p.status,
+        "changes": n,
+        "groups": p.groups.iter().map(|g| json!({"name": g.name, "as": if g.as_folder { "folder" } else { "tag" }, "in": g.parent_path, "new": g.is_new, "papers": g.papers.len()})).collect::<Vec<_>>(),
+        "shown_in_app": shown,
+        "note": "Nothing has changed yet. The user reviews the proposal in Lunta and applies or rejects it; applied changes are listed in Agent Changes as yours, with Undo. Tell the user it is waiting for them.",
+    }))
+}
+
+/// Opens the proposal in the Mac app (lunta://organize/<id>), when this is a Mac with Lunta.
+fn show_proposal_in_app(id: &str) -> bool {
+    if cfg!(test) || std::env::var_os("LUNTA_MCP_NO_OPEN").is_some() {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let ok = std::path::Path::new("/Applications/Lunta.app").exists();
+        return ok && std::process::Command::new("/usr/bin/open").arg("-g").arg(format!("lunta://organize/{id}")).status().is_ok_and(|s| s.success());
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
 // ---------------------------------------------------------------- tools
 
 fn tools() -> Value {
@@ -872,6 +1043,11 @@ fn tools() -> Value {
           json!({"ids": ids, "tag": {"type": "string"}, "remove": {"type": "boolean", "default": false}}), &["ids", "tag"], false),
         t("add_to_collection", "Put papers into a collection (created if missing), or take them out.",
           json!({"ids": ids, "collection": {"type": "string"}, "remove": {"type": "boolean", "default": false}}), &["ids", "collection"], false),
+        t("suggest_categories", "Group papers by what they are about, to organize them: on this computer, no model (TF-IDF of titles, keywords, abstracts, the user's highlights and notes, tags and folders; average-linkage clustering). Per group: its papers (id, title, year), top_terms, the user's fitting_tags and fitting_folders (most of its papers have them, or their papers are alike), and a suggested_name (a fitting tag or folder of the user's when there is one; existing says so). Scope: the library, a folder (with its subfolders' papers), unfiled papers (in no folder, no tags) or given ids. mode: tags (groups to tag), subfolders (subfolders of `folder`) or place_new (unfiled or given papers: also per paper the user's tags and folders that fit, as placements). Read-only. Then name each group (1 to 4 words, sentence case; reuse a fitting tag or folder name rather than make a new one; leave out groups that make no sense) and pass them to propose_categories.",
+          json!({"scope": {"type": "string", "enum": ["library", "folder", "unfiled", "papers"], "description": "Default: folder when `folder` is given, papers when `ids` are, else library"}, "folder": {"type": "string", "description": "A folder's name or id"}, "ids": ids, "mode": {"type": "string", "enum": ["tags", "subfolders", "place_new"], "default": "tags"}}), &[], true),
+        t("propose_categories", "Propose tags or folders for groups of papers, for the user to approve in the Lunta app; nothing changes now. Only adds: never removes or renames a tag or folder (a name matching one of the user's is written as theirs). mode tags: each group a tag; subfolders: each group a subfolder of `folder` (one with the name there is reused); place_new: each group's name is one of the user's folders or tags (or a new tag), as `as` says. Lunta shows the groups to the user with every paper ticked (Mac: the review sheet opens; also Organize in the app), who unticks any and applies or rejects; applied changes are listed in Agent Changes as yours, and one Undo takes them all back. Returns the proposal's id and what it holds.",
+          json!({"reason": {"type": "string", "description": "What this is for, shown to the user"}, "mode": {"type": "string", "enum": ["tags", "subfolders", "place_new"], "default": "tags"}, "folder": {"type": "string", "description": "subfolders: the folder (name or id) to make them in"},
+                 "groups": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "ids": ids, "as": {"type": "string", "enum": ["tag", "folder"]}}, "required": ["name", "ids"]}}}), &["groups"], false),
         t("set_status", "Mark papers read/unread, starred/unstarred, and/or on/off the Must Read list (the user's reading queue; marking a paper read takes it off).",
           json!({"ids": ids, "read": {"type": "boolean"}, "starred": {"type": "boolean"}, "must_read": {"type": "boolean"}}), &["ids"], false),
         t("add_note", "Attach a note to a paper (shown in Lunta on every device). Optionally quote the passage it refers to.",
@@ -1220,6 +1396,8 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
             for id in &ids { lib.set_membership(cid.clone(), id.clone(), on).map_err(|e| e.to_string())?; }
             Ok(json!({"collection": name, "papers": ids.len(), "removed": !on}))
         }
+        "suggest_categories" => suggest_categories(lib, a),
+        "propose_categories" => propose_categories(lib, a),
         "set_status" => {
             let ids = need_ids(lib, a)?;
             if ["read", "starred", "must_read"].iter().all(|k| arg_bool(a, k).is_none()) {
@@ -2490,6 +2668,73 @@ mod tests {
         let _ = agent.refresh();
         assert_eq!(agent.paper(secret.id.clone()).unwrap().meta.title, "Confidential zebrafish regrowth manuscript");
         assert_eq!(agent.find_annotations(Default::default()).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Organize as an agent does it: suggest_categories groups and changes nothing,
+    /// propose_categories writes a proposal and changes nothing; papers kept away from AI are in
+    /// neither, and can't be named.
+    #[test]
+    fn organizing_only_proposes() {
+        let dir = std::env::temp_dir().join(format!("lunta-mcp-organize-{}", uuid_like()));
+        let root = dir.join("lib").display().to_string();
+        let mac = Library::open(root.clone(), dir.join("mac").display().to_string(), "mac".into()).unwrap();
+        let add = |t: &str, k: &[&str]| mac.add_paper(PaperMeta { title: t.into(), keywords: k.iter().map(|s| s.to_string()).collect(), date: "2024".into(), ..Default::default() }, None, None, None).unwrap().id;
+        let fish: Vec<String> = ["Zebrafish fin regeneration and the blastema", "Spinal cord regeneration in zebrafish", "Zebrafish heart regeneration", "Macrophages in zebrafish fin regeneration"]
+            .iter().map(|t| add(t, &["zebrafish", "regeneration"])).collect();
+        let omics: Vec<String> = ["Spatial transcriptomics of the mouse brain", "Visium spatial transcriptomics of tumours", "Benchmarking spatial transcriptomics", "Spatial transcriptomics of lymph nodes"]
+            .iter().map(|t| add(t, &["spatial transcriptomics"])).collect();
+        let secret = add("Confidential zebrafish regeneration manuscript", &["zebrafish", "regeneration"]);
+        mac.set_keep_from_ai(secret.clone(), true).unwrap();
+        let reading = mac.create_collection("Reading".into(), None).unwrap();
+        for id in fish.iter().chain(&omics).chain([&secret]) { mac.set_membership(reading.id.clone(), id.clone(), true).unwrap(); }
+        mac.set_tag(fish[0].clone(), "Regeneration".into(), true).unwrap();
+
+        std::env::set_var("LUNTA_MCP_NO_OPEN", "1");
+        let agent = Library::open_for_agent(root.clone(), dir.join("agent").display().to_string(), "agent-t".into()).unwrap();
+        let r = call(&agent, "suggest_categories", &json!({"folder": "Reading", "mode": "subfolders"})).unwrap();
+        assert_eq!(r["scope"], "folder");
+        assert_eq!(r["papers"], 8, "{r}");
+        assert!(!r.to_string().contains("Confidential") && !r.to_string().contains(secret.as_str()), "{r}");
+        let groups = r["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 2, "{r}");
+        let r = call(&agent, "suggest_categories", &json!({"mode": "tags"})).unwrap();
+        let fish_group = r["groups"].as_array().unwrap().iter().find(|g| g["papers"].to_string().contains(fish[1].as_str())).unwrap().clone();
+        assert_eq!(fish_group["suggested_name"], "Regeneration", "{fish_group}");
+        assert_eq!(fish_group["existing"], true);
+        assert!(call(&agent, "suggest_categories", &json!({"mode": "subfolders"})).unwrap_err().contains("folder"));
+        assert!(call(&agent, "suggest_categories", &json!({"ids": [secret.clone()]})).unwrap_err().contains("no paper with id"));
+
+        // proposing changes nothing, and the kept paper can't be named
+        let e = call(&agent, "propose_categories", &json!({"mode": "tags", "groups": [{"name": "Fish", "ids": [fish[1].clone(), secret.clone()]}]})).unwrap_err();
+        assert!(e.contains("group 1") && e.contains("no paper with id"), "{e}");
+        let r = call(&agent, "propose_categories", &json!({"reason": "Subfolders for Reading", "mode": "subfolders", "folder": "Reading", "groups": [
+            {"name": "zebrafish regeneration", "ids": fish.clone()},
+            {"name": "Spatial Transcriptomics", "ids": omics.clone()},
+        ]})).unwrap();
+        assert_eq!(r["changes"], 8, "{r}");
+        assert_eq!(r["groups"][0]["name"], "Zebrafish regeneration");
+        assert_eq!(r["groups"][1]["in"], "Reading");
+        assert_eq!(r["shown_in_app"], false);
+        let r2 = call(&agent, "propose_categories", &json!({"mode": "tags", "groups": [{"name": "REGENERATION", "ids": fish.clone()}]})).unwrap();
+        assert_eq!(r2["groups"][0]["name"], "Regeneration", "the user's tag as they wrote it: {r2}");
+        assert_eq!(r2["changes"], 3);
+        assert!(call(&agent, "propose_categories", &json!({"mode": "tags", "groups": [{"name": "Regeneration", "ids": [fish[0].clone()]}]})).unwrap_err().contains("nothing to propose"));
+        let _ = mac.refresh();
+        assert_eq!(mac.collections().len(), 1);
+        assert_eq!(mac.tags(), vec!["Regeneration".to_string()]);
+        assert!(!mac.has_agent_changes());
+        assert_eq!(mac.category_proposals().len(), 2);
+        // applied in the app: the agent's changes, one Undo
+        let id = r["proposal"].as_str().unwrap().to_string();
+        let out = mac.apply_category_proposal(id, vec![]).unwrap();
+        assert_eq!(out.applied, 8);
+        assert_eq!(mac.collections().len(), 3);
+        assert!(mac.paper(secret.clone()).unwrap().collections.len() == 1, "the kept paper stays as it was");
+        let runs = mac.agent_changes(5).unwrap();
+        assert_eq!(runs.len(), 1);
+        mac.undo_agent_run(runs[0].id.clone()).unwrap();
+        assert_eq!(mac.collections().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -192,6 +192,10 @@ struct LibraryWindow: View {
                 if let f = items.first(where: { $0.name == "find" })?.value, !f.isEmpty { HighlightJump.request(paper: id, find: String(f.prefix(200))) }
                 openFromExtension(id)
             }
+            // lunta://organize/<proposal id>: an agent's proposal to organize papers (lunta-mcp's propose_categories)
+            if url.host == "organize", let id = url.pathComponents.dropFirst().first, !id.isEmpty {
+                CategorizeUI.shared.openProposal(id)
+            }
         }
         // the extension's Open, through Lunta's local endpoint (no lunta:// link for Safari to ask about)
         .onReceive(NotificationCenter.default.publisher(for: .luntaOpenPaper)) { n in
@@ -281,7 +285,11 @@ struct Sidebar: View {
             Section("Library") {
                 Label { BibLinkedName(name: "All Papers", source: BibFiles.allPapers) } icon: { Image(systemName: "books.vertical") }
                     .badge(model.counts.all).tag(SidebarItem.all)
-                    .contextMenu { BibFileMenu(source: BibFiles.allPapers, name: "All Papers") }
+                    .contextMenu {
+                        Button("Organize Library…") { CategorizeUI.shared.openLibrary() }
+                        Divider()
+                        BibFileMenu(source: BibFiles.allPapers, name: "All Papers")
+                    }
                 // drop papers here to star them / put them on the Must Read list
                 Label("Starred", systemImage: "star").badge(model.counts.starred).tag(SidebarItem.starred)
                     .modifier(SidebarDrop.Target { items in model.setStarred(SidebarDrop.paperIDs(items), true) })
@@ -296,6 +304,8 @@ struct Sidebar: View {
                         .help("Deleted papers, kept until you delete them for good")
                 }
             }
+            // an agent's proposal to organize papers, waiting for a yes (Categorize.swift)
+            AgentProposalsButton().buttonStyle(.plain).foregroundStyle(Color.luntaTeal)
             Section("Beyond your library") {
                 Label("Discover New Papers", systemImage: "globe.europe.africa").tag(SidebarItem.discover)
                 Label("New for You", systemImage: "bell.badge").badge(WatchCenter.shared.newCount).tag(SidebarItem.alerts)
@@ -367,6 +377,9 @@ struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
+        // Organize…: groups to tag or file, an agent's proposal (Categorize.swift); here, not on the
+        // window's long chain of modifiers
+        .categorizeSheet()
 
         .namePrompt($prompt)
         .sheet(item: $editingSmart) { f in SmartFolderEditor(folder: f).environmentObject(model) }
@@ -405,6 +418,7 @@ struct Sidebar: View {
                 Button("Outline from Highlights…") { OutlineUI.shared.open(model.outlineIDs(folder: c.id), scope: "“\(c.name)”") }
                 Button("Figures…") { FiguresUI.shared.open(model.outlineIDs(folder: c.id), scope: "“\(c.name)”") }
                 Button("Find Missing Papers…") { MissingPapersUI.shared.open(folder: c.id, name: c.name) }
+                Button("Organize…") { CategorizeUI.shared.open(folder: c.id, name: c.name) }
                 Divider()
                 Button("New Subfolder…") { newFolder(parent: c) }
                 Button("Rename…") {
@@ -874,6 +888,13 @@ struct FlowTags: View {
     let paper: Paper
     @Binding var newTag: String
     var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            tags
+            // the user's tags on papers like this one, for a paper just added (Categorize.swift)
+            SuggestedTags(paperID: paper.id)
+        }
+    }
+    private var tags: some View {
         WrapLayout(spacing: 6) {
             ForEach(paper.tags, id: \.self) { t in
                 Pill(text: t, icon: "tag", color: .luntaTeal, truncates: true)
