@@ -161,7 +161,9 @@ impl LinkPlan {
 /// Whether two links of a pair say the same: the same highlights, relation and note, and for
 /// Extends the same direction (disagrees and agrees read the same either way round).
 pub fn same_finding(a: &FindingLink, b: &FindingLink) -> bool {
-    let ends = |l: &FindingLink| (l.from_highlight.as_str(), l.to_highlight.as_str());
+    fn ends(l: &FindingLink) -> (&str, &str) {
+        (l.from_highlight.as_str(), l.to_highlight.as_str())
+    }
     let (x, y) = (ends(a), ends(b));
     let same_ends = x == y || (a.relation != LinkRelation::Extends && x == (y.1, y.0));
     same_ends && a.relation == b.relation && a.note.trim() == b.note.trim()

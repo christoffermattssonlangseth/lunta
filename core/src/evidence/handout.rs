@@ -244,7 +244,7 @@ impl Library {
         out.highlights_compared = pool.len();
         let titles: HashMap<String, String> = pool.iter().filter_map(|a| self.paper(a.paper_id.clone()).map(|p| (a.paper_id.clone(), p.meta.title))).collect();
         let title = |id: &str| titles.get(id).cloned().unwrap_or_default();
-        let empty = Manuscript { format: Format::Markdown, claims: vec![], references: vec![] };
+        let empty = Manuscript { format: Format::Markdown, claims: vec![], references: vec![], sources: Default::default() };
         let mut resolver = Resolver::new(self, &empty, "");
         let marked_note = super::re!(r"(?i)\bnote\b\s*\*?:|\*note\*");
         for b in blocks(markdown) {

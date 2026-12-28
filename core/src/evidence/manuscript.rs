@@ -513,7 +513,7 @@ pub fn parse_docx(data: &[u8]) -> Result<Manuscript> {
 /// and the writer's decision (`links[id].decision`).
 fn word_sources<R: std::io::Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>) -> HashMap<String, SourceQuery> {
     const NS: &str = "https://lunta.app/ns/word-citations/1";
-    let names: Vec<String> = zip.file_names().filter(|n| n.starts_with("customXml/") && n.ends_with(".xml") && !n.contains("itemProps") && !n.contains("_rels")).map(str::to_string).collect();
+    let names: Vec<String> = zip.file_names().filter_map(|n| n.ok().map(|n| n.into_owned())).filter(|n| n.starts_with("customXml/") && n.ends_with(".xml") && !n.contains("itemProps") && !n.contains("_rels")).collect();
     let mut best: Option<serde_json::Value> = None;
     for n in names {
         let mut xml = String::new();

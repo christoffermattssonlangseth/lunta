@@ -62,7 +62,7 @@ impl Library {
     /// True if `id` is a paper this view of the library leaves out because it is kept away from
     /// AI (only ever in an agent's view, `open_for_agent`).
     pub fn hidden_from_agent(&self, id: &str) -> bool {
-        self.inner.lock().unwrap().state.hidden_from_ai.contains(id)
+        self.inner.lock().unwrap().state.hidden_from_ai.contains_key(id)
     }
 
     /// The papers read most recently, newest first, at most `limit`, each with where it was last

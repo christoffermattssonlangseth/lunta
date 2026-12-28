@@ -1,7 +1,7 @@
 //! An agent's proposal to organize papers (lunta-mcp's `propose_categories`), which the user
 //! approves in the app; nothing changes until then.
 //!
-//! Kept as `proposals/<id>.json` in the library folder, the agent's request rather than a
+//! Kept as `category-proposals/<id>.json` in the library folder, the agent's request rather than a
 //! change (so not in the op log), decided wherever the folder syncs. The file has the shape of
 //! the general proposals of agent-safety's `propose_changes` (`crate::proposals` there: id,
 //! agent, at, reason, changes as `{"kind": "tag", "paper", "tag", "on"}` and `{"kind": "folder",
@@ -124,15 +124,15 @@ fn folder_named(folders: &Folders, name: &str, parent: &Option<String>) -> Optio
 }
 
 impl Library {
-    fn proposals_dir(&self) -> PathBuf {
-        self.inner.lock().unwrap().store.root.join("proposals")
+    fn category_proposals_dir(&self) -> PathBuf {
+        self.inner.lock().unwrap().store.root.join("category-proposals")
     }
 
     fn read_stored(&self, id: &str) -> Result<Stored> {
         if !is_proposal_id(id) {
             return Err(CoreError::Invalid(format!("not a proposal id: {id:?}")));
         }
-        let path = self.proposals_dir().join(format!("{id}.json"));
+        let path = self.category_proposals_dir().join(format!("{id}.json"));
         let s = std::fs::read_to_string(&path).map_err(|_| CoreError::NotFound(format!("proposal {id}")))?;
         let st: Stored = serde_json::from_str(&s).map_err(|e| CoreError::Invalid(e.to_string()))?;
         if st.purpose != PURPOSE {
@@ -142,7 +142,7 @@ impl Library {
     }
 
     fn write_stored(&self, p: &Stored) -> Result<()> {
-        let dir = self.proposals_dir();
+        let dir = self.category_proposals_dir();
         std::fs::create_dir_all(&dir)?;
         let tmp = dir.join(format!(".{}.json.tmp", p.id));
         std::fs::write(&tmp, serde_json::to_string_pretty(p).map_err(|e| CoreError::Invalid(e.to_string()))?)?;
@@ -176,7 +176,7 @@ impl Library {
         }
     }
 
-    fn shown(&self, p: &Stored) -> CategoryProposal {
+    fn shown_category(&self, p: &Stored) -> CategoryProposal {
         let (folders, titles, tags): (Folders, HashMap<String, String>, Vec<String>) = {
             let g = self.inner.lock().unwrap();
             let titles = p
@@ -271,7 +271,7 @@ impl Library {
         let n = changes.len();
         let st = Stored { id, agent, at, reason: reason.trim().chars().take(500).collect(), changes, status: "waiting".into(), decided_at: 0, outcomes: vec![], purpose: PURPOSE.into() };
         self.write_stored(&st)?;
-        Ok((self.shown(&st), n))
+        Ok((self.shown_category(&st), n))
     }
 }
 
@@ -279,7 +279,7 @@ impl Library {
 impl Library {
     /// Agents' proposals to organize papers that wait for the user, newest first.
     pub fn category_proposals(&self) -> Vec<CategoryProposal> {
-        let dir = self.proposals_dir();
+        let dir = self.category_proposals_dir();
         let mut out: Vec<Stored> = std::fs::read_dir(&dir)
             .into_iter()
             .flatten()
@@ -299,12 +299,12 @@ impl Library {
             })
             .collect();
         out.sort_by(|a, b| b.at.cmp(&a.at).then(a.id.cmp(&b.id)));
-        out.iter().map(|s| self.shown(s)).collect()
+        out.iter().map(|s| self.shown_category(s)).collect()
     }
 
     /// One proposal (waiting or decided).
     pub fn category_proposal(&self, id: String) -> Result<CategoryProposal> {
-        Ok(self.shown(&self.read_stored(&id)?))
+        Ok(self.shown_category(&self.read_stored(&id)?))
     }
 
     /// Applies a waiting proposal: the changes of `only` (indices; empty: all), each checked

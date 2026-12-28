@@ -7,6 +7,7 @@ use lunta_core::evidence::passages::{CueKind, PassageOptions, PassageQuery, Pass
 use lunta_core::model::*;
 use lunta_core::Library;
 use serde_json::{json, Value};
+use std::result::Result;
 
 const SCOPE_REQUIRED: &str = "scope is required: {\"collection\": name}, {\"tag\": tag} or {\"ids\": [...]} (or several of them), at most 300 papers; {\"library\": true} for the whole library when it is that small. find_passages searches a set of papers, not the whole library.";
 
