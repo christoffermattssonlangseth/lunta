@@ -51,7 +51,9 @@ scripts/make-desktop-icon.swift    the desktop icon (Mac artwork on the macOS ic
 <library>/papers/<id>/fulltext.txt  plain text for search
 <library>/ops/<device-id>.jsonl     append-only change log, one per device
 <library>/positions/<device>.json   last reading position per paper (changes often, so not in the log;
-                                    {paper: {offset, at (seconds since 2001), device}}, as Swift writes it)
+                                    {paper: {offset, at (seconds since 2001), device}}, as Swift writes it;
+                                    optional since 1.4.4: model, and the PDF's page, pageY (0-1 down
+                                    it) and pageAt; a spot with only a page has at = Date.distantPast)
 <library>/smart-folders.json        smart folder rules
 <library>/watches.json              watched authors, topics and citations
 <library>/foryou.json               New for You: your interests, the feed, Add / More Like This / Not for Me feedback

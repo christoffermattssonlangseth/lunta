@@ -988,8 +988,8 @@ async fn position_page_latest(state: State<'_, AppState>, id: String) -> R<Optio
 }
 
 #[tauri::command]
-async fn position_page_save(state: State<'_, AppState>, id: String, page: i64) -> R<()> {
-    positions::save_page(&state.root()?, &state.device(), settings::device_label(), &id, page).map_err(err)
+async fn position_page_save(state: State<'_, AppState>, id: String, page: i64, y: Option<f64>) -> R<()> {
+    positions::save_page(&state.root()?, &state.device(), settings::device_label(), &id, page, y).map_err(err)
 }
 
 #[tauri::command]

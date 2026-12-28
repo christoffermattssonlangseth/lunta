@@ -513,6 +513,7 @@ struct PDFReader: View {
     @StateObject private var citations = PDFCitations()
     /// The page read, kept and offered on the other devices (ReadingPosition.swift).
     @StateObject private var place = PDFPlaceKeeper()
+    @Environment(\.scenePhase) private var phase
     #if os(macOS)
     /// The current highlight colour while highlight mode is on.
     let highlightModeColor: HighlightColor?
@@ -585,6 +586,8 @@ struct PDFReader: View {
             .onReceive(model.objectWillChange.debounce(for: .milliseconds(250), scheduler: RunLoop.main)) { _ in
                 highlighter.apply(model.annotations(paperID))
             }
+            // leaving the app (iOS may close it in the background): the page now
+            .onChange(of: phase) { _, p in if p != .active { place.saveNow() } }
             .onDisappear { highlighter.ink.detach(); place.stop() }
             #if DEBUG
             .modifier(PDFMarksProbe(highlighter: highlighter))
