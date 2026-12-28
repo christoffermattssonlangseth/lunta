@@ -1027,11 +1027,13 @@ fn injected(nonce: &str) -> String {
 /// The reading view's Content Security Policy: only Lunta's reader scripts run (they carry the
 /// nonce; the bridge's eval runs what the app sends), never a script, event attribute or
 /// javascript: link that came with the paper (an imported EPUB's, markup a converter let
-/// through), so the paper can't post to the app or change its settings. No frames, plugins,
-/// workers, forms or <base> (which would move the reader's own script tags elsewhere).
+/// through), so the paper can't post to the app or change its settings. Nothing from the web
+/// (images, media, fonts, style sheets: the core's `epub::NO_REMOTE`, also in the page), no frames,
+/// plugins, workers, forms or <base> (which would move the reader's own script tags elsewhere).
 pub(crate) fn reader_csp(nonce: &str) -> String {
     format!(
-        "script-src 'nonce-{nonce}' 'unsafe-eval'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'"
+        "script-src 'nonce-{nonce}' 'unsafe-eval'; {}; worker-src 'none'; base-uri 'none'; form-action 'none'",
+        lunta_core::epub::NO_REMOTE
     )
 }
 
