@@ -1102,8 +1102,10 @@ final class LibraryModel: ObservableObject {
     /// whether to review them (PDFMarksOfferAlert).
     @Published var pdfMarksOffer: PDFMarksOffer?
 
+    /// `privately`: Add Without Online Lookups (`addProtectedPDF`): each PDF a new paper, nothing
+    /// about it looked up online, now or later, and kept away from AI when `keepFromAI`.
     @discardableResult
-    func addPDFs(_ urls: [URL], privately: Bool = false) async -> [AddOutcome] {
+    func addPDFs(_ urls: [URL], privately: Bool = false, keepFromAI: Bool = true) async -> [AddOutcome] {
         var out: [AddOutcome] = []
         let started = Int64(Date().timeIntervalSince1970 * 1000) - 1000
         for (i, url) in urls.enumerated() {
@@ -1119,8 +1121,17 @@ final class LibraryModel: ObservableObject {
                 out.append(AddOutcome(file: name, kind: .failed, paperID: nil, title: "Not a readable PDF"))
                 continue
             }
-            // dropped again (or added twice): the paper's own PDF, left as it is
-            if let doi, let existing = lib.findByDoi(doi: doi), existing.hasPdf, let have = fileURL(existing.id, .pdf),
+            if privately {
+                if let p = await addProtectedPDF(data, name: name, keepFromAI: keepFromAI) {
+                    out.append(AddOutcome(file: name, kind: .added, paperID: p.id, title: p.meta.title))
+                } else {
+                    out.append(AddOutcome(file: name, kind: .failed, paperID: nil, title: "Couldn't add this PDF"))
+                }
+                continue
+            }
+            // dropped again (or added twice): the paper's own PDF, left as it is (never a
+            // protected paper's: it is never joined with anything)
+            if let doi, let existing = lib.findByDoiToAdd(doi: doi), existing.hasPdf, let have = fileURL(existing.id, .pdf),
                await Task.detached(operation: { Self.sameFile(have, data) }).value {
                 out.append(AddOutcome(file: name, kind: .alreadyInLibrary, paperID: existing.id, title: existing.meta.title))
                 continue
@@ -1156,14 +1167,53 @@ final class LibraryModel: ObservableObject {
         return (try? Data(contentsOf: url)) == data
     }
 
+    /// Add Without Online Lookups: a new paper from the PDF alone, in one record that keeps it
+    /// protected from the start on every device (`Library.addProtectedPaper`): nothing about it is
+    /// looked up online, now or later, and it is never joined with a paper in the library (nor
+    /// one added later with it). The reading view is made offline. `keepFromAI`: Keep Away from
+    /// AI too (the on-device model doesn't read its first page either).
+    func addProtectedPDF(_ data: Data, name: String, keepFromAI: Bool) async -> Paper? {
+        let lib = self.lib
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("lunta-pdf-\(UUID())")
+        try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let file = tmp.appendingPathComponent(name.hasSuffix(".pdf") ? name : name + ".pdf")
+        try? data.write(to: file)
+        step("making the reading view (offline)…")
+        let conv = try? await Paper2Epub.$offline.withValue(true) { try await Paper2Epub.convert(file: file, into: tmp) }
+        var meta = Self.meta(from: conv)
+        if !keepFromAI, meta.authors.isEmpty || meta.title.isEmpty {
+            step("reading the title and authors…")
+            if let x = await PDFDetails.extract(fromPDF: data) {
+                if !x.title.isEmpty, meta.title.isEmpty || meta.title.count < 15 { meta.title = x.title }
+                if meta.authors.isEmpty { meta.authors = x.authors }
+                if meta.journal.isEmpty { meta.journal = x.journal }
+                if meta.date.isEmpty { meta.date = x.year }
+                if meta.doi.isEmpty { meta.doi = x.doi }
+            }
+        }
+        if meta.title.isEmpty { meta.title = (name as NSString).deletingPathExtension }
+        step("saving…")
+        let m = meta
+        let epub = conv.flatMap { try? Data(contentsOf: $0.file) }
+        let text = conv?.fulltext
+        do {
+            return try await Task.detached { try lib.addProtectedPaper(meta: m, pdf: data, epub: epub, fulltext: text, keepFromAi: keepFromAI, noLookups: true) }.value
+        } catch {
+            errorMessage = "Couldn't add “\(name)” without online lookups: \(error.readable)"
+            return nil
+        }
+    }
+
     @discardableResult
-    /// `privately`: no network lookups at all; the details come only from the PDF itself.
+    /// `privately`: no network lookups at all; the details come only from the PDF itself (Add
+    /// Without Online Lookups uses `addProtectedPDF`).
     /// `known`: the PDF's DOI (or nil: none) when the caller has looked for it already.
     func addPDF(_ data: Data, name: String, privately: Bool = false, doi known: String?? = nil) async -> Paper? {
         let lib = self.lib
         let doi: String?
         if let known { doi = known } else { doi = await Task.detached(priority: .userInitiated) { Paper2Epub.doi(inPDF: data) }.value }
-        if let doi, let existing = lib.findByDoi(doi: doi) {
+        if let doi, let existing = lib.findByDoiToAdd(doi: doi) {
             try? await Task.detached { try lib.attachFile(id: existing.id, kind: .pdf, data: data) }.value
             if !existing.hasEpub { reload(); await preparingReadingView(existing.id) }
             return lib.paper(id: existing.id)
@@ -1215,7 +1265,7 @@ final class LibraryModel: ObservableObject {
             if m.abstractText.isEmpty { m.abstractText = found.abstractText.isEmpty ? meta.abstractText : found.abstractText }
             meta = m
             // the PDF may be a paper that is already in the library
-            if !meta.doi.isEmpty, let existing = lib.findByDoi(doi: meta.doi) {
+            if !meta.doi.isEmpty, let existing = lib.findByDoiToAdd(doi: meta.doi) {
                 try? await Task.detached { try lib.attachFile(id: existing.id, kind: .pdf, data: data) }.value
                 if !existing.hasEpub, let conv, let epub = try? Data(contentsOf: conv.file) {
                     let text = Data(conv.fulltext.utf8)
@@ -1542,14 +1592,20 @@ final class LibraryModel: ObservableObject {
         let arxiv = journalDOI ? ""
             : !p.meta.arxiv.isEmpty ? p.meta.arxiv
             : (p.meta.doi.lowercased().hasPrefix("10.48550/arxiv.") ? String(p.meta.doi.dropFirst("10.48550/arxiv.".count)) : "")
-        if !arxiv.isEmpty {
+        if p.noLookups {
+            // added without online lookups: from its own PDF only, offline
+            if let pdf = await ensureLocal(id, .pdf) {
+                result = try? await Paper2Epub.$offline.withValue(true) { try await Paper2Epub.convert(file: pdf, into: tmp) }
+            }
+        }
+        if !p.noLookups, !arxiv.isEmpty {
             result = try? await Paper2Epub.convert("arxiv:\(arxiv)", into: tmp)
         }
         // a PMC paper without a DOI: its XML beats the PDF
-        if result == nil, p.meta.doi.isEmpty, !p.meta.pmcid.isEmpty {
+        if !p.noLookups, result == nil, p.meta.doi.isEmpty, !p.meta.pmcid.isEmpty {
             result = try? await Paper2Epub.convert(p.meta.pmcid, into: tmp)
         }
-        if result != nil {
+        if result != nil || p.noLookups {
         } else if let pdf = await ensureLocal(id, .pdf) {
             // the paper's own DOI finds its XML version even when the PDF doesn't show it
             result = try? await Paper2Epub.$knownDOI.withValue(p.meta.doi) { try await Paper2Epub.convert(file: pdf, into: tmp) }
@@ -1640,7 +1696,8 @@ final class LibraryModel: ObservableObject {
             let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("lunta-figs-\(UUID())")
             defer { try? FileManager.default.removeItem(at: tmp) }
             let r: ConversionResult
-            do { r = try await Paper2Epub.convert(file: pdf, into: tmp) } catch {
+            // (offline for a paper added without online lookups)
+            do { r = try await Paper2Epub.$offline.withValue(p.noLookups) { try await Paper2Epub.convert(file: pdf, into: tmp) } } catch {
                 Self.figLog("\(p.id): conversion failed: \(error.localizedDescription)"); continue
             }
             guard r.notes.contains(where: { $0.contains("taken from the PDF") }),

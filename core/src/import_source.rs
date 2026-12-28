@@ -333,6 +333,8 @@ impl Library {
         let titles: Vec<(String, String)> = self
             .papers(PaperFilter::default(), SortKey::Added)
             .into_iter()
+            // a protected paper is never given another's files automatically
+            .filter(|p| !p.keep_from_ai && !p.no_lookups)
             .map(|p| (p.id, norm(&p.meta.title)))
             .filter(|(_, t)| t.chars().count() >= 25)
             .collect();
@@ -343,7 +345,7 @@ impl Library {
                 rep.unmatched.push(file_name(path));
                 continue;
             }
-            let by_doi = crate::convert::pdf::doi_in_pdf(&data).and_then(|d| self.find_by_doi(d)).map(|p| p.id);
+            let by_doi = crate::convert::pdf::doi_in_pdf(&data).and_then(|d| self.doi_match(&d, true)).map(|p| p.id);
             let hit = match by_doi {
                 Some(id) => Some((id, true)),
                 None => {

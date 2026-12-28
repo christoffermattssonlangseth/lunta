@@ -403,12 +403,13 @@ fn now_secs() -> u64 {
 }
 
 impl Library {
-    fn subjects(&self, ids: &[String]) -> Vec<Subject> {
+    pub(crate) fn subjects(&self, ids: &[String]) -> Vec<Subject> {
         let g = self.inner.lock().unwrap();
         g.state
             .papers
             .iter()
-            .filter(|(id, _)| ids.is_empty() || ids.contains(id))
+            // nothing is looked up for a paper added without online lookups
+            .filter(|(id, p)| (ids.is_empty() || ids.contains(id)) && !p.no_lookups)
             .map(|(id, p)| Subject { id: id.clone(), meta: p.meta.clone(), current: g.state.updates.get(id).cloned().unwrap_or_default() })
             .collect()
     }

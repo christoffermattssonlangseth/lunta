@@ -145,7 +145,7 @@ fn citations_and_exports() {
         tags: vec![],
         annotation_count: 0,
         cite_key: String::new(),
-        keep_from_ai: false,
+        keep_from_ai: false, no_lookups: false,
     };
     let bib = export::bibtex(&[p.clone(), p.clone()]);
     assert!(bib.contains("@article{Kukanja2024cellular,"), "{bib}");
@@ -911,7 +911,7 @@ fn journal_styles_online() {
         tags: vec![],
         annotation_count: 0,
         cite_key: String::new(),
-        keep_from_ai: false,
+        keep_from_ai: false, no_lookups: false,
     };
     let hits = csl::search(cache, "nature neuroscience", 5).unwrap();
     assert_eq!(hits[0].id, "nature-neuroscience", "{hits:?}");
@@ -1226,7 +1226,7 @@ fn paper_with(id: &str, title: &str, authors: &[&str], date: &str) -> Paper {
         tags: vec![],
         annotation_count: 0,
         cite_key: String::new(),
-        keep_from_ai: false,
+        keep_from_ai: false, no_lookups: false,
     }
 }
 
@@ -1512,7 +1512,7 @@ fn keyed_paper(meta: PaperMeta, key: &str) -> Paper {
         tags: vec![],
         annotation_count: 0,
         cite_key: key.into(),
-        keep_from_ai: false,
+        keep_from_ai: false, no_lookups: false,
     }
 }
 
@@ -2051,7 +2051,7 @@ fn theses_books_reports_datasets_standards_and_preprints_in_every_built_in_style
 fn a_question_title_no_authors_and_an_article_number() {
     let mut meta = sample();
     meta.title = "Is the oligodendrocyte a stem cell?".into();
-    let p = Paper { id: "x".into(), meta, added: 0, modified: 0, has_pdf: false, has_epub: false, has_audio: false, read: false, starred: false, must_read: false, collections: vec![], tags: vec![], annotation_count: 0, cite_key: String::new(), keep_from_ai: false };
+    let p = Paper { id: "x".into(), meta, added: 0, modified: 0, has_pdf: false, has_epub: false, has_audio: false, read: false, starred: false, must_read: false, collections: vec![], tags: vec![], annotation_count: 0, cite_key: String::new(), keep_from_ai: false, no_lookups: false };
     // no full stop after the question mark, in any style
     for s in CitationStyle::ALL {
         let c = export::citation(&p, s);

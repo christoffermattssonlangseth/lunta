@@ -1197,9 +1197,9 @@ impl Library {
         // unless their ids differ (two works)
         let existing = mapped
             .and_then(|id| self.paper(id))
-            .or_else(|| self.find_by_doi(it.meta.doi.clone()))
+            .or_else(|| self.doi_match(&it.meta.doi, true))
             .or_else(|| self.find_by_other_id(&it.meta, None).and_then(|id| self.paper(id)))
-            .or_else(|| self.find_by_title(&it.meta));
+            .or_else(|| self.title_match(&it.meta, true));
 
         let pdfs: Vec<&ZoteroAttachment> = it.attachments.iter().filter(|a| a.is_pdf).collect();
         rep.files_missing += pdfs.iter().filter(|a| !present(a)).count() as u32;

@@ -663,6 +663,28 @@ async function addPaper() {
   else status(`Added “${r.paper.meta.title}”`);
 }
 
+// Add PDF Without Online Lookups… (a manuscript under review): a new paper, kept away from AI,
+// nothing about it looked up online, now or later
+async function addProtectedPdf() {
+  const file = await openDialog({ title: 'Add PDF Without Online Lookups', filters: [{ name: 'PDF', extensions: ['pdf'] }] });
+  if (typeof file !== 'string') return;
+  const ok = await ask(
+    'Nothing about this PDF is looked up online, now or later (no details, PDFs, connected papers, update checks or recommendations), and it is kept away from AI (you can turn that off in its menu). It is saved in this library, and shows on devices with Lunta 1.4.4 or later only.',
+    { title: 'Add PDF Without Online Lookups', okLabel: 'Add', cancelLabel: 'Cancel' },
+  );
+  if (!ok) return;
+  const r = await work('Adding the PDF without online lookups…', () => api.addProtectedPdf(file));
+  if (!r) return;
+  source = { kind: 'all' };
+  query = '';
+  $<HTMLInputElement>('#search').value = '';
+  selected = r.paper.id;
+  await reload();
+  select(r.paper.id);
+  if (r.note) status(`Added “${r.paper.meta.title}” without online lookups, without a reading view: ${r.note}`, 'error');
+  else status(`Added “${r.paper.meta.title}” without online lookups`);
+}
+
 async function choosePdf(p: Paper) {
   const file = await openDialog({ title: p.has_pdf ? 'Replace PDF' : 'Add PDF', filters: [{ name: 'PDF', extensions: ['pdf'] }] });
   if (typeof file === 'string') attachPdf(p, file);
@@ -866,6 +888,7 @@ const importItems = (): MenuItem[] => [
   { label: 'Import from Zotero…', action: importZotero },
   { label: 'Import Library (Mendeley, ReadCube, EndNote… BibTeX / RIS)…', action: importLibrary },
   { label: 'Import Folder of PDFs…', action: importPdfFolder },
+  { label: 'Add PDF Without Online Lookups…', action: addProtectedPdf },
   '-',
   { label: 'Resolve Citations in a .tex File…', action: () => resolveTex(null) },
   { label: 'Check Citations in a .tex File…', action: () => checkTexCitations(openAtPassage) },

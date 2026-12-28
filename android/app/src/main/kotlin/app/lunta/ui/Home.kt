@@ -44,6 +44,9 @@ fun HomeScreen(model: AppModel) {
     val pickPdf = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { u -> ctx.contentResolver.openInputStream(u)?.let { model.addPdf(it, u.lastPathSegment ?: "paper.pdf") } }
     }
+    val pickProtectedPdf = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { u -> ctx.contentResolver.openInputStream(u)?.let { model.addProtectedPdf(it) } }
+    }
 
     Scaffold(
         topBar = {
@@ -56,6 +59,8 @@ fun HomeScreen(model: AppModel) {
                         DropdownMenu(menu, { menu = false }) {
                             DropdownMenuItem({ Text("DOI or link…") }, { menu = false; adding = true }, leadingIcon = { Icon(Icons.Filled.Link, null) })
                             DropdownMenuItem({ Text("PDF from Files…") }, { menu = false; pickPdf.launch(arrayOf("application/pdf")) }, leadingIcon = { Icon(Icons.Filled.PictureAsPdf, null) })
+                            // a manuscript under review: kept away from AI, nothing looked up online, now or later
+                            DropdownMenuItem({ Text("PDF without online lookups…") }, { menu = false; pickProtectedPdf.launch(arrayOf("application/pdf")) }, leadingIcon = { Icon(Icons.Filled.Lock, null) })
                             HorizontalDivider()
                             DropdownMenuItem({ Text("Import library (Zotero, Mendeley…)…") }, { menu = false; model.imports.ask() }, leadingIcon = { Icon(Icons.Filled.LibraryAdd, null) })
                             HorizontalDivider()
