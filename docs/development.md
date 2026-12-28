@@ -413,7 +413,7 @@ and its editor extensions alike; the apps edit that table and leave the rest of 
 
 Tools: `search_papers`, `list_papers`, `get_paper`, `read_paper` (full text, or the passages matching a query; with `source: "pdf"` the PDF's own text layer page by page, under the printed page number and the PDF's, a page or range with `pages`, for checking a suspected typo or garbled passage against the PDF rather than Lunta's conversion; PDFKit through `osascript` on the Mac, PDFium elsewhere), `cite`
 (APA, Vancouver, Nature, …, BibTeX with the fixed keys, `latex` for `\cite{…}`, RIS), `library_overview`, `find_new_papers` (OpenAlex), `connected_papers` (a paper's citing works, references and similar papers on OpenAlex, or what a collection is missing), `add_paper` (also a web page or blog post by its link), `find_pdf`,
-`tag_papers`, `add_to_collection`, `set_status`, `add_note`, `update_paper`, `resolve_citations` (the placeholders in a text the
+`tag_papers`, `add_to_collection`, `set_status`, `add_note`, `update_paper`, `suggest_categories` and `propose_categories` (Organize: groups of alike papers to name, then a proposal the user approves in the app; see Organize), `resolve_citations` (the placeholders in a text the
 user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) `update_highlight` (note, colour, delete), and for linked findings `list_linked_findings` (by paper, highlight or relation) and `add_link` (two highlights, disagrees / agrees / extends, a note; see Linked findings).
 
 Evidence tools (`core/src/evidence/`; all read-only, local, no network or model, `readOnlyHint` set):
@@ -1311,6 +1311,46 @@ Tests: `cargo test tidy outline` (duplicates by DOI and by a title that differs 
 Crossref answers recorded in `testdata/tidy/` — `cargo test tidy -- --ignored record_tidy_fixtures` re-records them —, the
 guard, topics and tag suggestions without a model, the model's answers, the outline's Markdown, citations, sections and
 the no-invented-text check).
+
+### Organize: papers grouped into tags or folders
+
+**Organize…** (Mac: a folder's context menu, and Organize Library… on All Papers; iPhone and iPad: a folder's menu, and
+Organize Library… in the library's list) groups a folder's (or the library's) papers by what they are about and shows the
+groups to add as tags, folders or subfolders: each group a name that can be changed, its papers ticked, Apply or Cancel;
+Undo after Apply (`TidyChange`). Only adds: no tag or folder is removed or renamed, and a group like one of the user's
+tags or folders gets that name (a name typed like an existing one, case or plural aside, is written as the user's).
+
+- **Grouping** (`core/src/categorize.rs`, `Library::suggest_categories(scope, mode)`): on the device, no model, the same
+  every time. Each paper is a TF-IDF vector of its title and keywords (weight 2), the abstract's first 250 words and its
+  highlights' and notes' text (1), and its tags and folders; average-linkage clustering on cosine similarity
+  (nearest-neighbour chain, O(n²), at most 1500 papers), cut at 0.12; groups of 2 (3 from 20 papers) and up, at most 15.
+  Each group: its top terms, the user's tags and folders that fit (half its papers have it, its papers elsewhere are
+  alike, or its name is a term half the group has) and a name (a fitting tag, folder or subfolder of the scope's folder,
+  by mode; else the top term in sentence case). Scopes: library, folder (with its subfolders), unfiled (no folder, no
+  tags), given papers; the last two also place each paper in the user's tags and folders (its ten nearest papers).
+- **Naming**: Apple's on-device model names the groups without a name of the user's (`categorize_prompt`: shared words
+  and up to six titles a group; `categorize_names_from_answer`), only when it is on the device (`plainAnswer(onDeviceOnly:)`,
+  never Private Cloud Compute). Without it the top terms stay.
+- **Suggested Tags**: the Mac's paper details and the Folders & Tags sheet (one paper) show the user's tags on the
+  papers most like it, or named in its title or keywords (`suggest_tags`; for papers with fewer than two tags), as
+  buttons; nothing is added until one is pressed.
+- **Agents**: `suggest_categories(scope, folder, ids, mode: tags | subfolders | place_new)` returns the groups (papers,
+  top terms, fitting tags and folders, a suggested name) for the agent to name; `propose_categories(reason, mode, folder,
+  groups: [{name, ids, as}])` changes nothing: it writes `proposals/<id>.json` in the library folder (synced with it, not
+  an op) and on the Mac opens it in the app (`lunta://organize/<id>`). The app shows it in the same sheet (Review Agent
+  Proposal… in the sidebar or the library's list while one waits), Apply or Reject; Apply checks each change again and
+  writes the ones that fit as the agent's ops (`Store::append_as`), so Agent Changes lists them as the agent's and Undo
+  takes them back. The file has the shape of the general `propose_changes` proposals (`"purpose": "categorize"`, a
+  folder's `parent` added).
+- **Kept away from AI**: these papers are never grouped, given to the model (nor tags or folders only they use), suggested
+  for or changed, here or in Tidy's topics; the agent's library doesn't have them, so it can't name them; one locked after
+  a proposal was made is left by Apply ("The paper is kept away from AI", its title not shown).
+
+Windows, Linux and Android: the agent tools work there (core); the apps have no Organize sheet yet.
+
+Tests: `cargo test --lib categorize` (three topics that come apart, the same each time; the user's tags and folders
+reused; subfolders; kept-away papers left out; Suggest Tags; the model's names; an agent's proposal applied in the app
+and undone at once) and `cargo test --bin lunta-mcp organizing` (the tools as an agent calls them, with a kept paper).
 
 ### Notes folder kept up to date (Obsidian)
 

@@ -312,6 +312,9 @@ struct LibraryHome: View {
                         Button("Find Missing Papers…", systemImage: "rectangle.stack.badge.plus") {
                             MissingPapersUI.shared.open(folder: item.folder.id, name: item.folder.name)
                         }
+                        Button("Organize…", systemImage: "square.grid.3x1.folder.badge.plus") {
+                            CategorizeUI.shared.open(folder: item.folder.id, name: item.folder.name)
+                        }
                         Button("Delete Folder", systemImage: "trash", role: .destructive) { model.deleteFolder(item.folder.id) }
                     }
             }
@@ -347,6 +350,9 @@ struct LibraryHome: View {
         Section {
             Button { managing = true } label: { Label("Manage Folders & Tags…", systemImage: "folder.badge.gearshape") }
             Button { cleaning = true } label: { Label("Clean Up Library…", systemImage: "wand.and.sparkles") }
+            Button { CategorizeUI.shared.openLibrary() } label: { Label("Organize Library…", systemImage: "square.grid.3x1.folder.badge.plus") }
+            // an agent's proposal to organize papers, synced here, waiting for a yes (Categorize.swift)
+            AgentProposalsButton()
             // what agents on a Mac (Claude, Codex…) changed, synced here: only once there is some
             if hasAgentChanges {
                 Button { agentChanges = true } label: { Label("Agent Changes…", systemImage: "sparkles") }

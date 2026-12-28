@@ -744,7 +744,8 @@ impl Library {
     /// 60 fit Apple's on-device model; 150 the open model). Give the answer to
     /// `tidy_groups_from_answer`.
     pub fn tidy_topic_prompt(&self, max_papers: u32) -> ModelPrompt {
-        groups::topic_prompt(&self.all_papers(), &self.tags(), &self.folder_names(), max_papers as usize)
+        // no tag or folder used only by papers kept away from AI (nor those papers) goes to the model
+        groups::topic_prompt(&self.all_papers(), &self.own_names(), &[], max_papers as usize)
     }
 
     /// The topics in the model's answer to `tidy_topic_prompt` (only papers from the prompt;
