@@ -3,22 +3,37 @@
 // handler instead, which leaves them for the Lunta app (see "Safari on iPhone and iPad" below).
 const API = "http://127.0.0.1:47480";
 
-// Google Docs citing (gdocs/): Chrome and Safari load it here; Firefox from the manifest's list
-/* global importScripts, handleGDocs */
+// Pairing with the app (pairing.js), and Google Docs citing (gdocs/): Chrome and Safari load them
+// here; Firefox from the manifest's list
+/* global importScripts, handleGDocs, luntaHeaders, luntaPairing, luntaNotPaired, LUNTA_NOT_PAIRED */
 if (typeof importScripts === "function") {
-  importScripts("gdocs/config.js", "gdocs/citations-common.js", "gdocs/docs-model.js", "gdocs/flow.js", "gdocs/background-gdocs.js");
+  importScripts("pairing.js", "gdocs/config.js", "gdocs/citations-common.js", "gdocs/docs-model.js", "gdocs/flow.js", "gdocs/background-gdocs.js");
 }
 
 async function api(path, options = {}) {
   let r;
+  const headers = await luntaHeaders(options.headers);
   try {
-    r = await fetch(API + path, { ...options, headers: { ...(options.headers || {}), "X-Margins-Client": "extension" } });
+    r = await fetch(API + path, { ...options, headers });
   } catch (e) {
     throw new Error("Lunta isn't running. Open the Lunta app and try again.");
   }
   const j = await r.json().catch(() => ({}));
+  if (luntaNotPaired(r.status, j)) throw notPaired();
   if (!r.ok) throw new Error(j.error || failed(path, r.status));
   return j;
+}
+
+// Not paired (yet, or Unpaired in the app): the panels show Pair with Lunta, the button says so too.
+function notPaired() {
+  const e = new Error(LUNTA_NOT_PAIRED);
+  e.pair = true;
+  try {
+    chrome.action.setBadgeBackgroundColor({ color: "#c2703d" });
+    chrome.action.setBadgeText({ text: "!" });
+    chrome.action.setTitle({ title: "Lunta: pair this browser with Lunta (open Lunta’s panel on a page and click Pair with Lunta)" });
+  } catch (_) { /* no toolbar button here */ }
+  return e;
 }
 
 // An answer without Lunta's reason (an older Lunta): what was being done, in words.
@@ -219,6 +234,7 @@ async function sendFullText(msg, tabId) {
 
 async function handle(msg, sender) {
   if (msg.type === "gdocs") return handleGDocs(msg);
+  if (msg.type && msg.type.startsWith("pair")) return handlePairing(msg);
   if (msg.type !== "fullText" && (await useNative())) return handleNative(msg);
   switch (msg.type) {
     case "status": {
@@ -272,9 +288,38 @@ async function handleNative(msg) {
   }
 }
 
+// pair.html and the panels' Pair with Lunta
+async function handlePairing(msg) {
+  if (await useNative()) return msg.type === "pairStatus" ? { app: "running", paired: true, native: true } : { paired: true };
+  switch (msg.type) {
+    case "pairOpen": return luntaPairing.open();
+    case "pairStatus": return luntaPairing.status();
+    case "pairBegin": return luntaPairing.begin();
+    case "pairFinish": {
+      const r = await luntaPairing.finish(msg.code);
+      chrome.action.setBadgeText({ text: "" }).catch(() => {});
+      chrome.action.setTitle({ title: "Save to Lunta" }).catch(() => {});
+      return r;
+    }
+    case "pairForget": return luntaPairing.forget();
+    default: throw new Error("unknown request");
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  handle(msg, _sender).then(sendResponse, (e) => sendResponse({ error: String(e.message || e) }));
+  handle(msg, _sender).then(sendResponse, (e) => sendResponse({ error: String(e.message || e), ...(e.pair ? { pair: true } : {}), ...(e.kind ? { kind: e.kind } : {}) }));
   return true; // async response
+});
+
+// Installed or updated: a Lunta that pairs, and this browser not paired with it yet (everyone
+// updating from 1.4.3): the pairing page opens, instead of saving failing later.
+chrome.runtime.onInstalled.addListener(async (d) => {
+  if (!d || (d.reason !== "install" && d.reason !== "update")) return;
+  try {
+    if (await useNative()) return;
+    const s = await luntaPairing.status();
+    if (s.app === "running" && !s.paired) await luntaPairing.open();
+  } catch (_) { /* the panels say it when it's needed */ }
 });
 
 // Toolbar button: on a PDF open in the browser's viewer, save that PDF; elsewhere, show the panel.

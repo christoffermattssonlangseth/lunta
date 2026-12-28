@@ -68,9 +68,24 @@ export function pdfPage(): number | null {
   return viewer && doc ? Math.max(0, (viewer.currentPageNumber || 1) - 1) : null;
 }
 
-/** Goes to a page (0 is the first), kept within the document. */
-export function pdfGoToPage(page: number) {
-  if (viewer && doc) viewer.currentPageNumber = Math.min(doc.numPages, Math.max(1, Math.floor(page) + 1));
+/** How far down the page shown the top of the view is (0 its top, 1 its bottom); 0 when the top
+ *  shows the page before it, null with no PDF. */
+export function pdfPageY(): number | null {
+  const n = pdfPage();
+  const div: HTMLElement | undefined = n === null ? undefined : viewer.getPageView?.(n)?.div;
+  const box: HTMLElement | null = viewer?.container ?? null;
+  if (!div || !box || !div.offsetHeight) return null;
+  return Math.min(1, Math.max(0, (box.scrollTop - div.offsetTop) / div.offsetHeight));
+}
+
+/** Goes to a page (0 is the first), kept within the document, `y` of the way down it (0 its top). */
+export function pdfGoToPage(page: number, y = 0) {
+  if (!viewer || !doc) return;
+  const n = Math.min(doc.numPages, Math.max(1, Math.floor(page) + 1));
+  viewer.currentPageNumber = n;
+  const div: HTMLElement | undefined = viewer.getPageView?.(n - 1)?.div;
+  const box: HTMLElement | null = viewer.container ?? null;
+  if (y > 0.02 && div && box && div.offsetHeight) box.scrollTop = div.offsetTop + Math.min(1, y) * div.offsetHeight;
 }
 
 /** The number of pages, 0 with no PDF. */

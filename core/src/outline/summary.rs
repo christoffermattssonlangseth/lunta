@@ -915,7 +915,8 @@ impl Library {
     /// a topic only those that mention it): at most `max_items` per prompt (about 25 for Apple's
     /// on-device model, 45 for Qwen3 with 4,096 tokens), at most `max_parts` prompts.
     pub fn summary_plan(&self, ids: Vec<String>, topic: String, length: SummaryLength, style: SummaryStyle, max_items: u32, max_parts: u32) -> SummaryPlan {
-        let (papers, all) = self.outline_material(&ids);
+        // a model writes it: the papers kept away from AI are left out
+        let (papers, all) = self.outline_material(&self.without_kept_from_ai(ids));
         let (items, note) = if topic_words(&topic).is_empty() { (all, String::new()) } else { Self::about_topic(all, &topic) };
         plan(&items, &papers, &topic, length, style, max_items as usize, max_parts as usize, note)
     }

@@ -122,6 +122,7 @@ struct AgentChangesView: View {
         case "mark": return "checkmark.circle"
         case "note": return "highlighter"
         case "deleted": return "trash"
+        case "link": return "link"
         default: return "sparkles"
         }
     }

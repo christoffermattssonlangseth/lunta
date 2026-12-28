@@ -1876,7 +1876,41 @@ fn old_continuous_views_are_made_again_with_lazy_images() {
     std::fs::write(&book.combined, "<html><body class=\"continuous\">\n<p>old</p></body></html>").unwrap();
     let again = epub::combine(&book.chapters).unwrap();
     let t = std::fs::read_to_string(again).unwrap();
-    assert!(t.contains("data-lunta-view=\"2\"") && t.contains("loading=\"lazy\"") && !t.contains("old"), "{t}");
+    assert!(t.contains("data-lunta-view=\"3\"") && t.contains("loading=\"lazy\"") && !t.contains("old"), "{t}");
+}
+
+/// A reading view loads nothing from the web (an imported book's images on the web aren't
+/// fetched): its policy comes first in <head>, in the continuous page and in every part, and a view
+/// made before it (mark 2) is made again.
+#[test]
+fn reading_views_load_nothing_from_the_web() {
+    let book = sample_book(&[
+        ("ch01.xhtml", "<p>One <img src=\"https://tracker.example/a.png\"/></p>"),
+        ("ch02.xhtml", "<p>Two</p>"),
+        ("ch03.xhtml", "<p>Three</p>"),
+        ("ch04.xhtml", "<p>Four</p>"),
+    ]);
+    let meta = format!("<meta http-equiv=\"Content-Security-Policy\" content=\"{}\"/>", epub::NO_REMOTE);
+    let t = std::fs::read_to_string(&book.combined).unwrap();
+    assert!(t.contains(&format!("<head>{meta}<meta charset=")), "{t}");
+    for d in ["img-src 'self' data: blob:", "media-src 'self'", "font-src 'self'", "style-src 'self' 'unsafe-inline'", "frame-src 'none'"] {
+        assert!(epub::NO_REMOTE.contains(d), "{d}");
+    }
+    assert!(!epub::NO_REMOTE.contains("script-src"), "scripts are each reader's own policy");
+    // the page's text is unchanged (highlights and positions)
+    assert!(crate::highlight::dom_text(&t).contains("One"));
+    for part in epub::reading_parts(&book, true).unwrap().parts {
+        let p = std::fs::read_to_string(&part.path).unwrap();
+        assert!(p.contains(&format!("<head>{meta}")), "{p}");
+    }
+    // a view of 1.4.3's (mark 2): made again, with the policy
+    std::fs::write(&book.combined, "<html><head></head><body class=\"continuous\" data-lunta-view=\"2\">\n<p>old</p></body></html>").unwrap();
+    let again = std::fs::read_to_string(epub::combine(&book.chapters).unwrap()).unwrap();
+    assert!(again.contains(&meta) && !again.contains("old"), "{again}");
+    // heads written in other ways
+    assert_eq!(epub::with_no_remote("<html><HEAD lang=\"en\"><title>t</title></HEAD>"), format!("<html><HEAD lang=\"en\">{meta}<title>t</title></HEAD>"));
+    assert_eq!(epub::with_no_remote("<html><head/>"), format!("<html><head>{meta}</head>"));
+    assert_eq!(epub::with_no_remote("<html xmlns=\"x\"><header>"), format!("<html xmlns=\"x\"><head>{meta}</head><header>"));
 }
 
 #[test]
@@ -2859,6 +2893,7 @@ fn an_append_after_a_cut_short_last_record_starts_a_new_line() {
     assert!(phone.paper(second.id.clone()).is_some() && phone.paper(third.id).is_some());
     assert_eq!(phone.log_problems().len(), 1);
 }
+
 // ---- Keep Away from AI ----
 
 #[test]
@@ -2878,6 +2913,21 @@ fn keep_away_from_ai_syncs_and_hides_the_paper_from_agents() {
     mac.set_keep_from_ai(secret.id.clone(), true).unwrap();
     mac.set_keep_from_ai(secret.id.clone(), true).unwrap(); // already so: nothing written
     mac.set_keep_from_ai("not-a-paper".into(), true).unwrap();
+
+    // no model is given any of it, on this device or online
+    let msg = kept_from_ai_message();
+    let e = mac.explanation_prompt(secret.id.clone(), "grow at the rim".into(), 0, String::new(), String::new()).unwrap_err();
+    assert_eq!(e.to_string(), msg);
+    assert_eq!(mac.summary_prompt(secret.id.clone(), String::new(), String::new(), 0).unwrap_err().to_string(), msg);
+    let both = vec![secret.id.clone(), other.id.clone()];
+    let o = mac.outline_prompt(both.clone(), String::new(), 40);
+    assert!(!o.prompt.contains("ask the authors") && !o.prompt.contains("grow at the rim"), "{}", o.prompt);
+    let plan = mac.summary_plan(both.clone(), String::new(), crate::outline::summary::SummaryLength::Short, crate::outline::summary::SummaryStyle::Prose, 25, 6);
+    assert!(plan.sources.is_empty(), "only the locked paper has highlights");
+    let t = mac.tidy_topic_prompt(60);
+    assert!(!t.prompt.contains("manuscript under review") && !t.ids.contains(&secret.id), "{}", t.prompt);
+    // the outline without a model still lists its highlights (the user's own view)
+    assert_eq!(mac.outline_from_highlights(both, String::new(), None, None).items, 1);
 
     // on another device: the same paper, marked, and nothing else changed
     let phone = open(&root, "phone");
