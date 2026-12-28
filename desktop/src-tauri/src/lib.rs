@@ -804,6 +804,14 @@ async fn attach_pdf(app: AppHandle, state: State<'_, AppState>, id: String, path
     tauri::async_runtime::spawn_blocking(move || add::attach_pdf(&lib, &id, Path::new(&path), &log)).await.map_err(err)?
 }
 
+/// What replacing the paper's PDF with the file at `path` would do to the highlights and
+/// drawings made in it: the "Replace PDF?" question's message (the core's `pdf_replace_impact`).
+#[tauri::command]
+async fn pdf_replace_warning(state: State<'_, AppState>, id: String, path: String) -> R<String> {
+    let lib = state.lib()?;
+    tauri::async_runtime::spawn_blocking(move || lib.pdf_replace_impact(id, std::fs::read(&path).ok()).warning).await.map_err(err)
+}
+
 #[tauri::command]
 async fn make_reading_view(app: AppHandle, state: State<'_, AppState>, id: String) -> R<()> {
     let lib = state.lib()?;
@@ -1294,6 +1302,7 @@ pub fn run() {
             resume_adds,
             cite_paper,
             attach_pdf,
+            pdf_replace_warning,
             make_reading_view,
             importer::import_open,
             importer::import_discard,

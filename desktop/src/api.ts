@@ -90,6 +90,8 @@ export const api = {
   pdfReferenceForCitation: (id: string, text: string, offset: number) => invoke<string | null>('pdf_reference_for_citation', { id, text, offset }),
   lookupReference: (text: string) => invoke<{ doi: string; arxiv: string; in_library: string | null } | null>('lookup_reference', { text }),
   attachPdf: (id: string, path: string) => invoke<string | null>('attach_pdf', { id, path }),
+  /** The "Replace PDF?" message: what replacing does to the highlights and drawings made in the PDF. */
+  pdfReplaceWarning: (id: string, path: string) => invoke<string>('pdf_replace_warning', { id, path }),
   makeReadingView: (id: string) => invoke<void>('make_reading_view', { id }),
   findPdf: (id: string) => invoke<string | null>('find_pdf', { id }),
   /** Find PDF, and without one where the paper is free to read (a site that doesn't let apps download its PDFs). */

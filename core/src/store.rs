@@ -601,6 +601,13 @@ impl Store {
             || (!self.remote.is_empty() && self.remote.contains(&format!("papers/{id}/{}", kind.file_name())))
     }
 
+    /// True if the paper's file is on this device and holds exactly these bytes (one only in the
+    /// cloud, or an iCloud placeholder, can't be compared and isn't).
+    pub fn same_file(&self, id: &str, kind: FileKind, data: &[u8]) -> bool {
+        let Some(p) = self.local_file(id, kind) else { return false };
+        fs::metadata(&p).is_ok_and(|m| m.len() == data.len() as u64) && fs::read(&p).is_ok_and(|d| d == data)
+    }
+
     /// Writes a blob atomically (temp file + rename) so a half-written file never syncs.
     pub fn write_file(&self, id: &str, kind: FileKind, data: &[u8]) -> Result<()> {
         self.write_named(id, kind.file_name(), data)

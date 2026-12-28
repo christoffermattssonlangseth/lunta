@@ -162,9 +162,12 @@ extension LibraryModel {
             if paper == nil, !doi.isEmpty || !title.isEmpty { paper = await safariPaper(meta, doi: doi, title: title, followUp: &followUp)?.0 }
             if let p = paper {
                 let lib = self.lib, id = p.id
-                do { try await Task.detached { try lib.attachFile(id: id, kind: .pdf, data: data) }.value } catch {
+                // (only if it has none: a PDF it has, with its highlights, is replaced only by Replace PDF…)
+                let files: MissingFiles
+                do { files = try await Task.detached { try lib.addMissingFiles(id: id, pdf: data, epub: nil, fulltext: nil) }.value } catch {
                     return ("Couldn't save the PDF of “\(p.meta.title)”: \(error.readable)", true)
                 }
+                if files.keptOtherPdf { return ("“\(p.meta.title)” has another PDF already, which it keeps. Replace PDF… in the paper's details changes it.", false) }
                 reload()
                 // readable now (its PDF); the reading view is made in the background step
                 if self.paper(id)?.hasEpub == false { followUp.append(SafariFollowUp(id: id)) }

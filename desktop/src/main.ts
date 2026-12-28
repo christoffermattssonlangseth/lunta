@@ -669,7 +669,11 @@ async function choosePdf(p: Paper) {
 }
 
 async function attachPdf(p: Paper, path: string) {
-  if (p.has_pdf && !(await ask(`Replace the PDF of “${p.meta.title}”?`, { title: 'Replace PDF', kind: 'warning' }))) return;
+  if (p.has_pdf) {
+    // what happens to the highlights made in the PDF it has
+    const warning = await api.pdfReplaceWarning(p.id, path).catch(() => '');
+    if (!(await ask(`Replace the PDF of “${p.meta.title}”?${warning ? `\n\n${warning}` : ''}`, { title: 'Replace PDF', kind: 'warning' }))) return;
+  }
   const note = await work('Adding the PDF…', () => api.attachPdf(p.id, path));
   await reload();
   if (note === undefined) return;

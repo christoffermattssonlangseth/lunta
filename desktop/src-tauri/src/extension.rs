@@ -21,7 +21,7 @@
 
 use crate::{add, AppState};
 use lunta_core::convert::{Options, PageImage};
-use lunta_core::model::{FileKind, Paper, PaperMeta};
+use lunta_core::model::{Paper, PaperMeta};
 use lunta_core::pagetext::{self, PageSubmission};
 use lunta_core::Library;
 use serde_json::{json, Map, Value};
@@ -316,7 +316,9 @@ fn route(cx: &Ctx, r: &Request) -> (u16, Value) {
             if lib.paper(id.clone()).is_none() {
                 return (404, json!({"error": "unknown paper"}));
             }
-            if let Err(e) = lib.attach_file(id.clone(), FileKind::Pdf, r.body.clone()) {
+            // only if it has none: saving from the browser never replaces a PDF (and the highlights
+            // made in it); Replace PDF… in the app does, after asking
+            if let Err(e) = lib.add_missing_files(id.clone(), Some(r.body.clone()), None, None) {
                 return (500, json!({"error": e.to_string()}));
             }
             changed(cx, "PDF saved from the browser.");

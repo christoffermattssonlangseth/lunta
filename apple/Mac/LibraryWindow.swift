@@ -223,6 +223,8 @@ struct LibraryWindow: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        // the Added card's Replace PDF… (asked here: the card closes by itself)
+        .modifier(ReplacePDFConfirm(pending: $model.replacePDFRequest))
         .animation(.easeOut(duration: 0.18), value: dropping)
         .animation(.spring(duration: 0.3), value: model.addOutcomes)
         .alert("Lunta", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
@@ -936,7 +938,7 @@ struct AddedCard: View {
                     Image(systemName: icon(o.kind)).foregroundStyle(color(o.kind))
                     VStack(alignment: .leading, spacing: 1) {
                         Text(o.title).lineLimit(2).font(.callout)
-                        Text(o.kind == .attached ? "PDF attached to a paper you already had" : o.kind == .alreadyInLibrary ? "Already in your library" : o.kind == .added ? "Added · \(o.file)" : o.file)
+                        Text(o.detail)
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         if o.marks > 0 {
                             Text(o.marks == 1 ? "Has a highlight or note from another app" : "Has \(o.marks) highlights and notes from another app")
@@ -946,6 +948,9 @@ struct AddedCard: View {
                     Spacer(minLength: 6)
                     if let id = o.paperID, o.marks > 0 {
                         Button("Import Highlights…") { model.pdfMarksRequest = PDFMarksRequest(paperID: id) }.controlSize(.small)
+                    }
+                    if let id = o.paperID, let data = o.replacement {
+                        Button("Replace PDF…") { model.offerReplacement(data, for: id) }.controlSize(.small)
                     }
                     if let id = o.paperID {
                         Button("Read") { openWindow(value: id) }.controlSize(.small)
@@ -962,8 +967,8 @@ struct AddedCard: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
         .shadow(color: .black.opacity(0.15), radius: 12, y: 4)
         .task(id: model.addOutcomes) {
-            // longer when there are highlights to import
-            try? await Task.sleep(for: .seconds(model.addOutcomes.contains { $0.marks > 0 } ? 30 : 12))
+            // longer when there are highlights to import or a PDF to replace
+            try? await Task.sleep(for: .seconds(model.addOutcomes.contains { $0.marks > 0 || $0.replacement != nil } ? 30 : 12))
             model.addOutcomes = []
         }
     }
@@ -973,12 +978,16 @@ struct AddedCard: View {
     private func icon(_ k: LibraryModel.AddOutcome.Kind) -> String {
         switch k {
         case .added: return "checkmark.circle.fill"; case .attached: return "paperclip.circle.fill"
-        case .alreadyInLibrary: return "books.vertical.circle.fill"; case .failed: return "exclamationmark.triangle.fill"
+        case .alreadyInLibrary: return "books.vertical.circle.fill"; case .otherPDF: return "doc.on.doc.fill"
+        case .failed: return "exclamationmark.triangle.fill"
         }
     }
 
     private func color(_ k: LibraryModel.AddOutcome.Kind) -> Color {
-        switch k { case .added: return .luntaTeal; case .attached: return .luntaCopper; case .alreadyInLibrary: return .secondary; case .failed: return .orange }
+        switch k {
+        case .added: return .luntaTeal; case .attached: return .luntaCopper; case .alreadyInLibrary, .otherPDF: return .secondary
+        case .failed: return .orange
+        }
     }
 }
 

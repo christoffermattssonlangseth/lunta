@@ -201,7 +201,9 @@ final class ExtensionServer {
             guard model.paper(id) != nil else { return (404, ["error": "unknown paper"]) }
             let lib = model.lib
             let data = r.body
-            try? await Task.detached { try lib.attachFile(id: id, kind: .pdf, data: data) }.value
+            // (only if it has none: saving from the browser never replaces a PDF, which has its
+            // highlights; Replace PDF in Lunta does, after asking)
+            _ = try? await Task.detached { try lib.addMissingFiles(id: id, pdf: data, epub: nil, fulltext: nil) }.value
             model.reload()
             Task { if model.paper(id)?.hasEpub == false { await model.makeReadingView(id); model.reload() } }
             return (200, status(of: model.paper(id)))

@@ -14,6 +14,8 @@ mod tls;
 pub mod adder;
 pub mod agent_changes;
 pub mod agent_home;
+/// A paper's PDF, reading view and text as one set: adding a paper again fills in only what it lacks.
+pub mod attachments;
 pub mod bibimport;
 /// Checks against the published record: reference lists, retractions, published preprints.
 pub mod checks;
@@ -342,8 +344,9 @@ impl Library {
         Some(paper_of(&g, &id))
     }
 
-    /// Adds a paper (or, if one with the same DOI exists, attaches the new files to it; a web
-    /// page: one at the same address).
+    /// Adds a paper (or, if one with the same DOI exists, gives it those of the new files it
+    /// lacks, `attachments::fill_files`: a PDF or reading view it has stays; a web page: one at
+    /// the same address).
     pub fn add_paper(&self, meta: PaperMeta, pdf: Option<Vec<u8>>, epub: Option<Vec<u8>>, fulltext: Option<String>) -> Result<Paper> {
         // a preprint server by its own name ("bioRxiv (Cold Spring Harbor Laboratory)" from a feed kept
         // from before the core named it so)
@@ -354,16 +357,9 @@ impl Library {
         let id = existing.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         {
             let mut g = self.inner.lock().unwrap();
-            // a paper already in the library keeps the PDF it has (Replace PDF changes it)
-            if let Some(d) = pdf.as_ref().filter(|_| existing.is_none() || !g.store.has_file(&id, FileKind::Pdf)) {
-                g.store.write_file(&id, FileKind::Pdf, d)?;
-            }
-            if let Some(d) = &epub {
-                g.store.write_file(&id, FileKind::Epub, d)?;
-            }
-            if let Some(t) = &fulltext {
-                g.store.write_file(&id, FileKind::Fulltext, t.as_bytes())?;
-            }
+            // a paper already in the library keeps the PDF and reading view it has, and gets only
+            // the files it lacks, as a set (attachments::fill_files; Replace PDF changes a PDF)
+            attachments::fill_files(&g.store, &id, existing.is_some(), pdf.as_deref(), epub.as_deref(), fulltext.as_deref())?;
             if existing.is_some() {
                 // keep the richer metadata
                 let old = g.state.papers[&id].meta.clone();

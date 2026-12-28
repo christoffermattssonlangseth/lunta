@@ -238,6 +238,8 @@ struct LibraryDropTarget: ViewModifier {
             }
             .animation(.easeOut(duration: 0.18), value: targeted)
             .animation(.spring(duration: 0.3), value: outcomes)
+            // the card's Replace PDF… (asked here: the card closes by itself)
+            .modifier(ReplacePDFConfirm(pending: $model.replacePDFRequest))
             #if DEBUG
             .task { await dropForTest() }
             #endif
@@ -308,6 +310,7 @@ struct LibraryDropTarget: ViewModifier {
 
 /// What happened to each PDF of a drop (the Mac's AddedCard, for the iPhone and iPad).
 struct AddedPDFsCard: View {
+    @EnvironmentObject var model: LibraryModel
     @Binding var outcomes: [LibraryModel.AddOutcome]
     var onOpen: (String) -> Void
 
@@ -327,6 +330,9 @@ struct AddedPDFsCard: View {
                         Text(detail(o)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 6)
+                    if let id = o.paperID, let data = o.replacement {
+                        Button("Replace PDF…") { model.offerReplacement(data, for: id) }.buttonStyle(.bordered).controlSize(.small)
+                    }
                     if let id = o.paperID {
                         Button("Open") { onOpen(id); outcomes = [] }.buttonStyle(.bordered).controlSize(.small)
                     }
@@ -343,29 +349,26 @@ struct AddedPDFsCard: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
         .shadow(color: .black.opacity(0.15), radius: 12, y: 4)
         .task(id: outcomes) {
-            try? await Task.sleep(for: .seconds(12))
+            try? await Task.sleep(for: .seconds(outcomes.contains { $0.replacement != nil } ? 30 : 12))
             outcomes = []
         }
     }
 
-    private func detail(_ o: LibraryModel.AddOutcome) -> String {
-        switch o.kind {
-        case .added: return "Added · \(o.file)"
-        case .attached: return "PDF attached to a paper you already had"
-        case .alreadyInLibrary: return "Already in your library"
-        case .failed: return o.file
-        }
-    }
+    private func detail(_ o: LibraryModel.AddOutcome) -> String { o.detail }
 
     private func icon(_ k: LibraryModel.AddOutcome.Kind) -> String {
         switch k {
         case .added: return "checkmark.circle.fill"; case .attached: return "paperclip.circle.fill"
-        case .alreadyInLibrary: return "books.vertical.circle.fill"; case .failed: return "exclamationmark.triangle.fill"
+        case .alreadyInLibrary: return "books.vertical.circle.fill"; case .otherPDF: return "doc.on.doc.fill"
+        case .failed: return "exclamationmark.triangle.fill"
         }
     }
 
     private func color(_ k: LibraryModel.AddOutcome.Kind) -> Color {
-        switch k { case .added: return .luntaTeal; case .attached: return .luntaCopper; case .alreadyInLibrary: return .secondary; case .failed: return .orange }
+        switch k {
+        case .added: return .luntaTeal; case .attached: return .luntaCopper; case .alreadyInLibrary, .otherPDF: return .secondary
+        case .failed: return .orange
+        }
     }
 }
 
