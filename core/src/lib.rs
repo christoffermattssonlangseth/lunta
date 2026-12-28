@@ -990,8 +990,9 @@ impl Library {
     /// The citation add-ins' search with the reader's evidence (Cite from a Finding): `search_citable`'s
     /// papers, each with its highlights and notes that have every word of the query (at most
     /// `per_paper`, newest first), then the papers not found otherwise whose highlights or notes
-    /// match (newest finding first, at most `limit` of them). Figure marks, model explanations and
-    /// agents' notes are left out; papers in Recently Deleted too.
+    /// match (newest finding first, at most `limit` of them). Figure marks and model explanations are
+    /// left out, and papers in Recently Deleted; an agent's note comes, with colour "agent" so the
+    /// add-ins say whose it is (the owner's choice, 28 Dec 2026).
     pub fn search_citable_findings(&self, query: String, limit: u32, per_paper: u32) -> Vec<highlight::CitableHit> {
         let q = query.trim().to_string();
         if q.is_empty() {

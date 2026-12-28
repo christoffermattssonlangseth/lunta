@@ -25,10 +25,12 @@
 //! offset (`approx_position`) to choose between places with the same words. Notes on a page
 //! (Zotero's sticky notes and text boxes) become paper notes beginning "Page N:"; images,
 //! drawings and highlights in EPUBs and web snapshots are counted and left out. Highlights and
-//! notes on a page come only from the PDF that is the paper's PDF in Lunta: the attachment copied
-//! in, or one byte for byte the same. Those of another file (a paper that had its own PDF, a
-//! further PDF, a file not on this computer) would be looked for in the wrong text: they are
-//! counted (`annotations_deferred`) and left for an import after the paper has that file.
+//! notes on a page are placed only in the PDF that is the paper's PDF in Lunta: the attachment
+//! copied in, or one byte for byte the same. Highlights of another file (a paper that had its own
+//! PDF, a further PDF, a file not on this computer) would be looked for in the wrong text: they
+//! are counted (`annotations_deferred`) and left for an import after the paper has that file.
+//! Notes on a page of another file come anyway (the owner's choice, 28 Dec 2026: a note is the
+//! user's own words, worth more than its place), as paper notes saying the page is in Zotero's copy.
 //!
 //! Importing again is safe: which paper, folder, note and highlight each Zotero item became is
 //! kept in the library (`zotero-import.json`, by Zotero's item keys), so nothing is added twice,
@@ -1014,9 +1016,9 @@ pub struct ZoteroImportReport {
     pub page_notes: u32,
     /// Image and ink annotations, and those in EPUBs and web snapshots: not imported.
     pub annotations_skipped: u32,
-    /// Highlights and notes on a page made in a Zotero PDF that isn't the paper's PDF in Lunta
-    /// (another file, or not on this computer to compare): left for later, as they would be
-    /// looked for in the wrong file. Not kept as imported, so importing again after the paper
+    /// Highlights made in a Zotero PDF that isn't the paper's PDF in Lunta (another file, or not
+    /// on this computer to compare): left for later, as they would be looked for in the wrong
+    /// file (that file's notes on a page come anyway, in `page_notes`). Not kept as imported, so importing again after the paper
     /// has that PDF (Replace PDF with Zotero's) brings them.
     pub annotations_deferred: u32,
     /// The titles of the papers with highlights left for later.
@@ -1082,6 +1084,20 @@ fn same_pdf(a: &ZoteroAttachment, lunta: &Path) -> bool {
 
 /// A Zotero annotation the import makes a highlight or a note of (not an image, a drawing, or
 /// an empty one).
+/// A highlight or underline with words: placed by its quote, so only in the PDF it was made in.
+fn is_mark(z: &ZoteroAnnotation) -> bool {
+    matches!(z.kind, ZoteroAnnotationKind::Highlight | ZoteroAnnotationKind::Underline) && !one_line(&z.text).is_empty()
+}
+
+/// What a note on a page says: its comment, else its words.
+fn page_note_body(z: &ZoteroAnnotation) -> String {
+    if !z.comment.trim().is_empty() {
+        if z.comment.contains('<') { note_text(&z.comment) } else { z.comment.trim().to_string() }
+    } else {
+        one_line(&z.text)
+    }
+}
+
 fn importable(z: &ZoteroAnnotation) -> bool {
     match z.kind {
         ZoteroAnnotationKind::Image | ZoteroAnnotationKind::Ink | ZoteroAnnotationKind::Other => false,
@@ -1358,8 +1374,15 @@ impl Library {
             if waiting.is_empty() || copied.as_deref() == Some(a.key.as_str()) || lunta_pdf.as_deref().is_some_and(|l| same_pdf(a, l)) {
                 placeable.push(a);
             } else {
-                deferred += waiting.len() as u32;
+                // its highlights wait; its notes on a page come now, as notes on Zotero's copy
+                deferred += waiting.iter().filter(|z| is_mark(z)).count() as u32;
                 rep.annotations_skipped += a.annotations.iter().filter(|z| !importable(z)).count() as u32;
+                for z in waiting.iter().filter(|z| !is_mark(z)) {
+                    let body = page_note_body(z);
+                    let note = if z.page_label.is_empty() { format!("In Zotero's copy of the PDF: {body}") } else { format!("Page {} of Zotero's copy of the PDF: {body}", z.page_label) };
+                    let n = Annotation { note, color: nearest_color(&z.color).into(), ..blank(AnnotationKind::Note, z.added) };
+                    add(&z.key, n, &mut rep.page_notes, &mut *known, &mut *map)?;
+                }
             }
         }
         if deferred > 0 {
@@ -1387,7 +1410,7 @@ impl Library {
                     add(&z.key, a, &mut rep.highlights, &mut *known, &mut *map)?;
                 }
                 ZoteroAnnotationKind::Highlight | ZoteroAnnotationKind::Underline | ZoteroAnnotationKind::Note | ZoteroAnnotationKind::Text => {
-                    let body = if comment.is_empty() { quote } else { comment };
+                    let body = page_note_body(z);
                     if !body.is_empty() {
                         add(&z.key, page_note(&body), &mut rep.page_notes, &mut *known, &mut *map)?;
                     }
@@ -1735,23 +1758,25 @@ mod tests {
         let r = lib.import_zotero(zdir.to_string_lossy().into(), opts(), None).unwrap();
         // the paper keeps its PDF; Zotero's marks would be looked for in the wrong file
         assert_eq!(std::fs::read(lib.file_path(a.id.clone(), FileKind::Pdf).unwrap()).unwrap(), b"%PDF-1.4\n% the publisher's version, not Zotero's\n");
-        assert_eq!((r.highlights, r.page_notes, r.annotations_deferred, r.annotations_skipped), (0, 0, 3, 1), "{r:?}");
+        assert_eq!((r.highlights, r.page_notes, r.annotations_deferred, r.annotations_skipped), (0, 1, 2, 1), "{r:?}");
         assert_eq!(r.deferred_papers, vec!["A fixture article about white matter lesions".to_string()]);
         assert_eq!(r.notes, 1, "a child note isn't in a PDF: it comes");
         let anns = lib.annotations(a.id.clone());
-        assert!(anns.iter().all(|x| x.location == "paper" && x.note.starts_with("# Reading notes")), "{anns:?}");
+        assert!(anns.iter().all(|x| x.location == "paper"), "{anns:?}");
+        assert!(anns.iter().any(|x| x.note.starts_with("# Reading notes")), "{anns:?}");
+        assert!(anns.iter().any(|x| x.note.contains("of Zotero's copy of the PDF: ") || x.note.starts_with("In Zotero's copy of the PDF: ")), "the note on a page comes now: {anns:?}");
         let map = load_map(&t.path().join("lib").join(MAP_FILE));
         assert!(!map.annotations.iter().any(|k| k.starts_with("1/ANNAAAA")), "deferred marks aren't kept as imported: {:?}", map.annotations);
 
         // again: still waiting, counted again, nothing twice
         let r2 = lib.import_zotero(zdir.to_string_lossy().into(), opts(), None).unwrap();
-        assert_eq!((r2.highlights, r2.notes, r2.annotations_deferred), (0, 0, 3), "{r2:?}");
+        assert_eq!((r2.highlights, r2.notes, r2.page_notes, r2.annotations_deferred), (0, 0, 0, 2), "{r2:?}");
 
         // the paper given Zotero's PDF (Replace PDF): the next import brings them
         let zpdf = fs::read(zdir.join("storage/PDFAAAAA/Kukanja 2024.pdf")).unwrap();
         lib.attach_file(a.id.clone(), FileKind::Pdf, zpdf).unwrap();
         let r3 = lib.import_zotero(zdir.to_string_lossy().into(), opts(), None).unwrap();
-        assert_eq!((r3.highlights, r3.page_notes, r3.annotations_deferred), (2, 1, 0), "{r3:?}");
+        assert_eq!((r3.highlights, r3.page_notes, r3.annotations_deferred), (2, 0, 0), "{r3:?}");
         assert!(r3.deferred_papers.is_empty());
         assert_eq!(lib.annotations(a.id.clone()).len(), 4);
         let r4 = lib.import_zotero(zdir.to_string_lossy().into(), opts(), None).unwrap();
@@ -1782,7 +1807,7 @@ mod tests {
         fs::remove_file(zdir.join("storage/PDFAAAAA/Kukanja 2024.pdf")).unwrap();
         let lib = library(t.path());
         let r = lib.import_zotero(zdir.to_string_lossy().into(), opts(), None).unwrap();
-        assert_eq!((r.files_attached, r.highlights, r.annotations_deferred), (0, 0, 3), "{r:?}");
+        assert_eq!((r.files_attached, r.highlights, r.page_notes, r.annotations_deferred), (0, 0, 1, 2), "{r:?}");
         let a = by_title(&lib, "A fixture article");
         assert!(!a.has_pdf);
     }

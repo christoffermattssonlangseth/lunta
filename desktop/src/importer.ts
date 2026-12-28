@@ -134,7 +134,7 @@ interface ZoteroSummary {
 
 /** Highlights left for later: made in a Zotero PDF that isn't the paper's PDF in Lunta (as the Mac says it). */
 export function deferredLine(n: number, papers: number): string {
-  const what = n === 1 ? '1 highlight or note was' : `${n} highlights and notes were`;
+  const what = n === 1 ? '1 highlight was' : `${n} highlights were`;
   const whose = papers === 1 ? 'the paper’s PDF' : 'their papers’ PDFs';
   return `${what} made in a Zotero PDF that isn’t ${whose} in Lunta, so they were left for later. Replace the PDF with Zotero’s and import again to bring them.`;
 }

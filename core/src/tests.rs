@@ -2991,15 +2991,17 @@ fn citation_search_shows_the_readers_findings() {
     assert_eq!(fa.len(), 1);
     assert_eq!((fa[0].kind.as_str(), fa[0].quote.as_str()), ("highlight", "Microglia cleared myelin debris before remyelination."));
     assert_eq!(fa[0].link, format!("lunta://open?id={}&highlight={}", a.id, h1.id));
-    // the reader's own note only: no explanation, no agent's note
+    // the reader's note and an agent's note (marked "agent"), no model explanation
     let fb = of(&b.id);
-    assert_eq!(fb.len(), 1);
-    assert_eq!((fb[0].annotation_id.as_str(), fb[0].note.as_str(), fb[0].color.as_str()), (n1.id.as_str(), "Use for the grant, aim 2", "green"));
+    assert_eq!(fb.len(), 2, "{fb:?}");
+    let own = fb.iter().find(|f| f.annotation_id == n1.id).unwrap();
+    assert_eq!((own.note.as_str(), own.color.as_str()), ("Use for the grant, aim 2", "green"));
+    assert!(fb.iter().any(|f| f.color == "agent" && f.note == "microglia remyelination, from an agent"), "{fb:?}");
 
     // a paper the search itself left out (here by the limit) still comes with its findings
     let one = lib.search_citable_findings("microglia remyelination".into(), 1, 3);
     assert_eq!(one.len(), 2);
-    assert!(one.iter().all(|h| h.findings.len() == 1));
+    assert_eq!(one.iter().map(|h| h.findings.len()).sum::<usize>(), 3);
     // per paper at most `per_paper`, newest first
     std::thread::sleep(std::time::Duration::from_millis(5));
     mark(&a.id, AnnotationKind::Underline, "blue", "Remyelination failed without microglia", "");

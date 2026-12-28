@@ -484,6 +484,12 @@ test('Cite from a Finding: the reader\'s highlights and notes under their paper'
   assert.equal(rows[1].querySelector('.fq'), null);
   assert.equal(rows[1].querySelector('.fn').textContent, 'Aim 2 of the grant');
   assert.deepEqual(rows[0].querySelectorAll('.btn').map((b) => b.textContent), ['Open at Highlight', 'Cite Paper']);
+  // an agent's note says whose it is
+  const ah = make('div');
+  C.showFindings(doc, ah, { id: 'p-2', findings: [{ id: 'h-9', kind: 'note', quote: 'A passage', note: 'Supports aim 2', color: 'agent', link: '' }] }, {});
+  const arow = ah.querySelectorAll('.finding')[0];
+  assert.equal(arow.className, 'finding finding-agent');
+  assert.equal(arow.querySelector('.fn').textContent, 'Agent’s note: Supports aim 2');
   // Open at Highlight: the highlight, and its words for a Lunta that opens by words only
   rows[0].querySelector('.finding-open').onclick(stop);
   assert.deepEqual(opened, [['h-1', { id: 'p-1', highlight: 'h-1', find: 'Microglia cleared myelin debris.' }]]);

@@ -66,7 +66,7 @@
       .cite-warn-n { font-size: 11.5px; opacity: .75; margin-top: 2px; }
       .findings { margin-top: 5px; cursor: default; }
       .finding { border-left: 3px solid #e6c229; padding: 3px 0 3px 8px; margin-top: 5px; font-size: 12px; }
-      .finding-green { border-left-color: #4caf50; } .finding-blue { border-left-color: #4a90d9; } .finding-pink { border-left-color: #e0679b; }
+      .finding-green { border-left-color: #4caf50; } .finding-blue { border-left-color: #4a90d9; } .finding-pink { border-left-color: #e0679b; } .finding-agent { border-left-color: #8e8e93; }
       .finding .fq { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
       .finding .fn { color: #6e6e73; font-style: italic; margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
       .finding .buttons { margin-top: 4px; }

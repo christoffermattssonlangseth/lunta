@@ -743,9 +743,6 @@ pub fn citation_finding(a: &Annotation) -> Option<CitationFinding> {
         AnnotationKind::Note => "note",
         _ => return None,
     };
-    if a.color.eq_ignore_ascii_case("agent") {
-        return None;
-    }
     let short = |s: &str| {
         let s = squash(s);
         if s.chars().count() > 600 { format!("{}…", s.chars().take(600).collect::<String>().trim_end()) } else { s }

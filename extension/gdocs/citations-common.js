@@ -2232,7 +2232,7 @@ var LuntaCite = (function () {
   /** Cite from a Finding: a search hit's `findings` (the reader's highlights and notes that match, from
    *  Lunta's /search) under the hit in `hitEl`, each with Open at Highlight (opts.open(finding, open):
    *  the paper in Lunta at it, open as /open's body) and Cite Paper (opts.cite(h): the paper cited).
-   *  Only shown: nothing of a finding (passage, note, id) goes into the document. Returns the list's
+   *  An agent's note is labelled as one. Only shown: nothing of a finding (passage, note, id) goes into the document. Returns the list's
    *  element, or null for a hit without findings. */
   function showFindings(doc, hitEl, h, opts) {
     var fs = (h && Array.isArray(h.findings)) ? h.findings : [];
@@ -2242,7 +2242,9 @@ var LuntaCite = (function () {
     fs.forEach(function (f) {
       var row = el('div', 'finding finding-' + (/^[a-z]+$/.test(f.color || '') ? f.color : 'yellow'));
       if (f.quote) row.appendChild(el('div', 'fq', '“' + f.quote + '”'));
-      if (f.note) row.appendChild(el('div', 'fn', (f.quote ? 'Note: ' : '') + f.note));
+      // an agent's note says so (its colour is "agent")
+      var byAgent = f.color === 'agent';
+      if (f.note) row.appendChild(el('div', 'fn', (byAgent ? 'Agent’s note: ' : f.quote ? 'Note: ' : '') + f.note));
       var b = el('div', 'buttons');
       var open = el('button', 'btn finding-open', 'Open at Highlight'), cite = el('button', 'btn finding-cite', 'Cite Paper');
       open.type = 'button'; cite.type = 'button';

@@ -201,7 +201,7 @@ struct ZoteroImportReportView: View {
 
     /// Highlights left for later: made in a Zotero PDF that isn't the paper's PDF in Lunta.
     static func deferredLine(_ n: UInt32, papers: Int) -> String {
-        let what = n == 1 ? "1 highlight or note was" : "\(n) highlights and notes were"
+        let what = n == 1 ? "1 highlight was" : "\(n) highlights were"
         let whose = papers == 1 ? "the paper's PDF" : "their papers' PDFs"
         return "\(what) made in a Zotero PDF that isn't \(whose) in Lunta, so they were left for later. Replace the PDF with Zotero's and import again to bring them."
     }
