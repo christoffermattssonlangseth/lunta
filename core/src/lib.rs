@@ -13,6 +13,7 @@ mod tls;
 #[cfg(feature = "convert")]
 pub mod adder;
 pub mod agent_changes;
+pub mod agent_folders;
 pub mod agent_home;
 pub mod agent_tools;
 pub mod bibimport;
@@ -1038,6 +1039,12 @@ impl Library {
 }
 
 impl Library {
+    /// The library's folder, as opened (for refusing it as a place agents read files from,
+    /// agent_folders.rs).
+    pub fn root_dir(&self) -> std::path::PathBuf {
+        self.inner.lock().unwrap().store.root.clone()
+    }
+
     fn search_impl(&self, query: String, limit: u32, only: Option<std::collections::HashSet<String>>) -> Result<Vec<SearchHit>> {
         let (filters, query) = index::query_filters(&query);
         let g = self.inner.lock().unwrap();
