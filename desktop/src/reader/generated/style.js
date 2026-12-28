@@ -2387,4 +2387,29 @@ var s=document.createElement('style');s.textContent="html { font-size: calc(112%
   window.addEventListener('scroll', close, { passive: true });
   window.addEventListener('resize', close);
   document.addEventListener('keydown', function(ev){ if (ev.key === 'Escape') close(); });
+})();(function(){
+  function remote(v){ return /^\s*(https?:)?\/\//i.test(v || ''); }
+  window.luntaRemoteCount = function(){
+    var n = 0, els = document.querySelectorAll('img, video, audio, source, image');
+    for (var i = 0; i < els.length; i++) {
+      var e = els[i];
+      if (remote(e.getAttribute('src')) || remote(e.getAttribute('srcset')) || remote(e.getAttribute('poster')) || remote(e.getAttribute('href')) || remote(e.getAttribute('xlink:href'))) n++;
+    }
+    return n;
+  };
+  function note(){
+    var n = window.luntaRemoteCount();
+    if (!n || !document.body || document.getElementById('lunta-remote-note')) return;
+    var st = document.createElement('style');
+    st.textContent = '.lunta-remote-note::before { content: attr(data-note); display: block; margin: 0 0 1.2em; font: 0.78em/1.4 -apple-system, system-ui, sans-serif; color: #8a8a8a; }';
+    document.documentElement.appendChild(st);
+    var d = document.createElement('div');
+    d.id = 'lunta-remote-note';
+    d.className = 'lunta-remote-note';
+    d.setAttribute('aria-hidden', 'true');
+    d.setAttribute('data-note', n === 1 ? 'One image from the web isn’t shown: reading views don’t load anything from the internet.'
+      : n + ' images from the web aren’t shown: reading views don’t load anything from the internet.');
+    document.body.insertBefore(d, document.body.firstChild);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', note); else note();
 })();

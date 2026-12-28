@@ -600,7 +600,9 @@ impl Library {
     /// `max_items` highlights: about 40 fit Apple's on-device model, 120 the open model). Give
     /// its answer to `outline_from_highlights`.
     pub fn outline_prompt(&self, ids: Vec<String>, topic: String, max_items: u32) -> ModelPrompt {
-        let (papers, items) = self.outline_material(&ids);
+        // the highlights of papers kept away from AI aren't given to the model (the outline puts
+        // them under Other highlights)
+        let (papers, items) = self.outline_material(&self.without_kept_from_ai(ids));
         prompt_for(&items, &labels(&papers), &topic, max_items as usize)
     }
 

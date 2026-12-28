@@ -105,9 +105,10 @@ export const api = {
   deleteAnnotation: (paper: string, id: string) => invoke<void>('delete_annotation', { paper, id }),
   positionLatest: (id: string) => invoke<{ offset: number; device: string; mine: boolean; from: string | null } | null>('position_latest', { id }),
   positionSave: (id: string, offset: number) => invoke<void>('position_save', { id, offset }),
-  /** The PDF's page last read on any device (0 is the first); `from`: "your Mac", null if this device's. */
-  positionPageLatest: (id: string) => invoke<{ page: number; mine: boolean; from: string | null } | null>('position_page_latest', { id }),
-  positionPageSave: (id: string, page: number) => invoke<void>('position_page_save', { id, page }),
+  /** The PDF's page last read on any device (0 is the first) and how far down it (`y`, 0 to 1);
+   *  `from`: "your Mac", null if this device's; `ago`: "2 hours ago". */
+  positionPageLatest: (id: string) => invoke<{ page: number; y: number; mine: boolean; from: string | null; ago: string } | null>('position_page_latest', { id }),
+  positionPageSave: (id: string, page: number, y: number | null) => invoke<void>('position_page_save', { id, page, y }),
 };
 
 export interface SmartFolder {

@@ -178,6 +178,10 @@ final class CitationAPITests: XCTestCase {
         let s = try XCTUnwrap(send(request("POST", "/api/suggest", json: ["cite": cites[0], "external": false])).1 as? [String: Any])
         XCTAssertEqual(s["exact"] as? Bool, true)
         XCTAssertEqual((s["candidates"] as? [[String: Any]])?.first?["id"] as? String, p.id)
+        // without the writer's OK (no "external"), a cite the library doesn't have isn't sent anywhere
+        let alone = try XCTUnwrap(send(request("POST", "/api/suggest", json: ["cite": cites[1]])).1 as? [String: Any])
+        XCTAssertEqual((alone["candidates"] as? [Any])?.count, 0)
+        XCTAssertFalse((alone["note"] as? String ?? "").contains("Crossref"))
         // the library's own paper isn't added again; one without a DOI is added from its details
         let same = try XCTUnwrap(send(request("POST", "/api/add", json: ["meta": ["title": "Alpha cells in the islet", "doi": "10.1234/ALPHA"]])).1 as? [String: Any])
         XCTAssertEqual(same["id"] as? String, p.id)

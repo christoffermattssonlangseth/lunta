@@ -238,11 +238,51 @@ fn suggestions_from_crossref_and_openalex() {
 fn search_for_a_placeholder() {
     let (lib, dir) = library();
     let p = lib.add_paper(paper("Spatial transcriptomics of the mouse brain", &["Ada Lee"], "2025", "10.1234/abc"), None, None, None).unwrap();
-    let s = search_with(&lib, "mouse brain", false, &no_web);
+    let s = search_with(&lib, "mouse brain", false, &no_web, &no_lookup);
     assert_eq!(s.candidates[0].paper_id, p.id);
-    let s = search_with(&lib, "Lee 2025", false, &no_web);
+    let s = search_with(&lib, "Lee 2025", false, &no_web, &no_lookup);
     assert!(s.exact && s.candidates[0].paper_id == p.id);
-    let s = search_with(&lib, "https://doi.org/10.1234/ABC", false, &no_web);
+    let s = search_with(&lib, "https://doi.org/10.1234/ABC", false, &no_web, &no_lookup);
     assert_eq!(s.candidates[0].paper_id, p.id);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn no_lookup(id: &str) -> crate::model::Result<PaperMeta> {
+    panic!("looked up {id}")
+}
+
+/// Searching outside the library is the writer's choice: without it, nothing of the manuscript
+/// is sent; a DOI or PubMed ID typed into Search is still looked up, by itself.
+#[test]
+fn outside_searches_only_when_allowed_identifiers_always() {
+    let (lib, dir) = library();
+    let p = lib.add_paper(paper("Spatial transcriptomics of the mouse brain", &["Ada Lee"], "2025", "10.1234/abc"), None, None, None).unwrap();
+    let asked = std::cell::RefCell::new(Vec::<String>::new());
+    let web = |u: &str| -> crate::model::Result<serde_json::Value> {
+        asked.borrow_mut().push(u.to_string());
+        Ok(serde_json::json!({"message": {"items": []}, "results": []}))
+    };
+    // library only: neither a cite nor typed words go anywhere
+    let s = suggest_with(&lib, &cite("[Nobody 2019 grid cells]"), false, &web);
+    assert!(s.candidates.is_empty());
+    let s = search_with(&lib, "grid cells entorhinal", false, &web, &no_lookup);
+    assert!(s.candidates.is_empty());
+    assert!(asked.borrow().is_empty(), "{:?}", asked.borrow());
+    // allowed: Crossref is asked
+    let _ = suggest_with(&lib, &cite("[Nobody 2019 grid cells]"), true, &web);
+    assert!(asked.borrow().iter().any(|u| u.starts_with("https://api.crossref.org/")));
+    asked.borrow_mut().clear();
+    // a typed DOI or PubMed ID: looked up by itself, with or without outside searches
+    let found = |id: &str| -> crate::model::Result<PaperMeta> {
+        Ok(if id.contains("10.5555") { paper("Grid cells in the entorhinal cortex", &["May-Britt Moser"], "2005", "10.5555/grid") } else { paper("Spatial transcriptomics of the mouse brain", &["Ada Lee"], "2025", "10.1234/abc") })
+    };
+    let s = search_with(&lib, "10.5555/grid", false, &web, &found);
+    assert_eq!((s.candidates[0].source.as_str(), s.candidates[0].meta.title.as_str()), ("identifier", "Grid cells in the entorhinal cortex"));
+    assert!(s.candidates[0].paper_id.is_empty());
+    let s = search_with(&lib, "PMID: 12345678", false, &web, &found);
+    assert_eq!(s.candidates[0].paper_id, p.id, "the library's paper when it has the one looked up");
+    assert!(asked.borrow().is_empty(), "no search with the identifier either: {:?}", asked.borrow());
+    let s = search_with(&lib, "10.5555/grid", false, &web, &|_| Err(crate::model::CoreError::Network("offline".into())));
+    assert!(s.candidates.is_empty() && s.note.contains("couldn’t be looked up"));
     let _ = std::fs::remove_dir_all(&dir);
 }

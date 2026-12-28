@@ -78,8 +78,18 @@ struct AppSettingsView: View {
             Text(BibtexAuthorsSetting.explanation)
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider().padding(.vertical, 6)
+            UpdateChecksSettingRow()   // Checks.swift
+            Text(UpdateChecksSetting.explanation)
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider().padding(.vertical, 6)
+            ExtensionPairingSetting()   // Mac/ExtensionPairing.swift
+            Text(ExtensionPairingSetting.explanation)
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider().padding(.vertical, 6)
             QuickCiteSetting()   // Mac/QuickCite.swift
             Text(QuickCiteSetting.explanation)
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider().padding(.vertical, 6)
             NotesFolderSetting()   // NotesFolder.swift
             Text(NotesFolderSetting.explanation)
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -88,6 +98,14 @@ struct AppSettingsView: View {
         }
         .padding(24)
         .frame(width: 420)
+    }
+}
+
+/// Settings: the weekly retraction check, for the library open now.
+struct UpdateChecksSettingRow: View {
+    @ObservedObject private var files = BibFiles.shared
+    var body: some View {
+        UpdateChecksSetting(model: files.model, checkNow: files.model.map { m in { Task { await m.checkUpdates([]) } } })
     }
 }
 

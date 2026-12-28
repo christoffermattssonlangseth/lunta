@@ -16,10 +16,11 @@ import { showForYou, hideForYou, forYouCount, setForYouHooks, startForYou, watch
 import { importLibrary, importPdfFolder, importZotero, makeMissingReadingViews, setImportReload } from './importer';
 import { resolveTexCitations } from './texresolve';
 import { checkTexCitations } from './claims';
-import { loadUpdates, updatesBadge, updatesBanner, checkMenuItems, paperCheckItems, folderCheckItem, setChecksReload, citeWarning } from './checks';
+import { loadUpdates, updatesBadge, updatesBanner, checkMenuItems, paperCheckItems, folderCheckItem, setChecksReload, citeWarning, updateChecksDialog } from './checks';
 import { openTidy, setTidyReload } from './tidy';
 import { outlineDialog, setOutlineOpener } from './outline';
 import { citationsDialog } from './citations';
+import { browserExtensionDialog } from './extpair';
 import { agentsDialog, agentChangesDialog, setAgentUndoReload } from './agents';
 import { checkStatistics } from './statcheck';
 import { openConnected, openMissing, setConnectedHooks, canConnect } from './connected';
@@ -939,6 +940,8 @@ $('#settings').onclick = async () => {
     '-',
     { label: 'Natural Voice for Listening…', action: voiceDialog },
     { label: 'Citations in Word & Google Docs…', action: citationsDialog },
+    { label: 'Retraction Checks…', action: updateChecksDialog },
+    { label: 'Browser Extension…', action: browserExtensionDialog },
     '-',
     { label: 'On-Device AI…', action: aiSettingsDialog },
     { label: 'Connect AI Agents…', action: agentsDialog },

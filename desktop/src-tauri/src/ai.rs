@@ -209,6 +209,11 @@ struct SummaryEvent {
 #[tauri::command]
 pub async fn ai_summary(app: AppHandle, state: State<'_, AppState>, paper: String, title: String, source: String, force: bool) -> R<()> {
     let lib = state.lib()?;
+    // kept away from AI: no model is given it, so no card
+    if lib.paper(paper.clone()).is_some_and(|p| p.keep_from_ai) {
+        let _ = app.emit("ai-summary", SummaryEvent { paper, state: "none", text: String::new(), note: String::new() });
+        return Ok(());
+    }
     let ai = app.state::<Ai>();
     let stop = Arc::new(AtomicBool::new(false));
     {
