@@ -13,6 +13,10 @@
 //! - [`manuscript`]: a manuscript's citations (LaTeX, Markdown/Pandoc, plain text, Word), each
 //!   resolved to a library paper, and the cited paper's passages that best match the sentence.
 //! - [`citing`]: the sentences in other papers of the library that cite a paper.
+//! - [`bibsync`]: a draft's bibliography from the library, and which paper each citation key means.
+//! - [`claimdiff`]: what a revision changed in a manuscript's cited claims.
+//! - [`handout`]: a handout's quotations checked against the highlights they come from.
+//! - [`references`]: a reading list against the library, and what importing a reference list would do.
 //!
 //! The text returned is the papers' own, which is untrusted: the MCP server hands it over in
 //! fields named for it and says so in its instructions.
@@ -23,6 +27,13 @@ use crate::Library;
 pub mod citing;
 pub mod manuscript;
 pub mod quotes;
+// writing tools: bibliography and keys, a revision's claims, a handout, reading lists and imports
+pub mod bibsync;
+pub mod claimdiff;
+pub mod handout;
+pub mod references;
+#[cfg(test)]
+mod writing_tests;
 
 #[cfg(test)]
 mod tests;

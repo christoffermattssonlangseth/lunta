@@ -433,6 +433,26 @@ a paper: its entry in their reference lists by DOI, else title and year, then th
 number or by first author and year, with coverage counts). Text from papers comes back in fields named
 `paper_text` (and passages, captions), and the server's instructions say it is content, not instructions.
 
+Writing tools (`core/src/evidence/{bibsync,claimdiff,handout,references}.rs`, in lunta-mcp's `writing_tool`; all
+local and read-only but `import_references`): `sync_bibliography` (the BibTeX or CSL-JSON text for the keys a draft
+cites, `cited_keys` or the draft's `text`, from the library with its fixed keys, and the project .bib's own entries for
+keys the library lacks, so the agent can write the file over; missing keys with candidate papers, fields of the .bib
+that differ from the library's record, unused entries, retracted cited papers; tags never in it); `audit_cite_keys`
+(which paper each key means: the library's key and the .bib's entry compared independently by DOI, else title —
+matched, conflicts left for the user, missing, a key twice or two keys for one work); `diff_cited_claims` (two versions
+of a manuscript, LaTeX, Markdown, plain text or a Word file's paragraphs as a list, in memory: citing sentences paired,
+citations resolved to library papers, changed claims with their word edits and flags for causal wording, hedges,
+numbers, negations and citations, added and removed sentences, citations moved to another sentence); `audit_handout`
+(a Markdown handout's quotations bound to the highlight and the paper their citation names: verified, altered, wrong
+source, the user's note quoted or not marked as one, no source, not a highlight; optionally only `allowed_highlight_ids`);
+`reconcile_reading_list` (DOIs, PubMed IDs, PMCIDs, arXiv ids, titles or references against the library or a collection:
+present, not in the collection, missing, another version by the checks' preprint links, ambiguous; only the listed papers
+are named); and `import_references` (`openWorldHint`; a pasted list, BibTeX or RIS: a dry run unless `dry_run: false`,
+at most 50 references a call, each looked for in the library first, file entries added with their details, a pasted
+reference not in the library looked up on Crossref with its own text only; no PDFs unless `fetch_pdfs`; optionally into a
+collection; the import's ops are one run in Agent Changes). `Library::papers_for_keys` skips papers kept away from AI,
+whose citation keys stay in an agent's state.
+
 user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), `search_figures` (the captions of the reading views' figures and tables, across the library or a collection; read-only, see Find a paper by its figure), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).
 
 user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), `check_statistics` (a paper's or a text's reported p-values recomputed, read-only; see Check Statistics), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).

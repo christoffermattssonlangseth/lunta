@@ -401,7 +401,7 @@ fn marked(key: &str) -> bool {
 }
 
 /// A LaTeX placeholder key: "?langseth2025spatial" → Langseth, 2025, hint "spatial".
-fn key_cite(raw: &str) -> PlaceholderCite {
+pub(crate) fn key_cite(raw: &str) -> PlaceholderCite {
     let key = raw.trim_matches('?').trim().to_string();
     let mut surnames = vec![];
     let mut year = String::new();
