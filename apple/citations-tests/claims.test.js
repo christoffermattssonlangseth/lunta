@@ -93,8 +93,8 @@ test('verdicts, counts and the summary line', () => {
 });
 
 test('the lunta:// link to a passage', () => {
-  assert.deepEqual(C.parseOpenLink('lunta://open?id=p-1&find=chronic%20active%20lesions'), { id: 'p-1', find: 'chronic active lesions' });
-  assert.deepEqual(C.parseOpenLink('lunta://open?id=p-1'), { id: 'p-1', find: '' });
+  assert.deepEqual(C.parseOpenLink('lunta://open?id=p-1&find=chronic%20active%20lesions'), { id: 'p-1', find: 'chronic active lesions', highlight: '' });
+  assert.deepEqual(C.parseOpenLink('lunta://open?id=p-1'), { id: 'p-1', find: '', highlight: '' });
   assert.equal(C.parseOpenLink('https://evil.example/?id=x'), null);
 });
 

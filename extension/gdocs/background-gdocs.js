@@ -289,7 +289,7 @@ async function handleGDocs(msg) {
       case "claims":
         return await luntaCite("/claims", msg.body || {}, 180000);
       case "openPaper":
-        return await luntaCite("/open", { id: String(msg.id || ""), find: String(msg.find || "") }, 8000);
+        return await luntaCite("/open", { id: String(msg.id || ""), find: String(msg.find || ""), ...(msg.highlight ? { highlight: String(msg.highlight) } : {}) }, 8000);
       default:
         try {
           const out = await gdocsFlow.op(msg);

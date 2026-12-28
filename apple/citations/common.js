@@ -1743,15 +1743,15 @@ var LuntaCite = (function () {
     return rev ? rev + '. ' + s : s;
   }
 
-  /** The lunta:// link's paper and words: {id, find}. */
+  /** The lunta:// link's paper, words and highlight: {id, find, highlight}. */
   function parseOpenLink(link) {
     var m = /^lunta:\/\/open\?(.*)$/.exec(String(link || ''));
     if (!m) return null;
-    var out = { id: '', find: '' };
+    var out = { id: '', find: '', highlight: '' };
     m[1].split('&').forEach(function (kv) {
       var i = kv.indexOf('='), k = i < 0 ? kv : kv.slice(0, i), v = i < 0 ? '' : kv.slice(i + 1);
       try { v = decodeURIComponent(v.replace(/\+/g, ' ')); } catch (e) {}
-      if (k === 'id') out.id = v; else if (k === 'find') out.find = v;
+      if (k === 'id') out.id = v; else if (k === 'find') out.find = v; else if (k === 'highlight') out.highlight = v;
     });
     return out.id ? out : null;
   }
@@ -2029,6 +2029,50 @@ var LuntaCite = (function () {
     hitEl.appendChild(box);
   }
 
+  /** Cite from a Finding: a search hit's `findings` (the reader's highlights and notes that match, from
+   *  Lunta's /search) under the hit in `hitEl`, each with Open at Highlight (opts.open(finding, open):
+   *  the paper in Lunta at it, open as /open's body) and Cite Paper (opts.cite(h): the paper cited).
+   *  Only shown: nothing of a finding (passage, note, id) goes into the document. Returns the list's
+   *  element, or null for a hit without findings. */
+  function showFindings(doc, hitEl, h, opts) {
+    var fs = (h && Array.isArray(h.findings)) ? h.findings : [];
+    if (!fs.length) return null;
+    var el = function (tag, cls, text) { var e = doc.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+    var box = el('div', 'findings');
+    fs.forEach(function (f) {
+      var row = el('div', 'finding finding-' + (/^[a-z]+$/.test(f.color || '') ? f.color : 'yellow'));
+      if (f.quote) row.appendChild(el('div', 'fq', '“' + f.quote + '”'));
+      if (f.note) row.appendChild(el('div', 'fn', (f.quote ? 'Note: ' : '') + f.note));
+      var b = el('div', 'buttons');
+      var open = el('button', 'btn finding-open', 'Open at Highlight'), cite = el('button', 'btn finding-cite', 'Cite Paper');
+      open.type = 'button'; cite.type = 'button';
+      open.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); if (opts && opts.open) opts.open(f, findingOpen(h, f)); };
+      cite.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); if (opts && opts.cite) opts.cite(h); };
+      b.appendChild(open); b.appendChild(cite);
+      row.appendChild(b);
+      box.appendChild(row);
+    });
+    hitEl.appendChild(box);
+    return box;
+  }
+
+  /** /open's body for a finding: the highlight, and its passage's words for a Lunta that opens by words only
+   *  (Windows and Linux, and Macs from before). */
+  function findingOpen(h, f) {
+    var l = parseOpenLink(f && f.link) || { id: h && h.id, find: '', highlight: '' };
+    var words = String((f && f.quote) || '').replace(/…$/, '').split(/\s+/).slice(0, 30).join(' ').slice(0, 200).trim();
+    return { id: l.id || (h && h.id) || '', highlight: l.highlight || (f && f.id) || '', find: words };
+  }
+
+  /** Cite Paper on a finding: the paper picked (asking first for a retracted one, as togglePick does),
+   *  then `insert()`; a paper already picked is inserted with the others. */
+  function citeFinding(doc, hitEl, h, picked, done, insert) {
+    var list = function () { return typeof picked === 'function' ? picked() : picked; };
+    var has = function () { return list().some(function (p) { return p.id === h.id; }); };
+    if (has()) { done(); insert(); return; }
+    togglePick(doc, hitEl, h, picked, function () { done(); if (has()) insert(); });
+  }
+
   /** "Smith 2020; Lee 2021" for the papers picked for a citation. */
   function pickedLabel(list) {
     return list.map(function (p) {
@@ -2052,6 +2096,7 @@ var LuntaCite = (function () {
     request: request, describe: describe,
     isJournal: isJournal, isStyle: isStyle, styleName: styleName, fillStyles: fillStyles, showJournals: showJournals,
     rememberJournal: rememberJournal, hitMeta: hitMeta, pickedLabel: pickedLabel, citeWarning: citeWarning, togglePick: togglePick, useStorage: useStorage,
+    showFindings: showFindings, findingOpen: findingOpen, citeFinding: citeFinding,
     claimSites: claimSites, claimBody: claimBody, claimKey: claimKey, claimDecisions: claimDecisions, rememberClaim: rememberClaim, forgetClaims: forgetClaims, hmacSha256Hex: hmacSha256Hex, runClaims: runClaims,
     claimKey2: claimKey2, claimDecisions2: claimDecisions2, decideClaim: decideClaim, claimState: claimState, checkClaims: checkClaims, claimProgress: claimProgress,
     trackCurrentEvidence: trackCurrentEvidence, revisionSummary: revisionSummary,

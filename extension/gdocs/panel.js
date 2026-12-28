@@ -64,6 +64,13 @@
       .cite-warn { margin-top: 6px; padding: 7px 8px; border-radius: 7px; border: 1px solid #c0392b66; background: #c0392b12; cursor: default; }
       .cite-warn-t { font-weight: 600; color: #c0392b; font-size: 12px; }
       .cite-warn-n { font-size: 11.5px; opacity: .75; margin-top: 2px; }
+      .findings { margin-top: 5px; cursor: default; }
+      .finding { border-left: 3px solid #e6c229; padding: 3px 0 3px 8px; margin-top: 5px; font-size: 12px; }
+      .finding-green { border-left-color: #4caf50; } .finding-blue { border-left-color: #4a90d9; } .finding-pink { border-left-color: #e0679b; }
+      .finding .fq { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+      .finding .fn { color: #6e6e73; font-style: italic; margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+      .finding .buttons { margin-top: 4px; }
+      .finding .btn { flex: 0 0 auto; font-size: 11.5px; padding: 3px 8px; }
       .picked { color: #2a6478; font-size: 12px; margin: 6px 0; }
       .picked:empty { display: none; }
       .buttons { display: flex; gap: 6px; margin-top: 6px; }
@@ -148,7 +155,7 @@
       @media (prefers-color-scheme: dark) {
         .card, .tab { background: #2a2a2c; color: #eee; } header strong { color: #9ec9d8; }
         select, input { background: #1f1f21; border-color: #48484a; }
-        .hit:hover { background: #343437; } .hit.on { background: #233b44; border-color: #3f7486; } .hit .m, .note { color: #a1a1a6; }
+        .hit:hover { background: #343437; } .hit.on { background: #233b44; border-color: #3f7486; } .hit .m, .note, .finding .fn { color: #a1a1a6; }
         .status { color: #c7c7cc; } .status.err { color: #ff8a80; } .limits .over { color: #ff8a80; } button.btn { background: #3d3127; color: #f2b45a; }
         .picked, button.link { color: #9ec9d8; } .box { border-color: #3a3a3c; }
       }
@@ -332,6 +339,11 @@
       el.querySelector(".m").textContent = LuntaCite.hitMeta(h);
       // a retracted paper (or one with an expression of concern) is picked only once the writer says so
       el.onclick = () => LuntaCite.togglePick(document, el, h, () => picked, renderPicked);
+      // the reader's highlights and notes that match (Cite from a Finding): shown, never inserted
+      LuntaCite.showFindings(document, el, h, {
+        open: (f, body) => send({ op: "openPaper", ...body }).then((r) => { if (r && r.error) status(r.error, true); }),
+        cite: () => LuntaCite.citeFinding(document, el, h, () => picked, renderPicked, () => { const b = $(".insert"); if (!b.disabled) b.click(); }),
+      });
       box.appendChild(el);
     });
     renderPicked();
