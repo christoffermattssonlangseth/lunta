@@ -53,7 +53,9 @@ fn numbers(s: &str) -> (Vec<f64>, String) {
             while i < chars.len() && (chars[i].is_ascii_digit() || (chars[i] == '.' && chars.get(i + 1).is_some_and(|c| c.is_ascii_digit()))) {
                 i += 1;
             }
-            let neg = start > 0 && chars[start - 1] == '-' && (start < 2 || !chars[start - 2].is_alphanumeric());
+            // a minus, not a hyphen ("IL-6"): nothing alphanumeric before it, or a range's "to" ("-3 to -1", "-3to-1")
+            let after_to = start >= 3 && chars[start - 3].eq_ignore_ascii_case(&'t') && chars[start - 2].eq_ignore_ascii_case(&'o') && (start < 4 || !chars[start - 4].is_alphabetic());
+            let neg = start > 0 && chars[start - 1] == '-' && (start < 2 || !chars[start - 2].is_alphanumeric() || after_to);
             if neg {
                 rest.pop();
             }
@@ -333,15 +335,15 @@ mod tests {
             json!({"study": "Twice 2021", "arm": "Drug", "n": 1}),
         ];
         let right = vec![
-            json!({"doi": "https://doi.org/10.1/ABC", "arm": "placebo", "n": "38", "mean_age": "60.9 (7.7)", "blinding": "Double"}),
-            json!({"doi": "10.1/abc", "arm": "Drug", "n": 41, "mean_age": "61.2 (8.1)"}),
+            json!({"doi": "https://doi.org/10.1000/ABC", "arm": "placebo", "n": "38", "mean_age": "60.9 (7.7)", "blinding": "Double"}),
+            json!({"doi": "10.1000/abc", "arm": "Drug", "n": 41, "mean_age": "61.2 (8.1)"}),
             json!({"study": "Lee et al. 2020", "arm": "drug", "n": "12 patients"}),
             json!({"study": "Twice 2021", "arm": "Drug", "n": 1}),
             json!({"study": "Twice 2021", "arm": "Drug", "n": 2}),
         ];
         // the library knows p1 by its DOI
         let paper_for = |o: &Map<String, Value>| -> Option<String> {
-            if o.get("paper_id").and_then(|v| v.as_str()) == Some("p1") || o.get("doi").and_then(|v| v.as_str()).map(crate::metadata::normalize_doi).as_deref() == Some("10.1/abc") {
+            if o.get("paper_id").and_then(|v| v.as_str()) == Some("p1") || o.get("doi").and_then(|v| v.as_str()).map(crate::metadata::normalize_doi).as_deref() == Some("10.1000/abc") {
                 Some("p1".into())
             } else {
                 None

@@ -607,7 +607,7 @@ mod tests {
     #[test]
     fn a_manifest_and_what_changed_since() {
         let (dir, lib) = lib();
-        let a = lib.add_paper(meta("First", "Ann Ek", "2024", "10.1/first"), None, Some(epub(TRIAL)), None).unwrap();
+        let a = lib.add_paper(meta("First", "Ann Ek", "2024", "10.1000/first"), None, Some(epub(TRIAL)), None).unwrap();
         let b = lib.add_paper(meta("Second", "Bo Ek", "2023", ""), None, None, Some("Some text.\n".into())).unwrap();
         lib.add_highlight(b.id.clone(), "Some text".into(), None, "yellow".into(), "a private note".into()).unwrap();
         let r = call(&lib, "review_snapshot", &json!({"ids": [a.id, b.id]})).unwrap();
@@ -618,13 +618,13 @@ mod tests {
         let ea = m["papers"].as_array().unwrap().iter().find(|e| e["id"] == json!(a.id)).unwrap();
         assert!(ea["fingerprints"]["reading_view"].as_str().unwrap().starts_with("fnv1a64:"), "{ea}");
         // later: a DOI found for the second, a third added, the first gone
-        lib.update_meta(b.id.clone(), PaperMeta { doi: "10.1/second".into(), ..lib.paper(b.id.clone()).unwrap().meta }).unwrap();
+        lib.update_meta(b.id.clone(), PaperMeta { doi: "10.1000/second".into(), ..lib.paper(b.id.clone()).unwrap().meta }).unwrap();
         let c = lib.add_paper(meta("Third", "Cy Ek", "2025", ""), None, None, None).unwrap();
         let r = call(&lib, "review_snapshot", &json!({"ids": [b.id, c.id], "previous_manifest": m.to_string()})).unwrap();
         let ch = &r["changes"];
         assert_eq!(ch["added"][0]["id"], json!(c.id), "{ch}");
         assert_eq!(ch["removed"][0]["id"], json!(a.id));
-        assert_eq!(ch["changed"][0]["changes"][0], json!({"field": "doi", "before": "", "after": "10.1/second"}), "{ch}");
+        assert_eq!(ch["changed"][0]["changes"][0], json!({"field": "doi", "before": "", "after": "10.1000/second"}), "{ch}");
         assert_eq!(ch["unchanged"], json!(0));
         assert!(call(&lib, "review_snapshot", &json!({"ids": [b.id], "previous_manifest": {"papers": []}})).unwrap_err().contains("isn't a Lunta review manifest"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -633,10 +633,10 @@ mod tests {
     #[test]
     fn extractions_reconciled() {
         let (dir, lib) = lib();
-        let p = lib.add_paper(meta("A drug trial", "Ann Ek", "2024", "10.1/trial"), None, None, None).unwrap();
+        let p = lib.add_paper(meta("A drug trial", "Ann Ek", "2024", "10.1000/trial"), None, None, None).unwrap();
         let r = call(&lib, "reconcile_extractions", &json!({
             "left": [{"paper_id": p.id, "arm": "Drug", "n": 40}, {"study": "Lee 2020", "arm": "Drug", "n": 12}],
-            "right": [{"doi": "10.1/TRIAL", "arm": "drug", "n": 41}, {"study": "Lee et al. 2020", "arm": "Drug", "n": "12"}],
+            "right": [{"doi": "10.1000/TRIAL", "arm": "drug", "n": 41}, {"study": "Lee et al. 2020", "arm": "Drug", "n": "12"}],
             "schema": {"keys": ["arm"], "fields": ["n"]},
         })).unwrap();
         assert_eq!(r["matched_rows"], json!(2), "{r}");
@@ -685,10 +685,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lunta-mcp-merge-{}", uuid_like()));
         let root = dir.join("lib").display().to_string();
         let mac = Library::open(root.clone(), dir.join("mac").display().to_string(), "mac".into()).unwrap();
-        let a = mac.add_paper(meta("Iron rim lesions predict disability progression", "Anna Kukanja", "2024", "10.1/rim"), None, None, Some("Rims.\n".into())).unwrap();
+        let a = mac.add_paper(meta("Iron rim lesions predict disability progression", "Anna Kukanja", "2024", "10.1000/rim"), None, None, Some("Rims.\n".into())).unwrap();
         let b = mac.add_paper(meta("Iron rim lesions predict disability progression", "Anna Kukanja", "2024", ""), None, None, None).unwrap();
         mac.set_tag(b.id.clone(), "rims".into(), true).unwrap();
-        let other = mac.add_paper(meta("Another paper", "Bo Ek", "2020", "10.1/other"), None, None, None).unwrap();
+        let other = mac.add_paper(meta("Another paper", "Bo Ek", "2020", "10.1000/other"), None, None, None).unwrap();
         let agent = Library::open_for_agent(root.clone(), dir.join("agent").display().to_string(), "agent-t".into()).unwrap();
 
         let r = call(&agent, "tidy_report", &json!({})).unwrap();

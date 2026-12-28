@@ -186,25 +186,7 @@ struct LibraryWindow: View {
                 }
             }
         }
-        .onOpenURL { url in
-            // lunta://open?id=<paper id>  (from the browser extension), &highlight=<annotation id> (a summary's citation),
-            // &find=<words> (Check Citations: the passage)
-            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-            // lunta://proposal?id=<id>: changes an AI agent proposes (propose_changes), to apply or reject
-            if url.host == "proposal", let id = items.first(where: { $0.name == "id" })?.value, !id.isEmpty {
-                proposalRequest = ProposalRequest(id: id)
-            }
-            if url.host == "open", let id = items.first(where: { $0.name == "id" })?.value {
-                if let h = items.first(where: { $0.name == "highlight" })?.value, !h.isEmpty { HighlightJump.request(paper: id, annotation: h) }
-                // &find=<words>: a passage (Check Citations' evidence), found in the reader
-                if let f = items.first(where: { $0.name == "find" })?.value, !f.isEmpty { HighlightJump.request(paper: id, find: String(f.prefix(200))) }
-                openFromExtension(id)
-            }
-            // lunta://organize/<proposal id>: an agent's proposal to organize papers (lunta-mcp's propose_categories)
-            if url.host == "organize", let id = url.pathComponents.dropFirst().first, !id.isEmpty {
-                CategorizeUI.shared.openProposal(id)
-            }
-        }
+        .onOpenURL { url in handleOpenURL(url) }
         // the extension's Open, through Lunta's local endpoint (no lunta:// link for Safari to ask about)
         .onReceive(NotificationCenter.default.publisher(for: .luntaOpenPaper)) { n in
             if let id = n.object as? String { openFromExtension(id) }
@@ -247,6 +229,27 @@ struct LibraryWindow: View {
         .sheet(item: $model.pdfMarksRequest) { r in ImportPDFMarksSheet(paperID: r.paperID).environmentObject(model) }
         .sheet(item: $proposalRequest) { r in AgentProposalSheet(proposalID: r.id).environmentObject(model) }
         .tint(.luntaTeal)
+    }
+
+    /// A lunta:// link opened in Lunta (a function of its own: inline, the compiler couldn't type-check it in time).
+    private func handleOpenURL(_ url: URL) {
+        // lunta://open?id=<paper id>  (from the browser extension), &highlight=<annotation id> (a summary's citation),
+        // &find=<words> (Check Citations: the passage)
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        // lunta://proposal?id=<id>: changes an AI agent proposes (propose_changes), to apply or reject
+        if url.host == "proposal", let id = items.first(where: { $0.name == "id" })?.value, !id.isEmpty {
+            proposalRequest = ProposalRequest(id: id)
+        }
+        if url.host == "open", let id = items.first(where: { $0.name == "id" })?.value {
+            if let h = items.first(where: { $0.name == "highlight" })?.value, !h.isEmpty { HighlightJump.request(paper: id, annotation: h) }
+            // &find=<words>: a passage (Check Citations' evidence), found in the reader
+            if let f = items.first(where: { $0.name == "find" })?.value, !f.isEmpty { HighlightJump.request(paper: id, find: String(f.prefix(200))) }
+            openFromExtension(id)
+        }
+        // lunta://organize/<proposal id>: an agent's proposal to organize papers (lunta-mcp's propose_categories)
+        if url.host == "organize", let id = url.pathComponents.dropFirst().first, !id.isEmpty {
+            CategorizeUI.shared.openProposal(id)
+        }
     }
 
     static func pdfURLs(_ providers: [NSItemProvider]) async -> [URL] {
