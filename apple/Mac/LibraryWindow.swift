@@ -13,7 +13,11 @@ struct LibraryWindow: View {
     @State private var asking = false
     @State private var dropping = false
     @State private var editing: EditTarget?
+    @State private var proposalRequest: ProposalRequest?
     @StateObject private var ask = AskEngine(scope: .library)
+
+    /// A proposal an agent asked the user to review (lunta://proposal?id=…).
+    struct ProposalRequest: Identifiable { let id: String }
 
     /// The browser extension's Open: the paper selected in the library and opened in its window.
     private func openFromExtension(_ id: String) {
@@ -186,6 +190,10 @@ struct LibraryWindow: View {
             // lunta://open?id=<paper id>  (from the browser extension), &highlight=<annotation id> (a summary's citation),
             // &find=<words> (Check Citations: the passage)
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            // lunta://proposal?id=<id>: changes an AI agent proposes (propose_changes), to apply or reject
+            if url.host == "proposal", let id = items.first(where: { $0.name == "id" })?.value, !id.isEmpty {
+                proposalRequest = ProposalRequest(id: id)
+            }
             if url.host == "open", let id = items.first(where: { $0.name == "id" })?.value {
                 if let h = items.first(where: { $0.name == "highlight" })?.value, !h.isEmpty { HighlightJump.request(paper: id, annotation: h) }
                 // &find=<words>: a passage (Check Citations' evidence), found in the reader
@@ -231,6 +239,7 @@ struct LibraryWindow: View {
         .modifier(LibraryRemakeAlert())
         // Import Highlights… on the Added card: the PDF's highlights from another app, to choose from
         .sheet(item: $model.pdfMarksRequest) { r in ImportPDFMarksSheet(paperID: r.paperID).environmentObject(model) }
+        .sheet(item: $proposalRequest) { r in AgentProposalSheet(proposalID: r.id).environmentObject(model) }
         .tint(.luntaTeal)
     }
 

@@ -657,10 +657,21 @@ impl Store {
     /// the cut-short record as a damaged one. A whole last record that only lacks its line break
     /// is completed by it.
     pub fn append(&mut self, kind: OpKind) -> Result<Op> {
+        let device = self.device.clone();
+        self.append_as(kind, &device)
+    }
+
+    /// `append`, the op written as `device`'s (still into this device's own log): a change an
+    /// agent proposed and the user approved here, so it is listed and undone as the agent's
+    /// (`crate::proposals`). Only an agent's device id ("agent-…") or this device's own.
+    pub(crate) fn append_as(&mut self, kind: OpKind, device: &str) -> Result<Op> {
+        if device != self.device && !(device.starts_with("agent-") && is_plain_name(device)) {
+            return Err(CoreError::Invalid(format!("not an agent's device id: {device:?}")));
+        }
         if let Some(bad) = kind.paper_ids().into_iter().find(|id| !is_paper_id(id)) {
             return Err(CoreError::Invalid(format!("not a paper id: {bad:?}")));
         }
-        let op = Op { at: now_ms(), device: self.device.clone(), kind };
+        let op = Op { at: now_ms(), device: device.to_string(), kind };
         let line = serde_json::to_string(&op).map_err(|e| CoreError::Invalid(e.to_string()))?;
         let path = self.log_path();
         let mut f = fs::OpenOptions::new().create(true).read(true).append(true).open(&path)?;

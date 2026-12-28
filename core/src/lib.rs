@@ -13,6 +13,7 @@ mod tls;
 #[cfg(feature = "convert")]
 pub mod adder;
 pub mod agent_changes;
+pub mod agent_safety;
 pub mod agent_home;
 pub mod bibimport;
 /// Checks against the published record: reference lists, retractions, published preprints.
@@ -75,6 +76,7 @@ pub mod model;
 pub mod outline;
 /// Resolve Citations: placeholders typed while writing, and the papers they may mean.
 pub mod placeholders;
+pub mod proposals;
 /// Quick Cite in any app (`[@key]`, `@key`, `\cite{key}`, "(Smith et al., 2021)") and the kept CSL-JSON file.
 pub mod quickcite;
 pub mod refcite;
@@ -1521,6 +1523,12 @@ impl Inner {
     /// paper's own, and keys stay as they were. (Papers without an author or year are left to
     /// get a better key once they have one.)
     fn write(&mut self, kind: OpKind) -> Result<()> {
+        self.write_as(kind, None)
+    }
+
+    /// `write`, the op written as `device`'s (an agent's, for a proposal the user approved:
+    /// `Store::append_as`); None: this device's.
+    fn write_as(&mut self, kind: OpKind, device: Option<&str>) -> Result<()> {
         let guard = matches!(kind, OpKind::SetMeta { .. } | OpKind::DeletePaper { .. } | OpKind::SetCiteKey { .. } | OpKind::SetTrashed { .. });
         let before: Vec<(String, String)> = if guard {
             let st = &self.state;
@@ -1532,7 +1540,10 @@ impl Inner {
         } else {
             vec![]
         };
-        let op = self.store.append(kind)?;
+        let op = match device {
+            Some(d) => self.store.append_as(kind, d)?,
+            None => self.store.append(kind)?,
+        };
         apply_local(self, &op);
         let mut wrote = None;
         for (id, old) in before {
