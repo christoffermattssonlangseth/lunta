@@ -41,6 +41,9 @@ pub struct ImportReport {
     pub merged: u32,
     pub skipped: u32,
     pub pdfs_copied: u32,
+    /// Entries for papers in the library kept away from AI or added without online lookups: not
+    /// added again (a plain copy would undo that).
+    pub kept_protected: u32,
     /// Ids of papers that were added or updated (to convert into reading views afterwards).
     pub paper_ids: Vec<String>,
 }

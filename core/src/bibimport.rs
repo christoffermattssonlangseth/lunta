@@ -29,6 +29,9 @@ pub enum BibFound {
     Skipped,
 }
 
+/// An entry for a paper the library keeps away from AI or from online lookups (`would_copy_protected`).
+const PROTECTED_NOTE: &str = "already in your library, kept away from AI or without online lookups: not added again";
+
 /// One entry of the .bib and what became of it.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct BibImportItem {
@@ -410,6 +413,14 @@ impl Library {
                 r.items.push(item);
                 continue;
             }
+            // a paper kept away from AI or added without online lookups: not looked up, not added again
+            if self.would_copy_protected(&bib) {
+                item.found = BibFound::Skipped;
+                item.notes.push(PROTECTED_NOTE.into());
+                r.skipped += 1;
+                r.items.push(item);
+                continue;
+            }
             let (meta, found) = match lookup(&bib, i + 1, n) {
                 Some((mut m, how)) => {
                     // a record with the first page only (JSTOR's "81"): the .bib's range ("81-93")
@@ -431,6 +442,14 @@ impl Library {
                 }
                 None => (bib.clone(), BibFound::AsIs),
             };
+            // what was found online turned out to be such a paper (by the DOI found)
+            if self.would_copy_protected(&meta) {
+                item.found = BibFound::Skipped;
+                item.notes.push(PROTECTED_NOTE.into());
+                r.skipped += 1;
+                r.items.push(item);
+                continue;
+            }
             item.found = found;
             item.title = meta.title.clone();
             match found {

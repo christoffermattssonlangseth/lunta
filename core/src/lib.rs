@@ -352,6 +352,11 @@ impl Library {
         if self.kept_from_ai_has(&meta) {
             return Err(already_in_library());
         }
+        // a paper the library keeps away from AI or from online lookups is never added again as a
+        // plain copy (which agents could read and lookups would fill in): skipped, and said
+        if self.protected_twin(&meta) {
+            return Err(already_protected());
+        }
         // a preprint server by its own name ("bioRxiv (Cold Spring Harbor Laboratory)" from a feed kept
         // from before the core named it so)
         let meta = PaperMeta { journal: journal::server_name(&meta.journal), ..meta };
@@ -1499,6 +1504,11 @@ impl Library {
                     rep.merged += 1;
                     p.clone()
                 }
+                // a paper kept away from AI or without online lookups: not added again as a plain copy
+                None if self.would_copy_protected(&e.meta) => {
+                    rep.kept_protected += 1;
+                    continue;
+                }
                 None => {
                     rep.added += 1;
                     self.add_paper(e.meta.clone(), pdf, None, None)?
@@ -1572,6 +1582,37 @@ impl Library {
     }
 
     /// `find_by_title`; `to_merge`: leaving out protected papers (an import merging into it).
+    /// A paper kept away from AI or added without online lookups that `meta` is (the same DOI,
+    /// PubMed ID, PMCID, arXiv id or web address, or the same title without conflicting ids):
+    /// adding `meta` again would make a plain copy of it, so it is skipped (`add_paper`, imports).
+    pub(crate) fn protected_twin(&self, meta: &PaperMeta) -> bool {
+        let low = |s: &str| s.trim().to_lowercase();
+        let norm = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+        let doi = metadata::normalize_doi(&meta.doi);
+        let (pmid, pmcid, arxiv) = (low(&meta.pmid), low(&meta.pmcid), low(&meta.arxiv));
+        let url = if meta.doi.is_empty() && !meta.url.is_empty() { webmeta::url_key(&meta.url) } else { String::new() };
+        let title = norm(&meta.title);
+        let g = self.inner.lock().unwrap();
+        g.state.papers.values().any(|p| {
+            p.protected()
+                && ((!doi.is_empty() && metadata::normalize_doi(&p.meta.doi) == doi)
+                    || (!pmid.is_empty() && low(&p.meta.pmid) == pmid)
+                    || (!pmcid.is_empty() && low(&p.meta.pmcid) == pmcid)
+                    || (!arxiv.is_empty() && low(&p.meta.arxiv) == arxiv)
+                    || (!url.is_empty() && webmeta::url_key(&p.meta.url) == url)
+                    || (title.len() >= 12 && norm(&p.meta.title) == title && !metadata::ids_conflict(&p.meta, meta)))
+        })
+    }
+
+    /// Adding `meta` would make a plain copy of a protected paper: it is one (`protected_twin`) and
+    /// no unprotected paper in the library is (that one would be filled in instead). Imports skip it.
+    pub(crate) fn would_copy_protected(&self, meta: &PaperMeta) -> bool {
+        self.protected_twin(meta)
+            && self.doi_match(&meta.doi, true).is_none()
+            && self.find_by_other_id(meta, None).is_none()
+            && self.title_match(meta, true).is_none()
+    }
+
     pub(crate) fn title_match(&self, meta: &PaperMeta, to_merge: bool) -> Option<Paper> {
         let norm = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
         let want = norm(&meta.title);
@@ -1902,6 +1943,14 @@ pub(crate) fn kept_from_ai_error() -> CoreError {
 /// What an agent is told when it adds a paper kept away from AI: no more than that.
 fn already_in_library() -> CoreError {
     CoreError::Invalid("This paper is already in the library.".into())
+}
+
+/// Adding a paper that is in the library already, kept away from AI or added without online
+/// lookups (`protected_twin`): it isn't added again, and the person is told.
+fn already_protected() -> CoreError {
+    CoreError::Invalid(
+        "This paper is already in your library, kept away from AI or added without online lookups, so it wasn't added again: open it there.".into(),
+    )
 }
 
 impl Library {

@@ -126,7 +126,7 @@ export async function makeMissingReadingViews() {
 
 interface ZoteroFolder { data_dir: string | null; base_attachment_dir: string | null; }
 interface ZoteroSummary {
-  added: number; matched: number; skipped_deleted: number; skipped_not_papers: number; skipped_removed_in_lunta: number;
+  added: number; matched: number; skipped_deleted: number; skipped_not_papers: number; skipped_removed_in_lunta: number; skipped_protected: number;
   group_items_skipped: number; collections: number; notes: number; highlights: number; page_notes: number;
   annotations_skipped: number; annotations_deferred: number; deferred_papers: string[]; files_attached: number; files_missing: number;
   other_pdfs: string[]; problems: string[]; paper_ids: string[];
@@ -236,6 +236,7 @@ function zoteroReport(r: ZoteroSummary): HTMLElement {
     small(r.skipped_deleted, 'items in Zotero’s trash skipped'),
     small(r.skipped_not_papers, 'standalone notes and files, or items without a title, skipped'),
     small(r.skipped_removed_in_lunta, 'imported before and since deleted in Lunta: not added again'),
+    small(r.skipped_protected, 'already in your library, kept away from AI or without online lookups: not added again'),
     small(r.group_items_skipped, 'items in group libraries skipped (Include group libraries to bring them)'),
     r.annotations_deferred ? h('details', {}, h('summary', { text: deferredLine(r.annotations_deferred, r.deferred_papers.length) }), list(r.deferred_papers)) : null,
     r.other_pdfs.length ? h('details', {}, h('summary', { text: `${r.other_pdfs.length} further PDFs not attached (the paper has one)` }), list(r.other_pdfs)) : null,

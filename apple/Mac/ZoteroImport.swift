@@ -166,6 +166,7 @@ struct ZoteroImportReportView: View {
                 if r.annotationsSkipped > 0 { small("\(r.annotationsSkipped) drawings, image annotations and annotations in EPUBs or web snapshots skipped") }
                 if r.skippedDeleted > 0 { small("\(r.skippedDeleted) items in Zotero's trash skipped") }
                 if r.skippedNotPapers > 0 { small("\(r.skippedNotPapers) standalone notes and files, or items without a title, skipped") }
+                if r.skippedProtected > 0 { small("\(r.skippedProtected) already in your library, kept away from AI or without online lookups: not added again") }
                 if r.skippedRemovedInLunta > 0 { small("\(r.skippedRemovedInLunta) imported before and since deleted in Lunta: not added again") }
                 if r.groupItemsSkipped > 0 { small("\(r.groupItemsSkipped) items in group libraries skipped (Include group libraries to bring them)") }
             }

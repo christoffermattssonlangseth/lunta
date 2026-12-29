@@ -169,6 +169,8 @@ struct ImportSource: Sendable {
 /// The counts at the end of an import, for the status line and the summary.
 struct ImportSummary: Sendable {
     var added = 0, merged = 0, skipped = 0, pdfs = 0
+    /// Entries for papers kept away from AI or added without online lookups: not added again.
+    var keptProtected = 0
     /// More PDFs from the picked folder, matched to papers by DOI or title.
     var matched = 0
     /// Papers whose export names a PDF that wasn't found.
@@ -183,6 +185,7 @@ struct ImportSummary: Sendable {
         s += ", \(pdfs + matched) \(pdfs + matched == 1 ? "PDF" : "PDFs")."
         if let folder, !folder.isEmpty { s += " In the folder “\(folder)”." }
         if skipped > 0 { s += " \(skipped) without a title or DOI left out." }
+        if keptProtected > 0 { s += " \(keptProtected) already in your library, kept away from AI or without online lookups: not added again." }
         if missingPDFs > 0 { s += " \(missingPDFs) PDFs named in the export weren't found." }
         if unread > 0 { s += " \(unread) \(unread == 1 ? "entry" : "entries") in the file couldn't be read." }
         return s

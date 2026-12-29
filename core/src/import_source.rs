@@ -43,6 +43,8 @@ pub struct ImportSummary {
     pub added: u32,
     pub merged: u32,
     pub skipped: u32,
+    /// Entries for papers kept away from AI or added without online lookups: not added again.
+    pub kept_protected: u32,
     /// PDFs the export named and that were found.
     pub pdfs: u32,
     /// More PDFs from the picked folder, matched to papers by DOI or title.
@@ -71,6 +73,9 @@ impl ImportSummary {
         }
         if self.skipped > 0 {
             s += &format!(" {} without a title or DOI left out.", self.skipped);
+        }
+        if self.kept_protected > 0 {
+            s += &format!(" {} already in your library, kept away from AI or without online lookups: not added again.", self.kept_protected);
         }
         if self.missing_pdfs > 0 {
             s += &format!(" {} PDFs named in the export weren't found.", self.missing_pdfs);
@@ -401,6 +406,7 @@ impl Library {
             sum.added += r.added;
             sum.merged += r.merged;
             sum.skipped += r.skipped;
+            sum.kept_protected += r.kept_protected;
             sum.pdfs += r.pdfs_copied;
             for id in r.paper_ids {
                 if seen.insert(id.clone()) {

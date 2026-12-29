@@ -1394,6 +1394,7 @@ final class LibraryModel: ObservableObject {
             summary.added += Int(r.added)
             summary.merged += Int(r.merged)
             summary.skipped += Int(r.skipped)
+            summary.keptProtected += Int(r.keptProtected)
             summary.pdfs += Int(r.pdfsCopied)
             ids += r.paperIds
             if (start / step) % 5 == 4 { reload() }

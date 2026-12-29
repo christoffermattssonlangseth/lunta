@@ -1004,6 +1004,9 @@ pub struct ZoteroImportReport {
     pub skipped_not_papers: u32,
     /// Items imported before whose paper was deleted in Lunta since: not added again.
     pub skipped_removed_in_lunta: u32,
+    /// Items for papers in Lunta kept away from AI or added without online lookups: not added again
+    /// (a plain copy would undo that).
+    pub skipped_protected: u32,
     /// Items in group libraries, not imported (groups not asked for).
     pub group_items_skipped: u32,
     /// Folders made (for collections and groups).
@@ -1285,6 +1288,11 @@ impl Library {
                     }
                 }
                 p.id
+            }
+            // a paper kept away from AI or added without online lookups: not added again as a plain copy
+            None if self.would_copy_protected(&it.meta) => {
+                rep.skipped_protected += 1;
+                return Ok(());
             }
             None => {
                 let pdf = first.and_then(|a| read(a, &mut *rep));

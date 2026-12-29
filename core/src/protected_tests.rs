@@ -260,14 +260,14 @@ fn protected_papers_are_never_joined_automatically() {
     assert!(mac.find_by_doi_to_add(doi.into()).is_none());
     assert!(mac.find_by_input(doi.into()).is_none());
     assert_eq!(mac.find_by_doi(doi.into()).unwrap().id, p.id, "still found as itself (a citation of it)");
-    let start = mac.start_add(doi.into(), None).unwrap().unwrap();
-    assert!(!start.existing && start.paper.id != p.id);
-    // the looked-up details name its DOI: not joined with it
-    let now = mac.fill_in(start.paper.id.clone(), PaperMeta { title: "The published version".into(), doi: doi.into(), ..ordinary() }).unwrap();
-    assert_eq!(now, start.paper.id);
+    // adding it again by its DOI is refused (since 1.4.5: no plain copy, a_protected_paper_added_again_is_skipped_and_said)
+    assert!(mac.start_add(doi.into(), None).is_err());
+    assert!(mac.add_paper(PaperMeta { title: "Again".into(), doi: doi.into(), ..Default::default() }, Some(b"%PDF-1.4 other".to_vec()), None, None).is_err());
+    // a paper whose looked-up details turn out to name its DOI: not joined with it
+    let other = mac.add_paper(PaperMeta { title: "A paper added from a web page".into(), ..Default::default() }, None, None, None).unwrap();
+    let now = mac.fill_in(other.id.clone(), PaperMeta { title: "The published version".into(), doi: doi.into(), ..ordinary() }).unwrap();
+    assert_eq!(now, other.id);
     assert!(mac.paper(p.id.clone()).is_some() && mac.paper(now.clone()).is_some());
-    let added = mac.add_paper(PaperMeta { title: "Again".into(), doi: doi.into(), ..Default::default() }, Some(b"%PDF-1.4 other".to_vec()), None, None).unwrap();
-    assert_ne!(added.id, p.id);
     assert_eq!(std::fs::read(mac.file_path(p.id.clone(), FileKind::Pdf).unwrap()).unwrap(), b"%PDF-1.4 secret");
     let r = mac
         .import_entries(vec![import::ImportEntry { meta: manuscript(), files: vec![], tags: vec!["imported".into()], note: String::new(), added: 0 }])
@@ -344,4 +344,49 @@ fn nothing_is_looked_up_for_it() {
         // no PDF here: its reading view is not looked for online
         assert!(mac.make_reading_view(p.id.clone(), None).unwrap_err().to_string().contains("no PDF"));
     }
+}
+
+/// A protected paper added again (the app's Add, the extension, a BibTeX or RIS import, Zotero):
+/// skipped and said, never a plain copy agents could read and lookups would fill in (owner, 29 Dec).
+#[test]
+fn a_protected_paper_added_again_is_skipped_and_said() {
+    let root = tmp().join("lib");
+    let mac = open(&root, "mac");
+    let kept = mac.add_protected_paper(manuscript(), None, None, Some("The text.\n".into()), true, true).unwrap();
+    let n = mac.papers(PaperFilter::default(), SortKey::Added).len();
+
+    // by its DOI, and by its title alone
+    let e = mac.add_paper(PaperMeta { title: "Anything".into(), doi: "https://doi.org/10.5555/UNDER.REVIEW.1".into(), ..Default::default() }, None, None, None).unwrap_err();
+    assert!(e.to_string().contains("already in your library, kept away from AI or added without online lookups"), "{e}");
+    let by_title = PaperMeta { doi: String::new(), ..manuscript() };
+    assert!(mac.add_paper(by_title.clone(), None, None, None).is_err());
+    // Add by identifier
+    assert!(mac.start_add("10.5555/under.review.1".into(), None).is_err());
+
+    // an import skips it and counts it; the rest goes in
+    let entry = |meta: PaperMeta| import::ImportEntry { meta, ..Default::default() };
+    let r = mac.import_entries(vec![entry(manuscript()), entry(by_title), entry(ordinary())]).unwrap();
+    assert_eq!((r.added, r.merged, r.kept_protected), (1, 0, 2));
+    assert_eq!(mac.papers(PaperFilter::default(), SortKey::Added).len(), n + 1);
+    // the protected paper is as it was
+    let k = mac.paper(kept.id.clone()).unwrap();
+    assert!(k.keep_from_ai && k.no_lookups);
+
+    // a paper protected only from lookups is skipped too
+    let nl = mac.add_protected_paper(PaperMeta { title: "A preprint kept from online lookups only".into(), doi: "10.5555/nl.2".into(), ..Default::default() }, None, None, None, false, true).unwrap();
+    assert!(!nl.keep_from_ai);
+    assert!(mac.add_paper(PaperMeta { title: "x".into(), doi: "10.5555/nl.2".into(), ..Default::default() }, None, None, None).is_err());
+}
+
+/// When the library also has a plain copy of the paper (made before 1.4.5), an import fills that one
+/// in as before: nothing new is made, so nothing is skipped.
+#[test]
+fn a_plain_copy_already_there_is_filled_in_as_before() {
+    let root = tmp().join("lib");
+    let mac = open(&root, "mac");
+    let plain = mac.add_paper(manuscript(), None, None, None).unwrap();
+    mac.add_protected_paper(manuscript(), None, None, None, true, true).unwrap();
+    let r = mac.import_entries(vec![import::ImportEntry { meta: PaperMeta { journal: "Cell Reports".into(), ..manuscript() }, ..Default::default() }]).unwrap();
+    assert_eq!((r.added, r.merged, r.kept_protected), (0, 1, 0));
+    assert_eq!(r.paper_ids, vec![plain.id]);
 }
