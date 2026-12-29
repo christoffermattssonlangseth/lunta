@@ -173,6 +173,13 @@ the automatic passes leave it out, and the paper's info and the reader say why, 
 Make Reading View to try by hand (a try that ends normally clears the mark).
 Tests: `node --test apple/conversion-tests/`.
 
+### Citation Map (Mac)
+
+A paper's menu, the reader's ⋯ menu and the Citations & Similar Papers card open **Citation Map…**
+(`apple/Mac/CitationMap.swift`, core `citation_map` / `citation_map_explore`). The layout is plain
+functions in `apple/Shared/CitationMapLayout.swift` (first placement, then a fixed number of force
+steps, no randomness: the same map always draws the same way). Tests: `node --test apple/citation-map-tests/`.
+
 ### Scanned PDFs: Recognize Text
 
 A PDF with no text layer (`Paper2Epub.needsTextRecognition`: fewer than 40 letters and digits a page on its first 12

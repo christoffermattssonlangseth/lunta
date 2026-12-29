@@ -145,6 +145,7 @@ struct LibraryWindow: View {
         .outlineSheet()   // Outline from Highlights (Outline.swift)
         .figuresSheet()   // Figures and Find by Figure (FigureSearch.swift)
         .missingPapersSheet()   // a folder's Find Missing Papers… (ConnectedPapers.swift)
+        .citationMapSheet()   // a paper's Citation Map… (CitationMap.swift)
         .selectedPublicationsSheet()   // Selected Publications (SelectedPublications.swift)
         .modifier(EditSheet(editing: $editing))
         .followsMovedPapers($selection)   // a paper just added that was in the library already
@@ -653,6 +654,9 @@ struct PaperMenu: View {
             Button(model.latexCiteMenuTitle(ids)) { model.copyLatexCite(ids) }
             // the paper's link in the apps (lunta://open?id=…), to paste into notes or a message
             Button("Copy Link") { copyToPasteboard("lunta://open?id=\(id)") }
+            // its references and the works citing it as a map (CitationMap.swift)
+            Button("Citation Map…") { CitationMapUI.shared.open(id) }
+                .disabled(!canMap(p))
         } else {
             Button("Share \(ids.count) Papers…") { NotificationCenter.default.post(name: .luntaSharePapers, object: ids) }
             Button("Copy BibTeX") { copyToPasteboard(model.bibtex(ids)) }

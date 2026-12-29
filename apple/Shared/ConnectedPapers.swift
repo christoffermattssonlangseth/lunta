@@ -25,6 +25,9 @@ struct ConnectedCard: View {
     @EnvironmentObject var model: LibraryModel
     let paper: Paper
     @State private var shown: ConnectedList?
+    #if os(macOS)
+    @State private var mapping = false
+    #endif
 
     var body: some View {
         if canConnect(paper) {
@@ -34,10 +37,20 @@ struct ConnectedCard: View {
                         Button { shown = l } label: { Label(l.rawValue, systemImage: Self.icon(l)) }
                             .buttonStyle(.bordered).tint(.luntaTeal)
                     }
+                    #if os(macOS)
+                    // the same connections drawn as a map, grown by exploring (Mac/CitationMap.swift)
+                    Button { mapping = true } label: { Label("Show Map", systemImage: "point.3.connected.trianglepath.dotted") }
+                        .buttonStyle(.bordered).tint(.luntaTeal)
+                        .disabled(paper.noLookups)
+                        .help(paper.noLookups ? "This paper is kept from online lookups" : "Its references and the works citing it, as a map")
+                    #endif
                 }
                 Text("From OpenAlex, the open catalogue of scholarly papers.").font(.caption).foregroundStyle(.secondary)
             }
             .sheet(item: $shown) { l in ConnectedSheet(paperID: paper.id, initial: l).environmentObject(model) }
+            #if os(macOS)
+            .sheet(isPresented: $mapping) { CitationMapSheet(paperID: paper.id).environmentObject(model) }
+            #endif
         }
     }
 

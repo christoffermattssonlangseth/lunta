@@ -53,6 +53,7 @@ struct ReaderWindow: View {
     /// Check Statistics (⋯): the reported p-values recomputed (CheckStatistics.swift).
     @State private var checkingStatistics = false
     @State private var connected = false
+    @State private var mapping = false   // Citation Map… (CitationMap.swift)
     @State private var importingMarks = false
     @State private var pdfFinder = PDFFinder()
     @State private var showHighlights = false
@@ -305,6 +306,9 @@ struct ReaderWindow: View {
                         // Cited By, References, Similar from OpenAlex (ConnectedPapers.swift)
                         Button("Citations & Similar Papers…") { connected = true }
                             .disabled(paper.map(canConnect) != true)
+                        // the same connections as a map, grown by exploring (CitationMap.swift)
+                        Button("Citation Map…") { mapping = true }
+                            .disabled(paper.map(canMap) != true)
                         Divider()
                         // a confidential paper: no agent or cloud model sees it (LibraryModel.setKeepFromAI)
                         Toggle(isOn: Binding(get: { paper?.keepFromAi == true }, set: { model.setKeepFromAI([paperID], $0) })) {
@@ -337,6 +341,7 @@ struct ReaderWindow: View {
         }
         .sheet(isPresented: $exportingComments) { ExportCommentsSheet(paperID: paperID).environmentObject(model) }
         .sheet(isPresented: $connected) { ConnectedSheet(paperID: paperID).environmentObject(model) }
+        .sheet(isPresented: $mapping) { CitationMapSheet(paperID: paperID).environmentObject(model) }
         .sheet(isPresented: $importingMarks) { ImportPDFMarksSheet(paperID: paperID).environmentObject(model) }
         .sheet(isPresented: $checkingStatistics) {
             NavigationStack {
