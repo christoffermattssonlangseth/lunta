@@ -3064,3 +3064,62 @@ fn date_added_from_an_export() {
     let kept = lib.merge_papers(dup.id.clone(), vec![old.id.clone()]).unwrap();
     assert_eq!(kept.added, 1_552_558_893_000);
 }
+
+/// Boolean search, as in ReadCube Papers (a user's request, issue #2): AND, OR, NOT in capitals,
+/// -word, brackets, with fields.
+#[test]
+fn search_with_and_or_not_and_brackets() {
+    use index::fts_query as q;
+    // as before: words are ANDed; lower-case and/or/not are words
+    assert_eq!(q("spatial omics"), "\"spatial\"* AND \"omics\"*");
+    assert_eq!(q("cats and dogs"), "\"cats\"* AND \"and\"* AND \"dogs\"*");
+    assert_eq!(q("spatial AND omics"), "\"spatial\"* AND \"omics\"*");
+    assert_eq!(q("atlas OR census"), "\"atlas\"* OR \"census\"*");
+    assert_eq!(q("spatial atlas OR census"), "(\"spatial\"* AND \"atlas\"*) OR \"census\"*");
+    assert_eq!(q("spatial (atlas OR census)"), "\"spatial\"* AND (\"atlas\"* OR \"census\"*)");
+    assert_eq!(q("atlas -mouse"), "\"atlas\"* NOT \"mouse\"*");
+    assert_eq!(q("atlas NOT mouse NOT rat"), "(\"atlas\"* NOT \"mouse\"*) NOT \"rat\"*");
+    assert_eq!(q("atlas -(mouse OR rat)"), "\"atlas\"* NOT (\"mouse\"* OR \"rat\"*)");
+    assert_eq!(q("title:(atlas OR census) -author:lee"), "(title : \"atlas\"* OR title : \"census\"*) NOT authors : \"lee\"*");
+    assert_eq!(q("-\"cell atlas\" brain"), "\"brain\"* NOT \"cell atlas\"");
+    // a hyphen inside a word, a lone one, a number: not NOT
+    assert_eq!(q("single-cell"), "\"single-cell\"*");
+    assert_eq!(q("IL - 6 -5"), "\"IL\"* AND \"6\" AND \"5\"");
+    // brackets that don't close, a stray one, operators with nothing beside them
+    assert_eq!(q("(atlas OR census"), "\"atlas\"* OR \"census\"*");
+    assert_eq!(q("atlas) census"), "\"atlas\"* AND \"census\"*");
+    assert_eq!(q("OR atlas AND"), "\"atlas\"*");
+    assert_eq!(q("NOT"), "");
+    // only NOTs: no FTS5 query, but what the results must not match
+    assert_eq!(index::fts_query_parts("-mouse NOT rat"), (String::new(), Some("\"mouse\"* OR \"rat\"*".into())));
+
+    let root = tmp().join("lib");
+    let lib = open(&root, "mac");
+    let add = |title: &str, author: &str, doi: &str| {
+        lib.add_paper(PaperMeta { title: title.into(), authors: vec![author.into()], date: "2020".into(), doi: doi.into(), ..Default::default() }, None, None, None)
+            .unwrap()
+            .id
+    };
+    let mouse = add("A spatial atlas of the mouse brain", "Jane Lee", "10.1000/b-1");
+    let human = add("A spatial atlas of the human brain", "Ana Ruiz", "10.1000/b-2");
+    let census = add("A cell census of the human cortex", "Jane Lee", "10.1000/b-3");
+    let ids = |s: &str| {
+        let mut v = lib.search(s.into(), 10).unwrap().into_iter().map(|h| h.paper.id).collect::<Vec<_>>();
+        v.sort();
+        v
+    };
+    let set = |v: &[&String]| {
+        let mut v: Vec<String> = v.iter().map(|s| s.to_string()).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(ids("atlas OR census"), set(&[&mouse, &human, &census]));
+    assert_eq!(ids("atlas -mouse"), set(&[&human]));
+    assert_eq!(ids("human AND (atlas OR census)"), set(&[&human, &census]));
+    assert_eq!(ids("author:lee NOT title:mouse"), set(&[&census]));
+    assert_eq!(ids("title:(atlas OR census) -author:lee"), set(&[&human]));
+    // only NOTs: every paper but those
+    assert_eq!(ids("-human"), set(&[&mouse]));
+    assert_eq!(ids("-human year:2020"), set(&[&mouse]));
+    assert_eq!(ids("-human year:2021"), Vec::<String>::new());
+}

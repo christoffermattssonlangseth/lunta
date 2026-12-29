@@ -88,9 +88,13 @@ impl Index {
     /// best `limit` are taken (and given snippets), so a small collection finds its matches
     /// even when the rest of the library has many better ones.
     pub fn search_where(&self, query: &str, limit: u32, keep: Option<&dyn Fn(&str) -> bool>) -> Result<Vec<(String, String, f64)>> {
-        let q = fts_query(query);
+        let (q, only_not) = fts_query_parts(query);
         if q.is_empty() {
-            return Ok(vec![]);
+            let Some(not) = only_not else { return Ok(vec![]) };
+            // "-mouse": every paper but those that match, as they come (there's nothing to rank by)
+            let mut st = self.db.prepare("SELECT paper_id FROM docs WHERE paper_id NOT IN (SELECT paper_id FROM docs WHERE docs MATCH ?1)")?;
+            let ids: Vec<String> = st.query_map(params![not], |r| r.get::<_, String>(0))?.filter_map(|r| r.ok()).collect();
+            return Ok(ids.into_iter().filter(|id| keep.map_or(true, |k| k(id))).take(limit as usize).map(|id| (id, String::new(), 0.0)).collect());
         }
         // Ranking first, without snippets: making a snippet reads through the paper's full text,
         // which for a few hundred hits took most of a second per keystroke (seconds for a
@@ -210,56 +214,219 @@ const SNIPPETS: usize = 40;
 /// Turns free text into an FTS5 query: every word must match, as a prefix; "quoted phrases" stay phrases.
 /// A word with punctuation inside (a DOI, "single-cell") is a phrase of its parts.
 /// A single letter matches only itself (as a prefix it matched nearly every word, and was slow).
+/// Fields: `author:lee`, `title:"cell atlas"`, `title:(atlas OR census)`. Boolean search (issue #2):
+/// `AND`, `OR` and `NOT` in capitals (lower case they are words), `-word` for NOT word, and
+/// brackets. A part with nothing but NOTs can't be an FTS5 query: see [`fts_query_parts`].
 pub fn fts_query(input: &str) -> String {
+    fts_query_parts(input).0
+}
+
+/// (the FTS5 query, and for a search of only NOTs — `-mouse`, `NOT review` — the query its results
+/// must not match: every paper but those). Brackets that don't close end at the end; a stray `)`
+/// and an operator with nothing beside it are left out.
+pub fn fts_query_parts(input: &str) -> (String, Option<String>) {
+    let toks = query_tokens(input);
+    let mut at = 0;
+    let tree = parse_or(&toks, &mut at, None);
+    // what's left after a stray ")" is read on as more of the search
+    let mut all = vec![tree];
+    while at < toks.len() {
+        at += 1;
+        all.push(parse_or(&toks, &mut at, None));
+    }
+    let tree = Node::And(all);
+    match emit(&tree) {
+        Some((q, _)) => (q, None),
+        None => (String::new(), only_not(&tree)),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Tok {
+    Open,
+    Close,
+    And,
+    Or,
+    Not,
+    Field(&'static str),
+    /// a word or phrase, as FTS5 has it ("\"cell\"*", "\"cell atlas\"")
+    Term(String),
+}
+
+fn query_tokens(input: &str) -> Vec<Tok> {
     use regex::Regex;
     use std::sync::OnceLock;
     static FIELD: OnceLock<Regex> = OnceLock::new();
     let field = FIELD.get_or_init(|| Regex::new(r"(?i)^(title|authors?|abstract|journal|notes?|text|fulltext):").unwrap());
-    let mut parts = Vec::new();
+    let mut out = Vec::new();
     let mut rest = input.trim();
-    // "author:lee", "title:\"cell atlas\"": the next word or phrase in that field only
-    let mut column: Option<&'static str> = None;
-    let push = |parts: &mut Vec<String>, column: &mut Option<&'static str>, part: String| {
-        parts.push(match column.take() {
-            Some(c) => format!("{c} : {part}"),
-            None => part,
-        });
-    };
     while !rest.is_empty() {
         if let Some(m) = field.captures(rest) {
-            column = Some(match m[1].to_lowercase().as_str() {
+            out.push(Tok::Field(match m[1].to_lowercase().as_str() {
                 "title" => "title",
                 "author" | "authors" => "authors",
                 "abstract" => "abstract",
                 "journal" => "journal",
                 "note" | "notes" => "notes",
                 _ => "fulltext",
-            });
+            }));
             rest = rest[m[0].len()..].trim_start();
             continue;
+        }
+        if let Some(r) = rest.strip_prefix('(') {
+            out.push(Tok::Open);
+            rest = r.trim_start();
+            continue;
+        }
+        if let Some(r) = rest.strip_prefix(')') {
+            out.push(Tok::Close);
+            rest = r.trim_start();
+            continue;
+        }
+        // "-mouse", "-\"cell atlas\"", "-(a OR b)": NOT (a lone "-" or "-5" is not)
+        if let Some(r) = rest.strip_prefix('-') {
+            if r.starts_with(|c: char| c.is_alphabetic() || c == '"' || c == '(') {
+                out.push(Tok::Not);
+                rest = r;
+                continue;
+            }
         }
         if let Some(stripped) = rest.strip_prefix('"') {
             let end = stripped.find('"').unwrap_or(stripped.len());
             let phrase: String = stripped[..end].chars().filter(|c| *c != '"').collect();
             if !phrase.trim().is_empty() {
-                push(&mut parts, &mut column, format!("\"{}\"", phrase.trim()));
+                out.push(Tok::Term(format!("\"{}\"", phrase.trim())));
             }
             rest = stripped.get(end + 1..).unwrap_or("").trim_start();
-        } else {
-            let end = rest.find(|c: char| c.is_whitespace() || c == '"').unwrap_or(rest.len());
-            // Punctuation inside a word stays: in a quoted string FTS5 splits the word into its
-            // parts as a phrase, as it did the text ("10.1038/nmeth.2563" → 10 1038 nmeth 2563,
-            // "Hebb's" → hebb s). Taken out, the parts ran together into a word found nowhere.
-            let word = rest[..end].trim_matches(|c: char| !c.is_alphanumeric()).to_string();
-            if word.chars().filter(|c| c.is_alphanumeric()).count() == 1 {
-                push(&mut parts, &mut column, format!("\"{}\"", word));
-            } else if !word.is_empty() {
-                push(&mut parts, &mut column, format!("\"{}\"*", word));
+            continue;
+        }
+        let end = rest.find(|c: char| c.is_whitespace() || c == '"' || c == '(' || c == ')').unwrap_or(rest.len());
+        let raw = &rest[..end];
+        rest = rest[end..].trim_start();
+        match raw {
+            "AND" => out.push(Tok::And),
+            "OR" => out.push(Tok::Or),
+            "NOT" => out.push(Tok::Not),
+            _ => {
+                // Punctuation inside a word stays: in a quoted string FTS5 splits the word into its
+                // parts as a phrase, as it did the text ("10.1038/nmeth.2563" → 10 1038 nmeth 2563,
+                // "Hebb's" → hebb s). Taken out, the parts ran together into a word found nowhere.
+                let word = raw.trim_matches(|c: char| !c.is_alphanumeric());
+                if word.chars().filter(|c| c.is_alphanumeric()).count() == 1 {
+                    out.push(Tok::Term(format!("\"{word}\"")));
+                } else if !word.is_empty() {
+                    out.push(Tok::Term(format!("\"{word}\"*")));
+                }
             }
-            rest = rest[end..].trim_start();
         }
     }
-    parts.join(" AND ")
+    out
+}
+
+#[derive(Debug, Clone)]
+enum Node {
+    Term(String),
+    And(Vec<Node>),
+    Or(Vec<Node>),
+    Not(Box<Node>),
+}
+
+fn parse_or(t: &[Tok], at: &mut usize, col: Option<&'static str>) -> Node {
+    let mut parts = vec![parse_and(t, at, col)];
+    while t.get(*at) == Some(&Tok::Or) {
+        *at += 1;
+        parts.push(parse_and(t, at, col));
+    }
+    if parts.len() == 1 { parts.pop().unwrap() } else { Node::Or(parts) }
+}
+
+fn parse_and(t: &[Tok], at: &mut usize, col: Option<&'static str>) -> Node {
+    let mut parts = vec![];
+    loop {
+        match t.get(*at) {
+            None | Some(Tok::Close) | Some(Tok::Or) => break,
+            Some(Tok::And) => *at += 1,
+            _ => {
+                if let Some(n) = parse_unary(t, at, col) {
+                    parts.push(n);
+                }
+            }
+        }
+    }
+    Node::And(parts)
+}
+
+fn parse_unary(t: &[Tok], at: &mut usize, col: Option<&'static str>) -> Option<Node> {
+    let tok = t.get(*at)?.clone();
+    *at += 1;
+    match tok {
+        Tok::Not => parse_unary(t, at, col).map(|n| Node::Not(Box::new(n))),
+        Tok::Field(c) => parse_unary(t, at, Some(c)),
+        Tok::Open => {
+            let n = parse_or(t, at, col);
+            if t.get(*at) == Some(&Tok::Close) {
+                *at += 1;
+            }
+            Some(n)
+        }
+        Tok::Term(s) => Some(Node::Term(match col {
+            Some(c) => format!("{c} : {s}"),
+            None => s,
+        })),
+        Tok::Close | Tok::And | Tok::Or => None,
+    }
+}
+
+/// The node as FTS5: (text, whether it needs brackets inside another), None when it has nothing
+/// to match (empty, or only NOTs).
+fn emit(n: &Node) -> Option<(String, bool)> {
+    let wrap = |(s, compound): (String, bool)| if compound { format!("({s})") } else { s };
+    match n {
+        Node::Term(s) => Some((s.clone(), false)),
+        Node::Not(_) => None,
+        Node::Or(parts) => {
+            let v: Vec<String> = parts.iter().filter_map(emit).map(wrap).collect();
+            match v.len() {
+                0 => None,
+                1 => Some((v[0].clone(), false)),
+                _ => Some((v.join(" OR "), true)),
+            }
+        }
+        Node::And(parts) => {
+            let pos: Vec<(String, bool)> = parts.iter().filter(|p| !matches!(p, Node::Not(_))).filter_map(emit).collect();
+            if pos.is_empty() {
+                return None;
+            }
+            let neg: Vec<String> = parts
+                .iter()
+                .filter_map(|p| match p {
+                    Node::Not(x) => emit(x).map(wrap),
+                    _ => None,
+                })
+                .collect();
+            let (mut s, mut compound) = if pos.len() == 1 { pos[0].clone() } else { (pos.into_iter().map(wrap).collect::<Vec<_>>().join(" AND "), true) };
+            for x in neg {
+                // FTS5's NOT is binary: everything the left matches, but not the right
+                s = format!("{} NOT {x}", if compound { format!("({s})") } else { s });
+                compound = true;
+            }
+            Some((s, compound))
+        }
+    }
+}
+
+/// For a search of only NOTs, what its results must not match (the NOTs joined by OR).
+fn only_not(n: &Node) -> Option<String> {
+    let Node::And(parts) = n else { return None };
+    let mut negs = vec![];
+    for p in parts {
+        match p {
+            Node::Not(x) => negs.push(emit(x).map(|(s, c)| if c { format!("({s})") } else { s })?),
+            Node::And(inner) => negs.push(only_not(&Node::And(inner.clone()))?),
+            _ => return None,
+        }
+    }
+    (!negs.is_empty()).then(|| if negs.len() == 1 { negs.pop().unwrap() } else { negs.join(" OR ") })
 }
 
 /// Search filters that aren't words in the text: `year:2021`, `year:2018-2021`, `tag:atlas`, `tag:"cell types"`.
