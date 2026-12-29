@@ -122,6 +122,15 @@ final class StyrmanClient: ObservableObject {
         guard url.scheme == "lunta", url.host == "styrman-paired" else { return false }
         let d = UserDefaults.standard
         let started = d.double(forKey: Self.pairStartedKey)
+        // Cancel in the Styrman app: stop waiting, and say so (only if Lunta was waiting: a stray link changes nothing)
+        if let error = StyrmanLinks.callbackError(url) {
+            guard d.string(forKey: Self.verifierKey) != nil, Date().timeIntervalSince1970 - started < Self.pairingWindow else { return true }
+            cancelPairing()
+            pairingState = .failed(error == "refused"
+                ? "You chose not to connect in Styrman, so Lunta isn't connected. Choose Connect to Your Mac… to try again."
+                : "Styrman didn't connect Lunta (\(error)). Choose Connect to Your Mac… to try again.")
+            return true
+        }
         guard let verifier = d.string(forKey: Self.verifierKey),
               Date().timeIntervalSince1970 - started < Self.pairingWindow else {
             // no pairing started here (or long ago): another app can't pair Lunta behind the owner's back

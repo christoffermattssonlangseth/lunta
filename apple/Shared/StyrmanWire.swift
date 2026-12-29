@@ -87,6 +87,15 @@ enum StyrmanLinks {
         return Callback(code: code, mac: mac, pin: value("pin")?.lowercased(), dir: dir, dirDisplay: value("dir_display"))
     }
 
+    /// The error in Styrman's callback (`lunta://styrman-paired?error=refused`: the owner chose Cancel, or
+    /// swiped the sheet away, in the Styrman app); nil for any other link or a callback with a code.
+    static func callbackError(_ url: URL) -> String? {
+        guard url.scheme == "lunta", url.host == "styrman-paired",
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              !items.contains(where: { $0.name == "code" && !($0.value ?? "").isEmpty }) else { return nil }
+        return items.first(where: { $0.name == "error" })?.value.flatMap { $0.isEmpty ? nil : String($0.prefix(40)) }
+    }
+
     /// The Mac's HTTP base (for POST /v1/app/pair): ws → http, wss → https, no path.
     static func httpBase(_ mac: URL) -> URL? {
         guard var c = URLComponents(url: mac, resolvingAgainstBaseURL: false) else { return nil }
