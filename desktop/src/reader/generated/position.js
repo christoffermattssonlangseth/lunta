@@ -6,6 +6,13 @@
     var m = document.querySelector('meta[name="lunta-text-base"]');
     return m ? (parseInt(m.getAttribute('content'), 10) || 0) : 0;
   }
+  // a text node of the title page's written words, hidden while it shows the library's current
+  // details (TitlePage.swift): it is still counted, but it has no box on the screen, so its line is
+  // the element that shows it
+  function shownFor(n){
+    var e = n.parentElement, w = e && e.closest ? e.closest('.m-tp-was') : null;
+    return w ? w.parentElement : null;
+  }
   function nodes(){
     var out = [], w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null), n;
     while ((n = w.nextNode())) out.push(n);
@@ -32,7 +39,8 @@
       var n = ns[i], len = n.nodeValue.length;
       if (n.nodeValue.trim()) {
         var r = document.createRange(); r.selectNodeContents(n);
-        var b = r.getBoundingClientRect();
+        var b = r.getBoundingClientRect(), sh = b.height > 0 ? null : shownFor(n);
+        if (sh) b = sh.getBoundingClientRect();
         if (b.height > 0 && b.bottom > 40 && b.right > 1 && b.left < window.innerWidth) return pos;
       }
       pos += len;
@@ -45,16 +53,17 @@
       var len = ns[i].nodeValue.length;
       if (pos + len > off) {
         var el = ns[i].parentElement; if (!el) return false;
+        var sh = shownFor(ns[i]);
         if (window.luntaPaged && window.luntaPaged()) {
           var r = document.createRange(), k = Math.max(0, Math.min(len - 1, off - pos));
           r.setStart(ns[i], k); r.setEnd(ns[i], Math.min(len, k + 1));
           var rs = r.getClientRects();
-          return window.luntaShowRect(rs.length ? rs[0] : el.getBoundingClientRect(), false);
+          return window.luntaShowRect(sh ? sh.getBoundingClientRect() : rs.length ? rs[0] : el.getBoundingClientRect(), false);
         }
         // the line holding that exact character, just under the top edge
         var cr = document.createRange(), ck = Math.max(0, Math.min(len - 1, off - pos));
         cr.setStart(ns[i], ck); cr.setEnd(ns[i], Math.min(len, ck + 1));
-        var crs = cr.getClientRects(), box = crs.length ? crs[0] : el.getBoundingClientRect();
+        var crs = cr.getClientRects(), box = sh ? sh.getBoundingClientRect() : crs.length ? crs[0] : el.getBoundingClientRect();
         var top = box.top + window.scrollY - 60;
         window.scrollTo({ top: Math.max(0, top), behavior: 'instant' });
         return true;

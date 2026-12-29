@@ -323,7 +323,8 @@ mark.m-hl.m-flash { box-shadow: 0 0 0 4px rgba(242,180,90,.55); }
     if (ext || document.body.classList.contains('listening')) return;
     var a = ev.target.closest && ev.target.closest('.lunta-author'); if (!a) return;
     var sel = window.getSelection(); if (sel && !sel.isCollapsed) return;
-    try { window.webkit.messageHandlers.ann.postMessage('__au__:' + a.textContent.trim()); } catch (x) {}
+    // a name drawn on the title page from the library's details (TitlePage.swift) has its words in data-t
+    try { window.webkit.messageHandlers.ann.postMessage('__au__:' + (a.getAttribute('data-t') || a.textContent).trim()); } catch (x) {}
     ev.preventDefault(); ev.stopPropagation();
   }, true);
   window.luntaShowAnnotation = function(id){

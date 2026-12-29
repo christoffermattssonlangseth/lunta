@@ -190,6 +190,10 @@ private fun EpubReader(model: AppModel, paper: Paper) {
                 // an explanation is marked as one (a faint tint and a ✦); tapping it shows it (ExplanationDialog)
                 .put("ex", a.isExplanation()))
         }
+        // the title page with the library's details as they are now (TitlePage.kt): drawn, not
+        // written, so the highlights are found in the same text
+        val meta = (model.paper(id) ?: paper).meta
+        js(TitlePage.js(meta.title, meta.authors, meta.journal, meta.date, meta.doi))
         js("luntaApplyAnnotations(${JSONObject.quote(items.toString())})")
         // a badge on each figure's card for the regions marked on it
         placed = placeMarks(list)

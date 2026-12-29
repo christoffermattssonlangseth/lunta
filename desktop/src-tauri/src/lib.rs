@@ -1026,7 +1026,7 @@ async fn position_save(state: State<'_, AppState>, id: String, offset: i64) -> R
 // ---- the lunta:// scheme ----
 
 const BRIDGE: &str = include_str!("../../src/reader/bridge.js");
-const READER: [(&str, &str); 9] = [
+const READER: [(&str, &str); 10] = [
     ("style.js", include_str!("../../src/reader/generated/style.js")),
     ("tracking.js", include_str!("../../src/reader/generated/tracking.js")),
     ("narration.js", include_str!("../../src/reader/generated/narration.js")),
@@ -1036,6 +1036,8 @@ const READER: [(&str, &str); 9] = [
     ("find.js", include_str!("../../src/reader/generated/find.js")),
     // the Summary card (SummaryCard.swift; src/ai.ts writes it)
     ("summary.js", include_str!("../../src/reader/generated/summary.js")),
+    // the title page with the library's current details (TitlePage.swift; src/titlepage.ts gives them)
+    ("titlepage.js", include_str!("../../src/reader/generated/titlepage.js")),
     ("reader.css", include_str!("../../src/reader/generated/reader.css")),
 ];
 

@@ -18,6 +18,7 @@ import { cropStyle, fileName, hashBytes, markTitle, placeMarks, regionOf, type F
 import { openFind, closeFind, findOpen, findStep, findUpdate, type FindResult, type FindTarget } from './find';
 import { summaryPageReady, summaryAction, summaryClosed, openAsk, askPaperClosed } from './ai';
 import { exportComments } from './comments';
+import { titlePageJS } from './titlepage';
 import { startNarration, attachReader, detachReader, narrationPaper, playFromId, playerBar, type NarrationItem, type ReaderLink } from './listen';
 
 const COLORS = ['yellow', 'green', 'blue', 'pink'] as const;
@@ -756,6 +757,9 @@ async function refreshHighlights() {
       // an explanation is marked as one (a faint tint and a ✦), and clicking it shows it (openExplanation)
       ex: isExplanation(a),
     }));
+    // the title page with the library's details as they are now (titlepage.ts): drawn, not written,
+    // so the highlights below are found in the same text
+    if (paper) await run(titlePageJS(paper.meta));
     await run(`luntaApplyAnnotations(${JSON.stringify(JSON.stringify(items))})`);
     // regions marked on figures: a badge on each figure's card (FigureMarks.swift)
     placed = await placedMarks(list);
