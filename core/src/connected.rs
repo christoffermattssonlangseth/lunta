@@ -401,6 +401,22 @@ impl Library {
         Ok(c)
     }
 
+    /// `work_connections` with `get` doing the fetching (a test's network).
+    pub(crate) fn work_connections_with(&self, get: Get, work: &PaperMeta, refresh: bool, now: i64) -> Result<PaperConnections> {
+        // a work that is a paper in the library is looked up as that paper (so its no-lookups setting holds)
+        let mut one = [DiscoverHit { meta: work.clone(), cited_by: 0, open_access: false, in_library: None }];
+        self.mark(&mut one);
+        if let Some(id) = one[0].in_library.take() {
+            return self.paper_connections_with(get, &id, refresh, now);
+        }
+        let key = lookup_key(work).ok_or_else(|| CoreError::Invalid("This paper has no DOI, PubMed ID or arXiv id to look it up by on OpenAlex.".into()))?;
+        let mut c = fetch_cached(get, &key, refresh, now)?;
+        for list in [&mut c.cited_by, &mut c.references, &mut c.similar] {
+            self.mark(list);
+        }
+        Ok(c)
+    }
+
     /// `collection_missing` with `get` doing the fetching (a test's network).
     pub(crate) fn collection_missing_with(&self, get: Get, collection: &str) -> Result<CollectionMissing> {
         let mut papers = self.papers(PaperFilter { collection: Some(collection.to_string()), ..Default::default() }, SortKey::Added);
@@ -422,6 +438,14 @@ impl Library {
     /// asks again rather than using what was fetched in the last hours.
     pub fn paper_connections(&self, id: String, refresh: bool) -> Result<PaperConnections> {
         self.paper_connections_with(&metadata::get_json, &id, refresh, now_ms())
+    }
+
+    /// The connections of a work found on OpenAlex (a hit in another paper's connections, for the
+    /// citation map), as `paper_connections`: by its DOI, else PubMed ID, else arXiv id. A work that
+    /// is a paper in the library is looked up as that paper, so a paper kept from online lookups is
+    /// refused here too, and is left out of its own lists.
+    pub fn work_connections(&self, work: PaperMeta, refresh: bool) -> Result<PaperConnections> {
+        self.work_connections_with(&metadata::get_json, &work, refresh, now_ms())
     }
 
     /// Papers a collection is missing (blocking: OpenAlex, a few requests per 50 of its papers

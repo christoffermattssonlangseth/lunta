@@ -195,3 +195,33 @@ fn a_collection_without_dois_asks_nothing() {
     let m = lib.collection_missing_with(&get, &col.id).unwrap();
     assert_eq!((m.papers, m.missing.len()), (0, 0));
 }
+
+#[test]
+fn a_work_on_the_map_not_in_the_library_is_looked_up_by_its_doi() {
+    let lib = open();
+    let have = lib.add_paper(meta("Altered human oligodendrocyte heterogeneity in multiple sclerosis", "10.1038/S41586-019-0903-2"), None, None, None).unwrap();
+    let calls = AtomicUsize::new(0);
+    let get = net(&calls);
+    let work = meta("Cellular architecture of evolving neuroinflammatory lesions and multiple sclerosis pathology", "10.1016/j.cell.2024.02.030");
+    let c = lib.work_connections_with(&get, &work, true, 1_000).unwrap();
+    assert_eq!(c.openalex, "W4393185420");
+    assert_eq!(c.cited_by.len(), 2);
+    // the library's papers are marked, as for a paper in the library
+    let jakel = c.references.iter().find(|h| h.meta.doi == "10.1038/s41586-019-0903-2").unwrap();
+    assert_eq!(jakel.in_library.as_deref(), Some(have.id.as_str()));
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+
+    let none = lib.work_connections_with(&get, &meta("No ids", ""), true, 1_000);
+    assert!(matches!(none, Err(CoreError::Invalid(_))));
+}
+
+#[test]
+fn a_work_on_the_map_that_is_a_paper_kept_from_lookups_asks_nothing() {
+    let lib = open();
+    let work = meta("Cellular architecture of evolving neuroinflammatory lesions and multiple sclerosis pathology", "10.1016/j.cell.2024.02.030");
+    lib.add_protected_paper(work.clone(), None, None, None, true, true).unwrap();
+    let calls = AtomicUsize::new(0);
+    let get = net(&calls);
+    assert!(lib.work_connections_with(&get, &work, true, 1_000).is_err());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
