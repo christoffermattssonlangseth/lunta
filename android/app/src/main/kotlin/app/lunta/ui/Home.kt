@@ -301,6 +301,15 @@ private fun SettingsSheet(model: AppModel, onChooseDevices: () -> Unit, onDismis
                 }
                 Text("Lunta also syncs in the background about every ${model.settings.syncMinutes} minutes.", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall)
             }
+            if (model.canMoveToDrive) {
+                // a library on this phone: copied to Google Drive and opened there (AppModel.runMove)
+                Spacer(Modifier.height(12.dp))
+                FilledTonalButton({ onDismiss(); model.askMoveToDrive() }) { Text(app.lunta.LibraryMove.BUTTON) }
+                Text(
+                    "For using Lunta on more devices: the library goes to Google Drive, and the copy on this phone is kept as it is.",
+                    Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Spacer(Modifier.height(20.dp))
             OutlinedButton({ onDismiss(); model.leaveLibrary(model.mode == LibraryMode.Drive) }) {
                 Text(if (model.mode == LibraryMode.Drive) "Sign out and choose another library" else "Choose another library")

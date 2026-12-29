@@ -220,13 +220,18 @@ private fun RecommendationStep(
                     Text(Onboarding.ALREADY_USING_ICLOUD, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (settingsMode) {
-                    // a library on this phone: Lunta for Android has no move to Google Drive
+                    // a library on this phone: moved to Google Drive (AppModel.runMove), or another one chosen
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        "Lunta for Android can’t move this library to Google Drive yet. If your other devices already keep your library in Google Drive, choose another library and sign in with Google there. The papers on this phone stay here.",
+                        "Move this library to Google Drive: Lunta copies it there and opens it, and the copy on this phone is kept as it is. " +
+                            "If your other devices already keep a library in Google Drive, Lunta offers to open that one instead (it doesn’t combine two libraries).",
                         style = MaterialTheme.typography.bodyMedium,
                     )
+                    ClientIdNote(model)
                     Spacer(Modifier.height(16.dp))
+                    Button({ model.rememberChecklist(selected); onClose(); model.askMoveToDrive() }, Modifier.fillMaxWidth(), enabled = model.canMoveToDrive) {
+                        Text(app.lunta.LibraryMove.BUTTON)
+                    }
                     OutlinedButton({ onClose(); model.leaveLibrary(false) }, Modifier.fillMaxWidth()) {
                         Text("Choose another library")
                     }

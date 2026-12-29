@@ -90,6 +90,10 @@ class Settings(context: Context) {
     var pendingPick: Boolean
         get() = p.getBoolean("pendingPick", false)
         set(v) = p.edit { putBoolean("pendingPick", v) }
+    /** The sign-in in flight was started by Move to Google Drive…: the move goes on once signed in. */
+    var pendingMove: Boolean
+        get() = p.getBoolean("pendingMove", false)
+        set(v) = p.edit { putBoolean("pendingMove", v) }
     var pendingRedirect: String
         get() = p.getString("pendingRedirect", "")!!
         set(v) = p.edit { putString("pendingRedirect", v) }

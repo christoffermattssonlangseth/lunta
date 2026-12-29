@@ -37,6 +37,7 @@ fun InfoScreen(model: AppModel, id: String) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var organizing by remember { mutableStateOf(false) }
+    var editingDetails by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var remaking by remember { mutableStateOf(false) }
     var connected by remember { mutableStateOf(false) }
@@ -83,6 +84,7 @@ fun InfoScreen(model: AppModel, id: String) {
                         IconButton({ menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
                         DropdownMenu(menu, { menu = false }) {
                             DropdownMenuItem({ Text(if (p.read) "Mark as unread" else "Mark as read") }, { menu = false; model.toggleRead(p) })
+                            DropdownMenuItem({ Text("Edit Details…") }, { menu = false; editingDetails = true }, leadingIcon = { Icon(Icons.Outlined.Edit, null) })
                             DropdownMenuItem({ Text("Folders & tags…") }, { menu = false; organizing = true })
                             // a confidential paper (a manuscript under review): no AI model gets it, agents or on-device
                             DropdownMenuItem({ Text("Keep away from AI") }, { menu = false; model.toggleKeepFromAi(p) },
@@ -115,6 +117,10 @@ fun InfoScreen(model: AppModel, id: String) {
                     { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://doi.org/${p.meta.doi}"))) },
                     contentPadding = PaddingValues(0.dp),
                 ) { Text("doi:${p.meta.doi}", style = MaterialTheme.typography.bodySmall) }
+            }
+            // title, authors, journal, identifiers, abstract (DetailsEditor.kt)
+            TextButton({ editingDetails = true }, contentPadding = PaddingValues(0.dp)) {
+                Icon(Icons.Outlined.Edit, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Edit Details")
             }
 
             // just added: its details, PDF and reading view on their way, or why its details weren't found
@@ -251,6 +257,7 @@ fun InfoScreen(model: AppModel, id: String) {
         )
     }
     if (organizing) OrganizeSheet(model, p.id) { organizing = false }
+    if (editingDetails) DetailsEditor(model, p.id) { editingDetails = false }
     if (connected) ConnectedSheet(model, p.id) { connected = false }
     if (remaking) AlertDialog(
         onDismissRequest = { remaking = false },

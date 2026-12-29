@@ -49,6 +49,9 @@ fun LuntaRoot(model: AppModel) {
                 )
             }
             UpdateDialogs(model.updater)
+            MoveToDriveDialogs(model)
+            // Undo after a delete or an edit (AppModel.offerUndo)
+            SnackbarHost(model.snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 64.dp))
             // Listen: the paper being read aloud, wherever its reader isn't on screen
             app.lunta.listen.NowPlayingBar(Modifier.align(Alignment.BottomCenter)) { id ->
                 if (model.screen != Screen.Reader(id, false)) {

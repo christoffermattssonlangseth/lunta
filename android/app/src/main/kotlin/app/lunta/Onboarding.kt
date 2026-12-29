@@ -37,7 +37,7 @@ object Onboarding {
     const val DRIVE_NEED = "Sign in with the same Google account on each device. Lunta keeps your library in a “Lunta” folder in your Drive and sees only its own files."
     const val DRIVE_BUTTON = "Sign In with Google…"
     const val THIS_TITLE = "Keep it on $THIS_DEVICE"
-    const val THIS_WHY = "With one device there’s nothing to sync. If you may use Lunta on another device later, choose Google Drive now: Lunta for Android can’t move a library there yet."
+    const val THIS_WHY = "With one device there’s nothing to sync. You can move the library to Google Drive later, in Settings."
     const val USE_DRIVE_INSTEAD = "Use Google Drive Instead"
     const val KEEP_ON_THIS_PHONE = "Keep It on This Phone"
     const val OTHER_CHOICES = "Other choices"
