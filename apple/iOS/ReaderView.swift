@@ -855,6 +855,7 @@ struct ReaderView: View {
     private var sheetShown: Bool {
         editingAnnotation != nil || noteDraft != nil || showHighlights || organizing || editing || showContents
             || showReferences || asking || sharing || showAppearance || showInfo || outline != nil || showFigures || connected
+            || importingMarks || checkingStatistics
     }
 
     /// The next page (1) or the one before (-1): Go › Next Page / Previous Page. The reading view

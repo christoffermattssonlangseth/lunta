@@ -400,8 +400,8 @@ async fn set_must_read(state: State<'_, AppState>, id: String, must_read: bool) 
     state.lib()?.set_must_read(id, must_read).map_err(err)
 }
 
-/// Keep Away from AI, on every device: agents (lunta-mcp) don't see the paper at all. (The app's
-/// own model runs on this computer, so it may still read it.)
+/// Keep Away from AI, on every device: agents (lunta-mcp) don't see the paper at all, and the
+/// app's own on-device model isn't given it either (Ask and the Summary card refuse it).
 #[tauri::command]
 async fn set_keep_from_ai(state: State<'_, AppState>, id: String, keep: bool) -> R<()> {
     state.lib()?.set_keep_from_ai(id, keep).map_err(err)

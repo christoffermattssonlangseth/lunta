@@ -188,7 +188,7 @@ final class ExtensionServer {
         case ("GET", "/status"):
             let url = r.query["url"] ?? ""
             return (200, status(of: model.findPaper(doi: r.query["doi"] ?? "", title: r.query["title"] ?? "")
-                                 ?? (url.isEmpty ? nil : model.lib.findByUrl(url: url))))
+                                 ?? (url.isEmpty ? nil : model.lib.findByUrl(url: url).flatMap { $0.keepFromAi || $0.noLookups ? nil : $0 })))
         case ("POST", "/webpage"):
             // a web page or blog post (no paper on it): saved with the page as the browser has it
             guard let j = try? JSONSerialization.jsonObject(with: r.body) as? [String: Any],
