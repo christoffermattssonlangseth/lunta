@@ -7,6 +7,7 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import { ask } from '@tauri-apps/plugin-dialog';
 import { h, status, authorsShort } from './ui';
 import { api, type Paper } from './api';
+import { openCitationMap, canMap } from './citationmap';
 
 export type ConnectedHit = {
   title: string; authors: string[]; year: string; journal: string; doi: string; pmid: string;
@@ -22,6 +23,8 @@ const NAMES: Record<List, string> = { cited_by: 'Cited By', references: 'Referen
 
 let hooks: { openPaper: (id: string) => void; libraryChanged: () => void; follow: (doi: string) => void } | null = null;
 export function setConnectedHooks(h: typeof hooks) { hooks = h; }
+/** The hooks main.ts set (the Citation Map opens and adds papers through them too). */
+export const connectedHooks = () => hooks;
 
 /** Whether OpenAlex can be asked about the paper (by DOI, PubMed ID or arXiv id). */
 export const canConnect = (p: Paper) => !!(p.meta.doi || p.meta.pmid || p.meta.arxiv);
@@ -38,7 +41,7 @@ export function missing(hits: ConnectedHit[]): ConnectedHit[] {
   return hits.filter((x) => !x.in_library && (x.doi || x.pmid));
 }
 
-function modal(title: string, body: HTMLElement, foot: HTMLElement): { back: HTMLElement; close: () => void } {
+export function modal(title: string, body: HTMLElement, foot: HTMLElement): { back: HTMLElement; close: () => void } {
   const close = () => back.remove();
   const back = h('div.modal-back', { onmousedown: (e: MouseEvent) => { if (e.target === back) close(); } },
     h('div.modal.connected-modal', { role: 'dialog', 'aria-label': title },
@@ -92,7 +95,9 @@ export async function openConnected(p: Paper, start: List = 'cited_by') {
 
   const draw = () => {
     tabs.replaceChildren(...(Object.keys(NAMES) as List[]).map((l) =>
-      h('button' + (l === list ? '.primary' : ''), { type: 'button', text: tabTitle(c, l), onclick: () => { list = l; draw(); } })));
+      h('button' + (l === list ? '.primary' : ''), { type: 'button', text: tabTitle(c, l), onclick: () => { list = l; draw(); } })),
+      // the same connections drawn as a map (citationmap.ts); OpenAlex's answer is kept for the session
+      ...(canMap(p) ? [h('div.spacer'), h('button', { type: 'button', text: 'Show Map', title: 'Citation Map: these connections drawn as a map', onclick: () => { close(); openCitationMap(p); } })] : []));
     if (!c) return;
     if (!c.openalex) { body.replaceChildren(h('p.hint', { text: 'OpenAlex doesn’t have this paper yet.' })); foot.replaceChildren(); return; }
     const hits = c[list];

@@ -24,6 +24,7 @@ import { browserExtensionDialog } from './extpair';
 import { agentsDialog, agentChangesDialog, setAgentUndoReload } from './agents';
 import { checkStatistics } from './statcheck';
 import { openConnected, openMissing, setConnectedHooks, canConnect } from './connected';
+import { openCitationMap, canMap } from './citationmap';
 import { importPdfMarks, offerPdfMarks } from './pdfmarks';
 import { startDrive, syncLine, cloudMark, paperDriveItems, storageDialog } from './drive';
 import { showWelcome, checklistAfterStart } from './welcome';
@@ -470,6 +471,7 @@ function paperMenu(e: MouseEvent, p: Paper) {
     '-',
     ...watchItems(p),
     { label: 'Citations & Similar Papers…', action: () => openConnected(p), disabled: !canConnect(p) },
+    { label: 'Citation Map…', action: () => openCitationMap(p), disabled: !canMap(p) },
     '-',
     ...paperCheckItems(p),
     { label: 'Check Statistics', action: () => checkStatistics(p, openAtPassage), disabled: !p.has_epub },
@@ -557,6 +559,7 @@ function renderDetail() {
       citeBtn,
       h('button', { text: 'Edit…', title: 'Edit title, authors, journal, date, DOI, abstract', onclick: () => editPaper(p) }),
       canConnect(p) ? h('button', { text: 'Citations', title: 'Cited By, References and Similar papers, from OpenAlex', onclick: () => openConnected(p) }) : null,
+      canMap(p) ? h('button', { text: 'Map', title: 'Citation Map: its references and the works citing it, drawn as a map, from OpenAlex', onclick: () => openCitationMap(p) }) : null,
       h('div.spacer'),
       h('button.icon' + (p.starred ? '.starred' : ''), { text: p.starred ? '★' : '☆', title: p.starred ? 'Unstar' : 'Star', onclick: () => after(api.setStarred(p.id, !p.starred)) }),
       h('button.icon' + (p.must_read ? '.starred' : ''), { text: '🔖', title: p.must_read ? 'Remove from Must Read' : 'Must Read: to read soon', style: p.must_read ? '' : 'opacity:.35', onclick: () => after(api.setMustRead(p.id, !p.must_read)) }),
