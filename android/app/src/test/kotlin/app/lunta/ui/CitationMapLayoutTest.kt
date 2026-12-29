@@ -1,0 +1,87 @@
+package app.lunta.ui
+
+import app.lunta.ui.CitationMapLayout.Relation
+import org.junit.Assert.*
+import org.junit.Test
+import kotlin.math.hypot
+
+class CitationMapLayoutTest {
+    private val papers = listOf(
+        MapLayoutNode("seed", seed = true, explored = true),
+        MapLayoutNode("recent", year = 2017, citedBy = 50u),
+        MapLayoutNode("early", year = 1990),
+        MapLayoutNode("citing", explored = true),
+        MapLayoutNode("related", onlySimilar = true),
+        MapLayoutNode("next"),
+    )
+    private val edges = listOf(
+        MapLayoutEdge("seed", "recent"),
+        MapLayoutEdge("seed", "early"),
+        MapLayoutEdge("citing", "seed"),
+        MapLayoutEdge("related", "seed", similar = true),
+        MapLayoutEdge("next", "citing"),
+        MapLayoutEdge("recent", "citing", similar = true),
+    )
+
+    @Test fun sameMapSamePositionsWithTheSeedFixed() {
+        for (similar in listOf(false, true)) {
+            val graph = CitationMapLayout(papers, edges, similar)
+            val points = graph.layout()
+            assertEquals(points, CitationMapLayout(papers, edges, similar).layout())
+            assertTrue(points.all { it.x.isFinite() && it.y.isFinite() })
+            val at = graph.nodes.map { it.key }.zip(points).toMap()
+            assertEquals(MapPoint(), at.getValue("seed"))
+            val early = at.getValue("early")
+            val recent = at.getValue("recent")
+            assertTrue(early.x > 0 && recent.x > 0 && early.y < recent.y)
+            val citing = at.getValue("citing")
+            assertTrue(citing.x < 0)
+            if (similar) assertTrue(at.getValue("related").y > 0)
+            val next = at.getValue("next")
+            assertTrue(hypot(next.x - citing.x, next.y - citing.y) < hypot(next.x, next.y))
+        }
+    }
+
+    @Test fun hidingSimilarDropsOnlySimilarPapersAndAllSimilarLinks() {
+        val off = CitationMapLayout(papers, edges, false)
+        assertEquals(listOf("seed", "recent", "early", "citing", "next"), off.nodes.map { it.key })
+        assertEquals(4, off.links.size)
+        assertFalse(off.links.any { it.similar })
+        assertEquals(listOf(1, 2), off.groups(0)[Relation.Reference])
+        assertEquals(listOf(3), off.groups(0)[Relation.Citing])
+        assertEquals(listOf(4), off.groups(3)[Relation.Citing])
+        assertNull(off.groups(3)[Relation.Similar])
+
+        val on = CitationMapLayout(papers, edges, true)
+        assertEquals(papers, on.nodes)
+        assertEquals(edges.size, on.links.size)
+        assertEquals(listOf(4), on.groups(0)[Relation.Similar])
+        assertEquals(listOf(0), on.groups(4)[Relation.Similar])
+        assertEquals(listOf(1), on.groups(3)[Relation.Similar])
+    }
+
+    @Test fun labelsAndCircleSizes() {
+        val year = mapYear("2019-04-02")
+        for (author in listOf("Sarah Jäkel", "Jäkel, Sarah", "Jäkel S")) {
+            assertEquals("Jäkel 2019", mapLabel(listOf(author), year, ""))
+        }
+        assertEquals("One two three…", mapLabel(emptyList(), mapYear(""), "One two three four"))
+        assertEquals(7.0, MapLayoutNode("uncited").radius, 0.0)
+        assertEquals(20.0, MapLayoutNode("many", citedBy = UInt.MAX_VALUE).radius, 0.0)
+        assertTrue(MapLayoutNode("some", citedBy = 10u).radius < MapLayoutNode("more", citedBy = 100u).radius)
+        assertTrue(papers.first().radius > 20.0)
+    }
+
+    @Test fun anExploredClusterSurvivesHidingItsSimilarLinkToTheSeed() {
+        val graph = CitationMapLayout(
+            listOf(papers.first(), MapLayoutNode("other", explored = true), MapLayoutNode("ref")),
+            listOf(MapLayoutEdge("seed", "other", similar = true), MapLayoutEdge("other", "ref")),
+            showSimilar = false,
+        )
+        assertTrue(graph.groups(0).isEmpty())
+        assertEquals(listOf(2), graph.groups(1)[Relation.Reference])
+        val positions = graph.layout()
+        assertEquals(3, positions.distinct().size)
+        assertEquals(positions, graph.layout())
+    }
+}

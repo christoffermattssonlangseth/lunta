@@ -40,6 +40,7 @@ fun InfoScreen(model: AppModel, id: String) {
     var deleting by remember { mutableStateOf(false) }
     var remaking by remember { mutableStateOf(false) }
     var connected by remember { mutableStateOf(false) }
+    var citationMap by remember(p.id) { mutableStateOf(false) }
     var citation by remember { mutableStateOf<Pair<String, String>?>(null) }
     // a citation of a retracted paper, waiting for Cite Anyway: (label, text, the warning)
     var askCite by remember { mutableStateOf<Triple<String, String, String>?>(null) }
@@ -168,6 +169,11 @@ fun InfoScreen(model: AppModel, id: String) {
                 // cited by, references and similar papers, from OpenAlex when tapped (Connected.kt)
                 if (canConnect(p)) {
                     OutlinedButton({ connected = true }) { Icon(Icons.Outlined.Hub, null); Spacer(Modifier.width(6.dp)); Text("Citations") }
+                    OutlinedButton({ citationMap = true }, enabled = !p.noLookups) {
+                        Icon(Icons.Outlined.Map, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Citation Map…")
+                    }
                 }
             }
             // Find PDF: free to read on a site that doesn't let apps download its PDFs (PubMed Central)
@@ -252,6 +258,7 @@ fun InfoScreen(model: AppModel, id: String) {
     }
     if (organizing) OrganizeSheet(model, p.id) { organizing = false }
     if (connected) ConnectedSheet(model, p.id) { connected = false }
+    if (citationMap && canConnect(p) && !p.noLookups) CitationMapDialog(model, p.id) { citationMap = false }
     if (remaking) AlertDialog(
         onDismissRequest = { remaking = false },
         title = { Text("Remake the reading view?") },
