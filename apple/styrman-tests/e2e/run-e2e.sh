@@ -4,7 +4,7 @@
 # Everything Styrman writes goes under <scratch dir>: its own HOME (with "Lunta Agent", "other" and "plain"),
 # STYR_HOME, socket and ports (47391-47393, never 4719), Tailscale and LAN off, STYR_NO_LAUNCH=1 (no agent, terminal
 # or shell is started). The build goes through `styr turn` with its own CARGO_TARGET_DIR. At the end the daemon is
-# stopped; remove the scratch dir (target included) after reading its styrd.log.
+# stopped and what the check printed is in <scratch dir>/e2e-output.txt; remove the scratch dir (target included) after reading its styrd.log.
 set -u
 SRC=${1:?styrman checkout}
 E=${2:?scratch dir}
@@ -33,7 +33,7 @@ for i in {1..100}; do [[ -S "$STYR_SOCKET" ]] && break; sleep 0.1; done
 sleep 1
 
 # the driver (Lunta's side) keeps the real HOME for its own Keychain item; styr children get the test HOME
-E2E_HOME="$HOME" HOME="$REAL_HOME" "$E/lunta-styrman-e2e"; rc=$?
+E2E_HOME="$HOME" HOME="$REAL_HOME" "$E/lunta-styrman-e2e" 2>&1 | tee "$E/e2e-output.txt"; rc=${pipestatus[1]}
 kill $D; wait $D 2>/dev/null
 grep -iE 'error|warn|panic' "$E/styrd.log" | grep -v 'tailscale' | tail -20
 exit $rc

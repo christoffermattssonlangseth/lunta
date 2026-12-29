@@ -102,7 +102,9 @@ struct E2E {
         let client = StyrmanClient.shared
         check(client.pairing == nil, "starts unpaired")
         let folder = (home as NSString).appendingPathComponent("Lunta Agent")
-        let canonical = URL(fileURLWithPath: folder).resolvingSymlinksInPath().path
+        // realpath, as Styrman does: Foundation's resolvingSymlinksInPath turns /private/tmp/… into /tmp/…, so
+        // the hooks' cwd looked outside the paired folder and the session list stayed empty (28 Dec run)
+        let canonical = realpath(folder, nil).map { p in defer { free(p) }; return String(cString: p) } ?? folder
 
         // 1. Lunta makes the pairing link, as on iPhone and iPad (dir ~/Lunta Agent)
         check(client.pairLink(dir: "~") == nil, "no link for a bare ~")
