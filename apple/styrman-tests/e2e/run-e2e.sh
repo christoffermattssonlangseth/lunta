@@ -33,7 +33,14 @@ for i in {1..100}; do [[ -S "$STYR_SOCKET" ]] && break; sleep 0.1; done
 sleep 1
 
 # the driver (Lunta's side) keeps the real HOME for its own Keychain item; styr children get the test HOME
-E2E_HOME="$HOME" HOME="$REAL_HOME" "$E/lunta-styrman-e2e" 2>&1 | tee "$E/e2e-output.txt"; rc=${pipestatus[1]}
-kill $D; wait $D 2>/dev/null
+# Step 7's revoke comes from this script, the owner's terminal: the driver fakes a Claude session with
+# `styr hook claude`, so styrd counts the driver as that agent and rightly refuses it owner-only commands.
+# The driver writes the device id to revoke-id; this watcher (a child of the script, not of the driver) runs it.
+rm -f "$E/revoke-id" "$E/revoke-out.txt" "$E/revoke-rc"
+( while [ ! -e "$E/revoke-id" ]; do sleep 0.2; done
+  "$BIN/styr" devices revoke "$(cat "$E/revoke-id")" > "$E/revoke-out.txt" 2>&1; echo $? > "$E/revoke-rc" ) &
+W=$!
+E2E_DIR="$E" E2E_HOME="$HOME" HOME="$REAL_HOME" "$E/lunta-styrman-e2e" 2>&1 | tee "$E/e2e-output.txt"; rc=${pipestatus[1]}
+kill $W $D 2>/dev/null; wait $D 2>/dev/null
 grep -iE 'error|warn|panic' "$E/styrd.log" | grep -v 'tailscale' | tail -20
 exit $rc

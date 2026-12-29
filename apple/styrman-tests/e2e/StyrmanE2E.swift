@@ -222,8 +222,13 @@ struct E2E {
 
         // 7. Revoke on the Mac: Lunta forgets the pairing at once
         let id = client.pairing?.id ?? ""
-        let (rs, rout, _) = run(["devices", "revoke", String(id.suffix(8))])
-        check(rs == 0, "styr devices revoke <end of the id>", rout)
+        // run-e2e.sh runs the revoke (styrd refuses it from this driver, which it counts as the hooks' agent)
+        let dir = env["E2E_DIR"] ?? ""
+        try? String(id.suffix(8)).write(toFile: dir + "/revoke-id", atomically: true, encoding: .utf8)
+        _ = await until(15) { FileManager.default.fileExists(atPath: dir + "/revoke-rc") }
+        let rc = (try? String(contentsOfFile: dir + "/revoke-rc", encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rout = (try? String(contentsOfFile: dir + "/revoke-out.txt", encoding: .utf8)) ?? ""
+        check(rc == "0", "styr devices revoke <end of the id> (from the script)", "rc \(rc ?? "none"): \(rout)")
         check(await until(15) { client.pairing == nil }, "revoked: Lunta unpaired", "\(client.connection)")
         if case .failed(let why) = client.pairingState { print("     says: \(why)") }
         check(StyrmanKeychain.load() == nil, "revoked: token gone from the Keychain")
