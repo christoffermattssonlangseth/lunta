@@ -1136,3 +1136,11 @@ html[data-color-scheme="light"] .hl mark[data-color="pink"] { background-image: 
 .read [data-pages]::before { content: ""; position: absolute; top: 0; left: calc(var(--pw) * .06); right: calc(var(--pw) * .06); height: 1px; background: currentColor; opacity: .16; }
 .read .figcard { margin: 0 0 .9em; }
 .read .page-ind { position: absolute; left: 0; right: 0; bottom: calc(var(--pw) * .075); font: 500 calc(var(--pw) * .036)/1 var(--font-body); color: inherit; opacity: .55; }
+
+/* New in 1.4.4 (front page): six cards that link to the features page */
+.whatsnew-section { padding-bottom: 0; }
+.bento.whatsnew > a.cell { color: inherit; text-decoration: none; transition: transform .2s ease, border-color .2s ease; }
+.bento.whatsnew > a.cell:hover, .bento.whatsnew > a.cell:focus-visible { transform: translateY(-2px); border-color: var(--link); }
+.bento.whatsnew > a.cell h3 { margin-top: .25rem; }
+@media (min-width: 62rem) { .bento.whatsnew > * { grid-column: span 4; } }
+.whatsnew-note { margin-top: 1.25rem; opacity: .85; }

@@ -51,6 +51,8 @@
     <symbol id="i-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l18 18"/><path d="M10.6 6.1c.5-.1.9-.1 1.4-.1 5 0 8.5 4 9.5 6-.5 1-1.5 2.4-3 3.7"/><path d="M6.6 7.6C4.6 8.9 3.2 10.7 2.5 12c1 2 4.5 6 9.5 6 1.6 0 3-.4 4.3-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
     <symbol id="i-code" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 8l-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><path d="M12 14.5v2"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9.5 7V4.5h5V7"/><path d="M6.5 7l1 13h9l1-13"/><path d="M10 11v5.5M14 11v5.5"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10.5l5 4.5 5-4.5M5 20h14"/></symbol>
     <symbol id="i-phone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 5.5h2"/></symbol>
     <symbol id="i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
@@ -84,7 +86,7 @@
   <canvas class="hero-canvas" aria-hidden="true"></canvas>
   <div class="wrap hero-grid">
     <div class="hero-copy">
-      <a class="pill" href="features.html#ai"><b>New</b>Lunta 1.4: Explain any passage, Pencil highlighting on iPad, a Home Screen widget <span aria-hidden="true">→</span></a>
+      <a class="pill" href="#new"><b>New</b>Lunta 1.4.4: Recently Deleted, Zotero import, Keep Away from AI <span aria-hidden="true">→</span></a>
       <h1>Read papers,<br> <span class="stroke">not PDFs.</span></h1>
       <p class="lead">Lunta turns your papers into a clean reading view that fits your screen, keeps your highlights in sync, and cites in Word, Google Docs and LaTeX. On Mac, iPhone, iPad, Android, Windows and Linux, free and open source.</p>
       <div class="cta-row">
@@ -115,6 +117,48 @@
       <ul>
         <li><a href="#cite">Word</a></li><li><a href="#cite">Google Docs</a></li><li><a href="#cite">LaTeX &amp; Overleaf</a></li><li><a href="features.html#switch">Zotero</a></li><li><a href="features.html#switch">Mendeley</a></li><li><a href="features.html#switch">EndNote</a></li><li><a href="features.html#library">PubMed</a></li><li><a href="features.html#library">arXiv</a></li><li><a href="features.html#library">bioRxiv</a></li><li><a href="#new-for-you">ORCID</a></li>
       </ul>
+    </div>
+  </section>
+
+  <section class="section whatsnew-section" id="new" aria-labelledby="new-title">
+    <div class="wrap">
+      <div class="section-head reveal">
+        <p class="kicker">New in 1.4.4</p>
+        <h2 id="new-title">Safer with your papers, and with AI</h2>
+      </div>
+      <div class="bento whatsnew">
+        <a class="cell reveal" href="features.html#recently-deleted"><div class="txt">
+          <p class="kicker"><svg aria-hidden="true"><use href="#i-trash"/></svg>Recently Deleted</p>
+          <h3>A deleted paper can come back</h3>
+          <p>With its PDF, highlights and notes, on every device, until you delete it for good.</p>
+        </div></a>
+        <a class="cell reveal" href="features.html#zotero"><div class="txt">
+          <p class="kicker"><svg aria-hidden="true"><use href="#i-folder"/></svg>Import from Zotero</p>
+          <h3>Your Zotero library, collections and all</h3>
+          <p>Folders, tags, notes, PDFs and the highlights made in Zotero, read from a copy on Mac, Windows and Linux.</p>
+        </div></a>
+        <a class="cell reveal" href="features.html#keep-away"><div class="txt">
+          <p class="kicker"><svg aria-hidden="true"><use href="#i-lock"/></svg>Keep Away from AI</p>
+          <h3>A confidential paper stays out of AI</h3>
+          <p>A manuscript you review is kept from every AI model and agent, and can be added with nothing looked up online.</p>
+        </div></a>
+        <a class="cell reveal" href="features.html#agents"><div class="txt">
+          <p class="kicker"><svg aria-hidden="true"><use href="#i-agent"/></svg>AI agents</p>
+          <h3>See what an agent changed, and undo it</h3>
+          <p>Agents ask before big changes, and new tools check quotes, citations and statistics in your manuscripts.</p>
+        </div></a>
+        <a class="cell reveal" href="features.html#ai"><div class="txt">
+          <p class="kicker"><svg aria-hidden="true"><use href="#i-spark"/></svg>Summaries</p>
+          <h3>Summaries written more carefully</h3>
+          <p>From the abstract, with far fewer overstatements in our tests, on every platform.</p>
+        </div></a>
+        <a class="cell reveal" href="features.html#listen"><div class="txt">
+          <p class="kicker"><svg aria-hidden="true"><use href="#i-listen"/></svg>Listen</p>
+          <h3>Up Next, a sleep timer, and Swedish</h3>
+          <p>Line up papers to listen to, follow along sentence by sentence, and hear Swedish papers in Swedish.</p>
+        </div></a>
+      </div>
+      <p class="whatsnew-note reveal">Using the browser extension? Update it too: it now pairs with Lunta once, with a 6-digit code. <a href="download.html#extension">Get the extension</a> · <a href="https://github.com/christoffermattssonlangseth/lunta/releases/tag/v1.4.4">All changes in 1.4.4</a></p>
     </div>
   </section>
 

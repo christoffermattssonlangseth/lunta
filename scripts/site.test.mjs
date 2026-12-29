@@ -191,7 +191,7 @@ test("the front page is short: four feature cards, one number, a row of platform
 });
 
 test("features.html has every feature card, the four numbers, Switching from Zotero, the table and open source", () => {
-  assert.deepEqual(cards(featuresHtml), ["read", "highlight", "ai", "cite", "listen", "library", "new-for-you", "extension", "agents"]);
+  assert.deepEqual(cards(featuresHtml), ["read", "highlight", "ai", "cite", "listen", "library", "new-for-you", "extension", "recently-deleted", "zotero", "keep-away", "reading-tools", "review", "writing", "agents"]);
   assert.equal((featuresHtml.match(/data-count-to=/g) || []).length, 4, "features.html should show all four benchmark numbers");
   for (const id of ["features", "numbers", "switch", "platforms", "compare", "privacy", "open-source"]) {
     assert.ok(ids(featuresHtml).includes(id), `features.html is missing #${id}`);
@@ -222,4 +222,12 @@ test("every page's header links Features to features.html, and the sitemap lists
     assert.ok(!html.includes('href="./#features"') && !html.includes('href="#features"'), `${file}: stale link to the front page's features`);
   }
   assert.ok(fs.readFileSync(path.join(SITE, "sitemap.xml"), "utf8").includes("https://getlunta.app/features.html"));
+});
+
+test("the front page's New in 1.4.4 cards link to cards that exist on features.html", () => {
+  const sec = indexHtml.slice(indexHtml.indexOf('id="new"'), indexHtml.indexOf('id="show-title"'));
+  const links = [...sec.matchAll(/href="features\.html#([a-z-]+)"/g)].map((m) => m[1]);
+  assert.equal(links.length, 6);
+  for (const id of links) assert.ok(ids(featuresHtml).includes(id), `features.html is missing #${id}`);
+  assert.ok(indexHtml.includes('href="#new"'), "the hero's New pill points at the section");
 });
