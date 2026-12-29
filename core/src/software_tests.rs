@@ -77,7 +77,8 @@ fn software_versions_sync_and_get_keys() {
     // unknown ids
     assert!(mac.paper(format!("{}~sw-nothere", p.id)).is_none());
     assert!(mac.paper("nothere~sw-abc".into()).is_none());
-    // cleared
+    // cleared (a later millisecond than the phone's change: a tie goes by device name, and "mac" < "phone")
+    std::thread::sleep(std::time::Duration::from_millis(5));
     mac.set_software_versions(p.id.clone(), vec![]).unwrap();
     assert!(open(&root, "phone").software_versions(p.id.clone()).is_empty());
 }

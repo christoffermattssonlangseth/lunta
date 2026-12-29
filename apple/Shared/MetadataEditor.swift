@@ -51,11 +51,11 @@ struct MetadataEditor: View {
                     Button { Task { await fromPDF() } } label: {
                         Label("Read Title and Authors from the PDF", systemImage: "doc.text.viewfinder")
                     }
-                    .disabled(busy != nil || model.paper(paperID)?.hasPdf != true || !PDFDetails.available)
+                    .disabled(busy != nil || model.paper(paperID)?.hasPdf != true || !PDFDetails.available || model.paper(paperID)?.keepFromAi == true)
                     Button { Task { await fromDOI() } } label: {
                         Label("Fill In from the DOI (online)", systemImage: "globe")
                     }
-                    .disabled(busy != nil || meta.doi.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(busy != nil || meta.doi.trimmingCharacters(in: .whitespaces).isEmpty || model.paper(paperID)?.noLookups == true)
                     if let busy { HStack { ProgressView().controlSize(.small); Text(busy).foregroundStyle(.secondary) } }
                     if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
                 } footer: {

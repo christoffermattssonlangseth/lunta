@@ -392,7 +392,7 @@ struct LuntaCommands: Commands {
                 .keyboardShortcut("n", modifiers: [.command, .shift])
             Button("Add PDF…") { addPDFs() }
                 .keyboardShortcut("o", modifiers: [.command])
-            Button("Add PDF Privately…") { addPDFs(privately: true) }
+            Button("Add PDF Without Online Lookups…") { addPDFs(privately: true) }
                 .keyboardShortcut("o", modifiers: [.command, .option])
             Divider()
             // Zotero's own library, read from its data folder (ZoteroImport.swift)
@@ -442,16 +442,35 @@ struct LuntaCommands: Commands {
     }
 
     /// Pick PDFs; each becomes a library entry with metadata from its DOI or an OpenAlex title match.
-    /// Privately: nothing about the PDF leaves this Mac (no DOI or title lookups), e.g. for manuscripts under review.
+    /// Privately: Add Without Online Lookups, e.g. for manuscripts under review: nothing about the
+    /// PDF is looked up online, now or later, it is never joined with another paper, and Keep Away
+    /// from AI is on unless unticked (`LibraryModel.addProtectedPDF`).
     private func addPDFs(privately: Bool = false) {
         guard let model else { return }
         let p = NSOpenPanel()
-        p.title = privately ? "Add PDFs privately (no online lookups)" : "Add PDFs to Lunta"
+        p.title = privately ? "Add PDFs Without Online Lookups" : "Add PDFs to Lunta"
         p.allowedContentTypes = [.pdf]
         p.allowsMultipleSelection = true
+        let keep = NSButton(checkboxWithTitle: "Keep Away from AI", target: nil, action: nil)
+        if privately {
+            keep.state = .on
+            p.message = "Nothing about these PDFs is looked up online, now or later: no details, PDFs, connected papers, update checks or recommendations."
+            let note = NSTextField(wrappingLabelWithString: "Saved in the library at \(model.libraryURL.path). Shown only on devices with Lunta 1.4.4 or later. Keep Away from AI can be turned off later in the paper's menu; online lookups stay off.")
+            note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            note.textColor = .secondaryLabelColor
+            note.preferredMaxLayoutWidth = 440
+            let stack = NSStackView(views: [keep, note])
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 6
+            stack.edgeInsets = NSEdgeInsets(top: 8, left: 16, bottom: 8, right: 16)
+            p.accessoryView = stack
+            p.isAccessoryViewDisclosed = true
+        }
         guard p.runModal() == .OK, !p.urls.isEmpty else { return }
         let urls = p.urls
-        Task { await model.addPDFs(urls, privately: privately) }
+        let keepFromAI = keep.state == .on
+        Task { await model.addPDFs(urls, privately: privately, keepFromAI: keepFromAI) }
     }
 
     private func importPDFFolder() {

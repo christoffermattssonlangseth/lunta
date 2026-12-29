@@ -176,16 +176,10 @@ struct ReviewCardView: View {
                 Text(card.paperLabel).font(.footnote.weight(.semibold))
                 Text(card.paperTitle.isEmpty ? "Untitled" : card.paperTitle).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
             }
-            HStack(spacing: 10) {
-                Button(action: keep) { Label("Keep", systemImage: "arrow.uturn.forward") }
-                    .buttonStyle(.borderedProminent)
-                    .help(card.kept == 0 ? "See it again tomorrow" : "See it again later")
-                Button(action: done) { Label("Done with This One", systemImage: "checkmark") }
-                    .buttonStyle(.bordered)
-                    .help("Don't show it again")
-                Spacer(minLength: 0)
-                Button(action: open) { Label("Open in Paper", systemImage: "doc.text") }
-                    .buttonStyle(.borderless)
+            // the full labels when they fit on one line, else short ones (an iPad mini's column): never wrapped
+            ViewThatFits(in: .horizontal) {
+                buttons(short: false)
+                buttons(short: true)
             }
             .controlSize(.small)
             .labelStyle(.titleAndIcon)
@@ -193,5 +187,23 @@ struct ReviewCardView: View {
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 12).fill(.background.secondary))
         .accessibilityElement(children: .contain)
+    }
+
+    private func buttons(short: Bool) -> some View {
+        HStack(spacing: 10) {
+            Button(action: keep) { Label("Keep", systemImage: "arrow.uturn.forward") }
+                .buttonStyle(.borderedProminent)
+                .help(card.kept == 0 ? "See it again tomorrow" : "See it again later")
+            Button(action: done) { Label(short ? "Done" : "Done with This One", systemImage: "checkmark") }
+                .buttonStyle(.bordered)
+                .help("Don't show it again")
+                .accessibilityLabel("Done with This One")
+            Spacer(minLength: 0)
+            Button(action: open) { Label(short ? "Open" : "Open in Paper", systemImage: "doc.text") }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Open in Paper")
+        }
+        .lineLimit(1)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

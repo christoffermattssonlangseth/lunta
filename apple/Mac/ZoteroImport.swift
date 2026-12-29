@@ -146,6 +146,7 @@ struct ZoteroImportReportView: View {
     let report: ZoteroImportReport
     @State private var problemsShown = false
     @State private var otherShown = false
+    @State private var deferredShown = false
 
     private var r: ZoteroImportReport { report }
 
@@ -168,6 +169,15 @@ struct ZoteroImportReportView: View {
                 if r.skippedRemovedInLunta > 0 { small("\(r.skippedRemovedInLunta) imported before and since deleted in Lunta: not added again") }
                 if r.groupItemsSkipped > 0 { small("\(r.groupItemsSkipped) items in group libraries skipped (Include group libraries to bring them)") }
             }
+            if r.annotationsDeferred > 0 {
+                DisclosureGroup(isExpanded: $deferredShown) {
+                    list(r.deferredPapers)
+                } label: {
+                    Text(Self.deferredLine(r.annotationsDeferred, papers: r.deferredPapers.count))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.callout)
+            }
             if !r.otherPdfs.isEmpty {
                 DisclosureGroup("\(r.otherPdfs.count) further PDFs not attached (the paper has one)", isExpanded: $otherShown) {
                     list(r.otherPdfs)
@@ -187,6 +197,13 @@ struct ZoteroImportReportView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Highlights left for later: made in a Zotero PDF that isn't the paper's PDF in Lunta.
+    static func deferredLine(_ n: UInt32, papers: Int) -> String {
+        let what = n == 1 ? "1 highlight was" : "\(n) highlights were"
+        let whose = papers == 1 ? "the paper's PDF" : "their papers' PDFs"
+        return "\(what) made in a Zotero PDF that isn't \(whose) in Lunta, so they were left for later. Replace the PDF with Zotero's and import again to bring them."
     }
 
     private func line(_ n: UInt32, _ one: String, _ many: String) -> some View {

@@ -5,7 +5,10 @@
 //! them), so it syncs like a highlight. It names its two highlights by id and is shown only while
 //! both are in the library: a deleted highlight hides its links, and a paper in Recently Deleted
 //! hides them until it is put back (its highlights are kept, so they come back with it). There is
-//! one link per pair of highlights: linking the two again changes the link that is there.
+//! one link per pair of highlights: linking the two again changes the link that is there, and
+//! linking them again the same way changes nothing. An agent plans the link first (`plan_link`) and
+//! may not replace one without the user's approval; Agent Changes lists its links, and Undo puts
+//! back the link that was there before (`agent_changes`).
 
 use crate::model::*;
 use crate::store::OpKind;
@@ -91,31 +94,10 @@ pub fn link_relation_label(relation: LinkRelation, outgoing: bool) -> String {
 impl Library {
     /// Links two highlights (any papers): `from` disagrees with, agrees with or extends `to`, with a
     /// note about why. Linking a pair that is linked already changes that link (relation, note and,
-    /// for Extends, its direction).
+    /// for Extends, its direction); linking it again the same way changes nothing.
     pub fn add_link(&self, from: String, to: String, relation: LinkRelation, note: String) -> Result<FindingLink> {
-        if from == to {
-            return Err(CoreError::Invalid("a highlight can't be linked to itself".into()));
-        }
-        let a = self.annotation(from.clone()).ok_or_else(|| CoreError::NotFound(format!("no highlight with id {from}")))?;
-        let b = self.annotation(to.clone()).ok_or_else(|| CoreError::NotFound(format!("no highlight with id {to}")))?;
-        let now = now_ms();
-        let existing = {
-            let g = self.inner.lock().unwrap();
-            g.state.links.values().find(|l| same_pair(l, &from, &to)).cloned()
-        };
-        let link = FindingLink {
-            id: existing.as_ref().map_or_else(|| uuid::Uuid::new_v4().to_string(), |l| l.id.clone()),
-            from_paper: a.paper_id,
-            from_highlight: from,
-            to_paper: b.paper_id,
-            to_highlight: to,
-            relation,
-            note: note.trim().to_string(),
-            created: existing.as_ref().map_or(now, |l| l.created),
-            modified: now,
-        };
-        self.op(OpKind::LinkUpsert { link: link.clone() })?;
-        Ok(link)
+        let plan = self.plan_link(from, to, relation, note)?;
+        self.apply_link_plan(&plan)
     }
 
     /// Changes a link's relation and note.
@@ -151,6 +133,100 @@ impl Library {
     /// Every link shown (both highlights in the library), from its `from`, newest first.
     pub fn all_links(&self) -> Vec<LinkedFinding> {
         self.linked(|_| true, None, None)
+    }
+}
+
+/// What linking two highlights would do (`Library::plan_link`), before anything is written: for
+/// an agent, which must not replace a link without the user's approval (lunta-mcp's add_link).
+#[derive(Clone, Debug, PartialEq)]
+pub enum LinkPlan {
+    /// The pair isn't linked: a new link.
+    New(FindingLink),
+    /// The pair is linked so already: nothing to write.
+    Same(FindingLink),
+    /// The pair is linked otherwise (relation, direction or note): `before` would become `after`.
+    Replace { before: FindingLink, after: FindingLink },
+}
+
+impl LinkPlan {
+    /// The link as it will be.
+    pub fn link(&self) -> &FindingLink {
+        match self {
+            LinkPlan::New(l) | LinkPlan::Same(l) => l,
+            LinkPlan::Replace { after, .. } => after,
+        }
+    }
+}
+
+/// Whether two links of a pair say the same: the same highlights, relation and note, and for
+/// Extends the same direction (disagrees and agrees read the same either way round).
+pub fn same_finding(a: &FindingLink, b: &FindingLink) -> bool {
+    fn ends(l: &FindingLink) -> (&str, &str) {
+        (l.from_highlight.as_str(), l.to_highlight.as_str())
+    }
+    let (x, y) = (ends(a), ends(b));
+    let same_ends = x == y || (a.relation != LinkRelation::Extends && x == (y.1, y.0));
+    same_ends && a.relation == b.relation && a.note.trim() == b.note.trim()
+}
+
+impl Library {
+    /// What `add_link` would do, writing nothing. An empty `note` on a pair that is linked
+    /// already keeps that link's note.
+    pub fn plan_link(&self, from: String, to: String, relation: LinkRelation, note: String) -> Result<LinkPlan> {
+        if from == to {
+            return Err(CoreError::Invalid("a highlight can't be linked to itself".into()));
+        }
+        let a = self.annotation(from.clone()).ok_or_else(|| CoreError::NotFound(format!("no highlight with id {from}")))?;
+        let b = self.annotation(to.clone()).ok_or_else(|| CoreError::NotFound(format!("no highlight with id {to}")))?;
+        let now = now_ms();
+        let existing = {
+            let g = self.inner.lock().unwrap();
+            g.state.links.values().find(|l| same_pair(l, &from, &to)).cloned()
+        };
+        let note = match (note.trim(), &existing) {
+            ("", Some(l)) => l.note.clone(),
+            (n, _) => n.to_string(),
+        };
+        let link = FindingLink {
+            id: existing.as_ref().map_or_else(|| uuid::Uuid::new_v4().to_string(), |l| l.id.clone()),
+            from_paper: a.paper_id,
+            from_highlight: from,
+            to_paper: b.paper_id,
+            to_highlight: to,
+            relation,
+            note,
+            created: existing.as_ref().map_or(now, |l| l.created),
+            modified: now,
+        };
+        Ok(match existing {
+            None => LinkPlan::New(link),
+            Some(old) if same_finding(&old, &link) => LinkPlan::Same(old),
+            Some(old) => LinkPlan::Replace { before: old, after: link },
+        })
+    }
+
+    /// Writes a plan from `plan_link`, if the library is still as it was planned on: both
+    /// highlights there, and the pair unlinked (New) or linked exactly as `before` (Replace).
+    /// Otherwise nothing is written and the error says what changed. Same writes nothing.
+    pub fn apply_link_plan(&self, plan: &LinkPlan) -> Result<FindingLink> {
+        let link = plan.link();
+        let mut g = self.inner.lock().unwrap();
+        let st = &g.state;
+        let has = |p: &str, h: &str| st.annotations.get(p).is_some_and(|m| m.contains_key(h));
+        if !has(&link.from_paper, &link.from_highlight) || !has(&link.to_paper, &link.to_highlight) {
+            return Err(CoreError::NotFound("a highlight of the link isn't in the library any more".into()));
+        }
+        let now: Vec<&FindingLink> = st.links.values().filter(|l| same_pair(l, &link.from_highlight, &link.to_highlight)).collect();
+        let changed = || CoreError::Invalid("the link between these highlights changed meanwhile: look at it again".into());
+        match plan {
+            LinkPlan::New(_) if !now.is_empty() => return Err(changed()),
+            LinkPlan::Replace { before, .. } if now.len() != 1 || now[0] != before => return Err(changed()),
+            LinkPlan::Same(l) => return now.into_iter().find(|x| same_finding(x, l)).cloned().ok_or_else(changed),
+            _ => {}
+        }
+        let link = FindingLink { modified: now_ms(), ..link.clone() };
+        g.write(OpKind::LinkUpsert { link: link.clone() })?;
+        Ok(link)
     }
 }
 
@@ -276,6 +352,13 @@ mod tests {
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].relation_label, "Extended by");
         assert_eq!(phone.links_for(b.clone())[0].relation_label, "Extends");
+
+        // linking it again the same way writes nothing
+        let ops = || std::fs::read_to_string(root.join("ops/phone.jsonl")).unwrap().lines().filter(|l| l.contains("link_upsert")).count();
+        let n = ops();
+        assert_eq!(phone.add_link(b.clone(), a.clone(), LinkRelation::Extends, "builds on it".into()).unwrap(), l2);
+        assert_eq!(phone.add_link(b.clone(), a.clone(), LinkRelation::Extends, String::new()).unwrap().note, "builds on it");
+        assert_eq!(ops(), n);
 
         let l3 = mac.update_link(l.id.clone(), LinkRelation::Agrees, "same cohort".into()).unwrap();
         assert_eq!(l3.relation, LinkRelation::Agrees);

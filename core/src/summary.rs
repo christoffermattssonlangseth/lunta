@@ -186,6 +186,9 @@ impl Library {
     /// `ON_DEVICE_BUDGET` for the model on this device).
     pub fn summary_prompt(&self, paper: String, focus: String, about_me: String, max_chars: u32) -> Result<ModelPrompt> {
         let p = self.paper(paper.clone()).ok_or(CoreError::NotFound(paper.clone()))?;
+        if p.keep_from_ai {
+            return Err(crate::kept_from_ai_error());
+        }
         if self.file_path(paper.clone(), FileKind::Epub).is_none() {
             return Err(CoreError::NotFound("the paper's reading view isn't on this device".into()));
         }

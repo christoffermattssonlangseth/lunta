@@ -10,6 +10,29 @@ pub struct ImportEntry {
     pub files: Vec<String>,
     pub tags: Vec<String>,
     pub note: String,
+    /// When it was added in the reference manager it came from (Unix ms; BibTeX `date-added`,
+    /// JabRef's `creationdate`), 0 when the export doesn't say.
+    #[uniffi(default = 0)]
+    pub added: i64,
+}
+
+/// A date added as reference managers write it, as Unix ms: "2019-03-14 10:21:33 +0000"
+/// (BibDesk, ReadCube Papers), "2021-03-04T10:22:33" (JabRef, taken as UTC), an ISO time with
+/// its offset, or a day ("2019-03-14", midnight UTC). None for anything else, or a time before
+/// 1970 or in the future.
+pub fn date_added_ms(s: &str) -> Option<i64> {
+    let s = s.trim();
+    let c = regex::Regex::new(r"^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2})(:\d{2}(?:\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})?)?$").unwrap().captures(s)?;
+    let iso = format!(
+        "{}T{}{}{}",
+        &c[1],
+        c.get(2).map_or("00:00", |m| m.as_str()),
+        c.get(3).map_or(":00", |m| m.as_str()),
+        c.get(4).map_or("Z", |m| m.as_str())
+    );
+    let ms = crate::foryou::time::parse_iso8601(&iso)?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(i64::MAX);
+    (ms >= 0 && ms <= now + 86_400_000).then_some(ms)
 }
 
 #[derive(uniffi::Record, Clone, Debug, Default)]
@@ -73,13 +96,19 @@ fn keywords_as_tags(entries: Vec<ImportEntry>, as_tags: bool) -> Vec<ImportEntry
 }
 
 /// One BibTeX entry as written: its type ("article"), key, fields (LaTeX turned into text) and
-/// its text in the file, from "@" to the closing brace.
+/// its text in the file, from "@" to the closing brace (for an entry that never closes, to the
+/// end of its text before the next entry).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RawBibEntry {
     pub kind: String,
     pub key: String,
     pub fields: Vec<(String, String)>,
     pub raw: String,
+    /// Read again with escaped braces (`\{`, `\}`) not counted, because counting them didn't
+    /// give a sensible end: its fields are split the same way.
+    escapes: bool,
+    /// `raw` has no closing bracket (the entry never closed; it ends before the next entry).
+    unclosed: bool,
 }
 
 impl RawBibEntry {
@@ -92,11 +121,12 @@ impl RawBibEntry {
     /// a @string macro or a `#` concatenation (`get` has those resolved).
     pub fn get_raw(&self, k: &str) -> Option<String> {
         let open = self.raw.find(['{', '('])?;
-        let body = &self.raw[open + 1..self.raw.len().saturating_sub(1).max(open + 1)];
-        let v = parse_field_values(body).into_iter().find(|(n, _)| n == k)?.1;
+        let end = if self.unclosed { self.raw.len() } else { self.raw.len().saturating_sub(1).max(open + 1) };
+        let body = &self.raw[open + 1..end];
+        let v = parse_field_values(body, self.escapes).into_iter().find(|(n, _)| n == k)?.1;
         let v = v.trim();
         let wrapped = (v.starts_with('{') && v.ends_with('}')) || (v.starts_with('"') && v.ends_with('"') && v.len() >= 2);
-        if wrapped && split_concat(v).len() == 1 {
+        if wrapped && split_concat(v, self.escapes).len() == 1 {
             Some(unwrap_raw(v))
         } else if !v.is_empty() && v.chars().all(|c| c.is_ascii_digit()) {
             Some(v.to_string())
@@ -107,8 +137,18 @@ impl RawBibEntry {
 }
 
 /// The entries of a .bib file (not @string, @comment or @preamble), with their keys.
+///
+/// An entry ends at its matching bracket, braces counted as BibTeX counts them (escaped ones
+/// too). Exports often have an abstract cut off mid-formula with an uneven number of escaped
+/// braces (`\{x, y}`): counted, that entry would run on through the entries after it, or end
+/// early and lose its later fields. So an end is accepted only when nothing but whitespace lies
+/// between it and the next line that starts an entry (`@word{` or `@word(`) or the end of the
+/// file; otherwise the entry is read again with escaped braces not counted, and if that doesn't
+/// fit either it ends before the next entry's line, so one damaged entry can't take others
+/// with it. Valid files are read as before.
 pub fn parse_bibtex_raw(text: &str) -> Vec<RawBibEntry> {
     let chars: Vec<char> = text.chars().collect();
+    let heads = entry_lines(&chars);
     let mut i = 0;
     let mut strings: Vec<(String, String)> = vec![];
     let mut out = vec![];
@@ -130,54 +170,135 @@ pub fn parse_bibtex_raw(text: &str) -> Vec<RawBibEntry> {
         if i >= chars.len() || (chars[i] != '{' && chars[i] != '(') {
             continue;
         }
-        let open = chars[i];
-        let close = if open == '{' { '}' } else { ')' };
         let body_start = i + 1;
-        // find the matching close bracket
-        let mut depth = 0i32;
-        let mut j = i;
-        let mut in_quote = false;
-        while j < chars.len() {
-            let c = chars[j];
-            if c == '"' && depth == 1 && (j == 0 || chars[j - 1] != '\\') {
-                in_quote = !in_quote;
-            } else if !in_quote && c == open {
-                depth += 1;
-            } else if !in_quote && c == close {
-                depth -= 1;
-                if depth == 0 {
-                    break;
+        // the next line that starts an entry, after this one's "@"
+        let next = heads.get(heads.partition_point(|&h| h <= at)).copied().unwrap_or(chars.len());
+        // whether an end at `j` is followed by whitespace only up to the next entry's line
+        let fits = |j: usize| {
+            let after = heads.get(heads.partition_point(|&h| h <= j)).copied().unwrap_or(chars.len());
+            chars[j + 1..after].iter().all(|c| c.is_whitespace())
+        };
+        let counted = entry_end(&chars, i, false);
+        let (end, escapes, unclosed) = match counted {
+            // as counted, and no other entry's line inside it
+            Some(j) if j < next && fits(j) => (j, false, false),
+            _ => match entry_end(&chars, i, true) {
+                Some(j) if j < next && fits(j) => (j, true, false),
+                // text that isn't an entry after it (a comment), or an extra unescaped brace: as before
+                _ if counted.is_some_and(|j| j < next) => (counted.unwrap(), false, false),
+                // another entry's line inside it, but it closes where an entry should: a value
+                // with a line starting "@word{" (not a damaged entry), as before
+                _ if counted.is_some_and(&fits) => (counted.unwrap(), false, false),
+                // damaged: it ends before the next entry's line
+                _ => {
+                    let mut e = next;
+                    while e > body_start && chars[e - 1].is_whitespace() {
+                        e -= 1;
+                    }
+                    (e, true, true)
                 }
-            } else if !in_quote && close == ')' && c == '{' {
-                depth += 1; // braces nest inside a (…)-delimited entry
-            } else if !in_quote && close == ')' && c == '}' {
-                depth -= 1;
-            }
-            j += 1;
-        }
-        let body: String = chars[body_start..j.min(chars.len())].iter().collect();
-        i = j + 1;
+            },
+        };
+        let body: String = chars[body_start..end.min(chars.len()).max(body_start)].iter().collect();
+        let raw_end = if unclosed { end } else { (end + 1).min(chars.len()) };
+        i = raw_end.max(at + 1);
         match kind.as_str() {
             "comment" | "preamble" => continue,
             "string" => {
                 if let Some((k, v)) = body.split_once('=') {
-                    strings.push((k.trim().to_lowercase(), unwrap_value(v.trim(), &strings)));
+                    strings.push((k.trim().to_lowercase(), unwrap_value(v.trim(), &strings, escapes)));
                 }
                 continue;
             }
             _ => {}
         }
-        let fields = parse_fields(&body, &strings);
+        let fields = parse_fields(&body, &strings, escapes);
         let key = body.split(',').next().unwrap_or("").trim().to_string();
-        let raw: String = chars[at..(j + 1).min(chars.len())].iter().collect();
-        out.push(RawBibEntry { kind, key, fields, raw });
+        let raw: String = chars[at..raw_end].iter().collect();
+        out.push(RawBibEntry { kind, key, fields, raw, escapes, unclosed });
     }
     out
 }
 
+/// Where the lines that start an entry (`@word{` or `@word(`, after any spaces) start.
+fn entry_lines(chars: &[char]) -> Vec<usize> {
+    let mut out = vec![];
+    let mut line = 0;
+    while line < chars.len() {
+        let mut k = line;
+        while k < chars.len() && (chars[k] == ' ' || chars[k] == '\t') {
+            k += 1;
+        }
+        if k < chars.len() && chars[k] == '@' {
+            let mut w = k + 1;
+            while w < chars.len() && chars[w].is_ascii_alphabetic() {
+                w += 1;
+            }
+            let word = w > k + 1;
+            while w < chars.len() && (chars[w] == ' ' || chars[w] == '\t') {
+                w += 1;
+            }
+            if word && w < chars.len() && (chars[w] == '{' || chars[w] == '(') {
+                out.push(line);
+            }
+        }
+        match chars[line..].iter().position(|c| *c == '\n') {
+            Some(n) => line += n + 1,
+            None => break,
+        }
+    }
+    out
+}
+
+/// The entry's matching close bracket, from its open bracket at `i`; None if it never closes.
+/// `escapes`: the character after a backslash is skipped, so `\{` and `\}` aren't counted.
+fn entry_end(chars: &[char], i: usize, escapes: bool) -> Option<usize> {
+    let open = chars[i];
+    let close = if open == '{' { '}' } else { ')' };
+    let mut depth = 0i32;
+    let mut j = i;
+    let mut in_quote = false;
+    while j < chars.len() {
+        let c = chars[j];
+        if escapes && c == '\\' {
+            j += 2;
+            continue;
+        }
+        if c == '"' && depth == 1 && (j == 0 || chars[j - 1] != '\\') {
+            in_quote = !in_quote;
+        } else if !in_quote && c == open {
+            depth += 1;
+        } else if !in_quote && c == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(j);
+            }
+        } else if !in_quote && close == ')' && c == '{' {
+            depth += 1; // braces nest inside a (…)-delimited entry
+        } else if !in_quote && close == ')' && c == '}' {
+            depth -= 1;
+        }
+        j += 1;
+    }
+    None
+}
+
+/// How many entries (not @string, @comment or @preamble) a .bib file has by its lines that start
+/// one (`@article{`), to compare with the entries read.
+pub fn bibtex_entry_lines(text: &str) -> usize {
+    let chars: Vec<char> = text.chars().collect();
+    entry_lines(&chars)
+        .into_iter()
+        .filter(|&l| {
+            let kind: String = chars[l..].iter().skip_while(|c| **c == ' ' || **c == '\t').skip(1).take_while(|c| c.is_ascii_alphabetic()).collect();
+            !matches!(kind.to_lowercase().as_str(), "comment" | "preamble" | "string")
+        })
+        .count()
+}
+
 /// Splits `key, name = value, name = {value}, …` into (name, value) pairs.
-fn parse_fields(body: &str, strings: &[(String, String)]) -> Vec<(String, String)> {
-    parse_field_values(body)
+fn parse_fields(body: &str, strings: &[(String, String)], escapes: bool) -> Vec<(String, String)> {
+    parse_field_values(body, escapes)
         .into_iter()
         .map(|(name, raw)| {
             if is_file_field(&name) {
@@ -186,14 +307,15 @@ fn parse_fields(body: &str, strings: &[(String, String)]) -> Vec<(String, String
                 let v = unwrap_raw(raw.trim());
                 (name, v)
             } else {
-                (name, unwrap_value(raw.trim(), strings))
+                (name, unwrap_value(raw.trim(), strings, escapes))
             }
         })
         .collect()
 }
 
-/// (name, value as written) pairs of an entry's body.
-fn parse_field_values(body: &str) -> Vec<(String, String)> {
+/// (name, value as written) pairs of an entry's body. `escapes`: `\{` and `\}` aren't counted
+/// as braces (an entry that only made sense read that way).
+fn parse_field_values(body: &str, escapes: bool) -> Vec<(String, String)> {
     let chars: Vec<char> = body.chars().collect();
     // skip the cite key
     let mut i = chars.iter().position(|c| *c == ',').map(|p| p + 1).unwrap_or(chars.len());
@@ -217,6 +339,10 @@ fn parse_field_values(body: &str) -> Vec<(String, String)> {
         let mut in_quote = false;
         while i < chars.len() {
             let c = chars[i];
+            if escapes && c == '\\' {
+                i += 2;
+                continue;
+            }
             if c == '{' {
                 depth += 1;
             } else if c == '}' {
@@ -228,7 +354,7 @@ fn parse_field_values(body: &str) -> Vec<(String, String)> {
             }
             i += 1;
         }
-        let raw: String = chars[vs..i].iter().collect();
+        let raw: String = chars[vs..i.min(chars.len())].iter().collect();
         if !name.is_empty() {
             out.push((name, raw));
         }
@@ -252,9 +378,9 @@ fn unwrap_raw(v: &str) -> String {
 }
 
 /// Resolves `{…}`, `"…"`, numbers, @string macros and `#` concatenation, then cleans LaTeX.
-fn unwrap_value(v: &str, strings: &[(String, String)]) -> String {
+fn unwrap_value(v: &str, strings: &[(String, String)], escapes: bool) -> String {
     let mut parts = vec![];
-    for piece in split_concat(v) {
+    for piece in split_concat(v, escapes) {
         let p = piece.trim();
         if (p.starts_with('{') && p.ends_with('}')) || (p.starts_with('"') && p.ends_with('"') && p.len() >= 2) {
             parts.push(p[1..p.len() - 1].to_string());
@@ -267,12 +393,20 @@ fn unwrap_value(v: &str, strings: &[(String, String)]) -> String {
     delatex(&parts.join(""))
 }
 
-fn split_concat(v: &str) -> Vec<String> {
+fn split_concat(v: &str, escapes: bool) -> Vec<String> {
     let mut out = vec![];
     let mut depth = 0;
     let mut in_quote = false;
     let mut cur = String::new();
-    for c in v.chars() {
+    let mut chars = v.chars();
+    while let Some(c) = chars.next() {
+        if escapes && c == '\\' {
+            cur.push(c);
+            if let Some(n) = chars.next() {
+                cur.push(n);
+            }
+            continue;
+        }
         match c {
             '{' => depth += 1,
             '}' => depth -= 1,
@@ -540,7 +674,8 @@ pub(crate) fn entry_from_bib(kind: &str, f: &[(String, String)]) -> ImportEntry 
     }
     // annote and note both kept, a blank line between them
     let note = [get("annote"), note].into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
-    ImportEntry { meta, files, tags, note }
+    let added = ["date-added", "dateadded", "creationdate"].iter().find_map(|k| date_added_ms(&get(k))).unwrap_or(0);
+    ImportEntry { meta, files, tags, note, added }
 }
 
 fn split_bib_authors(s: &str) -> Vec<String> {
@@ -827,15 +962,102 @@ fn entry_from_ris(f: &[(String, String)]) -> ImportEntry {
         files,
         tags: vec![],
         note: get(&["N1"]),
+        added: 0,
     }
+}
+
+/// Whether an export is RIS (else BibTeX), as `parse_any` tells them apart.
+pub fn is_ris(text: &str) -> bool {
+    let t = text.trim_start_matches('\u{feff}').trim_start();
+    t.starts_with("TY  -") || t.contains("\nTY  -")
 }
 
 /// Parses an export file, picking the format from its content.
 pub fn parse_any(text: &str) -> Vec<ImportEntry> {
     let t = text.trim_start_matches('\u{feff}').trim_start();
-    if t.starts_with("TY  -") || t.contains("\nTY  -") {
+    if is_ris(t) {
         parse_ris(t)
     } else {
         parse_bibtex(t)
+    }
+}
+
+#[cfg(test)]
+mod escaped_brace_tests {
+    use super::*;
+
+    fn titles(bib: &str) -> Vec<String> {
+        parse_bibtex_raw(bib).iter().map(|e| e.get("title")).collect()
+    }
+
+    #[test]
+    fn an_extra_escaped_open_brace_does_not_take_the_next_entries() {
+        // the issue's example: `a` used to swallow `b` and `c`
+        let bib = "@article{a, title = {First paper title}, abstract = {A set \\{x, y}}\n\n@article{b, title = {Second paper title}}\n\n@article{c, title = {Third paper title}}\n";
+        let e = parse_bibtex_raw(bib);
+        assert_eq!(e.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(), vec!["a", "b", "c"]);
+        assert_eq!(titles(bib), vec!["First paper title", "Second paper title", "Third paper title"]);
+        assert!(e[0].get("abstract").starts_with("A set"), "{:?}", e[0].get("abstract"));
+        assert_eq!(e[0].raw, "@article{a, title = {First paper title}, abstract = {A set \\{x, y}}");
+        assert_eq!(e[0].get_raw("title").as_deref(), Some("First paper title"));
+        assert_eq!(bibtex_entry_lines(bib), 3);
+        assert_eq!(parse_bibtex(bib).len(), 3);
+    }
+
+    #[test]
+    fn an_extra_escaped_close_brace_keeps_the_later_fields() {
+        let bib = "@article{a,\n  abstract = {The set x, y\\}},\n  title = {Kept title},\n  year = {2020}\n}\n@article{b,\n  title = {Next}\n}\n";
+        let e = parse_bibtex_raw(bib);
+        assert_eq!(e.len(), 2);
+        assert_eq!(e[0].get("title"), "Kept title");
+        assert_eq!(e[0].get("year"), "2020");
+        assert_eq!(e[0].get_raw("title").as_deref(), Some("Kept title"));
+        assert_eq!(e[1].get("title"), "Next");
+    }
+
+    #[test]
+    fn an_entry_that_never_closes_ends_before_the_next() {
+        let bib = "@article{a,\n  title = {Unfinished},\n  abstract = {cut off here\n\n@article{b,\n  title = {Still read}\n}\n";
+        let e = parse_bibtex_raw(bib);
+        assert_eq!(e.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(), vec!["a", "b"]);
+        assert_eq!(e[0].get("title"), "Unfinished");
+        assert_eq!(e[0].raw, "@article{a,\n  title = {Unfinished},\n  abstract = {cut off here");
+        assert_eq!(e[0].get_raw("title").as_deref(), Some("Unfinished"));
+        assert_eq!(e[1].get("title"), "Still read");
+        // an unescaped extra brace the same way
+        let bib = "@article{a, title = {T}, note = {x {y}\n@article{b, title = {B}}\n";
+        assert_eq!(titles(bib), vec!["T", "B"]);
+    }
+
+    #[test]
+    fn valid_files_read_as_before() {
+        // nested braces, escaped braces that balance, a (…) entry, @string and #, a comment
+        // between entries, two entries on one line, and a value with a line starting "@word{"
+        let bib = r#"@string{jn = "Journal of Tests"}
+% exported by hand
+@article{a,
+  title = {{The {DNA} of {\"o}ld} models \{x\}},
+  journal = jn # { Letters},
+  abstract = {Sets \{a, b\} and {nested {deep}} text}
+}
+not an entry, just text
+@book(b, title = {Round (brackets)}, year = 2001)
+@misc{c, title={C}} @misc{d, title={D}}
+@misc{e, title = {E}, note = {see
+@misc{f, title = {inside}}
+}}
+@comment{jabref-meta: databaseType:bibtex;}
+"#;
+        let e = parse_bibtex_raw(bib);
+        assert_eq!(e.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(), vec!["a", "b", "c", "d", "e"]);
+        assert!(e.iter().all(|e| !e.escapes && !e.unclosed));
+        assert_eq!(e[0].get("journal"), "Journal of Tests Letters");
+        assert_eq!(e[0].get_raw("title").as_deref(), Some(r#"{The {DNA} of {\"o}ld} models \{x\}"#));
+        assert_eq!(e[0].get_raw("abstract").as_deref(), Some(r"Sets \{a, b\} and {nested {deep}} text"));
+        assert_eq!(e[1].get("title"), "Round (brackets)");
+        assert_eq!(e[1].get("year"), "2001");
+        assert_eq!(e[3].raw, "@misc{d, title={D}}");
+        assert!(e[4].get("note").contains("inside"));
+        assert_eq!(bibtex_entry_lines(bib), 5);
     }
 }

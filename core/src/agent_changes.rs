@@ -14,6 +14,7 @@
 //! as it is after the newer changes were undone, so undoing a whole run in which the agent changed
 //! one thing twice puts back what was there before the run.
 
+use crate::links::{link_relation_label, FindingLink};
 use crate::model::*;
 use crate::store::{Op, OpKind, State};
 use crate::Library;
@@ -50,7 +51,7 @@ pub struct AgentChange {
     /// What kind of change: "added" (a paper), "details", "tag", "folder" (a paper put in one or
     /// taken out), "mark" (read, starred, Must Read), "note" (highlights and notes), "deleted"
     /// (Recently Deleted, put back, deleted for good), "folders" (a folder made, renamed, moved,
-    /// deleted).
+    /// deleted), "link" (a link between two findings made, changed or deleted).
     pub kind: String,
     /// What it did, in a sentence: "Added the tag “review” to “…”".
     pub summary: String,
@@ -101,6 +102,10 @@ enum Before {
     Folder(Option<(String, Option<String>)>),
     /// A deleted folder and the papers that were in it.
     DeletedFolder(String, Option<String>, Vec<String>),
+    /// The link that was there before (the whole of it), or none.
+    Link(Option<FindingLink>),
+    /// The date added before (Unix ms).
+    Added(i64),
     Nothing,
 }
 
@@ -111,7 +116,7 @@ struct Entry {
     before: Before,
 }
 
-fn is_agent(device: &str) -> bool {
+pub(crate) fn is_agent(device: &str) -> bool {
     device.starts_with("agent-")
 }
 
@@ -195,8 +200,49 @@ fn before_of(st: &State, op: &Op) -> Option<Before> {
             paper(id)?;
             Before::Nothing
         }
+        OpKind::LinkUpsert { link } => {
+            let old = st.links.get(&link.id).cloned();
+            if old.as_ref().is_some_and(|o| same_link(o, link)) {
+                return None;
+            }
+            Before::Link(old)
+        }
+        OpKind::LinkDelete { id } => Before::Link(Some(st.links.get(id)?.clone())),
+        OpKind::SetAdded { paper: id, added } => {
+            let was = paper(id)?.date_added();
+            if was == *added {
+                return None;
+            }
+            Before::Added(was)
+        }
         _ => return None,
     })
+}
+
+/// The same link, whenever it was saved: the same highlights, in the same papers and direction,
+/// relation and note.
+fn same_link(a: &FindingLink, b: &FindingLink) -> bool {
+    FindingLink { modified: 0, created: 0, ..a.clone() } == FindingLink { modified: 0, created: 0, ..b.clone() }
+}
+
+/// "“lactate rose threefold” (Smith 2021) disagrees with “no change in lactate” (Lee 2021) — different assays"
+fn link_text(l: &FindingLink, st: &State) -> String {
+    let quote = |p: &str, h: &str| {
+        now_ann(st, p, h).map(|a| format!("“{}”", short(if a.quote.trim().is_empty() { &a.note } else { &a.quote }, 60))).unwrap_or_else(|| "a highlight".into())
+    };
+    let paper = |p: &str| now_paper(st, p).map(|x| format!(" ({})", crate::outline::author_year(&x.meta))).unwrap_or_default();
+    let mut s = format!(
+        "{}{} {} {}{}",
+        quote(&l.from_paper, &l.from_highlight),
+        paper(&l.from_paper),
+        link_relation_label(l.relation, true).to_lowercase(),
+        quote(&l.to_paper, &l.to_highlight),
+        paper(&l.to_paper)
+    );
+    if !l.note.trim().is_empty() {
+        s.push_str(&format!(" — {}", short(&l.note, 120)));
+    }
+    s
 }
 
 fn flag(before: bool, after: bool) -> Option<Before> {
@@ -204,7 +250,7 @@ fn flag(before: bool, after: bool) -> Option<Before> {
 }
 
 /// The same highlight or note, whenever it was saved.
-fn same_annotation(a: &Annotation, b: &Annotation) -> bool {
+pub(crate) fn same_annotation(a: &Annotation, b: &Annotation) -> bool {
     Annotation { modified: 0, ..a.clone() } == Annotation { modified: 0, ..b.clone() }
 }
 
@@ -234,7 +280,7 @@ const FIELDS: [&str; 19] = [
     "abstract_text", "keywords", "license", "work_type", "series", "accessed",
 ];
 
-fn field_label(k: &str) -> &str {
+pub(crate) fn field_label(k: &str) -> &str {
     match k {
         "title" => "Title",
         "authors" => "Authors",
@@ -259,7 +305,7 @@ fn field_label(k: &str) -> &str {
     }
 }
 
-fn short(s: &str, n: usize) -> String {
+pub(crate) fn short(s: &str, n: usize) -> String {
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if s.chars().count() <= n {
         s
@@ -268,7 +314,7 @@ fn short(s: &str, n: usize) -> String {
     }
 }
 
-fn value_text(v: &serde_json::Value) -> String {
+pub(crate) fn value_text(v: &serde_json::Value) -> String {
     match v {
         serde_json::Value::String(s) => short(s, 120),
         serde_json::Value::Array(a) => short(&a.iter().map(value_text).collect::<Vec<_>>().join("; "), 120),
@@ -321,9 +367,19 @@ fn paper_of_op(op: &Op) -> Option<&str> {
         | OpKind::Member { paper, .. }
         | OpKind::SetTrashed { paper, .. }
         | OpKind::AnnotationDelete { paper, .. }
+        | OpKind::SetAdded { paper, .. }
         | OpKind::DeletePaper { paper, .. } => paper,
         OpKind::AnnotationUpsert { annotation } => &annotation.paper_id,
+        OpKind::LinkUpsert { link } => &link.from_paper,
         _ => return None,
+    })
+}
+
+/// The paper a change is on: its op's, or for a link deleted, the paper the link was from.
+fn paper_of(e: &Entry) -> Option<&str> {
+    paper_of_op(&e.op).or(match &e.before {
+        Before::Link(Some(l)) => Some(l.from_paper.as_str()),
+        _ => None,
     })
 }
 
@@ -383,6 +439,15 @@ fn describe(e: &Entry, st: &State, title: &str, folders: &BTreeMap<String, Strin
         },
         (OpKind::AnnotationDelete { .. }, Before::Ann(Some(o))) => (format!("Deleted a {} on {t}", ann_kind(o)), ann_text(o), String::new()),
         (OpKind::DeletePaper { .. }, _) => (format!("Deleted {t} for good"), "In the library".into(), String::new()),
+        (OpKind::LinkUpsert { link }, Before::Link(old)) => match old {
+            None => (format!("Linked a finding in {t} to another"), String::new(), link_text(link, st)),
+            Some(o) => (format!("Changed a link of a finding in {t}"), link_text(o, st), link_text(link, st)),
+        },
+        (OpKind::LinkDelete { .. }, Before::Link(Some(o))) => (format!("Deleted a link of a finding in {t}"), link_text(o, st), String::new()),
+        (OpKind::SetAdded { added, .. }, Before::Added(was)) => {
+            let day = |ms: i64| format!("Date added: {}", crate::foryou::time::utc_date(ms));
+            (format!("Changed the date added of {t}"), day(*was), day(*added))
+        }
         _ => (String::new(), String::new(), String::new()),
     }
 }
@@ -507,9 +572,54 @@ fn undo_ops(e: &Entry, st: &State) -> std::result::Result<Vec<OpKind>, String> {
             }
             Ok(vec![OpKind::AnnotationUpsert { annotation: Annotation { modified: now_ms(), ..o.clone() } }])
         }
+        (OpKind::LinkUpsert { link }, Before::Link(old)) => {
+            // only while the link is as the agent left it: a link the user changed since (or that
+            // merging duplicates moved to other highlights) is theirs now
+            match st.links.get(&link.id) {
+                Some(cur) if same_link(cur, link) => {}
+                _ => return Err(CHANGED.into()),
+            }
+            Ok(vec![match old {
+                None => OpKind::LinkDelete { id: link.id.clone() },
+                Some(o) => {
+                    link_ends_there(st, o)?;
+                    OpKind::LinkUpsert { link: FindingLink { modified: now_ms(), ..o.clone() } }
+                }
+            }])
+        }
+        (OpKind::LinkDelete { id }, Before::Link(Some(o))) => {
+            // not when the two have been linked again since, under this id or another
+            let pair = |l: &FindingLink| {
+                (l.from_highlight == o.from_highlight && l.to_highlight == o.to_highlight) || (l.from_highlight == o.to_highlight && l.to_highlight == o.from_highlight)
+            };
+            if st.links.contains_key(id) || st.links.values().any(pair) {
+                return Err(CHANGED.into());
+            }
+            link_ends_there(st, o)?;
+            Ok(vec![OpKind::LinkUpsert { link: FindingLink { modified: now_ms(), ..o.clone() } }])
+        }
+        (OpKind::SetAdded { paper, added }, Before::Added(was)) => {
+            if paper_now(paper)?.date_added() != *added {
+                return Err("Its date added changed since".into());
+            }
+            Ok(vec![OpKind::SetAdded { paper: paper.clone(), added: *was }])
+        }
         (OpKind::DeletePaper { .. }, _) => Err("Deleted for good: it can't be undone".into()),
         _ => Err("It can't be undone".into()),
     }
+}
+
+/// Both highlights of a link to put back are still there (in the library or Recently Deleted).
+fn link_ends_there(st: &State, l: &FindingLink) -> std::result::Result<(), String> {
+    for (p, h) in [(&l.from_paper, &l.from_highlight), (&l.to_paper, &l.to_highlight)] {
+        if now_paper(st, p).is_none() {
+            return Err(if st.deleted.contains(p.as_str()) { "A paper of the link has been deleted".into() } else { "A paper of the link isn't in the library".into() });
+        }
+        if now_ann(st, p, h).is_none() {
+            return Err("A highlight of the link has been deleted".into());
+        }
+    }
+    Ok(())
 }
 
 /// Changes one agent made close together (`gap` ms or less apart) are one run: runs newest
@@ -537,12 +647,13 @@ pub fn group_runs(mut changes: Vec<AgentChange>, gap: i64) -> Vec<AgentRun> {
 fn kind_of(op: &OpKind) -> &'static str {
     match op {
         OpKind::AddPaper { .. } => "added",
-        OpKind::SetMeta { .. } => "details",
+        OpKind::SetMeta { .. } | OpKind::SetAdded { .. } => "details",
         OpKind::Tag { .. } => "tag",
         OpKind::Member { .. } => "folder",
         OpKind::SetRead { .. } | OpKind::SetStarred { .. } | OpKind::SetMustRead { .. } => "mark",
         OpKind::AnnotationUpsert { .. } | OpKind::AnnotationDelete { .. } => "note",
         OpKind::SetTrashed { .. } | OpKind::DeletePaper { .. } => "deleted",
+        OpKind::LinkUpsert { .. } | OpKind::LinkDelete { .. } => "link",
         _ => "folders",
     }
 }
@@ -567,6 +678,10 @@ fn run_summary(changes: &[AgentChange]) -> String {
     let n = changes.iter().filter(|c| c.kind == "note").count();
     if n > 0 {
         parts.push(if n == 1 { "1 note or highlight".to_string() } else { format!("{n} notes or highlights") });
+    }
+    let n = changes.iter().filter(|c| c.kind == "link").count();
+    if n > 0 {
+        parts.push(format!("{n} link{}", if n == 1 { "" } else { "s" }));
     }
     let n = changes.iter().filter(|c| c.kind == "folders").count();
     if n > 0 {
@@ -601,7 +716,7 @@ impl Library {
         let list = entries
             .iter()
             .map(|e| {
-                let paper_id = paper_of_op(&e.op).unwrap_or("").to_string();
+                let paper_id = paper_of(e).unwrap_or("").to_string();
                 let title = now_paper(st, &paper_id).map(|p| p.meta.title.clone()).filter(|t| !t.is_empty()).or_else(|| titles.get(&paper_id).cloned()).unwrap_or_else(|| {
                     if paper_id.is_empty() {
                         String::new()
@@ -921,6 +1036,195 @@ mod tests {
         let now = mac.annotations(p.id.clone());
         assert_eq!(now.len(), 1);
         assert_eq!(now[0].note, "mine");
+    }
+
+    fn hl(lib: &Library, paper: &str, quote: &str) -> String {
+        lib.save_annotation(Annotation {
+            id: String::new(), paper_id: paper.into(), kind: AnnotationKind::Highlight, color: "yellow".into(), location: "epub".into(),
+            position: "{}".into(), quote: quote.into(), prefix: String::new(), suffix: String::new(), note: String::new(),
+            created: 0, modified: 0, spans: String::new(),
+        })
+        .unwrap()
+        .id
+    }
+
+    /// Two papers with a highlight each, and a third highlight; the user's link between the first two.
+    fn linked(root: &std::path::Path) -> (Arc<Library>, [String; 2], [String; 3], crate::links::FindingLink) {
+        use crate::links::LinkRelation;
+        let mac = open(root, "mac");
+        let p = mac.add_paper(meta("Lactate rises"), None, None, None).unwrap().id;
+        let q = mac.add_paper(meta("Lactate does not rise"), None, None, None).unwrap().id;
+        let (a, b, c) = (hl(&mac, &p, "lactate rose threefold"), hl(&mac, &q, "no change in lactate"), hl(&mac, &q, "lactate unchanged at 24 h"));
+        let l = mac.add_link(a.clone(), b.clone(), LinkRelation::Disagrees, "different assays".into()).unwrap();
+        pause();
+        (mac, [p, q], [a, b, c], l)
+    }
+
+    fn link_ops(root: &std::path::Path, device: &str) -> usize {
+        std::fs::read_to_string(root.join(format!("ops/{device}.jsonl"))).unwrap_or_default().lines().filter(|l| l.contains("\"op\":\"link_")).count()
+    }
+
+    #[test]
+    fn an_agent_link_the_same_as_there_writes_nothing_and_a_replacement_is_planned() {
+        use crate::links::{LinkPlan, LinkRelation};
+        let root = tmp();
+        let (_mac, _, [a, b, c], mine) = linked(&root);
+        let agent = open(&root, "agent-1");
+        // the same, either way round, with or without its note
+        for (x, y, note) in [(&a, &b, "different assays"), (&b, &a, ""), (&a, &b, " different assays ")] {
+            let plan = agent.plan_link(x.clone(), y.clone(), LinkRelation::Disagrees, note.into()).unwrap();
+            assert_eq!(plan, LinkPlan::Same(mine.clone()));
+            assert_eq!(agent.apply_link_plan(&plan).unwrap(), mine);
+            assert_eq!(agent.add_link(x.clone(), y.clone(), LinkRelation::Disagrees, note.into()).unwrap(), mine);
+        }
+        assert_eq!(link_ops(&root, "agent-1"), 0);
+        assert!(all(&agent).is_empty());
+        // another relation, note or (for extends) direction: a replacement, old and new
+        for (x, y, r, note) in [(&a, &b, LinkRelation::Agrees, ""), (&a, &b, LinkRelation::Disagrees, "agent's reason"), (&a, &b, LinkRelation::Extends, "")] {
+            match agent.plan_link(x.clone(), y.clone(), r, note.into()).unwrap() {
+                LinkPlan::Replace { before, after } => {
+                    assert_eq!(before, mine);
+                    assert_eq!((after.id.as_str(), after.relation, after.created), (mine.id.as_str(), r, mine.created));
+                    assert_eq!(after.note, if note.is_empty() { "different assays" } else { note });
+                }
+                p => panic!("{p:?}"),
+            }
+        }
+        let e = agent.plan_link(b.clone(), a.clone(), LinkRelation::Extends, String::new()).unwrap();
+        assert!(matches!(e, LinkPlan::Replace { .. }));
+        assert!(matches!(agent.plan_link(a.clone(), c.clone(), LinkRelation::Agrees, String::new()).unwrap(), LinkPlan::New(_)));
+        assert_eq!(link_ops(&root, "agent-1"), 0, "planning writes nothing");
+    }
+
+    #[test]
+    fn a_plan_is_written_only_while_the_library_is_as_planned() {
+        use crate::links::{LinkPlan, LinkRelation};
+        let root = tmp();
+        let (mac, [_, q], [a, b, c], _) = linked(&root);
+        let agent = open(&root, "agent-1");
+        let replace = agent.plan_link(a.clone(), b.clone(), LinkRelation::Agrees, String::new()).unwrap();
+        let new = agent.plan_link(a.clone(), c.clone(), LinkRelation::Agrees, String::new()).unwrap();
+        assert!(matches!(new, LinkPlan::New(_)));
+        // meanwhile the user changes their link, and links the other pair themselves
+        mac.update_link(replace.link().id.clone(), LinkRelation::Extends, "mine".into()).unwrap();
+        mac.add_link(c.clone(), a.clone(), LinkRelation::Extends, String::new()).unwrap();
+        agent.refresh().unwrap();
+        assert!(agent.apply_link_plan(&replace).unwrap_err().to_string().contains("changed meanwhile"));
+        assert!(agent.apply_link_plan(&new).unwrap_err().to_string().contains("changed meanwhile"));
+        // a highlight deleted since the plan
+        let d = hl(&mac, &q, "lactate at 48 h");
+        agent.refresh().unwrap();
+        let plan = agent.plan_link(a.clone(), d.clone(), LinkRelation::Agrees, String::new()).unwrap();
+        mac.delete_annotation(q.clone(), d).unwrap();
+        agent.refresh().unwrap();
+        assert!(agent.apply_link_plan(&plan).is_err());
+        assert_eq!(link_ops(&root, "agent-1"), 0);
+        mac.refresh().unwrap();
+        assert_eq!(mac.links_for(b.clone())[0].link.note, "mine");
+    }
+
+    #[test]
+    fn undoing_an_agent_link_puts_back_the_link_that_was_there() {
+        use crate::links::LinkRelation;
+        let root = tmp();
+        let (mac, _, [a, b, c], mine) = linked(&root);
+        let agent = open(&root, "agent-1");
+        // the user approved the replacement (written as planned), and the agent made a new link
+        let plan = agent.plan_link(b.clone(), a.clone(), LinkRelation::Extends, "the agent's reason".into()).unwrap();
+        agent.apply_link_plan(&plan).unwrap();
+        agent.add_link(a.clone(), c.clone(), LinkRelation::Agrees, String::new()).unwrap();
+        mac.refresh().unwrap();
+        let changes = all(&mac);
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        assert!(changes.iter().all(|c| c.kind == "link" && c.state == AgentChangeState::CanUndo));
+        assert_eq!(changes[0].summary, "Changed a link of a finding in “Lactate does not rise”");
+        assert_eq!(changes[0].before, "“lactate rose threefold” (Lovelace 2020) disagrees with “no change in lactate” (Lovelace 2020) — different assays");
+        assert!(changes[0].after.contains("extends") && changes[0].after.contains("the agent's reason"), "{}", changes[0].after);
+        assert_eq!(changes[1].summary, "Linked a finding in “Lactate rises” to another");
+        assert_eq!(mac.agent_changes(0).unwrap()[0].summary, "2 links");
+
+        let run = mac.agent_changes(0).unwrap().remove(0);
+        let res = mac.undo_agent_run(run.id).unwrap();
+        assert_eq!(res.undone.len(), 2, "{res:?}");
+        let links = mac.all_links();
+        assert_eq!(links.len(), 1, "the agent's new link is gone");
+        let back = &links[0].link;
+        assert_eq!(
+            (&back.id, &back.from_highlight, &back.to_highlight, back.relation, &back.note, back.created),
+            (&mine.id, &mine.from_highlight, &mine.to_highlight, mine.relation, &mine.note, mine.created),
+            "the user's link, whole, direction and all"
+        );
+        assert!(all(&mac).iter().all(|c| c.state == AgentChangeState::Undone));
+        let phone = open(&root, "phone");
+        assert_eq!(phone.links_for(a.clone())[0].link.note, "different assays");
+    }
+
+    #[test]
+    fn undo_leaves_a_link_the_user_changed_since() {
+        use crate::links::LinkRelation;
+        let root = tmp();
+        let (mac, _, [a, b, _], mine) = linked(&root);
+        let agent = open(&root, "agent-1");
+        let plan = agent.plan_link(a.clone(), b.clone(), LinkRelation::Agrees, "same cohort".into()).unwrap();
+        agent.apply_link_plan(&plan).unwrap();
+        mac.refresh().unwrap();
+        pause();
+        mac.update_link(mine.id.clone(), LinkRelation::Agrees, "same cohort, I checked".into()).unwrap();
+        let c = all(&mac).remove(0);
+        assert_eq!(c.state, AgentChangeState::ChangedSince);
+        let res = mac.undo_agent_changes(vec![c.id]).unwrap();
+        assert!(res.undone.is_empty());
+        assert_eq!(res.skipped[0].reason, "It has changed since");
+        assert_eq!(mac.links_for(a)[0].link.note, "same cohort, I checked");
+    }
+
+    #[test]
+    fn undo_of_a_link_with_a_highlight_deleted() {
+        use crate::links::LinkRelation;
+        let root = tmp();
+        let (mac, [_, q], [a, b, c], mine) = linked(&root);
+        let agent = open(&root, "agent-1");
+        let plan = agent.plan_link(a.clone(), b.clone(), LinkRelation::Agrees, String::new()).unwrap();
+        agent.apply_link_plan(&plan).unwrap();
+        agent.add_link(a.clone(), c.clone(), LinkRelation::Agrees, String::new()).unwrap();
+        mac.refresh().unwrap();
+        pause();
+        mac.delete_annotation(q.clone(), b.clone()).unwrap();
+        mac.delete_annotation(q.clone(), c.clone()).unwrap();
+        // the replaced link can't be put back without its highlight; the new one is still taken away
+        let changes = all(&mac);
+        assert_eq!(changes[0].state, AgentChangeState::ChangedSince);
+        assert_eq!(changes[1].state, AgentChangeState::CanUndo);
+        let res = mac.undo_agent_changes(changes.iter().map(|c| c.id.clone()).collect()).unwrap();
+        assert_eq!(res.undone, vec![changes[1].id.clone()]);
+        assert_eq!(res.skipped[0].reason, "A highlight of the link has been deleted");
+        let st_links: Vec<_> = { let g = mac.inner.lock().unwrap(); g.state.links.values().cloned().collect() };
+        assert_eq!(st_links.len(), 1);
+        assert_eq!(st_links[0].relation, LinkRelation::Agrees, "left as the agent wrote it");
+        assert_eq!(st_links[0].id, mine.id);
+    }
+
+    #[test]
+    fn undoing_a_link_an_agent_deleted() {
+        use crate::links::LinkRelation;
+        let root = tmp();
+        let (mac, _, [a, b, _], mine) = linked(&root);
+        let agent = open(&root, "agent-1");
+        agent.delete_link(mine.id.clone()).unwrap();
+        mac.refresh().unwrap();
+        let c = all(&mac).remove(0);
+        assert_eq!(c.summary, "Deleted a link of a finding in “Lactate rises”");
+        assert!(c.before.contains("different assays"));
+        assert_eq!(mac.undo_agent_changes(vec![c.id.clone()]).unwrap().undone, vec![c.id]);
+        assert_eq!(mac.links_for(a.clone())[0].link, crate::links::FindingLink { modified: mac.links_for(a.clone())[0].link.modified, ..mine.clone() });
+        // linked again by the user before the undo: left as it is
+        agent.refresh().unwrap();
+        agent.delete_link(mine.id.clone()).unwrap();
+        mac.refresh().unwrap();
+        pause();
+        mac.add_link(b.clone(), a.clone(), LinkRelation::Agrees, String::new()).unwrap();
+        let c = all(&mac).pop().unwrap();
+        assert_eq!(c.state, AgentChangeState::ChangedSince);
     }
 
     #[test]

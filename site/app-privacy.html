@@ -44,7 +44,7 @@
     <div class="wrap">
       <p class="kicker">Privacy policy</p>
       <h1>Privacy policy</h1>
-      <p>Lunta for iPhone, iPad, Mac, Android, Windows and Linux · last updated 21 December 2026</p>
+      <p>Lunta for iPhone, iPad, Mac, Android, Windows and Linux · last updated 29 December 2026</p>
     </div>
   </div>
 </div>
@@ -94,6 +94,8 @@ looking up (a DOI, a title, search words, the topics you follow in New for You):
 OpenAlex, Crossref, Europe PMC and PubMed Central, PubMed, arXiv, bioRxiv/medRxiv, eLife, and doi.org.
 To download open-access PDFs and figures it contacts the publisher or archive that hosts them. These requests carry
 no personal information, but like any web request they reveal your IP address to that service.
+On Android, a figure downloaded from a journal's page you are signed in to carries that site's cookies only to the
+journal's own site; other sites are told only which site the page is on.
 If you turn on <em>From your library</em> in New for You, Lunta sends the DOIs of your library's papers (up to
 the 400 most recently added) to OpenAlex once a week, to find the papers they cite and the papers that cite them.
 It is off until you turn it on.
@@ -102,19 +104,47 @@ OpenAlex, and only to OpenAlex, only when you tap Send, so OpenAlex can email yo
 API key; the key is then kept with New for You's settings in your library.
 If you follow news sites or blogs in New for You (<em>From the sites you follow</em>), Lunta fetches their
 feeds straight from each site, a few times a day, and when you follow one it opens the address you type to find
-its feed. No other service is asked, and nothing about you or your library goes with the request.</p>
+its feed. No other service is asked, and nothing about you or your library goes with the request. A site's
+feed may redirect to another site, which then sees the request too. Lunta keeps each feed's ETag and
+Last-Modified (to ask only for what changed) on your device, not synced, and sends them only to the site they
+came from. It doesn't follow an address with a key or login in it.</p>
 <ul>
+  <li><strong>Retraction and update checks</strong>: once a week, each device with your library open sends the
+      DOIs of its papers, 20 at a time, to Crossref (whose records include the Retraction Watch database) to find
+      retractions, corrections and expressions of concern. For preprints it also asks Crossref, bioRxiv/medRxiv,
+      arXiv and OpenAlex for a published version, by DOI or arXiv ID, and as a last try Crossref's search by title
+      and first author. It is on unless you turn it off in Settings (for the whole library, on every device);
+      Check Now always checks.</li>
+  <li><strong>Citations &amp; Similar Papers</strong>: only when you open them for a paper, Lunta sends its DOI
+      (or PubMed ID or arXiv ID) to OpenAlex to get the papers citing it, its references and similar papers.
+      <em>Find Missing Papers…</em> for a folder sends the DOIs of the folder's papers (up to 200) to OpenAlex,
+      only when you choose it.</li>
+  <li><strong>Citations in your writing</strong>: Resolve Citations (in Word, Google Docs, a .tex file, or an AI
+      agent's <code>resolve_citations</code>) searches only your library, unless you tick <em>Also search
+      Crossref and OpenAlex for citations not in my library</em> for a document, or ask for one citation; then
+      that citation's author names, year and words are sent to Crossref and OpenAlex. A DOI, PubMed ID, PMCID or
+      arXiv ID you type is looked up by itself.</li>
+  <li><strong>Library Access</strong> (Mac, iPhone and iPad): the link you set for your university library is
+      kept on the device. <em>Open with Library Access</em> opens the paper's page through that link in your
+      browser, so the address goes only to the library you named; Lunta itself sends nothing.</li>
+  <li><strong>Add Without Online Lookups</strong>: a paper added this way (for example a manuscript you are
+      reviewing) is never looked up: no details, PDFs, connected papers, update checks or recommendations.</li>
   <li><strong>Ask, Explain and summaries</strong> run on your device unless you choose Claude or ChatGPT on the
       Mac, iPhone or iPad: see <a href="#ai">AI</a>.</li>
   <li><strong>Natural voices</strong> for listening are downloaded once and then run on your device. On Windows, Linux
       and Android the voice (and on Windows and Linux its speech engine) comes from the sherpa-onnx project's releases on
-      GitHub; that download is the only request it makes, and nothing you listen to leaves the device.</li>
+      GitHub; that download is the only request it makes, and nothing you listen to leaves the device.
+      On Android, the phone's own voices that need the internet (they send the text to the speech engine's
+      servers) are used only if you turn on <em>Allow Voices That Use the Internet</em> in Listen's speed menu;
+      it is off.</li>
   <li><strong>Updates</strong> (Mac, Windows, Linux and Android, as downloaded from GitHub): once a day, unless you
       turn it off in Settings, and when you choose Check for Updates, Lunta asks GitHub, where it is published,
       for the latest version, and downloads it from GitHub if you install it. Only the app's version goes with the
       request. The iPhone and iPad app is updated by the App Store.</li>
   <li><strong>The browser extension and the Word and Google Docs add-ins</strong> talk only to the Lunta app on your
-      own computer, and, when you cite in Google Docs with the extension, to Google (see <a href="#google-user-data">Google user data</a>).</li>
+      own computer, and, when you cite in Google Docs with the extension, to Google (see <a href="#google-user-data">Google user data</a>).
+      You pair each browser with the app once; the app answers only paired browsers (see
+      <a href="#google-data-protection">How it is protected</a>).</li>
 </ul>
 
 <h2 id="ai">AI: Ask, Explain and summaries</h2>
@@ -138,6 +168,9 @@ the paper) and paper summaries use one of these, chosen in Settings:</p>
 </ul>
 <p>On Windows, Linux and Android, Ask and summaries use only the open model, downloaded once from Hugging Face
 and run on your device; nothing you ask and no paper is sent anywhere.</p>
+<p>On every platform, <em>Keep Away from AI</em> in a paper's menu locks that paper: Lunta gives it to no AI
+model, on your device or online, and AI agents you connect (see <a href="#google-data-ai">AI and machine
+learning</a>) can't see it. The lock syncs with your library.</p>
 
 <h2 id="google-user-data">Google user data</h2>
 <p>Lunta uses Google data in two places, both only if you choose to connect your Google account: citing in
@@ -184,16 +217,22 @@ protected, and how long it is kept.</p>
 <h3 id="google-data-sharing">With whom it is shared</h3>
 <ul>
   <li><strong>Nobody</strong>, except the AI service you choose yourself, as described in
-      <a href="#google-data-ai">AI and machine learning</a>. Google data goes only between Google and your own device: your browser, or the
+      <a href="#google-data-ai">AI and machine learning</a>, and Crossref and OpenAlex if you tick <em>Also
+      search Crossref and OpenAlex for citations not in my library</em> for a document (or ask for one
+      citation): then the author names, year and words of a citation not in your library are sent to them to find
+      the paper. Otherwise Google data goes only between Google and your own device: your browser, or the
       Lunta app on your own computer or phone. To format citations, the cited papers' ids and details go from the
-      document to the Lunta app on your own computer (at <code>https://localhost</code>), never to a server.</li>
+      document to the Lunta app on your own computer (at <code>127.0.0.1</code>, a connection that never leaves
+      the computer), never to a server.</li>
   <li>Lunta has no server of its own. Google data is not sent to the developer of Lunta or to any third party,
       and is not transferred or sold.</li>
 </ul>
 
 <h3 id="google-data-ai">AI and machine learning</h3>
 <ul>
-  <li>Google Docs content is never given to any AI model.</li>
+  <li>Google Docs content is never given to an online AI model. If you use Check Citations, the sentences
+      that cite papers are compared with the cited papers by Lunta's model on your own computer (Apple's on-device
+      model, never Private Cloud Compute, or the open model); nothing is sent anywhere.</li>
   <li>Ask, Explain and summaries use Lunta's model by default, which runs on your device (see <a href="#ai">AI</a>);
       it reads papers in your library, which may be stored in your Google Drive, only on your device.</li>
   <li>Only if you choose Claude or ChatGPT with your own API key, and say yes for a paper, does Lunta send parts
@@ -216,13 +255,18 @@ protected, and how long it is kept.</p>
 
 <h3 id="google-data-protection">How it is protected</h3>
 <ul>
-  <li>All connections to Google use HTTPS (TLS). The connection between the browser extension and the Lunta app
-      on your own computer also uses HTTPS and only accepts requests from your own computer.</li>
+  <li>All connections to Google use HTTPS (TLS). The browser extension reaches the Lunta app on your own
+      computer at its loopback address (<code>127.0.0.1</code>), which never leaves the computer. You pair each
+      browser with the app once, with a code the app shows; the extension then sends a random key with each
+      request, which the app keeps only as a digest, and the app answers only paired browsers and refuses web
+      pages. You can unpair a browser in Lunta's settings or in the extension.</li>
   <li>Sign-in uses Google's own OAuth sign-in page; Lunta never sees your Google password.</li>
   <li>Sign-in tokens are kept only on your device and are never sent anywhere but to Google: the browser
       extension keeps its Google Docs token in the browser's session storage until the browser quits; the Lunta
-      app on the Mac keeps its Google Docs sign-in in the macOS Keychain; the Google Drive sign-in is kept in the
-      app's private storage on the device (a file only Lunta can read).</li>
+      app on the Mac keeps its Google Docs sign-in in the macOS Keychain; the Google Drive sign-in is kept in
+      Windows Credential Manager or the Linux Secret Service on Windows and Linux (a Linux computer without one
+      keeps it in a file only you can read), encrypted with a key in the Android Keystore on Android, and in the
+      app's private storage (a file only Lunta can read) on a Mac, iPhone or iPad.</li>
   <li>To show Google's file picker, the browser extension opens a page on this site
       (<code>getlunta.app/picker.html</code>) in a window of its own and passes it the sign-in token in the part of
       the address that browsers never send to a server. That page runs only in your browser, keeps nothing, has no
@@ -233,7 +277,10 @@ protected, and how long it is kept.</p>
 <h3 id="google-data-retention">How long it is kept, and how to delete it</h3>
 <ul>
   <li><strong>Google Docs</strong>: Lunta keeps no copy of your documents. It remembers, on your device, the ids of
-      the documents you gave it (not their content), until you disconnect. A document's content is held in
+      the documents you gave it (not their content), until you disconnect. If you use Check Citations, the
+      citations you mark Looks right or Dismiss are remembered in the extension's (or add-in's) own storage under
+      a keyed digest of the papers and the sentence, never the sentence itself; disconnecting in the extension's
+      panel deletes them. A document's content is held in
       memory only while a citation or bibliography is being written, and discarded right after. What Lunta writes
       into a document, including the stored details of the cited papers, stays in that document, which you
       control.</li>
@@ -242,7 +289,9 @@ protected, and how long it is kept.</p>
       different library location.</li>
   <li>You can remove Lunta's access at any time at
       <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>, or by disconnecting
-      in Lunta's settings or the extension's panel; the tokens on your device are then deleted. Questions or
+      in Lunta's settings or the extension's panel; the tokens on your device are then deleted. Disconnecting
+      Google Docs also asks Google to take back Lunta's permission; disconnecting Google Drive only forgets the
+      sign-in on that device, so your other devices keep their access. Questions or
       deletion requests: <a href="https://github.com/christoffermattssonlangseth/lunta/issues">GitHub Issues</a>.</li>
 </ul>
 
@@ -261,7 +310,11 @@ remove the permission.</p>
 <h2 id="on-your-device">On your device</h2>
 <p>Lunta stores its settings, a search index and caches on your device. Notifications (the morning New for You
 notice) are scheduled on the device. Deleting the app removes them; your library stays in your iCloud or Google
-Drive until you delete it there.</p>
+Drive until you delete it there. On the Mac, iPhone and iPad, Translate uses Apple's translation on the
+device (a language not there yet is downloaded by the system when you ask for it), and Recognize Text for a
+scanned PDF reads its pages on the device; neither sends the text anywhere. Spotlight lists your papers' titles,
+authors, journals and years in the device's own search (turn off <em>Show Papers in Spotlight</em> to remove them), and Handoff tells your other
+Apple devices, through Apple, which paper you are reading.</p>
 
 <h2 id="children">Children</h2>
 <p>Lunta is a research tool and is not directed at children.</p>

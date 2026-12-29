@@ -13,6 +13,17 @@
 //! - [`manuscript`]: a manuscript's citations (LaTeX, Markdown/Pandoc, plain text, Word), each
 //!   resolved to a library paper, and the cited paper's passages that best match the sentence.
 //! - [`citing`]: the sentences in other papers of the library that cite a paper.
+//! - [`passages`]: the passages of a set of papers that best match a few queries, ranked across
+//!   them (find_passages, the Challenge prompt).
+//! - [`bibsync`]: a draft's bibliography from the library, and which paper each citation key means.
+//! - [`claimdiff`]: what a revision changed in a manuscript's cited claims.
+//! - [`handout`]: a handout's quotations checked against the highlights they come from.
+//! - [`references`]: a reading list against the library, and what importing a reference list would do.
+//! - [`datasets`]: the repository accessions and dataset DOIs papers name, and the ones they share.
+//! - [`tables`]: a paper's tables as cells, with headers, merged cells, caption and footnotes.
+//! - [`corpus`]: chosen sections of every paper in a folder searched for terms, with coverage;
+//!   a review's corpus as a portable manifest, and what changed since an earlier one.
+//! - [`extractions`]: two evidence tables of the same studies compared value by value.
 //!
 //! The text returned is the papers' own, which is untrusted: the MCP server hands it over in
 //! fields named for it and says so in its instructions.
@@ -21,8 +32,25 @@ use crate::model::*;
 use crate::Library;
 
 pub mod citing;
+pub mod datasets;
 pub mod manuscript;
+pub mod passages;
 pub mod quotes;
+// writing tools: bibliography and keys, a revision's claims, a handout, reading lists and imports
+pub mod bibsync;
+pub mod claimdiff;
+pub mod handout;
+pub mod references;
+#[cfg(test)]
+mod writing_tests;
+pub mod trace;
+#[cfg(all(test, feature = "convert"))]
+mod trace_eval;
+// literature reviews and evidence tables: tables as cells, scanning a corpus's sections, a
+// review's manifest, reconciling two extractions
+pub mod corpus;
+pub mod extractions;
+pub mod tables;
 
 #[cfg(test)]
 mod tests;

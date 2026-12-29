@@ -163,6 +163,32 @@ final class CitationAPITests: XCTestCase {
         }
     }
 
+    func testSearchShowsTheReadersFindings() throws {
+        let p = try lib.addPaper(meta: meta("Myelin repair", ["Ada Lee"], "2021", doi: "10.1000/myelin"), pdf: nil, epub: nil, fulltext: nil)
+        let h = try lib.saveAnnotation(a: Annotation(id: "", paperId: p.id, kind: .highlight, color: "yellow", location: "epub", position: "0",
+                                                     quote: "Microglia cleared debris before remyelination", prefix: "", suffix: "",
+                                                     note: "aim 2", created: 0, modified: 0, spans: ""))
+        let hits = try XCTUnwrap(send(request("GET", "/api/search?q=microglia%20remyelination")).1 as? [[String: Any]])
+        let hit = try XCTUnwrap(hits.first { $0["id"] as? String == p.id })
+        let f = try XCTUnwrap((hit["findings"] as? [[String: Any]])?.first)
+        XCTAssertEqual(f["id"] as? String, h.id)
+        XCTAssertEqual(f["kind"] as? String, "highlight")
+        XCTAssertEqual(f["note"] as? String, "aim 2")
+        XCTAssertEqual(f["link"] as? String, "lunta://open?id=\(p.id)&highlight=\(h.id)")
+        // Open at Highlight: the reader at it; a highlight of another paper is a plain open
+        final class Opened: @unchecked Sendable { var value: [String] = [] }
+        let opened = Opened()
+        api.openHighlight = { id, a in opened.value = ["highlight", id, a] }
+        api.openPaper = { id, find in opened.value = ["find", id, find] }
+        XCTAssertEqual(send(request("POST", "/api/open", json: ["id": p.id, "highlight": h.id, "find": "Microglia"])).0, 200)
+        XCTAssertEqual(opened.value, ["highlight", p.id, h.id])
+        XCTAssertEqual(send(request("POST", "/api/open", json: ["id": p.id, "highlight": "nope", "find": "Microglia"])).0, 200)
+        XCTAssertEqual(opened.value, ["find", p.id, "Microglia"])
+        // a search with no findings has none
+        let plain = try XCTUnwrap(send(request("GET", "/api/search?q=myelin%20repair")).1 as? [[String: Any]])
+        XCTAssertNil(plain.first?["findings"])
+    }
+
     func testResolveCitations() throws {
         let p = try lib.addPaper(meta: meta("Alpha cells in the islet", ["Ada Lee", "Per Wu", "Kim Ng"], "2020", doi: "10.1234/alpha"),
                                  pdf: nil, epub: nil, fulltext: nil)
@@ -178,6 +204,10 @@ final class CitationAPITests: XCTestCase {
         let s = try XCTUnwrap(send(request("POST", "/api/suggest", json: ["cite": cites[0], "external": false])).1 as? [String: Any])
         XCTAssertEqual(s["exact"] as? Bool, true)
         XCTAssertEqual((s["candidates"] as? [[String: Any]])?.first?["id"] as? String, p.id)
+        // without the writer's OK (no "external"), a cite the library doesn't have isn't sent anywhere
+        let alone = try XCTUnwrap(send(request("POST", "/api/suggest", json: ["cite": cites[1]])).1 as? [String: Any])
+        XCTAssertEqual((alone["candidates"] as? [Any])?.count, 0)
+        XCTAssertFalse((alone["note"] as? String ?? "").contains("Crossref"))
         // the library's own paper isn't added again; one without a DOI is added from its details
         let same = try XCTUnwrap(send(request("POST", "/api/add", json: ["meta": ["title": "Alpha cells in the islet", "doi": "10.1234/ALPHA"]])).1 as? [String: Any])
         XCTAssertEqual(same["id"] as? String, p.id)
@@ -225,6 +255,32 @@ final class CitationAPITests: XCTestCase {
         XCTAssertEqual(e[1]["families"] as? [String], ["Wu"])
         XCTAssertEqual(e[2]["missing"] as? Bool, true)
         XCTAssertEqual(e[3]["missing"] as? Bool, true)
+    }
+
+    func testADocumentsOwnVersionUntilTheWriterChooses() throws {
+        // the library's paper under the document's id has another DOI now (an edited record; a
+        // preprint switched to its published version works the same, core/src/docsource.rs)
+        let a = try lib.addPaper(meta: meta("Alpha study of cells and more", ["Jane Smith"], "2020", doi: "10.1/a"), pdf: nil, epub: nil, fulltext: nil)
+        let snap: [String: Any] = ["title": "Alpha study, the first version", "authors": ["Jane Smith"], "date": "2019", "doi": "10.1/a-first"]
+        let ask = { (decisions: [String: Any]) -> [String: Any] in
+            let res = self.send(self.request("POST", "/api/bibliography", json: ["style": "apa", "ids": [a.id], "papers": [a.id: snap], "decisions": decisions])).1 as? [String: Any]
+            return ((res?["entries"] as? [[String: Any]]) ?? [[:]])[0]
+        }
+        var e = ask([:])
+        XCTAssertEqual(e["fromDocument"] as? Bool, true)
+        XCTAssertTrue((e["entry"] as? String ?? "").contains("the first version"), "the document's copy, not the library's")
+        XCTAssertEqual((e["source"] as? [String: Any])?["state"] as? String, "identity_changed")
+        e = ask([a.id: "keep"])
+        XCTAssertEqual((e["source"] as? [String: Any])?["state"] as? String, "from_document")
+        e = ask([a.id: "update"])
+        XCTAssertNil(e["fromDocument"])
+        XCTAssertTrue((e["entry"] as? String ?? "").hasPrefix("Smith, J. (2020). Alpha study"))
+        // a title alone is no reason to cite a library paper in its place
+        let res = try XCTUnwrap(send(request("POST", "/api/bibliography", json: ["style": "apa", "ids": ["theirs"], "papers": ["theirs": ["title": "Alpha Study of Cells and More", "authors": ["J. Smith"]]]])).1 as? [String: Any])
+        let t = try XCTUnwrap((res["entries"] as? [[String: Any]])?.first)
+        XCTAssertEqual(t["fromDocument"] as? Bool, true)
+        XCTAssertEqual((t["source"] as? [String: Any])?["state"] as? String, "ambiguous")
+        XCTAssertEqual(((t["source"] as? [String: Any])?["candidates"] as? [[String: Any]])?.first?["id"] as? String, a.id)
     }
 
     func testJournalStyleOffline() throws {

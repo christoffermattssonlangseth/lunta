@@ -99,10 +99,34 @@ pub enum OpKind {
     /// imported before; never offered again. Older versions skip this op.
     PdfMarksImported { paper: String, marks: Vec<crate::pdfmarks::ImportedMark> },
     /// Keep Away from AI (`keep`): a confidential paper, such as a manuscript under review. Agents
-    /// (lunta-mcp, which opens the library with `Store::hide_from_ai`) never see it, and the apps
-    /// send none of it to a cloud model. The latest wins. Older versions skip this op (they show
+    /// (lunta-mcp, which opens the library with `Store::hide_from_ai`) never see it, and no AI
+    /// model is given any of it. The latest wins. Older versions skip this op (they show
     /// the paper as before), which is why the agent server enforces it itself.
     SetKeepFromAi { paper: String, keep: bool },
+    /// A paper added protected (Add Without Online Lookups): `AddPaper` with Keep Away from AI
+    /// (`keep_from_ai`) and no online lookups (`no_lookups`: no update checks, recommendations,
+    /// PDF searches, Connected Papers or detail lookups for it) in the same record, so no log,
+    /// however much of it is written or synced, ever has the paper without its protection.
+    /// Older versions skip the whole record (an unknown op), so they never show the paper, nor
+    /// look anything up for it. A paper created so stays out of automatic citation keys
+    /// (`State::assign_cite_keys`), so every other paper keeps the key it has on older devices.
+    AddProtectedPaper { paper: String, meta: PaperMeta, keep_from_ai: bool, no_lookups: bool },
+    /// The weekly check for retractions and published versions (`checks::updates`), which sends
+    /// the library's DOIs to Crossref and others: on (`automatic`) or only when asked (Check Now).
+    /// For the whole library, so every device agrees; never set: on. The latest wins. Older
+    /// versions skip this op (they go on checking every week).
+    SetUpdateChecks { automatic: bool },
+    /// Highlights and notes merged into `paper` (`merge_papers`) under new ids: each (the
+    /// other paper's highlight, its copy). Changes nothing itself; it is how the copy keeps who
+    /// wrote the highlight (`annotation_authors`): one the user wrote stays the user's though
+    /// an agent did the merge. Older versions skip this op.
+    AnnotationsMerged { paper: String, copies: Vec<(String, String)> },
+    /// When the paper was added, as the user sees and sorts it (Unix ms): the date added in the
+    /// reference manager it was imported from (BibTeX `date-added`), or set by hand or an agent.
+    /// The latest wins. Citation keys still go by the first `AddPaper` (`PaperState::added`), so
+    /// they stay as older versions make them. Older versions skip this op (they show the day the
+    /// paper came into Lunta).
+    SetAdded { paper: String, added: i64 },
 }
 
 impl OpKind {
@@ -128,10 +152,13 @@ impl OpKind {
             | SetSoftware { paper, .. }
             | SetContribution { paper, .. }
             | PdfMarksImported { paper, .. }
-            | SetKeepFromAi { paper, .. } => vec![paper.as_str()],
+            | SetKeepFromAi { paper, .. }
+            | AddProtectedPaper { paper, .. }
+            | AnnotationsMerged { paper, .. }
+            | SetAdded { paper, .. } => vec![paper.as_str()],
             AnnotationUpsert { annotation } => vec![annotation.paper_id.as_str()],
             LinkUpsert { link } => vec![link.from_paper.as_str(), link.to_paper.as_str()],
-            CollectionUpsert { .. } | CollectionDelete { .. } | CollectionBib { .. } | SetBibtexOptions { .. } | LinkDelete { .. } | AgentUndone { .. } => vec![],
+            CollectionUpsert { .. } | CollectionDelete { .. } | CollectionBib { .. } | SetBibtexOptions { .. } | LinkDelete { .. } | AgentUndone { .. } | SetUpdateChecks { .. } => vec![],
         }
     }
 }
@@ -182,7 +209,10 @@ pub struct Op {
 #[derive(Clone, Debug, Default)]
 pub struct PaperState {
     pub meta: PaperMeta,
+    /// When it came into Lunta: the time of its first `AddPaper` (citation keys go by it).
     pub added: i64,
+    /// The date added as set (`SetAdded`), shown and sorted by instead of `added`.
+    pub added_set: Option<i64>,
     pub modified: i64,
     pub read: bool,
     pub starred: bool,
@@ -196,8 +226,30 @@ pub struct PaperState {
     /// In Recently Deleted since then (Unix ms): the time of its latest `SetTrashed`, if that
     /// one moved it there.
     pub trashed: Option<i64>,
-    /// Keep Away from AI (`SetKeepFromAi`).
+    /// Keep Away from AI (`SetKeepFromAi`, `AddProtectedPaper`).
     pub keep_from_ai: bool,
+    /// No online lookups for it (`AddProtectedPaper`).
+    pub no_lookups: bool,
+    /// Added protected (`AddProtectedPaper`): no automatic citation key (see `assign_cite_keys`).
+    pub created_protected: bool,
+}
+
+impl PaperState {
+    /// Kept away from AI or added without online lookups: never merged automatically with
+    /// another paper, nor with one protected differently (`protection`).
+    pub fn protected(&self) -> bool {
+        self.keep_from_ai || self.no_lookups
+    }
+
+    /// (Keep Away from AI, no online lookups).
+    pub fn protection(&self) -> (bool, bool) {
+        (self.keep_from_ai, self.no_lookups)
+    }
+
+    /// The date added the user sees (Unix ms): as set (`SetAdded`), else when it came into Lunta.
+    pub fn date_added(&self) -> i64 {
+        self.added_set.unwrap_or(self.added)
+    }
 }
 
 /// A paper in Recently Deleted (`State::trashed`), with what it had.
@@ -229,6 +281,8 @@ pub struct State {
     pub bib_fields: BTreeMap<String, Vec<(String, String)>>,
     /// The latest `SetBibtexOptions`, if any.
     pub bibtex_options: Option<crate::export::BibtexOptions>,
+    /// The latest `SetUpdateChecks`, if any (None: the weekly check is on).
+    pub update_checks: Option<bool>,
     /// Papers in Recently Deleted (`SetTrashed`), id -> what they had. They are not in `papers`
     /// (nor their annotations in `annotations`, nor their checks, BibTeX fields or citation
     /// keys), so every list, count, search, folder, export and lookup leaves them out.
@@ -248,8 +302,9 @@ pub struct State {
     /// Paper id -> the marks of its PDF imported (`PdfMarksImported`), by their keys.
     pub pdf_marks: BTreeMap<String, BTreeMap<String, crate::pdfmarks::ImportedMark>>,
     /// Papers kept away from AI that this state leaves out (`Store::hide_from_ai`, the agent's
-    /// view): not in `papers`, `trashed` or anything else but their citation keys.
-    pub hidden_from_ai: BTreeSet<String>,
+    /// view): not in `papers`, `trashed` or anything else but their citation keys. Id -> its
+    /// details, kept only so an agent can't add the paper again (`Library::kept_from_ai_has`).
+    pub hidden_from_ai: BTreeMap<String, PaperMeta>,
 }
 
 impl State {
@@ -265,6 +320,21 @@ impl State {
                     p.meta = meta.clone();
                 }
                 p.modified = p.modified.max(op.at);
+            }
+            OpKind::AddProtectedPaper { paper, meta, keep_from_ai, no_lookups } => {
+                if self.deleted.contains(paper) {
+                    return;
+                }
+                let p = self.papers.entry(paper.clone()).or_default();
+                if p.added == 0 {
+                    p.added = op.at;
+                    p.meta = meta.clone();
+                }
+                p.modified = p.modified.max(op.at);
+                // whatever else the logs say about the id: the paper is protected from this record on
+                p.keep_from_ai |= *keep_from_ai;
+                p.no_lookups |= *no_lookups;
+                p.created_protected = true;
             }
             OpKind::SetMeta { paper, meta } => {
                 if let Some(p) = self.papers.get_mut(paper) {
@@ -370,6 +440,9 @@ impl State {
             OpKind::SetBibtexOptions { max_authors, shown_authors } => {
                 self.bibtex_options = Some(crate::export::BibtexOptions { max_authors: *max_authors, shown_authors: *shown_authors });
             }
+            OpKind::SetUpdateChecks { automatic } => {
+                self.update_checks = Some(*automatic);
+            }
             OpKind::SetSoftware { paper, entries } => {
                 if !self.papers.contains_key(paper) {
                     return;
@@ -398,11 +471,16 @@ impl State {
             OpKind::LinkDelete { id } => {
                 self.links.remove(id);
             }
-            OpKind::AgentUndone { .. } => {}
+            OpKind::AgentUndone { .. } | OpKind::AnnotationsMerged { .. } => {}
             OpKind::PdfMarksImported { paper, marks } => {
                 let m = self.pdf_marks.entry(paper.clone()).or_default();
                 for x in marks {
                     m.insert(x.key.clone(), x.clone());
+                }
+            }
+            OpKind::SetAdded { paper, added } => {
+                if let Some(p) = self.papers.get_mut(paper).or_else(|| self.trashed.get_mut(paper).map(|t| &mut t.paper)) {
+                    p.added_set = Some(*added);
                 }
             }
             OpKind::SetKeepFromAi { paper, keep } => {
@@ -462,7 +540,11 @@ impl State {
     fn hide_kept_from_ai(&mut self) {
         let mut hidden: Vec<String> = self.papers.iter().filter(|(_, p)| p.keep_from_ai).map(|(id, _)| id.clone()).collect();
         hidden.extend(self.trashed.iter().filter(|(_, t)| t.paper.keep_from_ai).map(|(id, _)| id.clone()));
+        let mut kept = BTreeMap::new();
         for id in &hidden {
+            if let Some(m) = self.papers.get(id).map(|p| &p.meta).or_else(|| self.trashed.get(id).map(|t| &t.paper.meta)) {
+                kept.insert(id.clone(), m.clone());
+            }
             self.papers.remove(id);
             self.trashed.remove(id);
             self.annotations.remove(id);
@@ -473,9 +555,20 @@ impl State {
             self.pdf_marks.remove(id);
         }
         let set: BTreeSet<String> = hidden.into_iter().collect();
+        // and what the logs keep for papers that aren't there at all (a paper whose record was
+        // cut short or damaged: an `AddProtectedPaper` only partly synced)
+        let there = |id: &String| self.papers.contains_key(id) || self.trashed.contains_key(id);
+        let marks: Vec<String> = self.pdf_marks.keys().filter(|id| !there(id)).cloned().collect();
+        for id in marks {
+            self.pdf_marks.remove(&id);
+        }
+        let reviews: Vec<String> = self.reviews.iter().filter(|(_, (paper, _))| !there(paper)).map(|(id, _)| id.clone()).collect();
+        for id in reviews {
+            self.reviews.remove(&id);
+        }
         self.reviews.retain(|_, (paper, _)| !set.contains(paper));
         self.links.retain(|_, l| !set.contains(&l.from_paper) && !set.contains(&l.to_paper));
-        self.hidden_from_ai = set;
+        self.hidden_from_ai = kept;
     }
 
     /// A paper deleted for good (`DeletePaper`).
@@ -501,6 +594,11 @@ impl State {
     ///    (the claim it lost, or `export::cite_key` of its details) with the first free suffix,
     ///    in the order the papers were added (then by id). New claims never take these keys,
     ///    because a device only writes a key that is free in its own state.
+    /// 4. A paper added protected (`AddProtectedPaper`) without a key of its own takes no part
+    ///    in 3: older versions don't have it, so giving it a key there would move other papers'
+    ///    keys on the devices that do. It gets `protected_key` (from its id, after every other
+    ///    key), never written as its own, until the user gives it one. (A paper locked later,
+    ///    `SetKeepFromAi`, keeps the key it had.)
     fn assign_cite_keys(&mut self) {
         let mut taken = std::collections::HashSet::new();
         let mut keys = BTreeMap::new();
@@ -518,7 +616,7 @@ impl State {
             }
         }
         let mut rest: Vec<(i64, &str)> =
-            self.papers.iter().filter(|(id, _)| !fixed.contains(*id)).map(|(id, p)| (p.added, id.as_str())).collect();
+            self.papers.iter().filter(|(id, p)| !fixed.contains(*id) && !p.created_protected).map(|(id, p)| (p.added, id.as_str())).collect();
         rest.sort();
         for (_, id) in rest {
             let p = &self.papers[id];
@@ -530,9 +628,24 @@ impl State {
             taken.insert(key.to_lowercase());
             keys.insert(id.to_string(), key);
         }
+        let protected: Vec<&str> =
+            self.papers.iter().filter(|(id, p)| !fixed.contains(*id) && p.created_protected).map(|(id, _)| id.as_str()).collect();
+        for id in protected {
+            let key = crate::export::unique_key(&protected_key(id), &taken);
+            taken.insert(key.to_lowercase());
+            keys.insert(id.to_string(), key);
+        }
         self.cite_keys = keys;
         self.fixed_keys = fixed;
     }
+}
+
+/// The citation key of a paper added protected that has none of its own: "lunta-" and the start
+/// of its id ("lunta-3f2a9c1e"). Made from the id alone, so it is the same on every device, moves
+/// no other paper's key, and says nothing about the paper (its authors, its year).
+pub fn protected_key(id: &str) -> String {
+    let short: String = id.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
+    format!("lunta-{}", short.to_lowercase())
 }
 
 pub struct Store {
@@ -551,6 +664,14 @@ pub struct Store {
     /// Replays leave out the papers kept away from AI (`State::hide_kept_from_ai`): the agent's
     /// view of the library (lunta-mcp, `Library::open_for_agent`).
     pub hide_from_ai: bool,
+    /// In the agent's view, the last replay's damaged or cut-short records that are a protection
+    /// op (`SetKeepFromAi`, `AddProtectedPaper`): the paper ids they name, or as much of the
+    /// start of one as is there. Every paper with such an id is left out too.
+    pub protection_damage: Vec<String>,
+    /// In the agent's view: the last replay found a damaged or cut-short protection op that
+    /// names no paper it can read, so any paper could be one kept away from AI
+    /// (`Library::agent_unavailable`).
+    pub protection_unreadable: bool,
 }
 
 impl Store {
@@ -560,7 +681,7 @@ impl Store {
         }
         fs::create_dir_all(root.join("papers"))?;
         fs::create_dir_all(root.join("ops"))?;
-        Ok(Store { root: root.to_path_buf(), device: device.to_string(), seen: HashMap::new(), remote: BTreeSet::new(), problems: Vec::new(), hide_from_ai: false })
+        Ok(Store { root: root.to_path_buf(), device: device.to_string(), seen: HashMap::new(), remote: BTreeSet::new(), problems: Vec::new(), hide_from_ai: false, protection_damage: Vec::new(), protection_unreadable: false })
     }
 
     /// The paper's folder, papers/<id>. For an id that isn't one (`is_paper_id`) or a folder that
@@ -599,6 +720,13 @@ impl Store {
         dir.join(kind.file_name()).exists()
             || dir.join(format!(".{}.icloud", kind.file_name())).exists()
             || (!self.remote.is_empty() && self.remote.contains(&format!("papers/{id}/{}", kind.file_name())))
+    }
+
+    /// True if the paper's file is on this device and holds exactly these bytes (one only in the
+    /// cloud, or an iCloud placeholder, can't be compared and isn't).
+    pub fn same_file(&self, id: &str, kind: FileKind, data: &[u8]) -> bool {
+        let Some(p) = self.local_file(id, kind) else { return false };
+        fs::metadata(&p).is_ok_and(|m| m.len() == data.len() as u64) && fs::read(&p).is_ok_and(|d| d == data)
     }
 
     /// Writes a blob atomically (temp file + rename) so a half-written file never syncs.
@@ -657,10 +785,21 @@ impl Store {
     /// the cut-short record as a damaged one. A whole last record that only lacks its line break
     /// is completed by it.
     pub fn append(&mut self, kind: OpKind) -> Result<Op> {
+        let device = self.device.clone();
+        self.append_as(kind, &device)
+    }
+
+    /// `append`, the op written as `device`'s (still into this device's own log): a change an
+    /// agent proposed and the user approved here, so it is listed and undone as the agent's
+    /// (`crate::proposals`). Only an agent's device id ("agent-…") or this device's own.
+    pub(crate) fn append_as(&mut self, kind: OpKind, device: &str) -> Result<Op> {
+        if device != self.device && !(device.starts_with("agent-") && is_plain_name(device)) {
+            return Err(CoreError::Invalid(format!("not an agent's device id: {device:?}")));
+        }
         if let Some(bad) = kind.paper_ids().into_iter().find(|id| !is_paper_id(id)) {
             return Err(CoreError::Invalid(format!("not a paper id: {bad:?}")));
         }
-        let op = Op { at: now_ms(), device: self.device.clone(), kind };
+        let op = Op { at: now_ms(), device: device.to_string(), kind };
         let line = serde_json::to_string(&op).map_err(|e| CoreError::Invalid(e.to_string()))?;
         let path = self.log_path();
         let mut f = fs::OpenOptions::new().create(true).read(true).append(true).open(&path)?;
@@ -722,6 +861,14 @@ impl Store {
         for op in &ops {
             st.apply(op);
         }
+        if self.hide_from_ai {
+            // a lock in a record that can't be read: the papers it may name are kept away too
+            for (id, p) in st.papers.iter_mut() {
+                if self.protection_damage.iter().any(|d| id.starts_with(d.as_str())) {
+                    p.keep_from_ai = true;
+                }
+            }
+        }
         st.finish(self.hide_from_ai);
         Ok(st)
     }
@@ -734,7 +881,10 @@ impl Store {
         if remember {
             self.seen.clear();
             self.problems.clear();
+            self.protection_damage.clear();
+            self.protection_unreadable = false;
         }
+        let hide = remember && self.hide_from_ai;
         for p in logs {
             let text = fs::read_to_string(&p)?;
             let lines: Vec<&str> = text.lines().collect();
@@ -747,17 +897,27 @@ impl Store {
                     // an op naming a paper by something that is no paper id ("../x", a path):
                     // skipped, and reported like a damaged record, so it never becomes a path
                     Ok(_) => {
+                        if hide {
+                            self.note_protection_damage(line);
+                        }
                         if remember {
                             let name = p.file_name().map_or(String::new(), |n| n.to_string_lossy().to_string());
                             self.problems.push((name, i as u32 + 1));
                         }
                     }
                     // a partially synced or written last line is skipped and picked up on the next refresh
-                    Err(_) if i + 1 == lines.len() && !text.ends_with('\n') => {}
+                    Err(_) if i + 1 == lines.len() && !text.ends_with('\n') => {
+                        if hide {
+                            self.note_protection_damage(line);
+                        }
+                    }
                     // written by a newer version (an op or a kind this one doesn't know): skipped
                     // quietly, as every version skips what was added after it
                     Err(e) if written_by_newer(&e) => {}
                     Err(_) if remember => {
+                        if hide {
+                            self.note_protection_damage(line);
+                        }
                         let name = p.file_name().map_or(String::new(), |n| n.to_string_lossy().to_string());
                         self.problems.push((name, i as u32 + 1));
                     }
@@ -771,6 +931,24 @@ impl Store {
             }
         }
         Ok(ops)
+    }
+
+    /// A record that couldn't be used, in the agent's view: if it is a protection op, the paper
+    /// it names (or the start of its id) is left out (`protection_damage`), and one naming none
+    /// that can be read makes the library unavailable to agents (`protection_unreadable`).
+    fn note_protection_damage(&mut self, line: &str) {
+        match damaged_protection(line) {
+            None => {}
+            Some(Some(id)) => self.protection_damage.push(id),
+            Some(None) => self.protection_unreadable = true,
+        }
+    }
+
+    /// Change logs not on this device yet (iCloud placeholders in ops/): a replay leaves out
+    /// what they hold, a lock among it.
+    pub fn unread_logs(&self) -> bool {
+        let ops = self.root.join("ops");
+        self.placeholders().iter().any(|p| Path::new(p).parent() == Some(ops.as_path()))
     }
 
     /// iCloud placeholders (".name.icloud") for files that have not been downloaded yet.
@@ -828,6 +1006,23 @@ fn unfinished_tail(f: &mut fs::File) -> Result<Option<Vec<u8>>> {
     f.seek(SeekFrom::Start(start))?;
     f.read_exact(&mut tail)?;
     Ok(Some(tail))
+}
+
+/// What a record that couldn't be read says about protection: None when it is not a protection
+/// op (`SetKeepFromAi`, `AddProtectedPaper`), or its op can't be read whole (it was cut short
+/// before the op's name ended, so nothing more of it is there); Some(Some(id)) the paper id it
+/// names, or as much of its start as is there; Some(None) a protection op cut short before its
+/// paper's id. Records are written as `{"at":…,"device":"…","op":"…","paper":"…",…}`; a `"`
+/// inside a string is written `\"`, so these patterns are found only as the record's own fields.
+fn damaged_protection(line: &str) -> Option<Option<String>> {
+    let after = |field: &str| line.find(&format!("\"{field}\":\"")).map(|i| &line[i + field.len() + 4..]);
+    let rest = after("op")?;
+    let end = rest.find('"')?;
+    if !matches!(&rest[..end], "set_keep_from_ai" | "add_protected_paper") {
+        return None;
+    }
+    let id: String = after("paper").map(|r| r.chars().take_while(|c| *c != '"' && *c != '\\').collect()).unwrap_or_default();
+    Some(if id.is_empty() { None } else { Some(id) })
 }
 
 /// A record that is sound JSON but names an op (or a kind of something) this version doesn't

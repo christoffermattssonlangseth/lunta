@@ -631,6 +631,147 @@ final class LayoutCheckTests: XCTestCase {
         note("cite-add-to-details", Date().timeIntervalSince(t0))
         shot("cite-added-library", settle: 0.5)
     }
+
+    // MARK: - new in 1.4.4
+
+    /// iPad: what 1.4.4 added, where the fixture library reaches it offline (screens "new144-…").
+    /// The fixture has old highlights (Review), two highlights linked as findings, an AI agent's
+    /// changes, an abbreviation defined in brackets, a table and APA-style statistics. What isn't
+    /// found is logged and the test goes on.
+    func test30NewIn144() throws {
+        try XCTSkipIf(phone, "iPad only")
+        guard wants("new144") else { return }
+        func missing(_ what: String) { print("[\(config)] new144: not found: \(what)") }
+        func label(_ prefix: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+        }
+        func showSidebar() {
+            let all = app.staticTexts["All Papers"].firstMatch
+            guard !(all.exists && all.isHittable) else { return }
+            if tap(button("Show Sidebar"), timeout: 3) { Thread.sleep(forTimeInterval: 1) }
+        }
+        /// A place or button in the sidebar, scrolled to.
+        @discardableResult
+        func sidebar(_ e: XCUIElement) -> Bool {
+            showSidebar()
+            for _ in 0..<12 where !(e.exists && e.isHittable) { scroll(atX: 0.12) }
+            return tap(e, timeout: 2)
+        }
+        /// A paper's row: long-pressed for its menu.
+        func rowMenu(_ title: String) -> Bool {
+            let row = app.staticTexts[title].firstMatch
+            guard row.waitForExistence(timeout: 6) else { return false }
+            row.press(forDuration: 1.2)
+            return button("Folders & Tags…").waitForExistence(timeout: 4)
+        }
+
+        // the library: a paper's menu (Keep Away from AI), Delete Paper… into Recently Deleted
+        launch(["-allColumns"])
+        if rowMenu("Squidpy: a scalable framework for spatial omics analysis") {
+            shot("new144-paper-menu")
+            if !tap(button("Keep Away from AI"), timeout: 2) { missing("Keep Away from AI in a paper's menu"); dismissSheet() }
+            Thread.sleep(forTimeInterval: 1)
+            shot("new144-away-from-ai")
+        } else { missing("a paper's menu") }
+        if rowMenu("Attention is all you need") {
+            if tap(button("Delete Paper…"), timeout: 2) {
+                shot("new144-delete-confirm")
+                if !tap(button("Delete Paper"), timeout: 3) { missing("Delete Paper in the confirmation") }
+            } else { missing("Delete Paper… in a paper's menu") }
+        }
+        Thread.sleep(forTimeInterval: 1)
+        if sidebar(app.staticTexts["Recently Deleted"].firstMatch) {
+            shot("new144-recently-deleted", settle: 2)
+        } else { missing("Recently Deleted in the sidebar") }
+        // Review: older highlights to read again
+        if sidebar(app.staticTexts["Review"].firstMatch) {
+            shot("new144-review", settle: 2)
+        } else { missing("Review in the sidebar") }
+        // what an agent changed, with Undo
+        if sidebar(button("Agent Changes…")) {
+            shot("new144-agent-changes", settle: 2)
+            dismissSheet()
+            Thread.sleep(forTimeInterval: 1)
+        } else { missing("Agent Changes…") }
+        // the weekly retraction check's own setting
+        if sidebar(button("Retraction Checks…")) {
+            shot("new144-retraction-checks", settle: 2)
+            dismissSheet()
+        } else { missing("Retraction Checks…") }
+        app.terminate()
+
+        // a paper without a PDF: Read It Through Your Library…, Citations & Similar Papers
+        launch(["-openPaper", "fx:pnas", "-fullScreen"], waitFor: nil)
+        _ = label("A randomised, double-blind").waitForExistence(timeout: 15)
+        let access = button("Read It Through Your Library…")
+        for _ in 0..<4 where !(access.exists && access.isHittable) { scroll() }
+        shot("new144-info-no-pdf")
+        if tap(access, timeout: 2) {
+            shot("new144-library-access")
+            dismissSheet()
+        } else { missing("Read It Through Your Library…") }
+        let cited = button("Cited By")
+        for _ in 0..<4 where !(cited.exists && cited.isHittable) { scroll() }
+        if cited.exists { shot("new144-info-connected") } else { missing("the Citations & Similar Papers card") }
+        app.terminate()
+
+        // the reading view
+        launch(["-openPaper", "fx:reading", "-fullScreen"], waitFor: nil)
+        waitForReader()
+        let web = app.webViews.firstMatch
+        // an abbreviation: what it stands for (a table cell has one alone: tapped there)
+        let abbr = web.staticTexts["MERFISH"].firstMatch
+        for _ in 0..<8 where !(abbr.exists && abbr.isHittable) { scroll() }
+        if tap(abbr, timeout: 2) {
+            shot("new144-abbreviation", settle: 1.5)
+            web.staticTexts["Age"].firstMatch.tapIfThere()   // closes it
+        } else { missing("MERFISH in the reading view") }
+        // Copy Table: a table's cell tapped
+        let cell = web.staticTexts["E16.5"].firstMatch
+        for _ in 0..<4 where !(cell.exists && cell.isHittable) { scroll() }
+        if tap(cell, timeout: 2) {
+            // (the first tap may only close the abbreviation's card)
+            let copy = web.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Copy'")).firstMatch
+            if !copy.waitForExistence(timeout: 2) { cell.tap() }
+            if !copy.waitForExistence(timeout: 2) { _ = tap(web.staticTexts["Platform"].firstMatch, timeout: 1) }
+            if !copy.waitForExistence(timeout: 2) { missing("Copy Table above the table") }
+            shot("new144-copy-table", settle: 1)
+        } else { missing("a table cell") }
+        readerTop()
+        // the abbreviations the paper defines, all of them
+        if readerMenu("Abbreviations") {
+            shot("new144-abbreviations", settle: 1.5)
+            _ = tap(web.buttons["Done"].firstMatch, timeout: 2)
+        } else { missing("Abbreviations in the reader's menu") }
+        // the p-values recomputed
+        if readerMenu("Check Statistics") {
+            _ = element("statcheck-row-0").waitForExistence(timeout: 6)
+            shot("new144-check-statistics", settle: 1.5)
+            if tap(element("statcheck-row-1"), timeout: 2) {
+                shot("new144-check-statistics-found", settle: 2)
+                _ = tap(button("Done"), timeout: 2)   // the find bar
+            } else { dismissSheet() }
+        } else { missing("Check Statistics in the reader's menu") }
+        readerTop()
+        // Cited By, References, Similar (offline: OpenAlex can't be reached)
+        if readerMenu("Citations & Similar Papers…") {
+            shot("new144-citations-similar", settle: 3)
+            dismissSheet()
+        } else { missing("Citations & Similar Papers…") }
+        // Paper Info: the highlight linked as a finding to one in another paper
+        if readerMenu("Paper Info") {
+            let linked = app.staticTexts.matching(NSPredicate(format: "label ==[c] 'Linked Findings'")).firstMatch
+            for _ in 0..<10 where !(linked.exists && linked.isHittable) { scroll() }
+            if linked.exists { shot("new144-linked-findings") } else { missing("Linked Findings in Paper Info") }
+            dismissSheet()
+        }
+        // Keep Away from AI on the paper being read
+        Thread.sleep(forTimeInterval: 1)
+        if readerMenu("Keep Away from AI") {
+            readerTop()
+            shot("new144-reader-away-from-ai", settle: 2)
+        } else { missing("Keep Away from AI in the reader's menu") }
+    }
 }
 
 extension XCUIElement {

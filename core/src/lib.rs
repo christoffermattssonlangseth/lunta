@@ -10,10 +10,17 @@ uniffi::setup_scaffolding!();
 
 mod tls;
 
+/// What happened in the library since a day: added, read, highlighted, waiting (agents' digest).
+pub mod activity;
 #[cfg(feature = "convert")]
 pub mod adder;
 pub mod agent_changes;
+pub mod agent_folders;
+pub mod agent_safety;
 pub mod agent_home;
+pub mod agent_tools;
+/// A paper's PDF, reading view and text as one set: adding a paper again fills in only what it lacks.
+pub mod attachments;
 pub mod bibimport;
 /// Checks against the published record: reference lists, retractions, published preprints.
 pub mod checks;
@@ -25,6 +32,9 @@ pub mod comments;
 /// Connected papers: cited by, references and similar papers (OpenAlex), and what a collection is missing.
 pub mod connected;
 pub mod csl;
+pub mod docsource;
+/// Organize: papers grouped by what they are about, for tags and folders the user (or an agent, proposing) adds.
+pub mod categorize;
 #[cfg(feature = "convert")]
 pub mod convert;
 /// Without the converter (the Apple build): only its forgiving HTML parser and DOM, which the
@@ -75,6 +85,7 @@ pub mod model;
 pub mod outline;
 /// Resolve Citations: placeholders typed while writing, and the papers they may mean.
 pub mod placeholders;
+pub mod proposals;
 /// Quick Cite in any app (`[@key]`, `@key`, `\cite{key}`, "(Smith et al., 2021)") and the kept CSL-JSON file.
 pub mod quickcite;
 pub mod refcite;
@@ -315,55 +326,44 @@ impl Library {
     }
 
     pub fn find_by_doi(&self, doi: String) -> Option<Paper> {
-        let want = metadata::normalize_doi(&doi);
-        if want.is_empty() {
-            return None;
-        }
-        let g = self.inner.lock().unwrap();
-        let id = g.state.papers.iter().find(|(_, p)| metadata::normalize_doi(&p.meta.doi) == want)?.0.clone();
-        Some(paper_of(&g, &id))
+        self.doi_match(&doi, false)
+    }
+
+    /// The paper with this DOI that a paper being added with it would join (its files go to it,
+    /// or it is opened instead): `find_by_doi`, but never a protected paper (kept away from AI,
+    /// or added without online lookups), which is never merged with anything automatically.
+    pub fn find_by_doi_to_add(&self, doi: String) -> Option<Paper> {
+        self.doi_match(&doi, true)
     }
 
     /// The web page or blog post in the library at this address (http or https, "www.", a
     /// trailing slash and tracking parameters aside).
     pub fn find_by_url(&self, url: String) -> Option<Paper> {
-        let want = webmeta::url_key(&url);
-        if want.is_empty() {
-            return None;
-        }
-        let g = self.inner.lock().unwrap();
-        let id = g
-            .state
-            .papers
-            .iter()
-            .find(|(_, p)| p.meta.doi.is_empty() && worktype::is_web(&p.meta.work_type) && webmeta::url_key(&p.meta.url) == want)?
-            .0
-            .clone();
-        Some(paper_of(&g, &id))
+        self.url_match(&url, false)
     }
 
-    /// Adds a paper (or, if one with the same DOI exists, attaches the new files to it; a web
-    /// page: one at the same address).
+    /// Adds a paper (or, if one with the same DOI exists, gives it those of the new files it
+    /// lacks, `attachments::fill_files`: a PDF or reading view it has stays; a web page: one at
+    /// the same address).
     pub fn add_paper(&self, meta: PaperMeta, pdf: Option<Vec<u8>>, epub: Option<Vec<u8>>, fulltext: Option<String>) -> Result<Paper> {
+        // an agent adding a paper kept away from AI again (by its DOI, PubMed ID, PMCID, arXiv id
+        // or address) is told only that it is there
+        if self.kept_from_ai_has(&meta) {
+            return Err(already_in_library());
+        }
         // a preprint server by its own name ("bioRxiv (Cold Spring Harbor Laboratory)" from a feed kept
         // from before the core named it so)
         let meta = PaperMeta { journal: journal::server_name(&meta.journal), ..meta };
-        let existing = self.find_by_doi(meta.doi.clone()).map(|p| p.id).or_else(|| self.find_by_other_id(&meta, None)).or_else(|| {
-            if meta.doi.is_empty() && worktype::is_web(&meta.work_type) { self.find_by_url(meta.url.clone()).map(|p| p.id) } else { None }
+        // (never a protected paper: see `find_by_doi_to_add`)
+        let existing = self.doi_match(&meta.doi, true).map(|p| p.id).or_else(|| self.find_by_other_id(&meta, None)).or_else(|| {
+            if meta.doi.is_empty() && worktype::is_web(&meta.work_type) { self.url_match(&meta.url, true).map(|p| p.id) } else { None }
         });
         let id = existing.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         {
             let mut g = self.inner.lock().unwrap();
-            // a paper already in the library keeps the PDF it has (Replace PDF changes it)
-            if let Some(d) = pdf.as_ref().filter(|_| existing.is_none() || !g.store.has_file(&id, FileKind::Pdf)) {
-                g.store.write_file(&id, FileKind::Pdf, d)?;
-            }
-            if let Some(d) = &epub {
-                g.store.write_file(&id, FileKind::Epub, d)?;
-            }
-            if let Some(t) = &fulltext {
-                g.store.write_file(&id, FileKind::Fulltext, t.as_bytes())?;
-            }
+            // a paper already in the library keeps the PDF and reading view it has, and gets only
+            // the files it lacks, as a set (attachments::fill_files; Replace PDF changes a PDF)
+            attachments::fill_files(&g.store, &id, existing.is_some(), pdf.as_deref(), epub.as_deref(), fulltext.as_deref())?;
             if existing.is_some() {
                 // keep the richer metadata
                 let old = g.state.papers[&id].meta.clone();
@@ -387,7 +387,7 @@ impl Library {
     /// The paper with the same arXiv id, or (when one of the two has no DOI) the same PubMed ID
     /// or PMCID: the same paper added before by another of its ids (an arXiv paper added with the
     /// journal's DOI arXiv gave, before Lunta kept arXiv's own; a paper added by its PMID without
-    /// a DOI, then by its DOI).
+    /// a DOI, then by its DOI). Never a protected paper: this finds the paper to merge into.
     fn find_by_other_id(&self, meta: &PaperMeta, except: Option<String>) -> Option<String> {
         let g = self.inner.lock().unwrap();
         let low = |s: &str| s.trim().to_lowercase();
@@ -397,7 +397,7 @@ impl Library {
             (!arxiv.is_empty() && low(&p.arxiv) == arxiv)
                 || ((meta.doi.is_empty() || p.doi.is_empty()) && ((!pmid.is_empty() && low(&p.pmid) == pmid) || (!pmcid.is_empty() && low(&p.pmcid) == pmcid)))
         };
-        g.state.papers.iter().find(|(id, p)| except.as_deref() != Some(id.as_str()) && same(&p.meta)).map(|(id, _)| id.clone())
+        g.state.papers.iter().find(|(id, p)| except.as_deref() != Some(id.as_str()) && !p.protected() && same(&p.meta)).map(|(id, _)| id.clone())
     }
 
     /// The paper in the library that an input names (its DOI, PubMed ID, PMCID or arXiv id, as
@@ -405,7 +405,7 @@ impl Library {
     /// it again.
     pub fn find_by_input(&self, input: String) -> Option<Paper> {
         let m = metadata::placeholder(&input)?;
-        self.find_by_doi(m.doi.clone()).or_else(|| self.find_by_other_id(&m, None).and_then(|id| self.paper(id)))
+        self.doi_match(&m.doi, true).or_else(|| self.find_by_other_id(&m, None).and_then(|id| self.paper(id)))
     }
 
     /// Adding a paper without waiting for the network: it is in the library at once with what is
@@ -418,6 +418,9 @@ impl Library {
     /// (`pending_add`), so the add goes on if the app is closed before it is done
     /// (`adds_to_resume`). None only for an empty input.
     pub fn start_add(&self, input: String, known: Option<PaperMeta>) -> Result<Option<AddStart>> {
+        if metadata::placeholder(&input).is_some_and(|m| self.kept_from_ai_has(&m)) || known.as_ref().is_some_and(|m| self.kept_from_ai_has(m)) {
+            return Err(already_in_library());
+        }
         let input = input.trim().to_string();
         let known = known.filter(|k| !k.title.trim().is_empty() || !k.doi.trim().is_empty());
         let web = known.is_none() && webmeta::is_web_link(&input);
@@ -439,9 +442,9 @@ impl Library {
             meta.title = input.clone();
         }
         let found = if web {
-            self.find_by_url(input.clone())
+            self.url_match(&input, true)
         } else {
-            self.find_by_doi(meta.doi.clone()).or_else(|| self.find_by_other_id(&meta, None).and_then(|id| self.paper(id)))
+            self.doi_match(&meta.doi, true).or_else(|| self.find_by_other_id(&meta, None).and_then(|id| self.paper(id)))
         };
         if let Some(paper) = found {
             return Ok(Some(AddStart { paper, existing: true }));
@@ -524,8 +527,15 @@ impl Library {
     /// the paper was in the library already (added before by another of its ids: its DOI found
     /// for a PubMed ID), that one gets them, with the new one's Must Read, star, tags and
     /// folders, and the new one goes. Returns the id the paper has now.
+    ///
+    /// A paper added without online lookups gets no details looked up (an error says so), and a
+    /// protected one (kept away from AI too) is never joined with another, nor another with it.
     pub fn fill_in(&self, id: String, meta: PaperMeta) -> Result<String> {
         let old = self.paper(id.clone()).ok_or_else(|| CoreError::NotFound(id.clone()))?;
+        if old.no_lookups {
+            return Err(no_lookups_error());
+        }
+        let protected = old.keep_from_ai;
         let mut m = PaperMeta { journal: journal::server_name(&meta.journal), ..meta };
         if m.title.trim().is_empty() {
             m.title = old.meta.title.clone();
@@ -534,11 +544,13 @@ impl Library {
         let want = metadata::normalize_doi(&m.doi);
         let other = {
             let g = self.inner.lock().unwrap();
-            (!want.is_empty())
-                .then(|| g.state.papers.iter().find(|(pid, p)| **pid != id && metadata::normalize_doi(&p.meta.doi) == want).map(|(pid, _)| pid.clone()))
+            (!want.is_empty() && !protected)
+                .then(|| {
+                    g.state.papers.iter().find(|(pid, p)| **pid != id && !p.protected() && metadata::normalize_doi(&p.meta.doi) == want).map(|(pid, _)| pid.clone())
+                })
                 .flatten()
         }
-        .or_else(|| self.find_by_other_id(&m, Some(id.clone())));
+        .or_else(|| if protected { None } else { self.find_by_other_id(&m, Some(id.clone())) });
         if let Some(other) = other {
             return self.join_into(&old, other, &m);
         }
@@ -627,6 +639,18 @@ impl Library {
         Ok(())
     }
 
+    /// Sets when the paper was added (Unix ms), as the library shows and sorts it
+    /// (`OpKind::SetAdded`): the date added in another reference manager, say.
+    pub fn set_date_added(&self, id: String, added: i64) -> Result<()> {
+        if self.paper(id.clone()).is_none() {
+            return Err(CoreError::NotFound(id));
+        }
+        if added < 0 {
+            return Err(CoreError::Invalid("a date added before 1970".into()));
+        }
+        self.op(OpKind::SetAdded { paper: id, added })
+    }
+
     /// Marks a paper read or unread. Marking it read takes it off the Must Read list.
     pub fn set_read(&self, id: String, read: bool) -> Result<()> {
         if read && self.paper(id.clone()).is_some_and(|p| p.must_read) {
@@ -655,15 +679,51 @@ impl Library {
         self.op(OpKind::SetStarred { paper: id, starred })
     }
 
-    /// Keep Away from AI, on every device: agents (lunta-mcp) no longer see the paper at all, and
-    /// the apps send none of it to a cloud model (models on the device may still read it). For
-    /// confidential papers, such as manuscripts under review. Nothing happens for a paper not in
+    /// Keep Away from AI, on every device: agents (lunta-mcp) no longer see the paper at all (nor
+    /// add it again), and no model is given any of it, on the device or online (the prompts the
+    /// core builds refuse or leave it out; `kept_from_ai_message` says why). For confidential
+    /// papers, such as manuscripts under review. Nothing happens for a paper not in
     /// the library or already so.
     pub fn set_keep_from_ai(&self, id: String, keep: bool) -> Result<()> {
         match self.paper(id.clone()) {
             Some(p) if p.keep_from_ai != keep => self.op(OpKind::SetKeepFromAi { paper: id, keep }),
             _ => Ok(()),
         }
+    }
+
+    /// Adds a paper protected from the first record on (Add Without Online Lookups; one
+    /// `OpKind::AddProtectedPaper`): always a new paper, never joined with one already in the
+    /// library (nor, later, another with it), with Keep Away from AI (`keep_from_ai`) and no
+    /// online lookups (`no_lookups`: no update checks, recommendations, PDF searches, Connected
+    /// Papers or detail lookups for it) as they are given. Nothing here goes online. Its
+    /// citation key comes from its id until one is set (`store::protected_key`). Versions before
+    /// 1.4.4 don't show it at all (they skip the record).
+    pub fn add_protected_paper(
+        &self,
+        meta: PaperMeta,
+        pdf: Option<Vec<u8>>,
+        epub: Option<Vec<u8>>,
+        fulltext: Option<String>,
+        keep_from_ai: bool,
+        no_lookups: bool,
+    ) -> Result<Paper> {
+        let meta = PaperMeta { journal: journal::server_name(&meta.journal), ..meta };
+        let id = uuid::Uuid::new_v4().to_string();
+        {
+            let mut g = self.inner.lock().unwrap();
+            if let Some(d) = &pdf {
+                g.store.write_file(&id, FileKind::Pdf, d)?;
+            }
+            if let Some(d) = &epub {
+                g.store.write_file(&id, FileKind::Epub, d)?;
+            }
+            if let Some(t) = &fulltext {
+                g.store.write_file(&id, FileKind::Fulltext, t.as_bytes())?;
+            }
+            g.write(OpKind::AddProtectedPaper { paper: id.clone(), meta, keep_from_ai, no_lookups })?;
+        }
+        self.reindex()?;
+        self.paper(id.clone()).ok_or(CoreError::NotFound(id))
     }
 
     /// The ids of the papers kept away from AI (for leaving them out of Spotlight, widgets and the like).
@@ -939,6 +999,45 @@ impl Library {
         v
     }
 
+    /// The citation add-ins' search with the reader's evidence (Cite from a Finding): `search_citable`'s
+    /// papers, each with its highlights and notes that have every word of the query (at most
+    /// `per_paper`, newest first), then the papers not found otherwise whose highlights or notes
+    /// match (newest finding first, at most `limit` of them). Figure marks and model explanations are
+    /// left out, and papers in Recently Deleted; an agent's note comes, with colour "agent" so the
+    /// add-ins say whose it is (the owner's choice, 28 Dec 2026).
+    pub fn search_citable_findings(&self, query: String, limit: u32, per_paper: u32) -> Vec<highlight::CitableHit> {
+        let q = query.trim().to_string();
+        if q.is_empty() {
+            return vec![];
+        }
+        let papers = self.search_citable(q.clone(), limit);
+        let mut by_paper: Vec<(String, Vec<highlight::CitationFinding>)> = Vec::new();
+        for a in self.find_annotations(highlight::AnnotationFilter { query: Some(q), ..Default::default() }) {
+            let Some(f) = highlight::citation_finding(&a) else { continue };
+            match by_paper.iter_mut().find(|(p, _)| *p == a.paper_id) {
+                Some((_, v)) => v.push(f),
+                None => by_paper.push((a.paper_id.clone(), vec![f])),
+            }
+        }
+        let per = per_paper.max(1) as usize;
+        let take = |by_paper: &mut Vec<(String, Vec<highlight::CitationFinding>)>, id: &str| -> Vec<highlight::CitationFinding> {
+            by_paper.iter_mut().find(|(p, _)| p == id).map(|(_, v)| std::mem::take(v).into_iter().take(per).collect()).unwrap_or_default()
+        };
+        let mut out: Vec<highlight::CitableHit> = Vec::new();
+        for p in papers {
+            let findings = take(&mut by_paper, &p.id);
+            out.push(highlight::CitableHit { paper: p, findings });
+        }
+        let extra: Vec<String> = by_paper.iter().filter(|(_, v)| !v.is_empty()).map(|(p, _)| p.clone()).take(limit.max(1) as usize).collect();
+        for id in extra {
+            if let Some(p) = self.paper(id.clone()) {
+                let findings = take(&mut by_paper, &id);
+                out.push(highlight::CitableHit { paper: p, findings });
+            }
+        }
+        out
+    }
+
     /// A highlight or note by its id (in any paper).
     pub fn annotation(&self, id: String) -> Option<Annotation> {
         let g = self.inner.lock().unwrap();
@@ -1028,6 +1127,12 @@ impl Library {
 }
 
 impl Library {
+    /// The library's folder, as opened (for refusing it as a place agents read files from,
+    /// agent_folders.rs).
+    pub fn root_dir(&self) -> std::path::PathBuf {
+        self.inner.lock().unwrap().store.root.clone()
+    }
+
     fn search_impl(&self, query: String, limit: u32, only: Option<std::collections::HashSet<String>>) -> Result<Vec<SearchHit>> {
         let (filters, query) = index::query_filters(&query);
         let g = self.inner.lock().unwrap();
@@ -1042,7 +1147,7 @@ impl Library {
                 .iter()
                 .filter(|(id, p)| p.adding.is_none() && filters.allows(&p.meta.year(), &p.tags) && only.as_ref().map_or(true, |o| o.contains(*id)))
                 .collect();
-            ps.sort_by(|a, b| b.1.added.cmp(&a.1.added));
+            ps.sort_by(|a, b| b.1.date_added().cmp(&a.1.date_added()));
             return Ok(ps
                 .into_iter()
                 .take(limit as usize)
@@ -1322,6 +1427,9 @@ impl Library {
     /// Drive folder of a library synced on demand): attaching would replace it.
     pub fn find_pdf(&self, id: String) -> Result<Option<String>> {
         let p = self.paper(id.clone()).ok_or(CoreError::NotFound(id.clone()))?;
+        if p.no_lookups {
+            return Err(no_lookups_error());
+        }
         if self.file_status(id.clone(), FileKind::Pdf) != FileStatus::Missing {
             return Err(CoreError::Invalid("the paper already has a PDF (use Replace PDF to change it)".into()));
         }
@@ -1368,9 +1476,9 @@ impl Library {
             }
             // the same DOI or other id; else the same title, unless their ids differ (two works)
             let existing = self
-                .find_by_doi(e.meta.doi.clone())
+                .doi_match(&e.meta.doi, true)
                 .or_else(|| self.find_by_other_id(&e.meta, None).and_then(|id| self.paper(id)))
-                .or_else(|| self.find_by_title(&e.meta));
+                .or_else(|| self.title_match(&e.meta, true));
             let pdf = e.files.iter().map(PathBuf::from).find(|p| p.exists()).and_then(|p| std::fs::read(p).ok());
             if pdf.is_some() {
                 rep.pdfs_copied += 1;
@@ -1395,6 +1503,11 @@ impl Library {
                     self.add_paper(e.meta.clone(), pdf, None, None)?
                 }
             };
+            // the date added in the reference manager it came from, when earlier (importing the
+            // same export again leaves it)
+            if e.added > 0 && e.added < paper.added {
+                self.set_date_added(paper.id.clone(), e.added)?;
+            }
             for t in &e.tags {
                 let _ = self.set_tag(paper.id.clone(), t.clone(), true);
             }
@@ -1420,17 +1533,52 @@ impl Library {
 }
 
 impl Library {
+    /// `find_by_doi`; `to_merge`: leaving out protected papers (`find_by_doi_to_add`).
+    pub(crate) fn doi_match(&self, doi: &str, to_merge: bool) -> Option<Paper> {
+        let want = metadata::normalize_doi(doi);
+        if want.is_empty() {
+            return None;
+        }
+        let g = self.inner.lock().unwrap();
+        let id = g.state.papers.iter().find(|(_, p)| !(to_merge && p.protected()) && metadata::normalize_doi(&p.meta.doi) == want)?.0.clone();
+        Some(paper_of(&g, &id))
+    }
+
+    /// `find_by_url`; `to_merge`: leaving out protected papers.
+    pub(crate) fn url_match(&self, url: &str, to_merge: bool) -> Option<Paper> {
+        let want = webmeta::url_key(url);
+        if want.is_empty() {
+            return None;
+        }
+        let g = self.inner.lock().unwrap();
+        let id = g
+            .state
+            .papers
+            .iter()
+            .find(|(_, p)| {
+                !(to_merge && p.protected()) && p.meta.doi.is_empty() && worktype::is_web(&p.meta.work_type) && webmeta::url_key(&p.meta.url) == want
+            })?
+            .0
+            .clone();
+        Some(paper_of(&g, &id))
+    }
+
     /// The paper with `meta`'s title (letters and digits alike, case aside), unless the two
     /// have DOIs, PubMed IDs, PMCIDs or arXiv ids that differ: then they are two works (an
     /// erratum, a reply, a part 2), not one (`metadata::ids_conflict`).
     fn find_by_title(&self, meta: &PaperMeta) -> Option<Paper> {
+        self.title_match(meta, false)
+    }
+
+    /// `find_by_title`; `to_merge`: leaving out protected papers (an import merging into it).
+    pub(crate) fn title_match(&self, meta: &PaperMeta, to_merge: bool) -> Option<Paper> {
         let norm = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
         let want = norm(&meta.title);
         if want.len() < 12 {
             return None;
         }
         let g = self.inner.lock().unwrap();
-        let id = g.state.papers.iter().find(|(_, p)| norm(&p.meta.title) == want && !metadata::ids_conflict(&p.meta, meta))?.0.clone();
+        let id = g.state.papers.iter().find(|(_, p)| !(to_merge && p.protected()) && norm(&p.meta.title) == want && !metadata::ids_conflict(&p.meta, meta))?.0.clone();
         Some(paper_of(&g, &id))
     }
 
@@ -1521,18 +1669,27 @@ impl Inner {
     /// paper's own, and keys stay as they were. (Papers without an author or year are left to
     /// get a better key once they have one.)
     fn write(&mut self, kind: OpKind) -> Result<()> {
+        self.write_as(kind, None)
+    }
+
+    /// `write`, the op written as `device`'s (an agent's, for a proposal the user approved:
+    /// `Store::append_as`); None: this device's.
+    fn write_as(&mut self, kind: OpKind, device: Option<&str>) -> Result<()> {
         let guard = matches!(kind, OpKind::SetMeta { .. } | OpKind::DeletePaper { .. } | OpKind::SetCiteKey { .. } | OpKind::SetTrashed { .. });
         let before: Vec<(String, String)> = if guard {
             let st = &self.state;
             st.cite_keys
                 .iter()
-                .filter(|(id, _)| !st.fixed_keys.contains(*id) && st.papers.get(*id).is_some_and(|p| has_key_details(&p.meta)))
+                .filter(|(id, _)| !st.fixed_keys.contains(*id) && st.papers.get(*id).is_some_and(|p| !p.created_protected && has_key_details(&p.meta)))
                 .map(|(id, k)| (id.clone(), k.clone()))
                 .collect()
         } else {
             vec![]
         };
-        let op = self.store.append(kind)?;
+        let op = match device {
+            Some(d) => self.store.append_as(kind, d)?,
+            None => self.store.append(kind)?,
+        };
         apply_local(self, &op);
         let mut wrote = None;
         for (id, old) in before {
@@ -1572,7 +1729,8 @@ impl Inner {
     fn fix_keys(&mut self, ids: &[String]) -> Result<()> {
         let mut wrote = None;
         for id in ids {
-            if self.state.fixed_keys.contains(id) {
+            // a paper added protected keeps the key from its id, not written (`assign_cite_keys`)
+            if self.state.fixed_keys.contains(id) || self.state.papers.get(id).is_some_and(|p| p.created_protected) {
                 continue;
             }
             if let Some(key) = self.state.cite_keys.get(id).cloned() {
@@ -1629,7 +1787,7 @@ fn paper_from(g: &Inner, id: &str, p: &store::PaperState, files: (bool, bool, bo
     Paper {
         id: id.to_string(),
         meta: p.meta.clone(),
-        added: p.added,
+        added: p.date_added(),
         modified: p.modified,
         has_pdf: files.0,
         has_epub: files.1,
@@ -1642,6 +1800,7 @@ fn paper_from(g: &Inner, id: &str, p: &store::PaperState, files: (bool, bool, bo
         annotation_count,
         cite_key: g.state.cite_keys.get(id).cloned().unwrap_or_default(),
         keep_from_ai: p.keep_from_ai,
+        no_lookups: p.no_lookups,
     }
 }
 
@@ -1718,11 +1877,82 @@ pub fn family_name(name: String) -> String {
     export::split_name(&clean).0
 }
 
+/// Why no AI model is given a paper kept away from AI, in the words every app shows.
+#[uniffi::export]
+pub fn kept_from_ai_message() -> String {
+    "Keep Away from AI is on for this paper, so Lunta gives it to no AI model, on this device or online. To use AI with it, turn Keep Away from AI off in the paper's menu.".into()
+}
+
+/// Why nothing is looked up online for a paper added without online lookups, in the words every
+/// app shows.
+#[uniffi::export]
+pub fn no_lookups_message() -> String {
+    "This paper was added without online lookups, so Lunta looks nothing up for it: no details, PDFs, connected papers, update checks or recommendations.".into()
+}
+
+pub(crate) fn no_lookups_error() -> CoreError {
+    CoreError::Invalid(no_lookups_message())
+}
+
+pub(crate) fn kept_from_ai_error() -> CoreError {
+    CoreError::Invalid(kept_from_ai_message())
+}
+
+/// What an agent is told when it adds a paper kept away from AI: no more than that.
+fn already_in_library() -> CoreError {
+    CoreError::Invalid("This paper is already in the library.".into())
+}
+
 impl Library {
+    /// In the agent's view (`open_for_agent`): a paper kept away from AI has one of these
+    /// identifiers (DOI, PubMed ID, PMCID, arXiv id; a web page's address). Always false in the apps.
+    pub fn kept_from_ai_has(&self, meta: &PaperMeta) -> bool {
+        let g = self.inner.lock().unwrap();
+        if g.state.hidden_from_ai.is_empty() {
+            return false;
+        }
+        let low = |s: &str| s.trim().to_lowercase();
+        let doi = metadata::normalize_doi(&meta.doi);
+        let (pmid, pmcid, arxiv) = (low(&meta.pmid), low(&meta.pmcid), low(&meta.arxiv));
+        let url = if meta.doi.is_empty() && !meta.url.is_empty() { webmeta::url_key(&meta.url) } else { String::new() };
+        g.state.hidden_from_ai.values().any(|h| {
+            (!doi.is_empty() && metadata::normalize_doi(&h.doi) == doi)
+                || (!pmid.is_empty() && low(&h.pmid) == pmid)
+                || (!pmcid.is_empty() && low(&h.pmcid) == pmcid)
+                || (!arxiv.is_empty() && low(&h.arxiv) == arxiv)
+                || (!url.is_empty() && webmeta::url_key(&h.url) == url)
+        })
+    }
+
+    /// These ids without the papers kept away from AI (for what a model is given).
+    pub(crate) fn without_kept_from_ai(&self, ids: Vec<String>) -> Vec<String> {
+        let g = self.inner.lock().unwrap();
+        ids.into_iter().filter(|id| !g.state.papers.get(id).is_some_and(|p| p.keep_from_ai)).collect()
+    }
+
     /// The library as an agent sees it (lunta-mcp and its command line): the papers kept away from
     /// AI are left out of everything, as if they weren't there (`State::hide_kept_from_ai`).
     pub fn open_for_agent(root: String, cache_dir: String, device_id: String) -> Result<Arc<Self>> {
         Self::open_with(root, cache_dir, device_id, true)
+    }
+
+    /// In the agent's view: why the library can't be used right now, if it can't. A change log
+    /// is not on this device yet (an iCloud placeholder), so a paper kept away from AI on
+    /// another device may be missing its lock here; or a damaged record is a lock whose paper
+    /// can't be read. Checked before every answer (lunta-mcp), which then says the library is
+    /// unavailable rather than answer without the lock.
+    pub fn agent_unavailable(&self) -> Option<String> {
+        let g = self.inner.lock().unwrap();
+        if !g.store.hide_from_ai {
+            return None;
+        }
+        if g.store.unread_logs() {
+            return Some("Lunta's library is still syncing (a change log from another device isn't downloaded yet), so it can't be used here right now. Open Lunta so it finishes syncing, then try again.".into());
+        }
+        if g.store.protection_unreadable {
+            return Some("A damaged record in Lunta's change logs may be a paper's Keep Away from AI, so the library can't be used here until it is repaired. Open Lunta to see the damaged records.".into());
+        }
+        None
     }
 
     fn open_with(root: String, cache_dir: String, device_id: String, hide_from_ai: bool) -> Result<Arc<Self>> {
@@ -1739,7 +1969,7 @@ impl Library {
 }
 
 /// A paper that exists only as details (cited in a document, not in the library).
-fn cited_paper(id: &str, meta: PaperMeta) -> Paper {
+pub(crate) fn cited_paper(id: &str, meta: PaperMeta) -> Paper {
     Paper {
         id: id.to_string(),
         meta,
@@ -1756,6 +1986,7 @@ fn cited_paper(id: &str, meta: PaperMeta) -> Paper {
         annotation_count: 0,
         cite_key: String::new(),
         keep_from_ai: false,
+        no_lookups: false,
     }
 }
 
@@ -1933,3 +2164,5 @@ pub fn resolve_reference(text: String) -> Result<Option<refcite::ReferenceIds>> 
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod protected_tests;

@@ -104,9 +104,13 @@ pub struct Paper {
     #[uniffi(default = "")]
     pub cite_key: String,
     /// Keep Away from AI (`Library::set_keep_from_ai`): a confidential paper, such as a manuscript
-    /// under review. Agents never see it; the apps send none of it to a cloud model.
+    /// under review. Agents never see it, and no AI model is given any of it.
     #[uniffi(default = false)]
     pub keep_from_ai: bool,
+    /// Added without online lookups (`Library::add_protected_paper`): nothing is looked up for
+    /// it (details, PDFs, connected papers, update checks, recommendations; `no_lookups_message`).
+    #[uniffi(default = false)]
+    pub no_lookups: bool,
 }
 
 /// A paper in Recently Deleted (`Library::trashed_papers`): out of the library on every device,

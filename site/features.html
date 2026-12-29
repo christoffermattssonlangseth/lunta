@@ -28,7 +28,7 @@
 <link rel="stylesheet" href="style.css">
 <script>try{var t=localStorage.getItem("lunta-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-color-scheme",t)}catch(e){}</script>
 <script type="application/ld+json">
-{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Lunta", "alternateName": "Lunta reference manager", "applicationCategory": "ProductivityApplication", "applicationSubCategory": "Reference manager", "operatingSystem": "macOS, iOS, iPadOS, Android, Windows, Linux", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "license": "https://opensource.org/licenses/MIT", "isAccessibleForFree": true, "url": "https://getlunta.app/", "downloadUrl": "https://getlunta.app/download.html", "installUrl": "https://apps.apple.com/app/lunta/id6835403752", "codeRepository": "https://github.com/christoffermattssonlangseth/lunta", "sameAs": ["https://github.com/christoffermattssonlangseth/lunta", "https://apps.apple.com/app/lunta/id6835403752", "https://chromewebstore.google.com/detail/hdgaobkaokmnkeckgebkbnflfgighipi", "https://addons.mozilla.org/firefox/addon/lunta/"], "author": {"@type": "Person", "name": "Christoffer Mattsson Langseth"}, "description": "A free, open-source reader and reference manager for scientific papers: a reflowable reading view made from every paper, Apple Pencil highlighting, sync through your own iCloud or Google Drive, citations in Word, Google Docs and LaTeX, on-device AI, and an MCP server for AI agents.", "featureList": ["Reflowable reading view made from the publisher's XML, arXiv, bioRxiv, medRxiv, the journal page or the PDF", "Highlights and notes that sync across devices", "Apple Pencil highlighting on iPad", "Citations and bibliographies in Word, Google Docs and LaTeX in about 10,000 styles", "Import from Zotero, Mendeley, EndNote and ReadCube (BibTeX, RIS)", "Library stored in your own iCloud Drive or Google Drive, no account", "Daily paper recommendations (New for You)", "Papers read aloud", "On-device AI: Explain, Ask and summaries", "MCP server for AI agents such as Claude, Codex and Cursor"]}
+{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Lunta", "alternateName": "Lunta reference manager", "applicationCategory": "ProductivityApplication", "applicationSubCategory": "Reference manager", "operatingSystem": "macOS, iOS, iPadOS, Android, Windows, Linux", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "license": "https://opensource.org/licenses/MIT", "isAccessibleForFree": true, "url": "https://getlunta.app/", "downloadUrl": "https://getlunta.app/download.html", "installUrl": "https://apps.apple.com/app/lunta/id6835403752", "codeRepository": "https://github.com/christoffermattssonlangseth/lunta", "sameAs": ["https://github.com/christoffermattssonlangseth/lunta", "https://apps.apple.com/app/lunta/id6835403752", "https://chromewebstore.google.com/detail/hdgaobkaokmnkeckgebkbnflfgighipi", "https://addons.mozilla.org/firefox/addon/lunta/"], "author": {"@type": "Person", "name": "Christoffer Mattsson Langseth"}, "description": "A free, open-source reader and reference manager for scientific papers: a reflowable reading view made from every paper, Apple Pencil highlighting, sync through your own iCloud or Google Drive, citations in Word, Google Docs and LaTeX, on-device AI, and an MCP server for AI agents.", "featureList": ["Reflowable reading view made from the publisher's XML, arXiv, bioRxiv, medRxiv, the journal page or the PDF", "Highlights and notes that sync across devices", "Apple Pencil highlighting on iPad", "Citations and bibliographies in Word, Google Docs and LaTeX in about 10,000 styles", "Import from Zotero (straight from its database), Mendeley, EndNote and ReadCube (BibTeX, RIS)", "Recently Deleted: deleted papers can be put back", "Library stored in your own iCloud Drive or Google Drive, no account", "Daily paper recommendations (New for You)", "Papers read aloud", "On-device AI: Explain, Ask and summaries", "MCP server for AI agents such as Claude, Codex and Cursor, with Agent Changes to see and undo what an agent changed", "Keep Away from AI for confidential papers"]}
 </script>
 </head>
 <body>
@@ -49,6 +49,8 @@
     <symbol id="i-user" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="8" r="4"/><path d="M3 20c0-3.6 3.1-6 7-6 1.1 0 2.2.2 3.1.6"/><path d="M16 16l5 5M21 16l-5 5"/></symbol>
     <symbol id="i-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l18 18"/><path d="M10.6 6.1c.5-.1.9-.1 1.4-.1 5 0 8.5 4 9.5 6-.5 1-1.5 2.4-3 3.7"/><path d="M6.6 7.6C4.6 8.9 3.2 10.7 2.5 12c1 2 4.5 6 9.5 6 1.6 0 3-.4 4.3-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><path d="M12 14.5v2"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9.5 7V4.5h5V7"/><path d="M6.5 7l1 13h9l1-13"/><path d="M10 11v5.5M14 11v5.5"/></symbol>
     <symbol id="i-code" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 8l-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10.5l5 4.5 5-4.5M5 20h14"/></symbol>
     <symbol id="i-phone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 5.5h2"/></symbol>
@@ -109,7 +111,7 @@
           <div class="txt">
             <p class="kicker"><svg aria-hidden="true"><use href="#i-highlight"/></svg>Highlight</p>
             <h3>Highlights that last</h3>
-            <p>Four colors and notes, in the reading view or the PDF. On iPad, stroke along a line with Apple Pencil to highlight it, and undo with a tap. They sync everywhere and are searchable, and nearly all find their place again when a paper gets a better reading view.</p>
+            <p>Four colors and notes, in the reading view or the PDF. On iPad, Apple Pencil highlights as you draw, even across a page turn, and Share › Annotated PDF sends the PDF with your highlights, notes and ink in it. They sync everywhere and are searchable, and nearly all find their place again when a paper gets a better reading view.</p>
           </div>
           <div class="vg" data-hl-demo>
             <p class="hl">We demonstrated that <mark data-color="yellow">disease-associated (DA)-glia arise independently of lesions and are dynamically induced and resolved</mark> over the disease course.</p>
@@ -131,7 +133,7 @@
           <div class="txt">
             <p class="kicker"><svg aria-hidden="true"><use href="#i-chip"/></svg>AI</p>
             <h3>Explain a passage, ask the paper</h3>
-            <p>Select a passage and <strong>Explain</strong> says what it means for you, defines its terms and takes equations symbol by symbol; the explanation is kept in the paper. Ask about a paper or your whole library, and get a summary on top. It runs on your device, with Apple Intelligence or an open Qwen3 model downloaded once. On Mac, iPhone and iPad you can use Claude or ChatGPT with your own API key instead; Lunta asks before a paper's text is sent.</p>
+            <p>Select a passage and <strong>Explain</strong> says what it means for you, defines its terms and takes equations symbol by symbol; the explanation is kept in the paper. Ask about a paper or your whole library, and get a summary on top, written from the abstract, that says to check it against the paper. It runs on your device, with Apple Intelligence or an open Qwen3 model downloaded once. On Mac, iPhone and iPad you can use Claude or ChatGPT with your own API key instead, or an AI service your university runs; Lunta asks before a paper's text is sent.</p>
           </div>
           <div class="vg summary" data-ai-demo>
             <div class="ai-head">
@@ -181,7 +183,7 @@
           <div class="txt">
             <p class="kicker"><svg aria-hidden="true"><use href="#i-listen"/></svg>Listen</p>
             <h3>Papers read aloud</h3>
-            <p>A natural voice on every platform. The paragraph being read follows along, and it keeps playing from the lock screen.</p>
+            <p>A natural voice on every platform, in the paper's own language when you have a voice for it. The paragraph being read follows along, and it keeps playing from the lock screen.</p>
           </div>
           <div class="vg listen" data-listen>
             <div class="wave">
@@ -198,7 +200,7 @@
           <div class="txt">
             <p class="kicker"><svg aria-hidden="true"><use href="#i-cloud"/></svg>Library and sync</p>
             <h3>In your own cloud. No Lunta account.</h3>
-            <p>Add papers by DOI, PubMed ID, arXiv link or PDF; Lunta finds legal open-access PDFs. Bring your library from Zotero, Mendeley, ReadCube or EndNote.</p>
+            <p>Add papers by DOI, PubMed ID, arXiv link or PDF; Lunta finds legal open-access PDFs. Bring your library straight from Zotero, or from Mendeley, ReadCube or EndNote. A deleted paper waits in Recently Deleted until you put it back.</p>
           </div>
           <div class="vg sync" aria-hidden="true">
             <div class="store"><svg><use href="#i-folder"/></svg><span><b>Your iCloud Drive</b><small>Mac, iPhone, iPad</small></span></div>
@@ -211,7 +213,7 @@
           <div class="txt">
             <p class="kicker"><svg aria-hidden="true"><use href="#i-sun"/></svg>New for You</p>
             <h3>New papers, every morning</h3>
-            <p>Picks that match your research, with why each one is there. Add your ORCID iD and Lunta also learns from your own papers, and follow the authors you read.</p>
+            <p>Picks that match your research, with why each one is there. Add your ORCID iD and Lunta also learns from your own papers, and follow the authors you read and the news sites and blogs you like. From your library finds the papers your library builds on that you don't have yet, and Citations &amp; Similar Papers shows what a paper cites and what cites it.</p>
           </div>
           <div class="art"><div class="shot-crop"><img src="images/new-for-you-900.webp" width="900" height="837" loading="lazy" alt="New for You on iPhone: when today's picks were made, and a card for a new preprint with a one-line description and an Add button."></div></div>
         </article>
@@ -225,11 +227,59 @@
           <div class="art"><div class="shot-crop narrow"><img src="images/extension-panel.webp" width="545" height="567" loading="lazy" alt="The Lunta extension's panel on a Nature Genetics article page: the paper is in the library, its PDF saved, and the reading view updated from the page's full text."></div></div>
         </article>
 
+        <article class="cell c-more reveal" id="recently-deleted">
+          <div class="txt">
+            <p class="kicker"><svg aria-hidden="true"><use href="#i-trash"/></svg>Recently Deleted</p>
+            <h3>A deleted paper can come back</h3>
+            <p>Deleting a paper moves it to Recently Deleted, with its PDF, reading view, highlights, notes and Pencil drawings, until you put it back or delete it for good. Nothing is emptied on its own, and Merge Duplicates keeps the other copies' files there too. On every platform.</p>
+          </div>
+        </article>
+
+        <article class="cell c-more reveal" id="zotero">
+          <div class="txt">
+            <p class="kicker"><svg aria-hidden="true"><use href="#i-folder"/></svg>Import from Zotero</p>
+            <h3>Your Zotero library, collections and all</h3>
+            <p><strong>Import from Zotero…</strong> on a Mac, Windows or Linux computer reads Zotero's own database: collections as folders, tags, notes, PDFs and the highlights made in Zotero's reader. Nothing in Zotero is changed, and importing again brings only what is new. iPhone, iPad and Android get it through sync.</p>
+          </div>
+        </article>
+
+        <article class="cell c-more reveal" id="keep-away">
+          <div class="txt">
+            <p class="kicker"><svg aria-hidden="true"><use href="#i-lock"/></svg>Keep Away from AI</p>
+            <h3>A confidential paper stays out of AI</h3>
+            <p><strong>Keep Away from AI</strong>, in a paper's menu on every platform, keeps a paper (a manuscript you are reviewing, say) away from every AI model, on the device or online, and out of AI agents' sight. <strong>Add PDF Without Online Lookups…</strong> on a computer or Android adds one with nothing looked up online.</p>
+          </div>
+        </article>
+
+        <article class="cell c-more reveal" id="reading-tools">
+          <div class="txt">
+            <p class="kicker"><svg aria-hidden="true"><use href="#i-read"/></svg>Reading tools</p>
+            <h3>Abbreviations, tables and statistics</h3>
+            <p>Tap an abbreviation for what it stands for, or a table to copy it for Excel or Google Sheets. <strong>Check Statistics</strong> recomputes a paper's p-values from their test statistics, on the device. Highlights made in Preview, Acrobat or Mendeley come in from the PDF. On Mac, iPhone and iPad, Translate a passage, and a scanned PDF gets a reading view.</p>
+          </div>
+        </article>
+
+        <article class="cell c-more reveal" id="review">
+          <div class="txt">
+            <p class="kicker"><svg aria-hidden="true"><use href="#i-highlight"/></svg>Review</p>
+            <h3>Come back to what you highlighted</h3>
+            <p>On Mac, iPhone and iPad, <strong>Review</strong> brings back a few older highlights a day, <strong>Linked Findings</strong> links highlights from different papers that agree, disagree or extend each other, and <strong>Find by Figure</strong> searches your library's figure captions. <strong>Keep Notes Folder Updated…</strong> writes a Markdown file per paper to a folder such as an Obsidian vault.</p>
+          </div>
+        </article>
+
+        <article class="cell c-more reveal" id="writing">
+          <div class="txt">
+            <p class="kicker"><svg aria-hidden="true"><use href="#i-cite"/></svg>Grants and manuscripts</p>
+            <h3>The lists and limits a grant asks for</h3>
+            <p><strong>Selected Publications…</strong> (Mac, iPhone, iPad) makes the numbered list a grant or CV asks for, with your name in bold. In Word and Google Docs, <strong>Reference and Length Limits…</strong> counts references and text as you write, and citing a retracted paper asks first. <strong>Quick Cite</strong> on the Mac pastes a citation into any app.</p>
+          </div>
+        </article>
+
         <article class="cell dark c-agents reveal" id="agents" data-agent-demo>
           <div class="txt">
             <p class="kicker"><svg aria-hidden="true"><use href="#i-agent"/></svg>AI agents</p>
             <h3>Hand the legwork to an agent. Keep the final say.</h3>
-            <p>Connect Claude, Codex, Cursor or any MCP client to Lunta on your Mac, Windows or Linux computer (<strong>Connect AI Agents…</strong>, in the Lunta menu on a Mac and under Settings elsewhere). An agent can look up papers, add them with their open-access PDF, file them in folders, highlight passages and format citations. Every change it makes goes into its own change log, so you can see it and undo it.</p>
+            <p>Connect Claude, Codex, Cursor or any MCP client to Lunta on your Mac, Windows or Linux computer (<strong>Connect AI Agents…</strong>, in the Lunta menu on a Mac and under Settings elsewhere). An agent can look up papers, add them with their open-access PDF, file them in folders, highlight passages and format citations, and for reviews and writing check that quotes are really in a paper, check a manuscript's citations and find passages that support or challenge a claim. <strong>Agent Changes</strong> shows what it changed, with before and after, and undoes one change or a whole session. Big changes, such as replacing a title or changing more than 25 papers, ask you first.</p>
           </div>
           <div class="agent-side">
             <div class="chips" role="group" aria-label="Preview an agent tool">
@@ -281,7 +331,7 @@
       <div class="section-head reveal">
         <p class="kicker"><svg aria-hidden="true"><use href="#i-folder"/></svg>Bring your library</p>
         <h2 id="switch-title">Switching from Zotero, Mendeley, ReadCube or EndNote</h2>
-        <p class="lead">Export once, import once. Your papers come along with their PDFs, tags and notes, and duplicates are merged rather than added twice.</p>
+        <p class="lead">Export once, import once, or import straight from Zotero. Your papers come along with their PDFs, tags and notes, and duplicates are merged rather than added twice.</p>
       </div>
       <ol class="steps" data-switch-demo>
         <li class="step reveal">
@@ -295,7 +345,7 @@
             <button type="button" data-source-tab="endnote" aria-pressed="false">EndNote</button>
           </div>
           <dl class="sources">
-            <div data-source-row="zotero" class="is-selected"><dt>Zotero</dt><dd><b>File › Export Library…</b>, BibTeX, tick <b>Export Files</b></dd></div>
+            <div data-source-row="zotero" class="is-selected"><dt>Zotero</dt><dd>No export needed on a computer (<b>Import from Zotero…</b>), or <b>File › Export Library…</b>, BibTeX, tick <b>Export Files</b></dd></div>
             <div data-source-row="mendeley"><dt>Mendeley</dt><dd>Select the papers, <b>File › Export…</b> as BibTeX</dd></div>
             <div data-source-row="readcube"><dt>ReadCube</dt><dd><b>Export › BibTeX</b>, and <b>Export PDFs</b> to a folder</dd></div>
             <div data-source-row="endnote"><dt>EndNote</dt><dd><b>File › Export…</b>, style <b>RefMan (RIS) Export</b></dd></div>
@@ -307,9 +357,9 @@
           <h3>Import into Lunta</h3>
           <p>Choose the export's folder, a ZIP of it, or the .bib or .ris file.</p>
           <dl class="sources">
-            <div><dt>Mac</dt><dd><b>File › Import from Zotero, Mendeley, ReadCube, EndNote…</b></dd></div>
+            <div><dt>Mac</dt><dd><b>File › Import from Zotero…</b>, or <b>File › Import from Mendeley, ReadCube, EndNote…</b></dd></div>
             <div><dt>iPhone, iPad</dt><dd><b>+ › Import Library</b>, the folder in iCloud Drive or an AirDropped ZIP</dd></div>
-            <div><dt>Windows, Linux</dt><dd><b>Import ▾ › Import Library…</b></dd></div>
+            <div><dt>Windows, Linux</dt><dd><b>Import ▾ › Import from Zotero…</b>, or <b>Import Library…</b></dd></div>
             <div><dt>Android</dt><dd><b>+ › Import library</b>, from the phone or Google Drive</dd></div>
           </dl>
         </li>
@@ -337,7 +387,7 @@
         </div>
         <div class="caveat reveal">
           <h3>What stays behind</h3>
-          <p>Exports don't include your collections: export each one on its own and import it into a folder of the same name. Highlights and annotations made in another app don't become Lunta highlights.</p>
+          <p>Exports don't include your collections: export each one on its own and import it into a folder of the same name. Importing straight from Zotero brings them as folders, with the highlights made in Zotero's reader. Highlights made in other apps come in with <b>Import Highlights from PDF</b>.</p>
           <a class="textlink" href="getting-started.html#import">The full guide, app by app</a>
         </div>
       </div>
@@ -363,14 +413,14 @@
           <div class="glyph"><svg aria-hidden="true"><use href="#i-devices"/></svg></div>
           <h3>iPhone and iPad</h3>
           <p class="sync-tag">iCloud Drive or Google Drive</p>
-          <p>Reading, highlights in the reading view and the PDF, Apple Pencil, Explain and Ask, New for You, Listen, a Home and Lock Screen widget and the Safari extension.</p>
+          <p>Reading, highlights in the reading view and the PDF, Apple Pencil, Explain and Ask, New for You, Listen, a Home and Lock Screen widget and the Safari extension. On iPad: Split View, a window per paper, the menu bar and keyboard shortcuts.</p>
           <a class="btn btn-teal" href="https://apps.apple.com/app/lunta/id6835403752">App Store</a>
         </article>
         <article class="plat reveal">
           <div class="glyph"><svg aria-hidden="true"><use href="#i-monitor"/></svg></div>
           <h3>Windows and Linux</h3>
           <p class="sync-tag">Google Drive</p>
-          <p>Reading, highlights, Listen, on-device AI, New for You, citing in Word (Windows) and Google Docs, and a .bib file kept up to date.</p>
+          <p>Reading, highlights, Listen, on-device AI, New for You, citing in Word (Windows) and Google Docs, a .bib file kept up to date, and AI agents.</p>
           <a class="btn btn-teal" href="download.html#files">Download</a>
         </article>
         <article class="plat reveal">
@@ -397,23 +447,30 @@
             <tr><th scope="row">Books and theses, with their chapters</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td>Yes<small>as one long page</small></td><td>Yes<small>as one long page</small></td></tr>
             <tr><th scope="row">Highlights and notes, synced</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td></tr>
             <tr><th scope="row">Highlighting in the PDF</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td>Yes<small>and Apple Pencil</small></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">Not yet</span></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">Not yet</span></td></tr>
+            <tr><th scope="row">Import highlights made in other apps' PDFs</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td></tr>
+            <tr><th scope="row">Abbreviations, Copy Table, Check Statistics</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td></tr>
+            <tr><th scope="row">Translate, and text from scanned PDFs</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td></tr>
             <tr><th scope="row">Listen in a natural voice</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td></tr>
             <tr><th scope="row">Explain a passage</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td></tr>
             <tr><th scope="row">Claude or ChatGPT, with your own key</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td></tr>
             <tr><th scope="row">Summary and Ask, on the device</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td>Yes<small>phones with 6 GB</small></td></tr>
+            <tr><th scope="row">Keep Away from AI</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td></tr>
             <tr class="group"><th scope="rowgroup" colspan="5">Library</th></tr>
             <tr><th scope="row">Sync</th><td>iCloud Drive<small>or Google Drive</small></td><td>iCloud Drive<small>or Google Drive</small></td><td>A synced folder<small>such as Google Drive</small></td><td>Google Drive</td></tr>
             <tr><th scope="row">New for You</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td></tr>
             <tr><th scope="row">Import from Zotero, Mendeley, EndNote…</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td></tr>
+            <tr><th scope="row">Straight from Zotero's database</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><small>Through sync</small></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><small>Through sync</small></td></tr>
+            <tr><th scope="row">Recently Deleted</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td></tr>
             <tr><th scope="row">Web pages and blog posts</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td></tr>
             <tr><th scope="row">Browser extension</th><td>Safari, Chrome,<small>Edge, Firefox</small></td><td>Safari</td><td>Chrome, Edge,<small>Firefox</small></td><td><small>The journal's page<br>in the app</small></td></tr>
             <tr class="group"><th scope="rowgroup" colspan="5">Citing</th></tr>
             <tr><th scope="row">Cite in Word</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td><td>Yes<small>on Windows</small></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td></tr>
             <tr><th scope="row">Cite in Google Docs</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td></tr>
             <tr><th scope="row">Convert citations from Zotero, EndNote, Mendeley</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td></tr>
-            <tr><th scope="row">A .bib file that keeps itself up to date</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td></tr>
+            <tr><th scope="row">A .bib or CSL-JSON file that keeps itself up to date</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td></tr>
             <tr><th scope="row">Import BibTeX, keeping citation keys</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td></tr>
-            <tr><th scope="row">AI agents (MCP)</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td></tr>
+            <tr><th scope="row">AI agents (MCP)</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span aria-hidden="true">–</span><span class="visually-hidden">No</span></td></tr>
+            <tr><th scope="row">Agent Changes, with Undo</th><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="yes"><svg role="img" aria-label="Yes"><use href="#i-check"/></svg></td></tr>
           </tbody>
           
         </table>

@@ -493,11 +493,11 @@ impl Library {
                 let g = self.inner.lock().unwrap();
                 g.state.cite_keys.iter().find(|(_, k)| k.eq_ignore_ascii_case(key)).map(|(id, _)| id.clone())
             }?;
-            self.paper(id).filter(|p| !norm(&meta.title).is_empty() && norm(&p.meta.title) == norm(&meta.title))
+            self.paper(id).filter(|p| !p.keep_from_ai && !p.no_lookups && !norm(&meta.title).is_empty() && norm(&p.meta.title) == norm(&meta.title))
         };
         let existing = self
-            .find_by_doi(meta.doi.clone())
-            .or_else(|| if meta.doi.is_empty() { self.find_by_title(&meta).or_else(keyed) } else { None });
+            .doi_match(&meta.doi, true)
+            .or_else(|| if meta.doi.is_empty() { self.title_match(&meta, true).or_else(keyed) } else { None });
         match existing {
             Some(p) => {
                 let mut m = p.meta.clone();

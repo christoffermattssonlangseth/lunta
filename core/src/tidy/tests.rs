@@ -172,6 +172,12 @@ fn merging_keeps_everything_on_the_paper_kept() {
     l.set_starred(other.clone(), true).unwrap();
     l.set_cite_key(other.clone(), "kukanja2024cell".into()).unwrap();
     let a = l.add_highlight(other.clone(), "full text".into(), None, "green".into(), "check this".into()).unwrap();
+    l.review_keep(a.id.clone(), 1_000_000, 0).unwrap();
+    let kept_review = l.review_state(a.id.clone());
+    assert_eq!(kept_review.kept, 1);
+    let sw = crate::software::SoftwareVersion { name: "Scanpy".into(), version: "1.9.3".into(), ..Default::default() };
+    l.set_software_versions(other.clone(), vec![sw]).unwrap();
+    l.set_contribution(other.clone(), "I wrote the first draft".into()).unwrap();
 
     assert_eq!(l.tidy_duplicates().len(), 1);
     let p = l.merge_papers(keep.clone(), vec![other.clone()]).unwrap();
@@ -188,6 +194,11 @@ fn merging_keeps_everything_on_the_paper_kept() {
     assert_eq!(anns[0].quote, a.quote);
     assert_eq!(anns[0].note, "check this");
     assert!(l.tidy_duplicates().is_empty());
+    // what was kept with the other paper and its highlight comes too
+    assert_eq!(l.review_state(anns[0].id.clone()), kept_review);
+    let sw = l.software_versions(keep.clone());
+    assert_eq!((sw.len(), sw[0].name.as_str(), sw[0].version.as_str()), (1, "Scanpy", "1.9.3"));
+    assert_eq!(l.contribution(keep.clone()), "I wrote the first draft");
 }
 
 // ---------------------------------------------------------------- missing details and DOIs

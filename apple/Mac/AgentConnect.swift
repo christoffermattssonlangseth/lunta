@@ -8,6 +8,7 @@ struct AgentConnectView: View {
     @State private var cliInstalled = false
     @State private var message: String?
     @State private var working: Client?
+    @State private var folders: [String] = []
     @Environment(\.openWindow) private var openWindow
 
     enum Client: String, CaseIterable, Identifiable {
@@ -52,6 +53,8 @@ struct AgentConnectView: View {
             }
             .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
 
+            foldersSection
+
             DisclosureGroup("Other apps (any MCP client)") {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Add this server to the app's MCP settings:").font(.callout).foregroundStyle(.secondary)
@@ -69,7 +72,7 @@ struct AgentConnectView: View {
                 Spacer()
                 Button("Agent Changes…") { openWindow(id: "agent-changes") }
             }
-            Text("Agents run on this Mac and reach the library only through Lunta' server. What they read is sent to the AI service you use, as with anything you share with it.")
+            Text("Agents run on this Mac and reach the library only through Lunta's server. What they read is sent to the AI service you use, as with anything you share with it.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(22)
@@ -111,6 +114,101 @@ struct AgentConnectView: View {
         .padding(.horizontal, 14).padding(.vertical, 10)
     }
 
+    // MARK: Manuscript Folders (core/src/agent_folders.rs)
+
+    /// Where Lunta reads a manuscript file for an agent (check_manuscript_citations with a path,
+    /// and a .tex file's .bib files): only these folders, never the library's.
+    private var foldersSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                Image(systemName: "folder").frame(width: 22).foregroundStyle(Color.luntaTeal)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Manuscript Folders").font(.body.weight(.medium))
+                    Text(folders.isEmpty
+                         ? "No folder yet: agents can pass a manuscript's text, but Lunta reads no files for them."
+                         : "Lunta reads manuscript files for agents only from these folders, never from the library folder.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Button("Add Folder…") { addFolder() }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            ForEach(folders, id: \.self) { f in
+                Divider()
+                HStack(spacing: 12) {
+                    Color.clear.frame(width: 22, height: 1)
+                    Text((f as NSString).abbreviatingWithTildeInPath).font(.callout).lineLimit(1).truncationMode(.middle)
+                        .help(f)
+                    Spacer()
+                    Button("Remove") { removeFolder(f) }.buttonStyle(.borderless)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 7)
+            }
+            Divider()
+            Text("This limits what Lunta reads for an agent. An agent with its own shell or file access, such as Claude Code or Codex, reads files without Lunta.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 14).padding(.vertical, 8)
+        }
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    /// agent-folders.json beside library-root (LibraryLocation.publishRoot), as lunta-mcp reads it.
+    static var foldersFile: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Lunta", isDirectory: true).appendingPathComponent("agent-folders.json")
+    }
+
+    static func readFolders() -> [String] {
+        guard let d = try? Data(contentsOf: foldersFile),
+              let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let a = j["folders"] as? [String] else { return [] }
+        return a.filter { $0.hasPrefix("/") }
+    }
+
+    static func writeFolders(_ list: [String]) throws {
+        try FileManager.default.createDirectory(at: foldersFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: ["folders": list], options: [.prettyPrinted, .withoutEscapingSlashes]).write(to: foldersFile, options: .atomic)
+    }
+
+    /// Why `path` (resolved) can't be approved, or nil: the whole disk, or the library's folder
+    /// (or one inside it), compared without case as the Mac's disks are.
+    static func folderProblem(_ path: String) -> String? {
+        if path == "/" { return "That's the whole disk; choose the folder your manuscripts are in." }
+        let support = foldersFile.deletingLastPathComponent()
+        let library = (try? String(contentsOf: support.appendingPathComponent("library-root"), encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let caches = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/Lunta/agent")
+        for own in [library, support.path, caches.path] where !own.isEmpty {
+            let o = URL(fileURLWithPath: own).resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+            let p = path.lowercased()
+            if p == o || p.hasPrefix(o.hasSuffix("/") ? o : o + "/") {
+                return "That folder is inside Lunta's library (or its settings for agents). Agents read your papers through Lunta, not as files."
+            }
+        }
+        return nil
+    }
+
+    private func addFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Approve"
+        panel.message = "Choose a folder with manuscripts. Lunta will read files in it when an agent asks to check one."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+        if let problem = Self.folderProblem(path) { message = problem; return }
+        var list = Self.readFolders()
+        if !list.contains(path) { list.append(path) }
+        do { try Self.writeFolders(list); message = nil } catch { message = error.readable }
+        folders = Self.readFolders()
+    }
+
+    private func removeFolder(_ f: String) {
+        do { try Self.writeFolders(Self.readFolders().filter { $0 != f }) } catch { message = error.readable }
+        folders = Self.readFolders()
+    }
+
     static var configJSON: String {
         """
         {
@@ -124,6 +222,7 @@ struct AgentConnectView: View {
     // MARK: actions
 
     private func refresh() async {
+        folders = Self.readFolders()
         for c in Client.allCases { status[c] = await isConnected(c) }
         cliInstalled = (try? FileManager.default.destinationOfSymbolicLink(atPath: Self.cliLink.path)) == Self.server.path
     }

@@ -34,6 +34,45 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// A paper whose details look wrong, and how (`detail_problems`).
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct DetailIssue {
+    pub paper_id: String,
+    pub problems: Vec<String>,
+}
+
+/// What looks wrong with a paper's details, as Tidy's Details list says it (the Apple apps'
+/// `LibraryModel.problems`, Cleanup.swift): "no title", "title looks wrong", "title is the journal
+/// name", "title is a file name", "no authors", "authors look wrong", "no year". Empty: nothing.
+pub fn detail_problems(m: &PaperMeta) -> Vec<String> {
+    let mut out: Vec<&str> = vec![];
+    let title = m.title.trim();
+    let bad_author = |a: &String| {
+        let t = a.trim();
+        t.chars().count() < 3 || t.chars().all(|c| c.is_numeric() || c.is_ascii_punctuation() || c == ' ')
+    };
+    let bad_authors = m.authors.is_empty() || m.authors.iter().any(bad_author);
+    if title.is_empty() {
+        out.push("no title");
+    } else if title.chars().count() < 16 && title.split_whitespace().count() <= 2 && bad_authors {
+        // a one- or two-word title is fine ("Hyperagents") unless the authors are wrong too
+        out.push("title looks wrong");
+    } else if !m.journal.is_empty() && title.to_lowercase() == m.journal.trim().to_lowercase() {
+        out.push("title is the journal name");
+    } else if title.to_lowercase().ends_with(".pdf") || regex::Regex::new(r"^[\w-]+_\d+").unwrap().is_match(title) {
+        out.push("title is a file name");
+    }
+    if m.authors.is_empty() {
+        out.push("no authors");
+    } else if m.authors.iter().any(bad_author) {
+        out.push("authors look wrong");
+    }
+    if m.date.trim().is_empty() {
+        out.push("no year");
+    }
+    out.into_iter().map(String::from).collect()
+}
+
 /// Why papers look like one.
 #[derive(uniffi::Enum, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -270,6 +309,17 @@ impl Library {
         self.papers(PaperFilter::default(), SortKey::Added)
     }
 
+    /// The papers whose details look wrong (`detail_problems`), newest first: (id, problems).
+    pub fn detail_issues(&self) -> Vec<DetailIssue> {
+        self.all_papers()
+            .into_iter()
+            .filter_map(|p| {
+                let problems = detail_problems(&p.meta);
+                (!problems.is_empty()).then(|| DetailIssue { paper_id: p.id, problems })
+            })
+            .collect()
+    }
+
     fn dismissed(&self) -> BTreeSet<String> {
         let f = dismissed_file(&self.inner.lock().unwrap().cache);
         std::fs::read_to_string(f).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
@@ -288,12 +338,13 @@ impl Library {
             self.collect(ids.to_vec())
         };
         let mut r = DoiReport::default();
-        let todo: Vec<&Paper> = papers.iter().filter(|p| p.meta.doi.trim().is_empty()).collect();
+        // (nothing is looked up for a paper added without online lookups)
+        let todo: Vec<&Paper> = papers.iter().filter(|p| p.meta.doi.trim().is_empty() && !p.no_lookups).collect();
         for (n, p) in todo.iter().enumerate() {
             progress(format!("Looking up DOIs ({} of {})…", n + 1, todo.len()));
             match doi::find(net, &p.id, &p.meta) {
                 Ok(Some(mut s)) => {
-                    s.duplicate_of = self.find_by_doi(s.doi.clone()).map(|x| x.id).filter(|x| x != &p.id);
+                    s.duplicate_of = self.doi_match(&s.doi, true).map(|x| x.id).filter(|x| x != &p.id);
                     r.suggestions.push(s);
                 }
                 Ok(None) => r.not_found.push(p.id.clone()),
@@ -314,6 +365,14 @@ impl Library {
         let updates = self.all_paper_updates();
         let mut m = MissingDetails::default();
         for p in papers {
+            if p.no_lookups {
+                // nothing is looked up for it (a DOI, a PDF, its published version); its reading
+                // view is made from its own PDF
+                if p.has_pdf && !p.has_epub && !dismissed.contains(&format!("epub:{}", p.id)) {
+                    m.no_reading_view.push(p.id.clone());
+                }
+                continue;
+            }
             if p.meta.doi.trim().is_empty() && wants_doi(&p.meta) && !dismissed.contains(&format!("doi:{}", p.id)) {
                 m.no_doi.push(p.id.clone());
             }
@@ -331,6 +390,34 @@ impl Library {
             }
         }
         m
+    }
+
+    /// Merging needs every paper protected alike: kept away from AI, or added without online
+    /// lookups, all or none of them. Else the kept paper would get the highlights, notes and files
+    /// of a paper protected otherwise (a confidential manuscript's, in an unprotected paper).
+    fn same_protection(&self, keep: &str, others: &[String]) -> Result<()> {
+        let g = self.inner.lock().unwrap();
+        let of = |id: &str| g.state.papers.get(id).map(|p| p.protection());
+        let Some(want) = of(keep) else { return Err(CoreError::NotFound(keep.to_string())) };
+        for o in others {
+            if let Some(have) = of(o).filter(|h| *h != want) {
+                let title = |id: &str| g.state.papers.get(id).map(|p| p.meta.title.clone()).unwrap_or_default();
+                let (prot, plain) = if have.0 || have.1 { (o.as_str(), keep) } else { (keep, o.as_str()) };
+                let what = match (g.state.papers[prot].keep_from_ai, g.state.papers[prot].no_lookups) {
+                    (true, true) => "is kept away from AI and was added without online lookups",
+                    (true, false) => "is kept away from AI",
+                    _ => "was added without online lookups",
+                };
+                return Err(CoreError::Invalid(format!(
+                    "These papers can't be merged: “{}” {what}, and “{}” isn't protected the same way. Merging would give its \
+                     highlights, notes and files to a paper without that protection. Keep them as they are, or turn Keep Away \
+                     from AI on or off for both first.",
+                    title(prot),
+                    title(plain)
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// The files `merge_papers` copies into `keep`'s folder: (the other paper, file name), or why
@@ -568,7 +655,9 @@ impl Library {
 
     /// Merges papers into `keep`: its details' empty fields filled from the others', their tags,
     /// folders, star, read and Must Read state, highlights and notes (those it has already
-    /// aside: merging a copy put back from Recently Deleted again doesn't double them), and every
+    /// aside: merging a copy put back from Recently Deleted again doesn't double them) with their
+    /// spaced-review schedules, software versions and contribution statement (when `keep` has
+    /// none), and every
     /// file in their folders it lacks (a PDF, reading view, full text, narration with the
     /// reading view it was made from, Pencil drawings made on the same PDF, anything else); a
     /// fixed citation key of another paper is kept when `keep`'s isn't fixed (a manuscript may
@@ -580,7 +669,7 @@ impl Library {
     /// all, before the logs are written, and the others stay in the library until then, so
     /// merging again after a failure or a quit finishes it), when another has Pencil drawings
     /// made on a PDF other than the one kept, or when both have different drawings on the same
-    /// page.
+    /// page. Nor when they aren't all protected alike (`same_protection`).
     pub fn merge_papers(&self, keep: String, others: Vec<String>) -> Result<Paper> {
         let keeper = self.paper(keep.clone()).ok_or_else(|| CoreError::NotFound(keep.clone()))?;
         let mut list: Vec<String> = vec![];
@@ -604,12 +693,14 @@ impl Library {
                 )));
             }
         }
+        self.same_protection(&keep, &others)?;
         // before anything is written: what to copy, or why the merge can't be done
         let copies = self.merge_files_plan(&keep, &others)?;
         let mut meta = keeper.meta.clone();
         let mut ops: Vec<OpKind> = vec![];
         let mut key_to_keep: Option<String> = None;
         let (mut starred, mut read, mut must_read) = (keeper.starred, keeper.read, keeper.must_read);
+        let (mut software, mut contribution) = (false, false);
         // the highlights and notes the kept paper has (and is given), as compared
         let same = |a: &Annotation| (format!("{:?}", a.kind), a.location.clone(), a.position.clone(), a.quote.clone(), a.note.clone());
         let mut have: BTreeSet<(String, String, String, String, String)> = self.annotations(keep.clone()).iter().map(same).collect();
@@ -617,6 +708,8 @@ impl Library {
         let mut kept_ids: std::collections::HashMap<(String, String, String, String, String), String> =
             self.annotations(keep.clone()).into_iter().map(|a| (same(&a), a.id)).collect();
         let mut moved: std::collections::HashMap<String, String> = Default::default();
+        // the copies made (old id, new id): they keep who wrote them (`AnnotationsMerged`)
+        let mut merged: Vec<(String, String)> = vec![];
         for o in &others {
             let Some(p) = self.paper(o.clone()) else { continue };
             crate::merge_meta(&mut meta, &p.meta);
@@ -647,7 +740,8 @@ impl Library {
                     continue;
                 }
                 let old_id = std::mem::replace(&mut a.id, uuid::Uuid::new_v4().to_string());
-                moved.insert(old_id, a.id.clone());
+                moved.insert(old_id.clone(), a.id.clone());
+                merged.push((old_id, a.id.clone()));
                 kept_ids.insert(same(&a), a.id.clone());
                 a.paper_id = keep.clone();
                 a.modified = now;
@@ -657,6 +751,40 @@ impl Library {
             if key_to_keep.is_none() && !g.state.fixed_keys.contains(&keep) && g.state.fixed_keys.contains(&p.id) {
                 key_to_keep = g.state.cite_keys.get(&p.id).cloned();
             }
+            // software versions and a contribution statement: the kept paper's, else the first other's
+            if !g.state.software.contains_key(&keep) && !software {
+                if let Some(entries) = g.state.software.get(&p.id) {
+                    software = true;
+                    ops.push(OpKind::SetSoftware { paper: keep.clone(), entries: entries.clone() });
+                }
+            }
+            if !g.state.contributions.contains_key(&keep) && !contribution {
+                if let Some(text) = g.state.contributions.get(&p.id) {
+                    contribution = true;
+                    ops.push(OpKind::SetContribution { paper: keep.clone(), text: text.clone() });
+                }
+            }
+        }
+        // spaced review: each highlight's schedule goes with it (the kept paper's own stays)
+        {
+            let g = self.inner.lock().unwrap();
+            let mut given: BTreeSet<&String> = BTreeSet::new();
+            for (old, new) in &moved {
+                let Some((_, state)) = g.state.reviews.get(old) else { continue };
+                if g.state.reviews.contains_key(new) || !given.insert(new) {
+                    continue;
+                }
+                ops.push(OpKind::SetReview { paper: keep.clone(), annotation: new.clone(), state: state.clone() });
+            }
+        }
+        // the date added: the earliest of them (a paper imported twice was first added then)
+        if let Some(first) = others.iter().filter_map(|o| self.paper(o.clone())).map(|p| p.added).filter(|a| *a > 0).min() {
+            if first < keeper.added {
+                ops.push(OpKind::SetAdded { paper: keep.clone(), added: first });
+            }
+        }
+        if !merged.is_empty() {
+            ops.push(OpKind::AnnotationsMerged { paper: keep.clone(), copies: merged });
         }
         // links of the others' highlights move with them (one that would join a highlight to itself goes)
         {
@@ -683,6 +811,10 @@ impl Library {
                 }
             }
         }
+        // checked again right before anything is copied, with every log read again: Keep Away
+        // from AI may have been turned on for one of them on another device meanwhile
+        self.refresh()?;
+        self.same_protection(&keep, &others)?;
         // every file, whole, in the kept paper's folder before anything is written in the logs
         self.copy_merged_files(&keep, &copies)?;
         self.write_batch(ops)?;
@@ -700,6 +832,9 @@ impl Library {
         }
         if let Some(k) = key_to_keep {
             let _ = self.set_cite_key(keep.clone(), k);
+        } else if software {
+            // the software versions' keys start with the paper's (`set_software_versions`)
+            self.inner.lock().unwrap().fix_keys(std::slice::from_ref(&keep))?;
         }
         self.reindex()?;
         self.paper(keep.clone()).ok_or(CoreError::NotFound(keep))
@@ -744,7 +879,9 @@ impl Library {
     /// 60 fit Apple's on-device model; 150 the open model). Give the answer to
     /// `tidy_groups_from_answer`.
     pub fn tidy_topic_prompt(&self, max_papers: u32) -> ModelPrompt {
-        groups::topic_prompt(&self.all_papers(), &self.tags(), &self.folder_names(), max_papers as usize)
+        // papers kept away from AI, and tags or folders only they use, never go to the model
+        let papers: Vec<_> = self.all_papers().into_iter().filter(|p| !p.keep_from_ai).collect();
+        groups::topic_prompt(&papers, &self.own_names(), &[], max_papers as usize)
     }
 
     /// The topics in the model's answer to `tidy_topic_prompt` (only papers from the prompt;

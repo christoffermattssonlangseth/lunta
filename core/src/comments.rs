@@ -34,6 +34,9 @@ use std::sync::OnceLock;
 
 #[path = "comments_pdf.rs"]
 mod pdf;
+#[path = "comments_locate.rs"]
+mod locate;
+pub use locate::{check_claim, parse_claimed, ClaimCheck, ClaimedPlace, LineKind, PdfLocator, PdfQuote, PdfQuoteStatus, PdfSpot};
 #[cfg(test)]
 #[path = "comments_tests.rs"]
 mod tests;
@@ -485,8 +488,11 @@ impl PdfText {
 
     /// "p. 21, l. 3–5", "p. 4, right column, l. 12", "p. 21, l. 30 – p. 22, l. 2".
     fn describe(&self, (s, e): (usize, usize)) -> String {
-        let a = &self.lines[self.hay.from[s]];
-        let b = &self.lines[self.hay.from[e.max(s)]];
+        self.describe_lines(&self.lines[self.hay.from[s]], &self.lines[self.hay.from[e.max(s)]])
+    }
+
+    /// `describe` for a passage from line `a` to line `b`.
+    fn describe_lines(&self, a: &Line, b: &Line) -> String {
         let col = |l: &Line| match l.col {
             1 if !self.numbered => "left column, ",
             2 if !self.numbered => "right column, ",

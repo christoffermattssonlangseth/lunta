@@ -47,9 +47,45 @@ class PositionsTest {
         assertEquals("iPad", pos.latest("p1")!!.device)
         pos.save("p1", 900)
         assertEquals(4, pos.latestPage("p1")!!.page)
-        pos.savePage("p1", 5)
+        pos.savePage("p1", 5, 0.4)
         assertEquals(900, pos.latest("p1")!!.offset)
+        assertEquals(0.4, pos.latestPage("p1")!!.y, 1e-9)
+        assertEquals("just now", pos.latestPage("p1")!!.ago)
+        assertTrue(File(root, "positions/android-1.json").readText().contains("\"pageY\":0.4"))
+        pos.savePage("p1", 6)
+        assertFalse(File(root, "positions/android-1.json").readText().contains("pageY"))
+        // another device's place on its page, and when
+        val twoHoursAgo = System.currentTimeMillis() / 1000.0 - 978_307_200.0 - 2 * 3600
+        File(root, "positions/ipad-1.json").writeText("""{"p3":{"offset":0,"at":-63114076800,"device":"iPad","page":7,"pageY":0.75,"pageAt":$twoHoursAgo}}""")
+        val p3 = pos.latestPage("p3")!!
+        assertEquals(7, p3.page)
+        assertEquals(0.75, p3.y, 1e-9)
+        assertEquals("your iPad", p3.from)
+        assertEquals("2 hours ago", p3.ago)
         root.deleteRecursively()
+    }
+
+    @Test fun aPlaceNearTheStartAfterOnlyAPage() {
+        val root = library()
+        val pos = Positions(root, "android-1", "Pixel 8 (Android)")
+        pos.savePage("p1", 2)
+        assertNull(pos.latest("p1"))
+        pos.save("p1", 25)
+        assertEquals(25, pos.latest("p1")!!.offset)
+        assertEquals(2, pos.latestPage("p1")!!.page)
+        // a small move from a saved place is still not written again
+        pos.save("p1", 30)
+        assertEquals(25, pos.latest("p1")!!.offset)
+        root.deleteRecursively()
+    }
+
+    @Test fun howLongAgo() {
+        assertEquals("just now", Positions.ago(20.0))
+        assertEquals("5 min ago", Positions.ago(300.0))
+        assertEquals("1 hour ago", Positions.ago(3600.0))
+        assertEquals("2 hours ago", Positions.ago(7200.0))
+        assertEquals("yesterday", Positions.ago(30.0 * 3600))
+        assertEquals("12 days ago", Positions.ago(12.0 * 86400))
     }
 
     @Test fun deviceWords() {

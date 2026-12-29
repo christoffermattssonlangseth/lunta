@@ -63,7 +63,7 @@ pub fn today() -> String {
 
 /// The local time's offset from UTC at `secs`, in seconds.
 #[cfg(unix)]
-fn utc_offset(secs: i64) -> i64 {
+pub(crate) fn utc_offset(secs: i64) -> i64 {
     let t = secs as libc::time_t;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: localtime_r only writes into `tm`, which lives for the call
@@ -74,7 +74,7 @@ fn utc_offset(secs: i64) -> i64 {
 }
 
 #[cfg(not(unix))]
-fn utc_offset(_secs: i64) -> i64 {
+pub(crate) fn utc_offset(_secs: i64) -> i64 {
     0
 }
 

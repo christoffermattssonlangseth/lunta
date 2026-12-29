@@ -195,6 +195,13 @@ final class LibraryModel: ObservableObject {
         }
         if inCloud { opsWatcher = CloudOpsWatcher { [weak self] in self?.refreshFromDisk() } }
         NowPlaying.shared.model = self   // Highlight Sentence while listening, the listening queue
+        // quitting while reading views are being made isn't the app stopping (ConversionGuard)
+        #if os(macOS)
+        let quit = NSApplication.willTerminateNotification
+        #else
+        let quit = UIApplication.willTerminateNotification
+        #endif
+        NotificationCenter.default.addObserver(forName: quit, object: nil, queue: nil) { _ in ConversionGuard.shared.quitting() }
     }
 
     // MARK: - Reading the library
@@ -515,8 +522,8 @@ final class LibraryModel: ObservableObject {
     }
     func toggleMustRead(_ p: Paper, undo: UndoManager? = nil) { setMustRead([p.id], !p.mustRead, undo: undo) }
     /// Keep Away from AI, on every device (a confidential paper, such as a manuscript under
-    /// review): AI agents don't see it, and none of it goes to Claude, ChatGPT or another cloud
-    /// model, nor to Spotlight, Siri, Handoff or the widget. Lunta's model on the device may still read it.
+    /// review): no AI model is given any of it (Claude, ChatGPT, Lunta's model on the device) and
+    /// AI agents don't see it, nor Spotlight, Siri, Handoff or the widget.
     func setKeepFromAI(_ ids: [String], _ on: Bool, undo: UndoManager? = nil) {
         guard !ids.isEmpty else { return }
         setFlag(ids, on, name: on ? Self.undoName("Keep", ids.count, "Away from AI") : Self.undoName("Stop Keeping", ids.count, "Away from AI"),
@@ -901,10 +908,8 @@ final class LibraryModel: ObservableObject {
                                                  date: m.date, site: m.journal, url: page.url, into: tmp),
            let epub = try? Data(contentsOf: r.file) {
             let text = r.fulltext
-            try? await Task.detached {
-                try lib.attachFile(id: pid, kind: .epub, data: epub)
-                try lib.attachFile(id: pid, kind: .fulltext, data: Data(text.utf8))
-            }.value
+            // (a page in the library already keeps the reading view it has)
+            _ = try? await Task.detached { try lib.addMissingFiles(id: pid, pdf: nil, epub: epub, fulltext: text) }.value
             reload()
             NotificationCenter.default.post(name: .luntaReadingViewMade, object: pid)
         } else {
@@ -976,13 +981,11 @@ final class LibraryModel: ObservableObject {
             let epub = conv.flatMap { try? Data(contentsOf: $0.file) }
             let added: Paper
             if let id = shown {
-                // (added above with the same details: only the reading view to put in)
+                // (added above with the same details: only the reading view to put in, if it has
+                // none: the paper may have been in the library already, with its own and its highlights)
                 if let epub {
                     let text = conv?.fulltext
-                    try await Task.detached {
-                        try lib.attachFile(id: id, kind: .epub, data: epub)
-                        if let text { try lib.attachFile(id: id, kind: .fulltext, data: Data(text.utf8)) }
-                    }.value
+                    _ = try await Task.detached { try lib.addMissingFiles(id: id, pdf: nil, epub: epub, fulltext: text) }.value
                 }
                 guard let p = lib.paper(id: id) else { return nil }
                 added = p
@@ -1073,7 +1076,9 @@ final class LibraryModel: ObservableObject {
     /// What happened to each PDF added by dropping or File › Add PDF (shown as a summary card).
     struct AddOutcome: Identifiable, Equatable {
         /// `alreadyInLibrary`: the same PDF (byte for byte) is a paper's PDF already: nothing changed.
-        enum Kind { case added, attached, alreadyInLibrary, failed }
+        /// `otherPDF`: the paper was in the library with another PDF and kept it (adding never
+        /// replaces a PDF; the card offers Replace PDF…, which asks first).
+        enum Kind { case added, attached, alreadyInLibrary, otherPDF, failed }
         let id = UUID()
         let file: String
         let kind: Kind
@@ -1081,16 +1086,32 @@ final class LibraryModel: ObservableObject {
         let title: String
         /// Highlights and notes from other apps in the PDF (Import Highlights from PDF, PDFMarks.swift).
         var marks = 0
+        /// `otherPDF`: the PDF that was added, for Replace PDF….
+        var replacement: Data? = nil
+
+        /// The card's line under the title.
+        var detail: String {
+            switch kind {
+            case .added: return "Added · \(file)"
+            case .attached: return "PDF attached to a paper you already had"
+            case .alreadyInLibrary: return "Already in your library"
+            case .otherPDF: return "In your library with another PDF, which it keeps"
+            case .failed: return file
+            }
+        }
 
         /// The results card's headline for these outcomes.
         static func headline(_ list: [AddOutcome]) -> String {
             let added = list.filter { $0.kind == .added || $0.kind == .attached }.count
             let had = list.filter { $0.kind == .alreadyInLibrary }.count
+            let kept = list.filter { $0.kind == .otherPDF }.count
             let bad = list.filter { $0.kind == .failed }.count
-            if had == 0 && bad == 0 { return added == 1 ? "PDF added" : "\(added) PDFs added" }
-            if added == 0 && bad == 0 { return had == 1 ? "Already in your library" : "\(had) PDFs already in your library" }
-            if added == 0 && had == 0 { return "Couldn't add \(bad == 1 ? "the PDF" : "\(bad) PDFs")" }
+            if had == 0 && kept == 0 && bad == 0 { return added == 1 ? "PDF added" : "\(added) PDFs added" }
+            if added == 0 && kept == 0 && bad == 0 { return had == 1 ? "Already in your library" : "\(had) PDFs already in your library" }
+            if added == 0 && had == 0 && bad == 0 { return kept == 1 ? "Already in your library with another PDF" : "\(kept) papers already have another PDF" }
+            if added == 0 && had == 0 && kept == 0 { return "Couldn't add \(bad == 1 ? "the PDF" : "\(bad) PDFs")" }
             return [added > 0 ? "\(added) added" : nil, had > 0 ? "\(had) already in your library" : nil,
+                    kept > 0 ? "\(kept) kept \(kept == 1 ? "its" : "their") own PDF" : nil,
                     bad > 0 ? "\(bad) couldn't be added" : nil].compactMap { $0 }.joined(separator: ", ")
         }
     }
@@ -1101,9 +1122,14 @@ final class LibraryModel: ObservableObject {
     /// A PDF just added on the iPhone or iPad with highlights from another app: the library asks
     /// whether to review them (PDFMarksOfferAlert).
     @Published var pdfMarksOffer: PDFMarksOffer?
+    /// Replace PDF… from the Added card (a PDF added for a paper that kept another one): the
+    /// library window asks first (ReplacePDFConfirm), saying what happens to the highlights.
+    @Published var replacePDFRequest: PendingPDF?
 
+    /// `privately`: Add Without Online Lookups (`addProtectedPDF`): each PDF a new paper, nothing
+    /// about it looked up online, now or later, and kept away from AI when `keepFromAI`.
     @discardableResult
-    func addPDFs(_ urls: [URL], privately: Bool = false) async -> [AddOutcome] {
+    func addPDFs(_ urls: [URL], privately: Bool = false, keepFromAI: Bool = true) async -> [AddOutcome] {
         var out: [AddOutcome] = []
         let started = Int64(Date().timeIntervalSince1970 * 1000) - 1000
         for (i, url) in urls.enumerated() {
@@ -1119,13 +1145,32 @@ final class LibraryModel: ObservableObject {
                 out.append(AddOutcome(file: name, kind: .failed, paperID: nil, title: "Not a readable PDF"))
                 continue
             }
-            // dropped again (or added twice): the paper's own PDF, left as it is
-            if let doi, let existing = lib.findByDoi(doi: doi), existing.hasPdf, let have = fileURL(existing.id, .pdf),
+            if privately {
+                if let p = await addProtectedPDF(data, name: name, keepFromAI: keepFromAI) {
+                    out.append(AddOutcome(file: name, kind: .added, paperID: p.id, title: p.meta.title))
+                } else {
+                    out.append(AddOutcome(file: name, kind: .failed, paperID: nil, title: "Couldn't add this PDF"))
+                }
+                continue
+            }
+            // dropped again (or added twice): the paper's own PDF, left as it is (never a
+            // protected paper's: it is never joined with anything)
+            if let doi, let existing = lib.findByDoiToAdd(doi: doi), existing.hasPdf, let have = fileURL(existing.id, .pdf),
                await Task.detached(operation: { Self.sameFile(have, data) }).value {
                 out.append(AddOutcome(file: name, kind: .alreadyInLibrary, paperID: existing.id, title: existing.meta.title))
                 continue
             }
-            if let p = await addPDF(data, name: name, privately: privately, doi: .some(doi)) {
+            if let r = await addPDFKeeping(data, name: name, privately: privately, doi: .some(doi)) {
+                let p = r.paper
+                // a paper that has another PDF keeps it: the card offers Replace PDF…, which asks first
+                if r.files?.keptOtherPdf == true {
+                    out.append(AddOutcome(file: name, kind: .otherPDF, paperID: p.id, title: p.meta.title, replacement: data))
+                    continue
+                }
+                if r.files?.samePdf == true {
+                    out.append(AddOutcome(file: name, kind: .alreadyInLibrary, paperID: p.id, title: p.meta.title))
+                    continue
+                }
                 // highlights made in another app: offered on the Added card, never imported unasked
                 let marks = await Task.detached(priority: .utility) { Self.otherAppsMarks(in: data) }.value
                 out.append(AddOutcome(file: name, kind: p.added >= started ? .added : .attached, paperID: p.id, title: p.meta.title, marks: marks))
@@ -1156,17 +1201,64 @@ final class LibraryModel: ObservableObject {
         return (try? Data(contentsOf: url)) == data
     }
 
+    /// Add Without Online Lookups: a new paper from the PDF alone, in one record that keeps it
+    /// protected from the start on every device (`Library.addProtectedPaper`): nothing about it is
+    /// looked up online, now or later, and it is never joined with a paper in the library (nor
+    /// one added later with it). The reading view is made offline. `keepFromAI`: Keep Away from
+    /// AI too (the on-device model doesn't read its first page either).
+    func addProtectedPDF(_ data: Data, name: String, keepFromAI: Bool) async -> Paper? {
+        let lib = self.lib
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("lunta-pdf-\(UUID())")
+        try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let file = tmp.appendingPathComponent(name.hasSuffix(".pdf") ? name : name + ".pdf")
+        try? data.write(to: file)
+        step("making the reading view (offline)…")
+        let conv = try? await Paper2Epub.$offline.withValue(true) { try await Paper2Epub.convert(file: file, into: tmp) }
+        var meta = Self.meta(from: conv)
+        if !keepFromAI, meta.authors.isEmpty || meta.title.isEmpty {
+            step("reading the title and authors…")
+            if let x = await PDFDetails.extract(fromPDF: data) {
+                if !x.title.isEmpty, meta.title.isEmpty || meta.title.count < 15 { meta.title = x.title }
+                if meta.authors.isEmpty { meta.authors = x.authors }
+                if meta.journal.isEmpty { meta.journal = x.journal }
+                if meta.date.isEmpty { meta.date = x.year }
+                if meta.doi.isEmpty { meta.doi = x.doi }
+            }
+        }
+        if meta.title.isEmpty { meta.title = (name as NSString).deletingPathExtension }
+        step("saving…")
+        let m = meta
+        let epub = conv.flatMap { try? Data(contentsOf: $0.file) }
+        let text = conv?.fulltext
+        do {
+            return try await Task.detached { try lib.addProtectedPaper(meta: m, pdf: data, epub: epub, fulltext: text, keepFromAi: keepFromAI, noLookups: true) }.value
+        } catch {
+            errorMessage = "Couldn't add “\(name)” without online lookups: \(error.readable)"
+            return nil
+        }
+    }
+
     @discardableResult
-    /// `privately`: no network lookups at all; the details come only from the PDF itself.
+    /// `privately`: no network lookups at all; the details come only from the PDF itself (Add
+    /// Without Online Lookups uses `addProtectedPDF`).
     /// `known`: the PDF's DOI (or nil: none) when the caller has looked for it already.
     func addPDF(_ data: Data, name: String, privately: Bool = false, doi known: String?? = nil) async -> Paper? {
+        await addPDFKeeping(data, name: name, privately: privately, doi: known)?.paper
+    }
+
+    /// `addPDF`, saying also what a paper already in the library got (`files`; nil for a new
+    /// paper): only the files it lacked. A PDF it has stays (`keptOtherPdf` when it isn't this
+    /// one), and so does its reading view; a missing reading view is made from the PDF it keeps,
+    /// so PDF, reading view and text stay one set.
+    func addPDFKeeping(_ data: Data, name: String, privately: Bool = false, doi known: String?? = nil) async -> (paper: Paper, files: MissingFiles?)? {
         let lib = self.lib
         let doi: String?
         if let known { doi = known } else { doi = await Task.detached(priority: .userInitiated) { Paper2Epub.doi(inPDF: data) }.value }
-        if let doi, let existing = lib.findByDoi(doi: doi) {
-            try? await Task.detached { try lib.attachFile(id: existing.id, kind: .pdf, data: data) }.value
+        if let doi, let existing = lib.findByDoiToAdd(doi: doi) {
+            let files = try? await Task.detached { try lib.addMissingFiles(id: existing.id, pdf: data, epub: nil, fulltext: nil) }.value
             if !existing.hasEpub { reload(); await preparingReadingView(existing.id) }
-            return lib.paper(id: existing.id)
+            return lib.paper(id: existing.id).map { (paper: $0, files: files) }
         }
         // a DOI in the PDF that finds the paper's details: in the list (and readable, as its PDF)
         // at once, the reading view made after (it was made first, which took a while)
@@ -1177,7 +1269,7 @@ final class LibraryModel: ObservableObject {
                 reload()
                 step("making the reading view…")
                 await preparingReadingView(p.id)
-                return lib.paper(id: p.id)
+                return lib.paper(id: p.id).map { (paper: $0, files: nil) }
             }
         }
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("lunta-pdf-\(UUID())")
@@ -1215,17 +1307,13 @@ final class LibraryModel: ObservableObject {
             if m.abstractText.isEmpty { m.abstractText = found.abstractText.isEmpty ? meta.abstractText : found.abstractText }
             meta = m
             // the PDF may be a paper that is already in the library
-            if !meta.doi.isEmpty, let existing = lib.findByDoi(doi: meta.doi) {
-                try? await Task.detached { try lib.attachFile(id: existing.id, kind: .pdf, data: data) }.value
-                if !existing.hasEpub, let conv, let epub = try? Data(contentsOf: conv.file) {
-                    let text = Data(conv.fulltext.utf8)
-                    try? await Task.detached {
-                        try lib.attachFile(id: existing.id, kind: .epub, data: epub)
-                        try lib.attachFile(id: existing.id, kind: .fulltext, data: text)
-                    }.value
-                }
+            if !meta.doi.isEmpty, let existing = lib.findByDoiToAdd(doi: meta.doi) {
+                // only what it lacks: the reading view made from this PDF only beside this PDF
+                let epub = conv.flatMap { try? Data(contentsOf: $0.file) }, text = conv?.fulltext
+                let files = try? await Task.detached { try lib.addMissingFiles(id: existing.id, pdf: data, epub: epub, fulltext: text) }.value
                 try? FileManager.default.removeItem(at: tmp)
-                return lib.paper(id: existing.id)
+                if files?.keptOtherPdf == true, !existing.hasEpub { reload(); await preparingReadingView(existing.id) }
+                return lib.paper(id: existing.id).map { (paper: $0, files: files) }
             }
         }
         if meta.title.isEmpty { meta.title = (name as NSString).deletingPathExtension }
@@ -1234,7 +1322,7 @@ final class LibraryModel: ObservableObject {
         let epub = conv.flatMap { try? Data(contentsOf: $0.file) }
         let p = try? await Task.detached { try lib.addPaper(meta: m, pdf: data, epub: epub, fulltext: conv?.fulltext) }.value
         try? FileManager.default.removeItem(at: tmp)
-        return p
+        return p.map { (paper: $0, files: nil) }
     }
 
     /// Finds the published record for a title on OpenAlex (only accepts a close title match).
@@ -1295,7 +1383,7 @@ final class LibraryModel: ObservableObject {
         let read = try await Task.detached { try ImportSource.read(file, roots: roots) }.value
         let (entries, found, missing) = (read.entries, read.found, read.missing)
         // in batches, so the status shows how far it has got and the library fills in as it goes
-        var summary = ImportSummary(missingPDFs: missing)
+        var summary = ImportSummary(missingPDFs: missing, unread: read.unread)
         var ids: [String] = []
         let step = 20
         for start in stride(from: 0, to: entries.count, by: step) {
@@ -1339,7 +1427,7 @@ final class LibraryModel: ObservableObject {
         let lib = self.lib
         let norm: @Sendable (String) -> String = { s in s.lowercased().filter { $0.isLetter || $0.isNumber } }
         let all = lib.papers(filter: PaperFilter(collection: nil, tag: nil, starredOnly: false, unreadOnly: false), sort: .added)
-        let titles: [(String, String)] = all.map { ($0.id, norm($0.meta.title)) }.filter { $0.1.count >= 25 }
+        let titles: [(String, String)] = all.filter { !$0.keepFromAi && !$0.noLookups }.map { ($0.id, norm($0.meta.title)) }.filter { $0.1.count >= 25 }
         var byDOI = 0, byTitle = 0, already = 0
         var unmatched: [String] = []
         for (i, url) in pdfs.enumerated() {
@@ -1348,7 +1436,7 @@ final class LibraryModel: ObservableObject {
             // read off the main thread; a PDF in iCloud Drive is downloaded first
             let found: (data: Data, id: String, how: Int)?? = await Task.detached {
                 guard let data = try? ImportSource.coordinated(url, { try Data(contentsOf: $0) }) else { return nil }
-                if let doi = Paper2Epub.doi(inPDF: data), let p = lib.findByDoi(doi: doi) { return (data, p.id, 0) }
+                if let doi = Paper2Epub.doi(inPDF: data), let p = lib.findByDoiToAdd(doi: doi) { return (data, p.id, 0) }
                 let text = norm(Paper2Epub.firstPagesText(ofPDF: data))
                 // longest title found on the first pages wins (avoids short generic titles)
                 if let hit = titles.filter({ text.contains($0.1) }).max(by: { $0.1.count < $1.1.count }) { return (data, hit.0, 1) }
@@ -1418,7 +1506,7 @@ final class LibraryModel: ObservableObject {
         defer { discoverAdding.remove(key) }
         var id: String?
         if !hit.meta.doi.isEmpty {
-            id = lib.findByDoi(doi: hit.meta.doi)?.id
+            id = lib.findByDoiToAdd(doi: hit.meta.doi)?.id
             if id == nil { id = await startAdd(hit.meta.doi, known: hit.meta) }
         }
         if id == nil {
@@ -1533,6 +1621,9 @@ final class LibraryModel: ObservableObject {
             return true
         }
         #endif
+        // written down while it's made: macOS's PDF code can stop the app on a page (ConversionGuard)
+        ConversionGuard.shared.begin(id)
+        defer { ConversionGuard.shared.end(id) }
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("lunta-conv-\(UUID())")
         defer { try? FileManager.default.removeItem(at: tmp) }
         var result: ConversionResult?
@@ -1542,14 +1633,20 @@ final class LibraryModel: ObservableObject {
         let arxiv = journalDOI ? ""
             : !p.meta.arxiv.isEmpty ? p.meta.arxiv
             : (p.meta.doi.lowercased().hasPrefix("10.48550/arxiv.") ? String(p.meta.doi.dropFirst("10.48550/arxiv.".count)) : "")
-        if !arxiv.isEmpty {
+        if p.noLookups {
+            // added without online lookups: from its own PDF only, offline
+            if let pdf = await ensureLocal(id, .pdf) {
+                result = try? await Paper2Epub.$offline.withValue(true) { try await Paper2Epub.convert(file: pdf, into: tmp) }
+            }
+        }
+        if !p.noLookups, !arxiv.isEmpty {
             result = try? await Paper2Epub.convert("arxiv:\(arxiv)", into: tmp)
         }
         // a PMC paper without a DOI: its XML beats the PDF
-        if result == nil, p.meta.doi.isEmpty, !p.meta.pmcid.isEmpty {
+        if !p.noLookups, result == nil, p.meta.doi.isEmpty, !p.meta.pmcid.isEmpty {
             result = try? await Paper2Epub.convert(p.meta.pmcid, into: tmp)
         }
-        if result != nil {
+        if result != nil || p.noLookups {
         } else if let pdf = await ensureLocal(id, .pdf) {
             // the paper's own DOI finds its XML version even when the PDF doesn't show it
             result = try? await Paper2Epub.$knownDOI.withValue(p.meta.doi) { try await Paper2Epub.convert(file: pdf, into: tmp) }
@@ -1623,6 +1720,7 @@ final class LibraryModel: ObservableObject {
         let todo: [Paper] = await Task.detached(priority: .utility) {
             all.filter { p in
                 guard p.hasEpub, p.hasPdf, !UserDefaults.standard.bool(forKey: "figuresFromPDF.\(p.id)"),
+                      !ConversionGuard.shared.stoppedApp(p.id),   // (reading its PDF stopped the app)
                       !onDemand || lib.fileStatus(id: p.id, kind: .pdf) != .inCloud,   // (a PDF left in Google Drive isn't downloaded for this)
                       let path = lib.filePath(id: p.id, kind: .fulltext),
                       let text = try? String(contentsOfFile: path, encoding: .utf8) else { return false }
@@ -1640,7 +1738,13 @@ final class LibraryModel: ObservableObject {
             let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("lunta-figs-\(UUID())")
             defer { try? FileManager.default.removeItem(at: tmp) }
             let r: ConversionResult
-            do { r = try await Paper2Epub.convert(file: pdf, into: tmp) } catch {
+            // (offline for a paper added without online lookups; written down while it's made: ConversionGuard)
+            ConversionGuard.shared.begin(p.id)
+            do {
+                r = try await Paper2Epub.$offline.withValue(p.noLookups) { try await Paper2Epub.convert(file: pdf, into: tmp) }
+                ConversionGuard.shared.end(p.id)
+            } catch {
+                ConversionGuard.shared.end(p.id)
                 Self.figLog("\(p.id): conversion failed: \(error.localizedDescription)"); continue
             }
             guard r.notes.contains(where: { $0.contains("taken from the PDF") }),
@@ -1712,15 +1816,30 @@ final class LibraryModel: ObservableObject {
         defer { converting = false; progress = nil }
         let all = lib.papers(filter: PaperFilter(collection: nil, tag: nil, starredOnly: false, unreadOnly: false), sort: .added)
         let weekAgo = Date().timeIntervalSince1970 - 7 * 86400
+        let crash = ConversionGuard.shared
         let todo = all.filter { !$0.hasEpub && ($0.hasPdf || !$0.meta.pmcid.isEmpty || !$0.meta.doi.isEmpty || !$0.meta.arxiv.isEmpty) }
             .filter { $0.hasPdf || UserDefaults.standard.double(forKey: "noFullText.\($0.id)") < weekAgo }
+            // making it stopped the app: only by hand (the paper says so, with Make Reading View)
+            .filter { !crash.stoppedApp($0.id) }
             // papers with a PDF first (no network needed), then PubMed Central papers, then the rest
             .sorted { ($0.hasPdf ? 0 : 1, !$0.meta.pmcid.isEmpty ? 0 : 1) < ($1.hasPdf ? 0 : 1, !$1.meta.pmcid.isEmpty ? 0 : 1) }
         NSLog("Lunta: reading views to make: %d (of %d papers)", todo.count, all.count)
         guard !todo.isEmpty else { return }
         var done = 0, ok = 0
+        // being made with others when the app stopped: first, one at a time, so that if one of them
+        // stops it again, that one is known (and is then left out)
+        let suspects = crash.suspects
+        let alone = todo.filter { suspects.contains($0.id) }
+        if !alone.isEmpty { NSLog("Lunta: reading views made one at a time first: %d", alone.count) }
+        for p in alone {
+            if await makeReadingView(p.id) { ok += 1 }
+            done += 1
+            status = "Making reading views: \(done) of \(todo.count) (\(ok) ready)"
+            progress = Double(done) / Double(todo.count)
+        }
+        let rest = todo.filter { !suspects.contains($0.id) }
         await withTaskGroup(of: Bool.self) { group in
-            var it = todo.makeIterator()
+            var it = rest.makeIterator()
             for _ in 0..<6 { if let p = it.next() { group.addTask { await self.makeReadingView(p.id) } } }
             for await success in group {
                 done += 1

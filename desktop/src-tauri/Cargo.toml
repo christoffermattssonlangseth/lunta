@@ -1,6 +1,6 @@
 [package]
 name = "lunta-desktop"
-version = "1.4.3"
+version = "1.4.4"
 description = "Lunta for Windows and Linux: the library and reader on top of the Rust core"
 edition = "2021"
 license = "MIT"
@@ -35,6 +35,10 @@ tauri-build = { version = "2", features = [] }
 # "llm": on-device AI (summaries, Ask) with llama.cpp, built by CMake (src/ai.rs)
 lunta-core = { path = "../../core", features = ["convert", "llm"] }
 tauri = { version = "2", features = [] }
+# for the lunta-mcp program built from the core's source: a figure resized for an agent, and
+# review tools' patterns (the same versions as the core's, already in Cargo.lock)
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "tiff", "bmp", "webp"] }
+regex = "1"
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-opener = "2"
@@ -46,6 +50,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 percent-encoding = "2"
+# SHA-256 of the browser extension's pairing key (pairing.rs); already here through rustls
+ring = "0.17"
 # Word citing (citeserver.rs, citecerts.rs): https://localhost:47481 with a local, name-constrained
 # certificate authority; rustls with ring, as the updater's reqwest already has it
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
@@ -61,6 +67,17 @@ tempfile = "3"
 # authority's key, the registry key Word loads add-ins from
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Memory", "Win32_System_Registry"] }
+
+# The Google sign-in in the system's secret store (src/tokenvault.rs): Credential Manager on
+# Windows, the Secret Service (GNOME Keyring, KWallet) over D-Bus on Linux (libdbus, which tao
+# already links)
+[target.'cfg(windows)'.dependencies.keyring]
+version = "3.6"
+features = ["windows-native"]
+
+[target.'cfg(target_os = "linux")'.dependencies.keyring]
+version = "3.6"
+features = ["sync-secret-service", "crypto-rust"]
 
 [profile.release]
 opt-level = "s"

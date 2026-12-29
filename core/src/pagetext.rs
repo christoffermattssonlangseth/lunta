@@ -103,10 +103,11 @@ impl PageOutcome {
     }
 }
 
-/// A paper by DOI, else by exact (normalised) title.
+/// A paper by DOI, else by exact (normalised) title. Never a protected paper (kept away from AI,
+/// added without online lookups): a page's text or details are never given to one automatically.
 pub fn find_paper(lib: &Library, doi: &str, title: &str) -> Option<Paper> {
     if !doi.is_empty() {
-        if let Some(p) = lib.find_by_doi(doi.to_string()) {
+        if let Some(p) = lib.find_by_doi_to_add(doi.to_string()) {
             return Some(p);
         }
     }
@@ -115,7 +116,7 @@ pub fn find_paper(lib: &Library, doi: &str, title: &str) -> Option<Paper> {
     }
     let norm = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
     let t = norm(title);
-    lib.papers(PaperFilter::default(), SortKey::Added).into_iter().find(|p| norm(&p.meta.title) == t)
+    lib.papers(PaperFilter::default(), SortKey::Added).into_iter().find(|p| !p.keep_from_ai && !p.no_lookups && norm(&p.meta.title) == t)
 }
 
 /// DOIs compared as DOIs: case-insensitive, with or without a doi.org / "doi:" prefix.

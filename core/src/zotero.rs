@@ -24,7 +24,13 @@
 //! `position`, roughly where it falls in the paper's text, is worked out from Zotero's page and
 //! offset (`approx_position`) to choose between places with the same words. Notes on a page
 //! (Zotero's sticky notes and text boxes) become paper notes beginning "Page N:"; images,
-//! drawings and highlights in EPUBs and web snapshots are counted and left out.
+//! drawings and highlights in EPUBs and web snapshots are counted and left out. Highlights and
+//! notes on a page are placed only in the PDF that is the paper's PDF in Lunta: the attachment
+//! copied in, or one byte for byte the same. Highlights of another file (a paper that had its own
+//! PDF, a further PDF, a file not on this computer) would be looked for in the wrong text: they
+//! are counted (`annotations_deferred`) and left for an import after the paper has that file.
+//! Notes on a page of another file come anyway (the owner's choice, 28 Dec 2026: a note is the
+//! user's own words, worth more than its place), as paper notes saying the page is in Zotero's copy.
 //!
 //! Importing again is safe: which paper, folder, note and highlight each Zotero item became is
 //! kept in the library (`zotero-import.json`, by Zotero's item keys), so nothing is added twice,
@@ -1010,6 +1016,13 @@ pub struct ZoteroImportReport {
     pub page_notes: u32,
     /// Image and ink annotations, and those in EPUBs and web snapshots: not imported.
     pub annotations_skipped: u32,
+    /// Highlights made in a Zotero PDF that isn't the paper's PDF in Lunta (another file, or not
+    /// on this computer to compare): left for later, as they would be looked for in the wrong
+    /// file (that file's notes on a page come anyway, in `page_notes`). Not kept as imported, so importing again after the paper
+    /// has that PDF (Replace PDF with Zotero's) brings them.
+    pub annotations_deferred: u32,
+    /// The titles of the papers with highlights left for later.
+    pub deferred_papers: Vec<String>,
     /// PDFs copied in.
     pub files_attached: u32,
     /// PDFs Zotero lists whose file isn't on this computer (or can't be read here).
@@ -1033,8 +1046,10 @@ struct ZoteroMap {
     annotations: BTreeSet<String>,
 }
 
-fn load_map(path: &Path) -> ZoteroMap {
-    fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+/// Empty only if there is none: one still syncing (or an iCloud placeholder) is an error, else
+/// this import would add again what earlier ones did (and papers deleted since) and write over it.
+fn load_map(path: &Path) -> Result<ZoteroMap> {
+    crate::foryou::state::read_to_change(path)
 }
 
 fn save_map(path: &Path, map: &ZoteroMap) -> Result<()> {
@@ -1053,6 +1068,43 @@ fn annotation_id(library_id: i64, key: &str) -> String {
 /// The attachment's file is on this computer.
 fn present(a: &ZoteroAttachment) -> bool {
     a.path.as_ref().is_some_and(|p| p.is_file())
+}
+
+/// The attachment's file is byte for byte this one (the paper's PDF in Lunta). Sizes first, so
+/// another file is told apart without reading it.
+fn same_pdf(a: &ZoteroAttachment, lunta: &Path) -> bool {
+    let Some(p) = a.path.as_ref() else { return false };
+    let size = |p: &Path| fs::metadata(p).ok().map(|m| m.len());
+    if size(p).is_none() || size(p) != size(lunta) {
+        return false;
+    }
+    match (read_pdf_file(p, a.within.as_deref()), fs::read(lunta)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// A Zotero annotation the import makes a highlight or a note of (not an image, a drawing, or
+/// an empty one).
+/// A highlight or underline with words: placed by its quote, so only in the PDF it was made in.
+fn is_mark(z: &ZoteroAnnotation) -> bool {
+    matches!(z.kind, ZoteroAnnotationKind::Highlight | ZoteroAnnotationKind::Underline) && !one_line(&z.text).is_empty()
+}
+
+/// What a note on a page says: its comment, else its words.
+fn page_note_body(z: &ZoteroAnnotation) -> String {
+    if !z.comment.trim().is_empty() {
+        if z.comment.contains('<') { note_text(&z.comment) } else { z.comment.trim().to_string() }
+    } else {
+        one_line(&z.text)
+    }
+}
+
+fn importable(z: &ZoteroAnnotation) -> bool {
+    match z.kind {
+        ZoteroAnnotationKind::Image | ZoteroAnnotationKind::Ink | ZoteroAnnotationKind::Other => false,
+        _ => !z.text.trim().is_empty() || !z.comment.trim().is_empty(),
+    }
 }
 
 fn one_line(s: &str) -> String {
@@ -1087,7 +1139,7 @@ impl Library {
             ..Default::default()
         };
         let map_path = self.inner.lock().unwrap().store.root.join(MAP_FILE);
-        let mut map = load_map(&map_path);
+        let mut map = load_map(&map_path)?;
         let folders = self.zotero_folders(&z, &mut map, &mut rep)?;
         let mut known: HashSet<String> = {
             let g = self.inner.lock().unwrap();
@@ -1197,9 +1249,9 @@ impl Library {
         // unless their ids differ (two works)
         let existing = mapped
             .and_then(|id| self.paper(id))
-            .or_else(|| self.find_by_doi(it.meta.doi.clone()))
+            .or_else(|| self.doi_match(&it.meta.doi, true))
             .or_else(|| self.find_by_other_id(&it.meta, None).and_then(|id| self.paper(id)))
-            .or_else(|| self.find_by_title(&it.meta));
+            .or_else(|| self.title_match(&it.meta, true));
 
         let pdfs: Vec<&ZoteroAttachment> = it.attachments.iter().filter(|a| a.is_pdf).collect();
         rep.files_missing += pdfs.iter().filter(|a| !present(a)).count() as u32;
@@ -1214,6 +1266,8 @@ impl Library {
                 }
             }
         };
+        // the attachment whose file became the paper's PDF in this import
+        let mut copied: Option<String> = None;
         let paper_id = match existing {
             Some(p) => {
                 let mut m = p.meta.clone();
@@ -1226,6 +1280,7 @@ impl Library {
                     if let Some(d) = read(a, &mut *rep) {
                         if self.attach_pdf_if_missing(p.id.clone(), d)? {
                             rep.files_attached += 1;
+                            copied = Some(a.key.clone());
                         }
                     }
                 }
@@ -1235,6 +1290,7 @@ impl Library {
                 let pdf = first.and_then(|a| read(a, &mut *rep));
                 if pdf.is_some() {
                     rep.files_attached += 1;
+                    copied = first.map(|a| a.key.clone());
                 }
                 rep.added += 1;
                 self.add_paper(it.meta.clone(), pdf, None, None)?.id
@@ -1305,7 +1361,37 @@ impl Library {
         // (highlights in an EPUB or a web snapshot, located in Zotero by CFI or selector: not
         // placeable from their quote in the PDF, left out)
         rep.annotations_skipped += it.attachments.iter().filter(|a| !a.is_pdf).map(|a| a.annotations.len() as u32).sum::<u32>();
-        for z in it.attachments.iter().filter(|a| a.is_pdf).flat_map(|a| a.annotations.iter()) {
+        // a PDF's highlights are found again by their words in the file they were made in: only
+        // those of the attachment copied in, or of one byte for byte the paper's PDF in Lunta.
+        // The others wait (counted, and not kept as imported, so a later import can bring them)
+        let lunta_pdf = self.inner.lock().unwrap().store.local_file(&paper_id, FileKind::Pdf);
+        let mut placeable: Vec<&ZoteroAttachment> = vec![];
+        let mut deferred = 0;
+        for a in it.attachments.iter().filter(|a| a.is_pdf) {
+            let waiting: Vec<&ZoteroAnnotation> = a
+                .annotations
+                .iter()
+                .filter(|z| importable(z) && !map.annotations.contains(&format!("{}/{}", it.library_id, z.key)) && !known.contains(&annotation_id(it.library_id, &z.key)))
+                .collect();
+            if waiting.is_empty() || copied.as_deref() == Some(a.key.as_str()) || lunta_pdf.as_deref().is_some_and(|l| same_pdf(a, l)) {
+                placeable.push(a);
+            } else {
+                // its highlights wait; its notes on a page come now, as notes on Zotero's copy
+                deferred += waiting.iter().filter(|z| is_mark(z)).count() as u32;
+                rep.annotations_skipped += a.annotations.iter().filter(|z| !importable(z)).count() as u32;
+                for z in waiting.iter().filter(|z| !is_mark(z)) {
+                    let body = page_note_body(z);
+                    let note = if z.page_label.is_empty() { format!("In Zotero's copy of the PDF: {body}") } else { format!("Page {} of Zotero's copy of the PDF: {body}", z.page_label) };
+                    let n = Annotation { note, color: nearest_color(&z.color).into(), ..blank(AnnotationKind::Note, z.added) };
+                    add(&z.key, n, &mut rep.page_notes, &mut *known, &mut *map)?;
+                }
+            }
+        }
+        if deferred > 0 {
+            rep.annotations_deferred += deferred;
+            rep.deferred_papers.push(if it.meta.title.is_empty() { it.key.clone() } else { it.meta.title.clone() });
+        }
+        for z in placeable.iter().flat_map(|a| a.annotations.iter()) {
             let comment = if z.comment.contains('<') { note_text(&z.comment) } else { z.comment.trim().to_string() };
             let quote = one_line(&z.text);
             let page_note = |body: &str| {
@@ -1326,7 +1412,7 @@ impl Library {
                     add(&z.key, a, &mut rep.highlights, &mut *known, &mut *map)?;
                 }
                 ZoteroAnnotationKind::Highlight | ZoteroAnnotationKind::Underline | ZoteroAnnotationKind::Note | ZoteroAnnotationKind::Text => {
-                    let body = if comment.is_empty() { quote } else { comment };
+                    let body = page_note_body(z);
                     if !body.is_empty() {
                         add(&z.key, page_note(&body), &mut rep.page_notes, &mut *known, &mut *map)?;
                     }
@@ -1630,6 +1716,19 @@ mod tests {
         let r3 = lib.import_zotero(zdir.to_string_lossy().into(), opts(), None).unwrap();
         assert_eq!((r3.added, r3.skipped_removed_in_lunta, r3.highlights), (0, 1, 0), "{r3:?}");
         assert_eq!(lib.annotations(a.id.clone()).len(), 3);
+
+        // what earlier imports made still syncing: no import (it would bring the paper back) and
+        // the file isn't written over
+        let map = t.path().join("lib").join(MAP_FILE);
+        let whole = fs::read_to_string(&map).unwrap();
+        fs::write(&map, &whole[..whole.len() / 2]).unwrap();
+        assert!(lib.import_zotero(zdir.to_string_lossy().into(), opts(), None).is_err());
+        assert_eq!(fs::read_to_string(&map).unwrap(), whole[..whole.len() / 2]);
+        fs::remove_file(&map).unwrap();
+        fs::write(t.path().join("lib").join(format!(".{MAP_FILE}.icloud")), b"").unwrap();
+        assert!(lib.import_zotero(zdir.to_string_lossy().into(), opts(), None).is_err());
+        assert!(!map.exists());
+        assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).len(), 2);
     }
 
     #[test]
@@ -1654,6 +1753,79 @@ mod tests {
         assert_eq!((r.added, r.group_items_skipped), (4, 0));
         let group = lib.collections().into_iter().find(|c| c.name == "Lab group").unwrap();
         assert!(by_title(&lib, "A group paper").collections.contains(&group.id));
+    }
+
+    /// The fixture's article, in Lunta before the import with a PDF of its own.
+    fn article_with_pdf(lib: &Library, pdf: &[u8]) -> Paper {
+        let m = PaperMeta { title: "A fixture article about white matter lesions".into(), doi: DOI.into(), ..Default::default() };
+        lib.add_paper(m, Some(pdf.to_vec()), None, None).unwrap()
+    }
+
+    #[test]
+    fn highlights_made_in_another_pdf_wait_until_the_paper_has_it() {
+        let t = tempfile::tempdir().unwrap();
+        let zdir = t.path().join("Zotero");
+        fs::create_dir_all(&zdir).unwrap();
+        fixture(&zdir, true);
+        let lib = library(t.path());
+        let a = article_with_pdf(&lib, b"%PDF-1.4\n% the publisher's version, not Zotero's\n");
+
+        let r = lib.import_zotero(zdir.to_string_lossy().into(), opts(), None).unwrap();
+        // the paper keeps its PDF; Zotero's marks would be looked for in the wrong file
+        assert_eq!(std::fs::read(lib.file_path(a.id.clone(), FileKind::Pdf).unwrap()).unwrap(), b"%PDF-1.4\n% the publisher's version, not Zotero's\n");
+        assert_eq!((r.highlights, r.page_notes, r.annotations_deferred, r.annotations_skipped), (0, 1, 2, 1), "{r:?}");
+        assert_eq!(r.deferred_papers, vec!["A fixture article about white matter lesions".to_string()]);
+        assert_eq!(r.notes, 1, "a child note isn't in a PDF: it comes");
+        let anns = lib.annotations(a.id.clone());
+        assert!(anns.iter().all(|x| x.location == "paper"), "{anns:?}");
+        assert!(anns.iter().any(|x| x.note.starts_with("# Reading notes")), "{anns:?}");
+        assert!(anns.iter().any(|x| x.note.contains("of Zotero's copy of the PDF: ") || x.note.starts_with("In Zotero's copy of the PDF: ")), "the note on a page comes now: {anns:?}");
+        let map = load_map(&t.path().join("lib").join(MAP_FILE)).unwrap();
+        assert!(!map.annotations.iter().any(|k| k == "1/ANNAAAA1" || k == "1/ANNAAAA2"), "deferred marks aren't kept as imported: {:?}", map.annotations);
+        assert!(map.annotations.contains("1/ANNAAAA3"), "the note on a page came, so it is kept as imported: {:?}", map.annotations);
+
+        // again: still waiting, counted again, nothing twice
+        let r2 = lib.import_zotero(zdir.to_string_lossy().into(), opts(), None).unwrap();
+        assert_eq!((r2.highlights, r2.notes, r2.page_notes, r2.annotations_deferred), (0, 0, 0, 2), "{r2:?}");
+
+        // the paper given Zotero's PDF (Replace PDF): the next import brings them
+        let zpdf = fs::read(zdir.join("storage/PDFAAAAA/Kukanja 2024.pdf")).unwrap();
+        lib.attach_file(a.id.clone(), FileKind::Pdf, zpdf).unwrap();
+        let r3 = lib.import_zotero(zdir.to_string_lossy().into(), opts(), None).unwrap();
+        assert_eq!((r3.highlights, r3.page_notes, r3.annotations_deferred), (2, 0, 0), "{r3:?}");
+        assert!(r3.deferred_papers.is_empty());
+        assert_eq!(lib.annotations(a.id.clone()).len(), 4);
+        let r4 = lib.import_zotero(zdir.to_string_lossy().into(), opts(), None).unwrap();
+        assert_eq!((r4.highlights, r4.page_notes, r4.annotations_deferred), (0, 0, 0), "{r4:?}");
+    }
+
+    #[test]
+    fn highlights_come_when_the_paper_has_the_same_pdf() {
+        let t = tempfile::tempdir().unwrap();
+        let zdir = t.path().join("Zotero");
+        fs::create_dir_all(&zdir).unwrap();
+        fixture(&zdir, true);
+        let lib = library(t.path());
+        // the same file Zotero has (added to Lunta before, from the same download)
+        let a = article_with_pdf(&lib, &fs::read(zdir.join("storage/PDFAAAAA/Kukanja 2024.pdf")).unwrap());
+        let r = lib.import_zotero(zdir.to_string_lossy().into(), opts(), None).unwrap();
+        assert_eq!((r.highlights, r.page_notes, r.annotations_deferred, r.files_attached), (2, 1, 0, 0), "{r:?}");
+        assert_eq!(lib.annotations(a.id).len(), 4);
+    }
+
+    #[test]
+    fn highlights_of_a_pdf_not_on_this_computer_wait() {
+        let t = tempfile::tempdir().unwrap();
+        let zdir = t.path().join("Zotero");
+        fs::create_dir_all(&zdir).unwrap();
+        fixture(&zdir, true);
+        // Zotero's file not synced here: nothing to copy or compare
+        fs::remove_file(zdir.join("storage/PDFAAAAA/Kukanja 2024.pdf")).unwrap();
+        let lib = library(t.path());
+        let r = lib.import_zotero(zdir.to_string_lossy().into(), opts(), None).unwrap();
+        assert_eq!((r.files_attached, r.highlights, r.page_notes, r.annotations_deferred), (0, 0, 1, 2), "{r:?}");
+        let a = by_title(&lib, "A fixture article");
+        assert!(!a.has_pdf);
     }
 
     #[test]

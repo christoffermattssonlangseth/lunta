@@ -28,8 +28,13 @@ import Paper2EpubKit
 ///        Google (GoogleDocsAuth) with the extension's own code (GoogleDocsScript). 200 + the
 ///        answer, or {error, kind} as the extension's background script gives them.
 ///
-/// Only requests from a browser extension (Origin chrome-extension://…, safari-web-extension://… or moz-extension://…) are accepted, so ordinary
-/// web pages cannot use it.
+///   POST /pair/begin {browser}, POST /pair {code, browser} → {key}, GET /pair/status → {paired},
+///        POST /pair/forget: pairing the extension (ExtensionPairing)
+///
+/// Only the paired browser extension is answered: every request but /pair… must carry the key it
+/// got when it paired (X-Lunta-Key; 401 {error, pair: true} without it), a request with a web
+/// page's Origin is refused, and so is any Host but 127.0.0.1 / localhost on this port (a web
+/// page's own name pointed here, DNS rebinding).
 @MainActor
 final class ExtensionServer {
     /// 47480; a Debug build may be given another with `-extensionPort <n>` (to test beside the real app).
@@ -126,7 +131,7 @@ final class ExtensionServer {
         head += "Content-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n"
         if let origin, origin.hasPrefix("chrome-extension://") || origin.hasPrefix("safari-web-extension://") || origin.hasPrefix("moz-extension://") {
             head += "Access-Control-Allow-Origin: \(origin)\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
-            head += "Access-Control-Allow-Headers: Content-Type, X-Margins-Client\r\nAccess-Control-Allow-Private-Network: true\r\n"
+            head += "Access-Control-Allow-Headers: Content-Type, X-Margins-Client, X-Lunta-Key\r\nAccess-Control-Allow-Private-Network: true\r\n"
         }
         head += "\r\n"
         var out = Data(head.utf8)
@@ -136,16 +141,43 @@ final class ExtensionServer {
 
     // MARK: - Routes
 
-    private func route(_ r: Request) async -> (Int, Any) {
-        // Web pages cannot send custom headers to another origin without a CORS preflight, which we
-        // never approve for web origins; the extension sends this header. Pages with an http(s) Origin
-        // are refused outright.
+    /// /pair…: the extension asks for the code to be shown, sends the code typed, checks or forgets its key.
+    private func pairRoute(_ r: Request) -> (Int, Any) {
+        let pairing = ExtensionPairing.shared
+        let body = (try? JSONSerialization.jsonObject(with: r.body)) as? [String: Any] ?? [:]
+        let browser = body["browser"] as? String ?? ""
         let origin = r.headers["origin"] ?? ""
-        let fromWebPage = origin.hasPrefix("http://") || origin.hasPrefix("https://") || origin == "null"
-        if r.method == "OPTIONS" { return fromWebPage ? (403, [:]) : (200, [:]) }
-        guard !fromWebPage, r.headers["x-margins-client"] == "extension" else {
-            return (403, ["error": "only the Lunta browser extension may use this endpoint"])
+        let key = r.headers["x-lunta-key"] ?? ""
+        switch (r.method, r.path) {
+        case ("GET", "/pair/status"):
+            return (200, ["pairing": true, "paired": pairing.check(key: key, origin: origin) != nil])
+        case ("POST", "/pair/begin"):
+            guard let shown = pairing.showCodeWindow(browser: browser, byUser: false) else {
+                return (403, ["error": ExtensionPairing.PairError.locked.message, "kind": "again"])
+            }
+            return (200, ["ok": true, "expiresIn": max(0, Int(shown.expires.timeIntervalSinceNow))])
+        case ("POST", "/pair"):
+            switch pairing.finish(code: body["code"] as? String ?? "", browser: browser, origin: origin) {
+            case .success(let (key, p)): return (200, ["key": key, "id": p.id, "browser": p.browser])
+            case .failure(let e): return (403, ["error": e.message, "kind": e == .tooMany || e == .locked ? "again" : "code"])
+            }
+        case ("POST", "/pair/forget"):
+            if let p = pairing.check(key: key, origin: origin) { pairing.unpair(p.id) }
+            return (200, ["ok": true])
+        default:
+            return (404, ["error": "not found"])
         }
+    }
+
+    private func route(_ r: Request) async -> (Int, Any) {
+        #if DEBUG
+        // test hook, scratch library only (`-testLibrary`): the code shown, for scripted checks
+        if r.method == "GET", r.path == "/debug/paircode", LibraryModel.testLibrary != nil {
+            return (200, ["code": ExtensionPairing.shared.shown?.code ?? ""])
+        }
+        #endif
+        if let refused = ExtensionPairing.shared.gate(method: r.method, path: r.path, headers: r.headers, port: Self.port) { return refused }
+        if r.path == "/pair" || r.path.hasPrefix("/pair/") { return pairRoute(r) }
         guard let model else { return (503, ["error": "library not open"]) }
         if r.path.hasPrefix("/cite/") { return await cite(model, r) }
         if r.method == "POST", r.path == "/gdocs" {
@@ -156,7 +188,7 @@ final class ExtensionServer {
         case ("GET", "/status"):
             let url = r.query["url"] ?? ""
             return (200, status(of: model.findPaper(doi: r.query["doi"] ?? "", title: r.query["title"] ?? "")
-                                 ?? (url.isEmpty ? nil : model.lib.findByUrl(url: url))))
+                                 ?? (url.isEmpty ? nil : model.lib.findByUrl(url: url).flatMap { $0.keepFromAi || $0.noLookups ? nil : $0 })))
         case ("POST", "/webpage"):
             // a web page or blog post (no paper on it): saved with the page as the browser has it
             guard let j = try? JSONSerialization.jsonObject(with: r.body) as? [String: Any],
@@ -201,7 +233,9 @@ final class ExtensionServer {
             guard model.paper(id) != nil else { return (404, ["error": "unknown paper"]) }
             let lib = model.lib
             let data = r.body
-            try? await Task.detached { try lib.attachFile(id: id, kind: .pdf, data: data) }.value
+            // (only if it has none: saving from the browser never replaces a PDF, which has its
+            // highlights; Replace PDF in Lunta does, after asking)
+            _ = try? await Task.detached { try lib.addMissingFiles(id: id, pdf: data, epub: nil, fulltext: nil) }.value
             model.reload()
             Task { if model.paper(id)?.hasEpub == false { await model.makeReadingView(id); model.reload() } }
             return (200, status(of: model.paper(id)))

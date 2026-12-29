@@ -1989,6 +1989,9 @@ impl Library {
     /// `find_pdf_or_page` with `search` doing the looking (a test's network).
     pub(crate) fn find_pdf_outcome(&self, id: String, search: impl FnOnce(&PaperMeta) -> PdfSearch) -> Result<FindPdfOutcome> {
         let p = self.paper(id.clone()).ok_or(CoreError::NotFound(id.clone()))?;
+        if p.no_lookups {
+            return Err(crate::no_lookups_error());
+        }
         if self.file_status(id.clone(), FileKind::Pdf) != FileStatus::Missing {
             return Err(CoreError::Invalid("the paper already has a PDF (use Replace PDF to change it)".into()));
         }

@@ -12,7 +12,7 @@ export interface PaperMeta {
 }
 export interface Paper {
   id: string; meta: PaperMeta; year: string; added: number; has_pdf: boolean; has_epub: boolean;
-  read: boolean; starred: boolean; must_read: boolean; keep_from_ai: boolean; collections: string[]; tags: string[]; annotation_count: number;
+  read: boolean; starred: boolean; must_read: boolean; keep_from_ai: boolean; no_lookups: boolean; collections: string[]; tags: string[]; annotation_count: number;
   /** Citation key for LaTeX: fixed, unique, the same on every device. */
   cite_key: string;
   /** A natural-voice narration made on the Mac (narration.m4a + narration.json) is here. */
@@ -79,6 +79,8 @@ export const api = {
   setNotesFolder: (path: string | null) => invoke<void>('set_notes_folder', { path }),
   updateNotesFolder: () => invoke<string>('update_notes_folder'),
   /** In the library at once (`adding`: its details, PDF and reading view come as "adding" events), or the one there (`existing`). */
+  /** Add PDF Without Online Lookups…: a new paper, kept away from AI, nothing about it looked up online. */
+  addProtectedPdf: (path: string) => invoke<{ paper: Paper; note: string | null; existing: boolean; adding: boolean }>('add_protected_pdf', { path }),
   addPaper: (input: string) => invoke<{ paper: Paper; note: string | null; existing: boolean; adding: boolean }>('add_paper', { input }),
   retryAdd: (id: string, input: string) => invoke<void>('retry_add', { id, input }),
   /** Adds cut short when the app was closed go on ("adding" events); papers whose details weren't found, and why. */
@@ -90,6 +92,8 @@ export const api = {
   pdfReferenceForCitation: (id: string, text: string, offset: number) => invoke<string | null>('pdf_reference_for_citation', { id, text, offset }),
   lookupReference: (text: string) => invoke<{ doi: string; arxiv: string; in_library: string | null } | null>('lookup_reference', { text }),
   attachPdf: (id: string, path: string) => invoke<string | null>('attach_pdf', { id, path }),
+  /** The "Replace PDF?" message: what replacing does to the highlights and drawings made in the PDF. */
+  pdfReplaceWarning: (id: string, path: string) => invoke<string>('pdf_replace_warning', { id, path }),
   makeReadingView: (id: string) => invoke<void>('make_reading_view', { id }),
   findPdf: (id: string) => invoke<string | null>('find_pdf', { id }),
   /** Find PDF, and without one where the paper is free to read (a site that doesn't let apps download its PDFs). */
@@ -103,9 +107,10 @@ export const api = {
   deleteAnnotation: (paper: string, id: string) => invoke<void>('delete_annotation', { paper, id }),
   positionLatest: (id: string) => invoke<{ offset: number; device: string; mine: boolean; from: string | null } | null>('position_latest', { id }),
   positionSave: (id: string, offset: number) => invoke<void>('position_save', { id, offset }),
-  /** The PDF's page last read on any device (0 is the first); `from`: "your Mac", null if this device's. */
-  positionPageLatest: (id: string) => invoke<{ page: number; mine: boolean; from: string | null } | null>('position_page_latest', { id }),
-  positionPageSave: (id: string, page: number) => invoke<void>('position_page_save', { id, page }),
+  /** The PDF's page last read on any device (0 is the first) and how far down it (`y`, 0 to 1);
+   *  `from`: "your Mac", null if this device's; `ago`: "2 hours ago". */
+  positionPageLatest: (id: string) => invoke<{ page: number; y: number; mine: boolean; from: string | null; ago: string } | null>('position_page_latest', { id }),
+  positionPageSave: (id: string, page: number, y: number | null) => invoke<void>('position_page_save', { id, page, y }),
 };
 
 export interface SmartFolder {

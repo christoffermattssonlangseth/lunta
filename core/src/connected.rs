@@ -389,6 +389,9 @@ impl Library {
     /// `paper_connections` with `get` doing the fetching (a test's network).
     pub(crate) fn paper_connections_with(&self, get: Get, id: &str, refresh: bool, now: i64) -> Result<PaperConnections> {
         let p = self.paper(id.to_string()).ok_or_else(|| CoreError::NotFound(id.to_string()))?;
+        if p.no_lookups {
+            return Err(crate::no_lookups_error());
+        }
         let key = lookup_key(&p.meta).ok_or_else(|| CoreError::Invalid("This paper has no DOI, PubMed ID or arXiv id to look it up by on OpenAlex.".into()))?;
         let mut c = fetch_cached(get, &key, refresh, now)?;
         for list in [&mut c.cited_by, &mut c.references, &mut c.similar] {
@@ -400,7 +403,9 @@ impl Library {
 
     /// `collection_missing` with `get` doing the fetching (a test's network).
     pub(crate) fn collection_missing_with(&self, get: Get, collection: &str) -> Result<CollectionMissing> {
-        let papers = self.papers(PaperFilter { collection: Some(collection.to_string()), ..Default::default() }, SortKey::Added);
+        let mut papers = self.papers(PaperFilter { collection: Some(collection.to_string()), ..Default::default() }, SortKey::Added);
+        // nothing is asked about a paper added without online lookups
+        papers.retain(|p| !p.no_lookups);
         let mut m = missing_for(get, &papers)?;
         for x in m.missing.iter_mut() {
             self.mark(std::slice::from_mut(&mut x.hit));

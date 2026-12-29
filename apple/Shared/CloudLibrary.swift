@@ -214,6 +214,8 @@ enum ReaderAssets {
     .m-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; margin: 1em 0; }
     .m-scroll > table { margin: 0; }
     table { border-collapse: collapse; }
+    /* cells apart in an EPUB without table styles of its own (:where: any rule of the book's wins) */
+    :where(td, th) { padding: .15em .6em; }
     .section-start { scroll-margin-top: 1em; }
     .narr-current { background: rgba(242,180,90,.30); border-radius: 6px; box-shadow: 0 0 0 5px rgba(242,180,90,.30);
                     transition: background .25s; }
@@ -241,6 +243,40 @@ enum ReaderAssets {
     /// In pages a paragraph that runs on onto the next page is as wide as both together
     /// (getBoundingClientRect), so its widest piece (getClientRects) is what is measured. Words set
     /// in italics, sub- and superscripts and the like are not measured at all: their line's block is.
+    /// Reading views load nothing from the web (the Content Security Policy core/src/epub.rs puts
+    /// in each page, and the desktop and Android readers send): a book that points at images,
+    /// video or sound on the web (an imported EPUB; the ones Lunta makes keep theirs inside) says so
+    /// in a quiet line at the top. The line is drawn by CSS (`::before`), so it is no text of the
+    /// page: highlights, positions, Find and Listen don't see it.
+    static let remoteNoteJS = #"""
+    (function(){
+      function remote(v){ return /^\s*(https?:)?\/\//i.test(v || ''); }
+      window.luntaRemoteCount = function(){
+        var n = 0, els = document.querySelectorAll('img, video, audio, source, image');
+        for (var i = 0; i < els.length; i++) {
+          var e = els[i];
+          if (remote(e.getAttribute('src')) || remote(e.getAttribute('srcset')) || remote(e.getAttribute('poster')) || remote(e.getAttribute('href')) || remote(e.getAttribute('xlink:href'))) n++;
+        }
+        return n;
+      };
+      function note(){
+        var n = window.luntaRemoteCount();
+        if (!n || !document.body || document.getElementById('lunta-remote-note')) return;
+        var st = document.createElement('style');
+        st.textContent = '.lunta-remote-note::before { content: attr(data-note); display: block; margin: 0 0 1.2em; font: 0.78em/1.4 -apple-system, system-ui, sans-serif; color: #8a8a8a; }';
+        document.documentElement.appendChild(st);
+        var d = document.createElement('div');
+        d.id = 'lunta-remote-note';
+        d.className = 'lunta-remote-note';
+        d.setAttribute('aria-hidden', 'true');
+        d.setAttribute('data-note', n === 1 ? 'One image from the web isn’t shown: reading views don’t load anything from the internet.'
+          : n + ' images from the web aren’t shown: reading views don’t load anything from the internet.');
+        document.body.insertBefore(d, document.body.firstChild);
+      }
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', note); else note();
+    })();
+    """#
+
     static let overflowJS = """
     (function(){
       var PHRASE = /^(em|i|b|strong|sub|sup|a|small|u|s|cite|abbr|var|mark|q|dfn|br|wbr|bdi|bdo|time|data|kbd|samp|ins|del)$/i;
@@ -295,7 +331,7 @@ enum ReaderAssets {
         return "var s=document.createElement('style');s.textContent=`\(c)`;document.documentElement.appendChild(s);"
             // never magnified: the page always fits the screen (pinching changes the text size instead)
             + "var m=document.querySelector('meta[name=viewport]');if(!m){m=document.createElement('meta');m.name='viewport';(document.head||document.documentElement).appendChild(m);}m.content='width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover';"
-            + figureSettingJS + figureJS + overflowJS + citationJS + jumpBackJS + referencesJS + xrefJS + glossaryJS + copyTableJS
+            + figureSettingJS + figureJS + overflowJS + citationJS + jumpBackJS + referencesJS + xrefJS + glossaryJS + copyTableJS + remoteNoteJS
     }
 
     /// Reports the id of the heading currently at the top of the screen to the "pos" handler.

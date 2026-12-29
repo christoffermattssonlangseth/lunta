@@ -5,13 +5,17 @@
 //!
 //!   GET  /cite/status                       → {ok, papers, api}
 //!   GET  /cite/search?q=…[&limit=n]         → [item]  (item: id, title, authors, families, year, journal, doi, meta;
-//!                                                       retracted, concern, notice when the checks found one)
-//!   POST /cite/bibliography {style, ids, papers?}
-//!        → {entries: [item + entry]}; an id the library lacks is formatted from `papers[id]` (the
-//!          details the document keeps) as {fromDocument: true}, or found again by DOI or title
-//!          ({libraryId}), or else {missing: true}
+//!                                                       retracted, concern, notice when the checks found one;
+//!                                                       findings: [{id, kind, quote, note, color, link}], the
+//!                                                       reader's highlights and notes that match)
+//!   POST /cite/bibliography {style, ids, papers?, decisions?}
+//!        → {entries: [item + entry]}; each id resolved with the details the document keeps
+//!          (`papers[id]`) by lunta_core::docsource: the library's paper ({libraryId} when found
+//!          again under another id by identifiers that agree), the document's copy ({fromDocument:
+//!          true}: not in the library, or a version that may have changed, until `decisions[id]`
+//!          says "keep" or "update"), or {missing: true}; `source` (api 6) on those the panels mark
 //!   GET  /cite/styles?q=…                   → journal styles in the CSL catalogue [{id, title, format}]
-//!   POST /cite/render {style, citations, papers?, options?}
+//!   POST /cite/render {style, citations, papers?, decisions?, options?}
 //!        → a journal style: {title, citations: [{text, superscript, before, after}], bibliography: [{id, text}],
 //!          items: [item], missing: [id]}; `options` (api 4), one per citation (null: none):
 //!          {id: {locator, label, prefix, suffix, mode}} (mode "", "suppress" or "narrative")
@@ -19,7 +23,7 @@
 //!   POST /cite/placeholders {texts: [text], latex?}
 //!        → {placeholders: [[{start, end, text, kind, cites: [cite]}]]} (UTF-16 offsets; cite:
 //!          text, surnames, etAl, year, hints, key)
-//!   POST /cite/suggest {cite} | {query}, external? (default true)
+//!   POST /cite/suggest {cite} | {query}, external? (default false: the library only; true sends the cite to Crossref/OpenAlex)
 //!        → {candidates: [item + {source, confidence, exact, inLibrary, citeKey}], exact, note};
 //!          a candidate from outside the library has id "" and its details in meta
 //!   POST /cite/add {meta} → item + {added}: a paper the writer confirmed, added (or the library's)
@@ -31,16 +35,16 @@
 //!        → {claim, sentence, context, judged, note, privacy, results: [{id, libraryId?, title, label,
 //!          source, verdict, verdictLabel, byModel, reason, note, evidence, passages}]}: Qwen3 on this
 //!          computer when downloaded (claims.rs sets the hook), else the passages and their word overlap
-//!   POST /cite/open {id, find?} → {ok}: the paper shown, found at those words
+//!   POST /cite/open {id, find?, highlight?} → {ok}: the paper shown, found at those words (here a
+//!        highlight is found by its words, which the add-ins send as `find` too)
 
-use lunta_core::csl::CslCiteItem;
-use lunta_core::model::{CitationStyle, CitedPaper, Paper, PaperFilter, PaperMeta, SortKey};
+use lunta_core::model::{Paper, PaperFilter, PaperMeta, SortKey};
 use lunta_core::{placeholders, Library};
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// The API's version, as /cite/status says it (CitationAPI.version on the Mac).
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 /// Answers one `/cite/…` request. `cache_dir`: where journal styles are kept.
 pub(crate) fn route(lib: &Library, cache_dir: &str, method: &str, path: &str, query: &HashMap<String, String>, body: &[u8]) -> (u16, Value) {
@@ -56,98 +60,25 @@ pub(crate) fn route(lib: &Library, cache_dir: &str, method: &str, path: &str, qu
             if text.is_empty() {
                 return (200, json!([]));
             }
-            // a pasted DOI, the search's hits, and the software versions kept with them
-            let papers = lib.search_citable(text, limit);
-            (200, Value::Array(papers.iter().take(limit as usize + 10).map(|p| with_notice(lib, item(p), &p.id)).collect()))
-        }
-        ("POST", "/cite/bibliography") => {
-            let Some(j) = object(body) else { return error(400, "Expected {style, ids}.") };
-            let Some(ids) = strings(j.get("ids")).filter(|v| v.len() <= 10_000) else { return error(400, "Expected {style, ids}.") };
-            let key = j.get("style").and_then(Value::as_str).unwrap_or("apa").trim().to_lowercase();
-            let Some(style) = CitationStyle::from_key(&key) else { return error(400, &format!("Unknown citation style “{key}”.")) };
-            let given = j.get("papers").and_then(Value::as_object).cloned().unwrap_or_default();
-            let mut entries = Vec::new();
-            for id in unique(&ids) {
-                if let Some(p) = lib.paper(id.clone()) {
-                    let mut d = item(&p);
-                    d["entry"] = json!(lib.citation(id.clone(), style).unwrap_or_default());
-                    entries.push(d);
-                } else if let Some(m) = given.get(&id).and_then(Value::as_object).and_then(meta) {
-                    if let Some(p) = lib.find_cited(m.doi.clone(), m.title.clone()) {
-                        let mut d = item(&p);
-                        d["id"] = json!(id);
-                        d["libraryId"] = json!(p.id);
-                        d["entry"] = json!(lib.citation(p.id.clone(), style).unwrap_or_default());
-                        entries.push(d);
-                    } else {
-                        let mut d = item_of(&id, &m);
-                        d["fromDocument"] = json!(true);
-                        d["entry"] = json!(lunta_core::format_citation(m, style));
-                        entries.push(d);
-                    }
-                } else {
-                    entries.push(json!({"id": id, "missing": true, "entry": ""}));
+            // a pasted DOI, the search's hits, and the software versions kept with them, each with
+            // the reader's highlights and notes that match; then papers found by those alone
+            let hits = lib.search_citable_findings(text, limit, 3);
+            (200, Value::Array(hits.iter().take(limit as usize + 20).map(|h| {
+                let mut d = with_notice(lib, item(&h.paper), &h.paper.id);
+                if !h.findings.is_empty() {
+                    d["findings"] = Value::Array(h.findings.iter().map(|f| json!({"id": f.annotation_id, "kind": f.kind, "quote": f.quote,
+                        "note": f.note, "color": f.color, "link": f.link})).collect());
                 }
-            }
-            (200, json!({"entries": entries}))
+                d
+            }).collect()))
         }
+        // the document's sources resolved as everywhere else (core/src/docsource.rs)
+        ("POST", "/cite/bibliography") => lib.cite_bibliography_answer(&String::from_utf8_lossy(body)),
         ("GET", "/cite/styles") => match lunta_core::csl_search(cache_dir.to_string(), q("q"), 40) {
             Ok(hits) => (200, Value::Array(hits.into_iter().map(|h| json!({"id": h.id, "title": h.title, "format": h.format})).collect())),
             Err(e) => error(502, &format!("Couldn’t load the list of journal styles ({e}). Check the internet connection; styles used before still work.")),
         },
-        ("POST", "/cite/render") => {
-            let Some(j) = object(body) else { return error(400, "Expected {style, citations}.") };
-            let style = j.get("style").and_then(Value::as_str).map(str::to_string);
-            let cites: Option<Vec<Vec<String>>> = j.get("citations").and_then(Value::as_array).map(|a| a.iter().filter_map(|c| strings(Some(c))).collect());
-            let (Some(style), Some(cites)) = (style, cites) else { return error(400, "Expected {style, citations}.") };
-            let given = j.get("papers").and_then(Value::as_object).cloned().unwrap_or_default();
-            let mut swap: HashMap<String, String> = HashMap::new(); // document id → the library's id
-            let (mut extra, mut missing, mut items) = (Vec::new(), Vec::new(), Vec::new());
-            for id in unique(&cites.iter().flatten().cloned().collect::<Vec<_>>()) {
-                if let Some(p) = lib.paper(id.clone()) {
-                    items.push(item(&p));
-                } else if let Some(m) = given.get(&id).and_then(Value::as_object).and_then(meta) {
-                    if let Some(p) = lib.find_cited(m.doi.clone(), m.title.clone()) {
-                        let mut d = item(&p);
-                        d["id"] = json!(id);
-                        d["libraryId"] = json!(p.id);
-                        swap.insert(id, p.id);
-                        items.push(d);
-                    } else {
-                        let mut d = item_of(&id, &m);
-                        d["fromDocument"] = json!(true);
-                        items.push(d);
-                        extra.push(CitedPaper { id, meta: m });
-                    }
-                } else {
-                    missing.push(id);
-                }
-            }
-            let options = j.get("options").and_then(Value::as_array).cloned().unwrap_or_default();
-            let mapped: Vec<Vec<CslCiteItem>> = cites
-                .iter()
-                .enumerate()
-                .map(|(n, l)| {
-                    l.iter()
-                        .map(|id| cite_item(swap.get(id).cloned().unwrap_or_else(|| id.clone()), options.get(n).and_then(|o| o.get(id)).and_then(Value::as_object)))
-                        .collect()
-                })
-                .collect();
-            let back: HashMap<&String, &String> = swap.iter().map(|(doc, lib_id)| (lib_id, doc)).collect();
-            match lib.cite_csl_items(cache_dir.to_string(), style, mapped, extra) {
-                Ok(out) => (
-                    200,
-                    json!({
-                        "title": out.style_title,
-                        "citations": out.citations.iter().map(|c| json!({"text": c.text, "superscript": c.superscript, "before": c.before, "after": c.after})).collect::<Vec<_>>(),
-                        "bibliography": out.bibliography.iter().map(|e| json!({"id": back.get(&e.id).map(|s| s.as_str()).unwrap_or(&e.id), "text": e.text})).collect::<Vec<_>>(),
-                        "items": items,
-                        "missing": missing,
-                    }),
-                ),
-                Err(e) => error(502, &format!("Couldn’t format in this journal style ({e}). The first time a style is used it is downloaded: check the internet connection.")),
-            }
-        }
+        ("POST", "/cite/render") => lib.cite_render_answer(cache_dir, &String::from_utf8_lossy(body)),
         ("POST", "/cite/placeholders") => {
             let Some(j) = object(body) else { return error(400, "Expected {texts}.") };
             let Some(texts) = strings(j.get("texts")).filter(|v| v.len() <= 100_000) else { return error(400, "Expected {texts}.") };
@@ -163,7 +94,8 @@ pub(crate) fn route(lib: &Library, cache_dir: &str, method: &str, path: &str, qu
         }
         ("POST", "/cite/suggest") => {
             let Some(j) = object(body) else { return error(400, "Expected {cite} or {query}.") };
-            let external = j.get("external").and_then(Value::as_bool).unwrap_or(true);
+            // the library only, unless the writer allowed more (it sends the citation text)
+            let external = j.get("external").and_then(Value::as_bool).unwrap_or(false);
             let found = if let Some(c) = j.get("cite").and_then(Value::as_object) {
                 lib.suggest_citation(cite_of(c), external)
             } else if let Some(q) = j.get("query").and_then(Value::as_str) {
@@ -247,20 +179,6 @@ pub(crate) fn candidate_json(c: &placeholders::CitationCandidate) -> Value {
     d
 }
 
-/// One cited paper with the options a document keeps for it (`/cite/render`'s `options`).
-fn cite_item(id: String, o: Option<&Map<String, Value>>) -> CslCiteItem {
-    let s = |k: &str, n: usize| o.and_then(|o| o.get(k)).and_then(Value::as_str).map(|v| cap(v, n)).unwrap_or_default();
-    let mode = s("mode", 20);
-    CslCiteItem {
-        id,
-        locator: s("locator", 200),
-        label: s("label", 40),
-        prefix: s("prefix", 500),
-        suffix: s("suffix", 500),
-        mode: if mode == "suppress" || mode == "narrative" { mode } else { String::new() },
-    }
-}
-
 fn error(status: u16, message: &str) -> (u16, Value) {
     (status, json!({"error": message}))
 }
@@ -274,11 +192,6 @@ fn object(body: &[u8]) -> Option<Map<String, Value>> {
 
 fn strings(v: Option<&Value>) -> Option<Vec<String>> {
     v?.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
-}
-
-fn unique(ids: &[String]) -> Vec<String> {
-    let mut seen = HashSet::new();
-    ids.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && seen.insert(s.clone())).collect()
 }
 
 fn cap(s: &str, n: usize) -> String {
@@ -445,6 +358,10 @@ mod tests {
         assert_eq!((j["candidates"][0]["id"].clone(), j["exact"].clone(), j["candidates"][0]["inLibrary"].clone()), (json!(p.id), json!(true), json!(true)));
         let (_, j) = call("/cite/suggest", json!({"query": "islet", "external": false}));
         assert_eq!(j["candidates"][0]["id"], json!(p.id));
+        // without the writer's OK (no "external"), a cite the library doesn't have isn't sent anywhere
+        let (st, j) = call("/cite/suggest", json!({"cite": {"text": "Smith 2019", "surnames": ["Smith"], "year": "2019", "hints": ["grid", "cells"]}}));
+        assert_eq!((st, j["candidates"].clone()), (200, json!([])), "{j}");
+        assert!(!j["note"].as_str().unwrap_or("").contains("Crossref"), "{j}");
         assert_eq!(call("/cite/suggest", json!({})).0, 400);
         // a paper the library has is not added again
         let (st, j) = call("/cite/add", json!({"meta": {"title": "Alpha cells in the islet", "doi": "10.1234/ALPHA"}}));

@@ -11,7 +11,7 @@
  * @OnlyCurrentDoc
  * Apps Script then asks only for documents.currentonly (this document), not every document.
  */
-var CODE_VERSION = 6;
+var CODE_VERSION = 7;
 var OPTS = 'lunta-o:';
 var ZOTERO = 'https://www.zotero.org/google-docs/?';
 var CITE = 'https://margins.local/cite?ids=';
@@ -216,6 +216,7 @@ function getState() {
     style: (ds && ds.style) || props.luntaStyle || '',
     styleTitle: ds && ds.style ? (ds.styleTitle || '') : (props.luntaStyleTitle || ''),
     papers: ds && ds.papers ? ds.papers : readStore_(props),
+    links: (ds && ds.links) || {},
     hasBibliography: bibParagraphs_(doc).length > 0,
     key: key
   };
@@ -278,16 +279,21 @@ function sameStore_(a, b) {
   return strip(a) === strip(b);
 }
 
-/** Writes {style, styleTitle, bibStyle, papers} as named ranges; false when it doesn't fit. Unchanged: nothing written. */
+/**
+ * Writes {style, styleTitle, bibStyle, papers, links?} as named ranges; false when it doesn't fit.
+ * Unchanged: nothing written. Every other field, `store`'s or else the document's (the reference and
+ * length limits the extension's panel sets, what a later Lunta keeps), is kept as it is.
+ */
 function writeDocStore_(doc, store) {
   var host = storeHost_(doc);
   var old;
   try { old = host.getNamedRanges(); } catch (e) { return false; }
   var cur = readDocStore_(doc);
   var next = { v: 1, at: Date.now(), style: store.style || '', styleTitle: store.styleTitle || '', bibStyle: store.bibStyle || '', papers: store.papers || {} };
-  // the reference and length limits the extension's panel sets: kept
-  var limits = store.limits || (cur && cur.limits);
-  if (limits) next.limits = limits;
+  [store, cur].forEach(function (src) {
+    if (src && typeof src === 'object') Object.keys(src).forEach(function (k) { if (!next.hasOwnProperty(k) && src[k] !== undefined) next[k] = src[k]; });
+  });
+  if (next.links && !Object.keys(next.links).length) delete next.links;
   if (sameStore_(cur, next)) return true;
   var encode = function (x) {
     return Utilities.base64EncodeWebSafe(Utilities.gzip(Utilities.newBlob(JSON.stringify(x), 'application/json')).getBytes());
@@ -296,7 +302,12 @@ function writeDocStore_(doc, store) {
   if (Math.ceil(b64.length / NR_CHUNK) > NR_MAX) {
     // too large: without the saved entries (Lunta formats the papers from their details)
     var lean = {};
-    Object.keys(next.papers).forEach(function (id) { var r = next.papers[id]; lean[id] = { m: r.m, f: r.f, y: r.y, t: r.t, e: {} }; });
+    Object.keys(next.papers).forEach(function (id) {
+      var r = next.papers[id], l = {};
+      Object.keys(r || {}).forEach(function (k) { l[k] = r[k]; });   // fields a later Lunta added: kept
+      l.e = {};
+      lean[id] = l;
+    });
     next.papers = lean;
     b64 = encode(next);
     if (Math.ceil(b64.length / NR_CHUNK) > NR_MAX) return false;
@@ -456,11 +467,14 @@ function applyPlan(plan) {
     props.setProperty('luntaBibStyle', plan.style);
     if (plan.styleTitle) props.setProperty('luntaStyleTitle', plan.styleTitle);
     var saved = plan.papers ? writeStore_(plan.papers) : true;
-    var shared = writeDocStore_(doc, {
+    var next = {
       style: plan.style, styleTitle: plan.styleTitle || (ds && ds.style === plan.style ? ds.styleTitle : '') || '',
       bibStyle: plan.style,
       papers: plan.papers || (ds && ds.papers) || readStore_(props.getProperties())
-    });
+    };
+    // the writer's choices about cited papers whose version may have changed (older sidebars send none: kept)
+    if (plan.links && typeof plan.links === 'object') next.links = plan.links;
+    var shared = writeDocStore_(doc, next);
     return { changed: false, count: runs.length, updated: updated, bibliography: bibChanged, saved: saved && shared };
   } finally {
     lock.releaseLock();

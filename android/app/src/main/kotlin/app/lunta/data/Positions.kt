@@ -10,7 +10,8 @@ import java.io.File
  * reader opens at the newest position from any device. The Syncer carries these files.
  *
  * Since 1.4.4 a spot can also have the PDF's page last read on the device (`page`, 0 is the first,
- * and `pageAt`, when) and the device's model (`model`). They are optional and kept when the
+ * `pageY`, how far down it the top of the screen was, 0 to 1, and `pageAt`, when) and the device's
+ * model (`model`). They are optional and kept when the
  * reading view's place is saved, so older apps read the file as before. A spot with only a page has
  * Swift's `Date.distantPast` as its `at`, which is never the newest reading-view place.
  */
@@ -18,8 +19,9 @@ class Positions(private val root: File, private val deviceId: String, private va
     /** `from`: where it was saved, "your Mac", "your other Pixel 8 (Android)"…; null if on this device. */
     data class Latest(val offset: Int, val device: String, val mine: Boolean, val from: String? = null)
 
-    /** The PDF's page (0 is the first) last read on any device. */
-    data class LatestPage(val page: Int, val mine: Boolean, val from: String?)
+    /** The PDF's page (0 is the first) last read on any device, `y` of the way down it (0 its top),
+     *  and `ago`, when ("2 hours ago"). */
+    data class LatestPage(val page: Int, val mine: Boolean, val from: String?, val y: Double = 0.0, val ago: String = "")
 
     private val swiftEpoch = 978_307_200.0
     private fun dir() = File(root, "positions")
@@ -38,18 +40,21 @@ class Positions(private val root: File, private val deviceId: String, private va
     fun save(paper: String, offset: Int) {
         val mine = read(File(dir(), "$deviceId.json"))
         val old = mine.optJSONObject(paper)
-        if (old != null && kotlin.math.abs(old.optInt("offset") - offset) < 40) return
+        // (a spot with only the PDF's page has no place yet: saved however near the start)
+        if (old != null && time(old, reading = true) != null && kotlin.math.abs(old.optInt("offset") - offset) < 40) return
         // (the PDF's page kept)
         mine.put(paper, (old ?: JSONObject()).put("offset", offset).put("at", now()).put("device", label))
         write(mine)
     }
 
-    /** Saves the PDF's page this device is at (0 is the first), the reading view's place kept. */
+    /** Saves the PDF's page this device is at (0 is the first) and how far down it (`y`, 0 to 1),
+     *  the reading view's place kept. */
     @Synchronized
-    fun savePage(paper: String, page: Int) {
+    fun savePage(paper: String, page: Int, y: Double? = null) {
         val mine = read(File(dir(), "$deviceId.json"))
         // only the page read so far: a place no reader takes for the newest reading-view place
         val spot = mine.optJSONObject(paper) ?: JSONObject().put("offset", 0).put("at", DISTANT_PAST)
+        if (y != null && y.isFinite()) spot.put("pageY", y.coerceIn(0.0, 1.0)) else spot.remove("pageY")
         mine.put(paper, spot.put("page", page.coerceAtLeast(0)).put("pageAt", now()).put("device", label))
         write(mine)
     }
@@ -62,7 +67,10 @@ class Positions(private val root: File, private val deviceId: String, private va
 
     fun latestPage(paper: String): LatestPage? {
         val n = newest(paper, reading = false) ?: return null
-        return LatestPage(n.spot.optInt("page"), n.mine, savedOn(n.spot.optString("device"), n.spot.optString("model"), n.mine, n.kinds, label))
+        val s = n.spot
+        val y = s.optDouble("pageY", 0.0).takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0
+        return LatestPage(s.optInt("page"), n.mine, savedOn(s.optString("device"), s.optString("model"), n.mine, n.kinds, label),
+            y, ago(now() - s.optDouble("pageAt", now())))
     }
 
     private class Newest(val spot: JSONObject, val mine: Boolean, val kinds: Map<String, Int>)
@@ -104,6 +112,18 @@ class Positions(private val root: File, private val deviceId: String, private va
             if (reading) s.optDouble("at", DISTANT_PAST).takeIf { it > DISTANT_PAST }
             else if (s.has("page")) s.optDouble("pageAt", DISTANT_PAST).takeIf { it > DISTANT_PAST }
             else null
+
+        /** How long ago, in a few words, from seconds: "just now", "5 min ago", "2 hours ago",
+         *  "yesterday", "12 days ago" (as the Apple apps and positions.rs say it). */
+        fun ago(secs: Double): String {
+            val min = Math.round(secs / 60.0)
+            if (min < 1) return "just now"
+            if (min < 60) return "$min min ago"
+            val hours = Math.round(min / 60.0)
+            if (hours < 24) return if (hours == 1L) "1 hour ago" else "$hours hours ago"
+            val days = Math.round(hours / 24.0)
+            return if (days <= 1) "yesterday" else "$days days ago"
+        }
 
         /**
          * Where a spot was saved, as the Apple apps say it (apple/Shared/ReadingSpot.swift): "your

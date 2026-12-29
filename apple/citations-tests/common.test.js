@@ -445,3 +445,82 @@ test('a retracted paper (or one with an expression of concern) is picked only af
   assert.deepEqual(picked, []);
   assert.equal(changes, 3);
 });
+
+test('Cite from a Finding: the reader\'s highlights and notes under their paper', () => {
+  const make = (tag) => {
+    const e = { tag, children: [], className: '', textContent: '', parent: null,
+      appendChild(c) { c.parent = e; e.children.push(c); return c; },
+      remove() { if (e.parent) e.parent.children = e.parent.children.filter((x) => x !== e); },
+      querySelectorAll(sel) {
+        const cls = sel.replace(/^\./, ''), out = [];
+        const walk = (n) => { for (const c of n.children) { if (c.className.split(' ').includes(cls)) out.push(c); walk(c); } };
+        walk(e);
+        return out;
+      },
+      querySelector(sel) { return e.querySelectorAll(sel)[0] || null; } };
+    return e;
+  };
+  const doc = { createElement: make };
+  const stop = { stopPropagation() {} };
+  // none: nothing added
+  const plain = make('div');
+  assert.equal(C.showFindings(doc, plain, { id: 'p' }, {}), null);
+  assert.equal(plain.children.length, 0);
+
+  const h = { id: 'p-1', title: 'Microglia', findings: [
+    { id: 'h-1', kind: 'highlight', quote: 'Microglia cleared myelin debris.', note: '', color: 'green', link: 'lunta://open?id=p-1&highlight=h-1' },
+    { id: 'h-2', kind: 'note', quote: '', note: 'Aim 2 of the grant', color: 'evil" onclick="x', link: 'lunta://open?id=p-1&highlight=h-2' },
+  ] };
+  const hit = make('div');
+  const opened = [], cited = [];
+  C.showFindings(doc, hit, h, { open: (f, body) => opened.push([f.id, body]), cite: (x) => cited.push(x.id) });
+  const rows = hit.querySelectorAll('.finding');
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].className, 'finding finding-green');
+  assert.equal(rows[0].querySelector('.fq').textContent, '“Microglia cleared myelin debris.”');
+  assert.equal(rows[0].querySelector('.fn'), null);
+  // a note on the whole paper: the note alone; a colour that isn't one is the default
+  assert.equal(rows[1].className, 'finding finding-yellow');
+  assert.equal(rows[1].querySelector('.fq'), null);
+  assert.equal(rows[1].querySelector('.fn').textContent, 'Aim 2 of the grant');
+  assert.deepEqual(rows[0].querySelectorAll('.btn').map((b) => b.textContent), ['Open at Highlight', 'Cite Paper']);
+  // an agent's note says whose it is
+  const ah = make('div');
+  C.showFindings(doc, ah, { id: 'p-2', findings: [{ id: 'h-9', kind: 'note', quote: 'A passage', note: 'Supports aim 2', color: 'agent', link: '' }] }, {});
+  const arow = ah.querySelectorAll('.finding')[0];
+  assert.equal(arow.className, 'finding finding-agent');
+  assert.equal(arow.querySelector('.fn').textContent, 'Agent’s note: Supports aim 2');
+  // Open at Highlight: the highlight, and its words for a Lunta that opens by words only
+  rows[0].querySelector('.finding-open').onclick(stop);
+  assert.deepEqual(opened, [['h-1', { id: 'p-1', highlight: 'h-1', find: 'Microglia cleared myelin debris.' }]]);
+  rows[1].querySelector('.finding-cite').onclick(stop);
+  assert.deepEqual(cited, ['p-1']);
+  // a shortened passage: its words without the ellipsis, at most 30 words
+  const long = { id: 'h-3', quote: Array.from({ length: 50 }, (_, i) => 'w' + i).join(' ') + '…', link: 'lunta://open?id=p-1&highlight=h-3' };
+  assert.equal(C.findingOpen(h, long).find.split(' ').length, 30);
+  assert.equal(C.findingOpen(h, h.findings[1]).find, '', 'a note on the whole paper has no passage to find');
+  assert.equal(C.findingOpen(h, { id: 'h-4', quote: 'short…', link: '' }).highlight, 'h-4');
+  assert.equal(C.findingOpen(h, { id: 'h-4', quote: 'short…', link: '' }).id, 'p-1');
+  assert.deepEqual(C.parseOpenLink('lunta://open?id=p-1&highlight=h-1'), { id: 'p-1', find: '', highlight: 'h-1' });
+
+  // Cite Paper: picked, then inserted; picked already: inserted with the others
+  let picked = [], inserts = 0, changes = 0;
+  const done = () => { changes++; };
+  C.citeFinding(doc, hit, h, () => picked, done, () => { inserts++; });
+  assert.deepEqual(picked.map((p) => p.id), ['p-1']);
+  assert.equal(inserts, 1);
+  C.citeFinding(doc, hit, h, () => picked, done, () => { inserts++; });
+  assert.deepEqual(picked.map((p) => p.id), ['p-1'], 'not unpicked');
+  assert.equal(inserts, 2);
+  // a retracted paper: asked first; Cancel inserts nothing, Cite Anyway inserts
+  const r = { id: 'r', journal: 'Cell', year: '2019', retracted: true, findings: h.findings };
+  const rhit = make('div');
+  C.citeFinding(doc, rhit, r, () => picked, done, () => { inserts++; });
+  assert.equal(inserts, 2);
+  rhit.querySelector('.cite-warn-no').onclick(stop);
+  assert.equal(inserts, 2);
+  C.citeFinding(doc, rhit, r, () => picked, done, () => { inserts++; });
+  rhit.querySelector('.cite-warn-go').onclick(stop);
+  assert.deepEqual(picked.map((p) => p.id), ['p-1', 'r']);
+  assert.equal(inserts, 3);
+});

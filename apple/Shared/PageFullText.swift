@@ -138,14 +138,16 @@ extension LibraryModel {
     /// Why a page's paper couldn't be saved, in words for the extension's panel.
     struct SaveProblem: Error { let message: String; init(_ m: String) { message = m } }
 
-    /// Finds a paper by DOI, else by exact (normalised) title.
+    /// Finds a paper by DOI, else by exact (normalised) title: never a protected paper (kept away
+    /// from AI, or added without online lookups), as the core's `pagetext::find_paper`, so a page
+    /// can't learn of it, attach to it or get its id.
     func findPaper(doi: String, title: String) -> Paper? {
-        if !doi.isEmpty, let p = lib.findByDoi(doi: doi) { return p }
+        if !doi.isEmpty, let p = lib.findByDoiToAdd(doi: doi) { return p }
         guard title.count > 12 else { return nil }
         func norm(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
         let t = norm(title)
         return lib.papers(filter: PaperFilter(collection: nil, tag: nil, starredOnly: false, unreadOnly: false), sort: .added)
-            .first { norm($0.meta.title) == t }
+            .first { !$0.keepFromAi && !$0.noLookups && norm($0.meta.title) == t }
     }
 
     /// Converts the page and attaches it as described above. `dryRun`: converts and checks, but

@@ -145,7 +145,7 @@ fn citations_and_exports() {
         tags: vec![],
         annotation_count: 0,
         cite_key: String::new(),
-        keep_from_ai: false,
+        keep_from_ai: false, no_lookups: false,
     };
     let bib = export::bibtex(&[p.clone(), p.clone()]);
     assert!(bib.contains("@article{Kukanja2024cellular,"), "{bib}");
@@ -911,7 +911,7 @@ fn journal_styles_online() {
         tags: vec![],
         annotation_count: 0,
         cite_key: String::new(),
-        keep_from_ai: false,
+        keep_from_ai: false, no_lookups: false,
     };
     let hits = csl::search(cache, "nature neuroscience", 5).unwrap();
     assert_eq!(hits[0].id, "nature-neuroscience", "{hits:?}");
@@ -1226,7 +1226,7 @@ fn paper_with(id: &str, title: &str, authors: &[&str], date: &str) -> Paper {
         tags: vec![],
         annotation_count: 0,
         cite_key: String::new(),
-        keep_from_ai: false,
+        keep_from_ai: false, no_lookups: false,
     }
 }
 
@@ -1512,7 +1512,7 @@ fn keyed_paper(meta: PaperMeta, key: &str) -> Paper {
         tags: vec![],
         annotation_count: 0,
         cite_key: key.into(),
-        keep_from_ai: false,
+        keep_from_ai: false, no_lookups: false,
     }
 }
 
@@ -1876,7 +1876,41 @@ fn old_continuous_views_are_made_again_with_lazy_images() {
     std::fs::write(&book.combined, "<html><body class=\"continuous\">\n<p>old</p></body></html>").unwrap();
     let again = epub::combine(&book.chapters).unwrap();
     let t = std::fs::read_to_string(again).unwrap();
-    assert!(t.contains("data-lunta-view=\"2\"") && t.contains("loading=\"lazy\"") && !t.contains("old"), "{t}");
+    assert!(t.contains("data-lunta-view=\"3\"") && t.contains("loading=\"lazy\"") && !t.contains("old"), "{t}");
+}
+
+/// A reading view loads nothing from the web (an imported book's images on the web aren't
+/// fetched): its policy comes first in <head>, in the continuous page and in every part, and a view
+/// made before it (mark 2) is made again.
+#[test]
+fn reading_views_load_nothing_from_the_web() {
+    let book = sample_book(&[
+        ("ch01.xhtml", "<p>One <img src=\"https://tracker.example/a.png\"/></p>"),
+        ("ch02.xhtml", "<p>Two</p>"),
+        ("ch03.xhtml", "<p>Three</p>"),
+        ("ch04.xhtml", "<p>Four</p>"),
+    ]);
+    let meta = format!("<meta http-equiv=\"Content-Security-Policy\" content=\"{}\"/>", epub::NO_REMOTE);
+    let t = std::fs::read_to_string(&book.combined).unwrap();
+    assert!(t.contains(&format!("<head>{meta}<meta charset=")), "{t}");
+    for d in ["img-src 'self' data: blob:", "media-src 'self'", "font-src 'self'", "style-src 'self' 'unsafe-inline'", "frame-src 'none'"] {
+        assert!(epub::NO_REMOTE.contains(d), "{d}");
+    }
+    assert!(!epub::NO_REMOTE.contains("script-src"), "scripts are each reader's own policy");
+    // the page's text is unchanged (highlights and positions)
+    assert!(crate::highlight::dom_text(&t).contains("One"));
+    for part in epub::reading_parts(&book, true).unwrap().parts {
+        let p = std::fs::read_to_string(&part.path).unwrap();
+        assert!(p.contains(&format!("<head>{meta}")), "{p}");
+    }
+    // a view of 1.4.3's (mark 2): made again, with the policy
+    std::fs::write(&book.combined, "<html><head></head><body class=\"continuous\" data-lunta-view=\"2\">\n<p>old</p></body></html>").unwrap();
+    let again = std::fs::read_to_string(epub::combine(&book.chapters).unwrap()).unwrap();
+    assert!(again.contains(&meta) && !again.contains("old"), "{again}");
+    // heads written in other ways
+    assert_eq!(epub::with_no_remote("<html><HEAD lang=\"en\"><title>t</title></HEAD>"), format!("<html><HEAD lang=\"en\">{meta}<title>t</title></HEAD>"));
+    assert_eq!(epub::with_no_remote("<html><head/>"), format!("<html><head>{meta}</head>"));
+    assert_eq!(epub::with_no_remote("<html xmlns=\"x\"><header>"), format!("<html xmlns=\"x\"><head>{meta}</head><header>"));
 }
 
 #[test]
@@ -2051,7 +2085,7 @@ fn theses_books_reports_datasets_standards_and_preprints_in_every_built_in_style
 fn a_question_title_no_authors_and_an_article_number() {
     let mut meta = sample();
     meta.title = "Is the oligodendrocyte a stem cell?".into();
-    let p = Paper { id: "x".into(), meta, added: 0, modified: 0, has_pdf: false, has_epub: false, has_audio: false, read: false, starred: false, must_read: false, collections: vec![], tags: vec![], annotation_count: 0, cite_key: String::new(), keep_from_ai: false };
+    let p = Paper { id: "x".into(), meta, added: 0, modified: 0, has_pdf: false, has_epub: false, has_audio: false, read: false, starred: false, must_read: false, collections: vec![], tags: vec![], annotation_count: 0, cite_key: String::new(), keep_from_ai: false, no_lookups: false };
     // no full stop after the question mark, in any style
     for s in CitationStyle::ALL {
         let c = export::citation(&p, s);
@@ -2859,6 +2893,7 @@ fn an_append_after_a_cut_short_last_record_starts_a_new_line() {
     assert!(phone.paper(second.id.clone()).is_some() && phone.paper(third.id).is_some());
     assert_eq!(phone.log_problems().len(), 1);
 }
+
 // ---- Keep Away from AI ----
 
 #[test]
@@ -2878,6 +2913,21 @@ fn keep_away_from_ai_syncs_and_hides_the_paper_from_agents() {
     mac.set_keep_from_ai(secret.id.clone(), true).unwrap();
     mac.set_keep_from_ai(secret.id.clone(), true).unwrap(); // already so: nothing written
     mac.set_keep_from_ai("not-a-paper".into(), true).unwrap();
+
+    // no model is given any of it, on this device or online
+    let msg = kept_from_ai_message();
+    let e = mac.explanation_prompt(secret.id.clone(), "grow at the rim".into(), 0, String::new(), String::new()).unwrap_err();
+    assert_eq!(e.to_string(), msg);
+    assert_eq!(mac.summary_prompt(secret.id.clone(), String::new(), String::new(), 0).unwrap_err().to_string(), msg);
+    let both = vec![secret.id.clone(), other.id.clone()];
+    let o = mac.outline_prompt(both.clone(), String::new(), 40);
+    assert!(!o.prompt.contains("ask the authors") && !o.prompt.contains("grow at the rim"), "{}", o.prompt);
+    let plan = mac.summary_plan(both.clone(), String::new(), crate::outline::summary::SummaryLength::Short, crate::outline::summary::SummaryStyle::Prose, 25, 6);
+    assert!(plan.sources.is_empty(), "only the locked paper has highlights");
+    let t = mac.tidy_topic_prompt(60);
+    assert!(!t.prompt.contains("manuscript under review") && !t.ids.contains(&secret.id), "{}", t.prompt);
+    // the outline without a model still lists its highlights (the user's own view)
+    assert_eq!(mac.outline_from_highlights(both, String::new(), None, None).items, 1);
 
     // on another device: the same paper, marked, and nothing else changed
     let phone = open(&root, "phone");
@@ -2912,4 +2962,105 @@ fn keep_away_from_ai_syncs_and_hides_the_paper_from_agents() {
     assert_eq!(agent.annotations(secret.id.clone()).len(), 1);
     let ops = std::fs::read_to_string(root.join("ops/mac.jsonl")).unwrap();
     assert_eq!(ops.matches("\"op\":\"set_keep_from_ai\"").count(), 2, "{ops}");
+}
+
+#[test]
+fn citation_search_shows_the_readers_findings() {
+    let root = tmp().join("lib");
+    let lib = open(&root, "mac");
+    let mark = |paper: &str, kind: AnnotationKind, color: &str, quote: &str, note: &str| {
+        lib.save_annotation(Annotation {
+            id: String::new(), paper_id: paper.into(), kind, color: color.into(), location: "epub".into(), position: "0".into(),
+            quote: quote.into(), prefix: String::new(), suffix: String::new(), note: note.into(), created: 0, modified: 0, spans: String::new(),
+        }).unwrap()
+    };
+    let a = lib.add_paper(PaperMeta { title: "Microglia and remyelination".into(), doi: "10.1/a".into(), ..Default::default() }, None, None, None).unwrap();
+    let b = lib.add_paper(PaperMeta { title: "Oligodendrocyte precursors".into(), doi: "10.1/b".into(), ..Default::default() }, None, None, None).unwrap();
+    let c = lib.add_paper(PaperMeta { title: "Unrelated".into(), doi: "10.1/c".into(), ..Default::default() }, None, None, None).unwrap();
+    let h1 = mark(&a.id, AnnotationKind::Highlight, "yellow", "Microglia   cleared myelin debris before remyelination.", "");
+    let n1 = mark(&b.id, AnnotationKind::Note, "green", "Depleting microglia slowed remyelination", "Use for the grant, aim 2");
+    mark(&b.id, AnnotationKind::Explanation, "Qwen3 4B", "microglia remyelination", "A model's words");
+    mark(&b.id, AnnotationKind::Note, "agent", "", "microglia remyelination, from an agent");
+    mark(&c.id, AnnotationKind::Highlight, "pink", "Nothing to see here", "");
+
+    let hits = lib.search_citable_findings("microglia remyelination".into(), 10, 3);
+    let ids: Vec<&str> = hits.iter().map(|h| h.paper.id.as_str()).collect();
+    assert!(ids.contains(&a.id.as_str()) && ids.contains(&b.id.as_str()) && !ids.contains(&c.id.as_str()), "{ids:?}");
+    let of = |id: &str| hits.iter().find(|h| h.paper.id == id).unwrap().findings.clone();
+    let fa = of(&a.id);
+    assert_eq!(fa.len(), 1);
+    assert_eq!((fa[0].kind.as_str(), fa[0].quote.as_str()), ("highlight", "Microglia cleared myelin debris before remyelination."));
+    assert_eq!(fa[0].link, format!("lunta://open?id={}&highlight={}", a.id, h1.id));
+    // the reader's note and an agent's note (marked "agent"), no model explanation
+    let fb = of(&b.id);
+    assert_eq!(fb.len(), 2, "{fb:?}");
+    let own = fb.iter().find(|f| f.annotation_id == n1.id).unwrap();
+    assert_eq!((own.note.as_str(), own.color.as_str()), ("Use for the grant, aim 2", "green"));
+    assert!(fb.iter().any(|f| f.color == "agent" && f.note == "microglia remyelination, from an agent"), "{fb:?}");
+
+    // a paper the search itself left out (here by the limit) still comes with its findings
+    let one = lib.search_citable_findings("microglia remyelination".into(), 1, 3);
+    assert_eq!(one.len(), 2);
+    assert_eq!(one.iter().map(|h| h.findings.len()).sum::<usize>(), 3);
+    // per paper at most `per_paper`, newest first
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    mark(&a.id, AnnotationKind::Underline, "blue", "Remyelination failed without microglia", "");
+    let two = lib.search_citable_findings("microglia remyelination".into(), 10, 1);
+    let fa = &two.iter().find(|h| h.paper.id == a.id).unwrap().findings;
+    assert_eq!((fa.len(), fa[0].kind.as_str()), (1, "underline"));
+    // long passages are shortened; papers in Recently Deleted are left out
+    let long = format!("microglia remyelination {}", "word ".repeat(300));
+    mark(&c.id, AnnotationKind::Highlight, "pink", &long, "");
+    let fc = lib.search_citable_findings("microglia remyelination".into(), 10, 3).into_iter().find(|h| h.paper.id == c.id).unwrap().findings;
+    assert!(fc[0].quote.chars().count() <= 601 && fc[0].quote.ends_with('…'));
+    lib.delete_paper(b.id.clone()).unwrap();
+    assert!(!lib.search_citable_findings("microglia remyelination".into(), 10, 3).iter().any(|h| h.paper.id == b.id));
+    assert!(lib.search_citable_findings("  ".into(), 10, 3).is_empty());
+}
+
+/// The date added (`SetAdded`): read from an export's `date-added`, kept when earlier on a second
+/// import, shown and sorted by, the earliest kept when merging; citation keys don't move.
+#[test]
+fn date_added_from_an_export() {
+    use crate::import::date_added_ms;
+    assert_eq!(date_added_ms("2019-03-14 10:21:33 +0000"), Some(1_552_558_893_000));
+    assert_eq!(date_added_ms("2019-03-14T11:21:33+01:00"), Some(1_552_558_893_000));
+    assert_eq!(date_added_ms("2019-03-14T10:21:33"), Some(1_552_558_893_000));
+    assert_eq!(date_added_ms("2019-03-14"), Some(1_552_521_600_000));
+    assert_eq!(date_added_ms("14/03/2019"), None);
+    assert_eq!(date_added_ms("2999-01-01"), None);
+    assert_eq!(date_added_ms("1960-01-01"), None);
+
+    let bib = "@article{a, title = {Old paper on rims}, author = {Smith, Jo}, year = {2018}, doi = {10.1000/old}, date-added = {2019-03-14 10:21:33 +0000}}\n\
+               @article{b, title = {A newer paper on rims}, author = {Lee, Al}, year = {2020}, doi = {10.1000/new}, creationdate = {2021-03-04T10:22:33}}\n\
+               @article{c, title = {No date added here at all}, year = {2020}}\n";
+    let e = import::parse_bibtex(bib);
+    assert_eq!(e.iter().map(|x| x.added).collect::<Vec<_>>(), vec![1_552_558_893_000, 1_614_853_353_000, 0]);
+    let root = tmp().join("lib");
+    let lib = open(&root, "mac");
+    let keys_before: Vec<String>;
+    let r = lib.import_entries(e).unwrap();
+    assert_eq!(r.added, 3);
+    let old = lib.find_by_doi("10.1000/old".into()).unwrap();
+    assert_eq!(old.added, 1_552_558_893_000);
+    let none = lib.papers(PaperFilter::default(), SortKey::Added).into_iter().find(|p| p.meta.title.starts_with("No date")).unwrap();
+    assert!(none.added > 1_700_000_000_000, "the import's time");
+    // newest added first
+    let order: Vec<String> = lib.papers(PaperFilter::default(), SortKey::Added).into_iter().map(|p| p.meta.doi).collect();
+    assert_eq!(order, vec!["".to_string(), "10.1000/new".into(), "10.1000/old".into()]);
+    keys_before = lib.papers(PaperFilter::default(), SortKey::Title).into_iter().map(|p| p.cite_key).collect();
+    // importing again: kept; an export with a later date doesn't move it
+    lib.import_entries(import::parse_bibtex(&bib.replace("2019-03-14", "2020-01-01"))).unwrap();
+    assert_eq!(lib.paper(old.id.clone()).unwrap().added, 1_552_558_893_000);
+    // set by hand, synced to another device
+    lib.set_date_added(none.id.clone(), 1_500_000_000_000).unwrap();
+    let other = open(&root, "iphone");
+    assert_eq!(other.paper(none.id.clone()).unwrap().added, 1_500_000_000_000);
+    assert!(lib.set_date_added("no-such-paper".into(), 1).is_err());
+    let keys_after: Vec<String> = lib.papers(PaperFilter::default(), SortKey::Title).into_iter().map(|p| p.cite_key).collect();
+    assert_eq!(keys_before, keys_after, "citation keys go by when the paper came into Lunta");
+    // merged: the earliest date added of the two
+    let dup = lib.add_paper(PaperMeta { title: "Old paper on rims (copy)".into(), ..Default::default() }, None, None, None).unwrap();
+    let kept = lib.merge_papers(dup.id.clone(), vec![old.id.clone()]).unwrap();
+    assert_eq!(kept.added, 1_552_558_893_000);
 }

@@ -445,7 +445,7 @@ p:last-child { margin-bottom: 0; }
   .bento .c-hl, .bento .c-ai { grid-column: span 5; }
   .bento .c-cite { grid-column: span 8; }
   .bento .c-listen { grid-column: span 4; }
-  .bento .c-sync, .bento .c-new, .bento .c-ext { grid-column: span 4; }
+  .bento .c-sync, .bento .c-new, .bento .c-ext, .bento .c-more { grid-column: span 4; }
   .bento .c-agents { grid-column: span 12; flex-direction: row; align-items: stretch; }
   .bento .c-agents > * { flex: 1; }
   .bento .c-agents .agent-side { padding-top: 1.5rem; }

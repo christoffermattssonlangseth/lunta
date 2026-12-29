@@ -22,6 +22,7 @@ use crate::claims::{self, ClaimPaper, ClaimTextSource, CiteSpan};
 use crate::model::*;
 use crate::placeholders::{find_placeholders, PlaceholderCite};
 use crate::refcite::{fold, title_in};
+use crate::docsource::{SourceQuery, SourceState};
 use crate::{metadata, Library};
 use std::collections::HashMap;
 
@@ -141,6 +142,9 @@ pub struct Manuscript {
     pub format: Format,
     pub claims: Vec<CitingClaim>,
     pub references: Vec<Reference>,
+    /// What a Word file made with Lunta keeps of its citations' papers (the add-in's store in a
+    /// custom XML part): id → its snapshot and the writer's decision, for `docsource`.
+    pub sources: HashMap<String, SourceQuery>,
 }
 
 // ---------------------------------------------------------------- reading the manuscript
@@ -198,7 +202,7 @@ pub fn parse(text: &str, format: Format) -> Manuscript {
     for p in paras.iter_mut() {
         p.cites = find_cites(&p.text, format == Format::Markdown, &[]);
     }
-    Manuscript { format, claims: claims_of(&paras), references }
+    Manuscript { format, claims: claims_of(&paras), references, sources: HashMap::new() }
 }
 
 fn parse_latex(src: &str) -> Manuscript {
@@ -215,7 +219,7 @@ fn parse_latex(src: &str) -> Manuscript {
         }
         out.push(CitingClaim { line: c.line, sentence: c.sentence, previous: c.previous, claim: c.claim, cites: refs });
     }
-    Manuscript { format: Format::Latex, claims: out, references: vec![] }
+    Manuscript { format: Format::Latex, claims: out, references: vec![], sources: HashMap::new() }
 }
 
 /// "References", "## Bibliography", "Literature Cited:" as a line of its own.
@@ -254,7 +258,7 @@ fn entries(lines: &[&str]) -> Vec<Reference> {
 const NAME: &str = r"(?:(?:van|von|de|der|den|di|da|du|del|la|le|dos|das|ten|ter)\s+)*\p{Lu}[\p{L}'’\-]+";
 
 /// The citations in a paragraph (`markdown`: Pandoc's too), not overlapping `taken` ones.
-fn find_cites(text: &str, markdown: bool, taken: &[Span]) -> Vec<Span> {
+pub(super) fn find_cites(text: &str, markdown: bool, taken: &[Span]) -> Vec<Span> {
     let chars_at = |b: usize| text[..b].chars().count();
     let mut out: Vec<Span> = taken.to_vec();
     let add = |out: &mut Vec<Span>, a: usize, b: usize, refs: Vec<CiteRef>| {
@@ -318,7 +322,7 @@ fn find_cites(text: &str, markdown: bool, taken: &[Span]) -> Vec<Span> {
 }
 
 /// "3, 5–7" → [3, 5, 6, 7].
-fn numbers(s: &str) -> Vec<u32> {
+pub(super) fn numbers(s: &str) -> Vec<u32> {
     let mut out = vec![];
     for c in re!(r"(\d{1,4})[a-z]?(?:\s*[–—\-]\s*(\d{1,4})[a-z]?)?").captures_iter(s) {
         let a: u32 = c[1].parse().unwrap_or(0);
@@ -501,7 +505,37 @@ pub fn parse_docx(data: &[u8]) -> Result<Manuscript> {
         let taken = std::mem::take(&mut p.cites);
         p.cites = if claims::heading(p.text.trim()) && taken.is_empty() { vec![] } else { find_cites(&p.text, false, &taken) };
     }
-    Ok(Manuscript { format: Format::Docx, claims: claims_of(&paras), references })
+    Ok(Manuscript { format: Format::Docx, claims: claims_of(&paras), references, sources: word_sources(&mut zip) })
+}
+
+/// The Word add-in's store (apple/citations/word/app.js `saveState`: JSON in a custom XML part in
+/// its namespace; the newest if an interrupted save left two): each paper's snapshot (`papers[id].m`)
+/// and the writer's decision (`links[id].decision`).
+fn word_sources<R: std::io::Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>) -> HashMap<String, SourceQuery> {
+    const NS: &str = "https://lunta.app/ns/word-citations/1";
+    let names: Vec<String> = zip.file_names().filter_map(|n| n.ok().map(|n| n.into_owned())).filter(|n| n.starts_with("customXml/") && n.ends_with(".xml") && !n.contains("itemProps") && !n.contains("_rels")).collect();
+    let mut best: Option<serde_json::Value> = None;
+    for n in names {
+        let mut xml = String::new();
+        let Ok(mut f) = zip.by_name(&n) else { continue };
+        if std::io::Read::read_to_string(&mut f, &mut xml).is_err() || !xml.contains(NS) {
+            continue;
+        }
+        let inner = re!(r"(?s)<lunta\b[^>]*>(.*)</lunta>").captures(&xml).map(|c| xml_unescape(&c[1])).unwrap_or_default();
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&inner) else { continue };
+        let saved = |v: &serde_json::Value| v.get("saved").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        if best.as_ref().is_none_or(|b| saved(&v) > saved(b)) {
+            best = Some(v);
+        }
+    }
+    let Some(v) = best else { return HashMap::new() };
+    let mut out = HashMap::new();
+    for (id, rec) in v.get("papers").and_then(|p| p.as_object()).into_iter().flatten() {
+        let snapshot = rec.get("m").and_then(|m| m.as_object()).and_then(crate::docsource::meta_from_json);
+        let decision = v.pointer(&format!("/links/{}/decision", id.replace('~', "~0").replace('/', "~1"))).and_then(|d| d.as_str()).unwrap_or("").to_string();
+        out.insert(id.clone(), SourceQuery { doc_id: id.clone(), snapshot, decision });
+    }
+    out
 }
 
 // ---------------------------------------------------------------- the library's papers
@@ -565,6 +599,8 @@ pub enum Support {
     NoText,
     /// The citation wasn't resolved to a library paper.
     NotResolved,
+    /// Library papers may be it (candidates), but none is certain: no verdict.
+    Unconfirmed,
 }
 
 impl Support {
@@ -575,6 +611,7 @@ impl Support {
             Support::NotFound => "not_found_in_paper",
             Support::NoText => "no_text",
             Support::NotResolved => "not_in_library",
+            Support::Unconfirmed => "unconfirmed",
         }
     }
 }
@@ -629,18 +666,32 @@ pub fn support_of(p: &ClaimPaper, claim: &str) -> (Support, String) {
     (Support::NotFound, format!("the best passage has {:.0}% of the sentence's content words{only_abstract}", top.score * 100.0))
 }
 
+/// A citation Lunta found candidates for without being sure (a title alone, identifiers that
+/// disagree, another version of the paper cited): candidates, not a paper to check.
+fn unconfirmed(cited_as: &str, s: &crate::docsource::DocumentSource) -> Resolved {
+    let how = match (s.state, s.how.as_str()) {
+        (SourceState::VersionChanged, _) => "the document cites another version of this paper (a preprint since published, or switched in the library): version may have changed; see candidates",
+        (SourceState::IdentityChanged, _) => "the library's paper under this id has other identifiers than the document's copy (its record was edited): see candidates",
+        (SourceState::FromDocument, _) => "the writer kept the document's copy, another version than the library's: see candidates",
+        (_, "title") => "found by its title only, not by an identifier: see candidates",
+        _ => "its identifiers point to more than one paper in the library: see candidates",
+    };
+    Resolved { cited_as: cited_as.to_string(), paper_id: None, how: how.into(), candidates: s.candidates.clone() }
+}
+
 /// Resolves a manuscript's citations to library papers (once each).
 pub struct Resolver<'a> {
     lib: &'a Library,
     bib: String,
     references: Vec<Reference>,
+    sources: HashMap<String, SourceQuery>,
     matcher: Option<ReferenceMatcher<'a>>,
     done: HashMap<String, Resolved>,
 }
 
 impl<'a> Resolver<'a> {
     pub fn new(lib: &'a Library, m: &Manuscript, bib: &str) -> Self {
-        Resolver { lib, bib: bib.to_string(), references: m.references.clone(), matcher: None, done: HashMap::new() }
+        Resolver { lib, bib: bib.to_string(), references: m.references.clone(), sources: m.sources.clone(), matcher: None, done: HashMap::new() }
     }
 
     fn matcher(&mut self) -> &ReferenceMatcher<'a> {
@@ -673,14 +724,27 @@ impl<'a> Resolver<'a> {
                     "no paper in the library has this citation key, and its .bib entry's DOI and title aren't in the library".into()
                 }),
             },
-            CiteRef::Id(id) => match self.lib.paper(id.clone()) {
-                Some(p) => found(p.id, "Lunta citation"),
-                None => missing("a Lunta citation of a paper that isn't in this library".into()),
-            },
-            CiteRef::Work { doi, title } => match self.lib.find_cited(doi.clone(), title.clone()) {
-                Some(p) => found(p.id, if !doi.is_empty() && metadata::normalize_doi(&p.meta.doi) == metadata::normalize_doi(doi) { "citation data: DOI" } else { "citation data: title" }),
-                None => missing("the cited work (Zotero or Mendeley citation) isn't in the library".into()),
-            },
+            CiteRef::Id(id) => {
+                // with the document's snapshot when the Word file has one: the library's paper under
+                // this id may be another version now (crate::docsource)
+                let q = self.sources.get(id).cloned().unwrap_or_else(|| SourceQuery { doc_id: id.clone(), ..Default::default() });
+                let s = self.lib.resolve_document_source(q.doc_id, q.snapshot, q.decision);
+                match (s.state, s.library_id()) {
+                    (_, Some(t)) => found(t.to_string(), if s.how == "id" || s.how == "switched" { "Lunta citation" } else { "Lunta citation (found again by its identifiers)" }),
+                    (SourceState::Missing, _) | (SourceState::FromDocument, _) if s.candidates.is_empty() => {
+                        missing("a Lunta citation of a paper that isn't in this library".into())
+                    }
+                    _ => unconfirmed(&cited_as, &s),
+                }
+            }
+            CiteRef::Work { doi, title } => {
+                let s = self.lib.resolve_document_source(String::new(), Some(PaperMeta { doi: doi.clone(), title: title.clone(), ..Default::default() }), String::new());
+                match (s.state, s.library_id()) {
+                    (_, Some(t)) => found(t.to_string(), "citation data: DOI"),
+                    (SourceState::FromDocument, _) | (SourceState::Missing, _) => missing("the cited work (Zotero or Mendeley citation) isn't in the library".into()),
+                    _ => unconfirmed(&cited_as, &s),
+                }
+            }
             CiteRef::Number(n) => {
                 let Some(entry) = self.references.iter().find(|e| e.number == *n).map(|e| e.text.clone()) else {
                     return missing(if self.references.is_empty() {
@@ -741,7 +805,8 @@ impl Library {
             for r in c.cites.iter().map(|r| resolver.resolve(r)) {
                 let Some(id) = r.paper_id.clone() else {
                     let why = r.how.clone();
-                    cited.push(CitedCheck { resolved: r, paper: None, support: Support::NotResolved, why });
+                    let support = if r.candidates.is_empty() { Support::NotResolved } else { Support::Unconfirmed };
+                    cited.push(CitedCheck { resolved: r, paper: None, support, why });
                     continue;
                 };
                 // a paper cited twice in the sentence is checked once

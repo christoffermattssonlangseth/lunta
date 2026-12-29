@@ -214,7 +214,8 @@ pub fn run(lib: &Library, files: &Files, finder: &dyn Finder, now: i64) -> Resul
     let every = lib.papers(PaperFilter::default(), SortKey::Added);
     let mut by_doi: HashMap<String, (String, String)> = HashMap::new();
     let mut dois: Vec<String> = vec![];
-    for p in &every {
+    // (never one added without online lookups: its DOI would be asked about)
+    for p in every.iter().filter(|p| !p.no_lookups) {
         let d = text::doi_key(&p.meta.doi);
         if d.is_empty() || d.contains(',') || d.contains('|') || by_doi.contains_key(&d) {
             continue;

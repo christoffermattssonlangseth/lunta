@@ -15,6 +15,11 @@ pub struct AddOutcome {
     pub paper: Paper,
     /// Set when the paper was added but no reading view could be made (the converter's reason).
     pub note: Option<String>,
+    /// A PDF added for a paper already in the library that has another PDF: the paper kept its
+    /// own (and its reading view), as adding never replaces one; Replace PDF changes it, after
+    /// asking. Older apps don't read it.
+    #[uniffi(default = false)]
+    pub kept_other_pdf: bool,
 }
 
 /// What "Use this page's full text" did (pagetext's [`PageOutcome`], for UniFFI).
@@ -82,6 +87,8 @@ enum Conv {
     File(PathBuf),
     /// A library paper's PDF, with the paper's DOI (an XML version is looked for by it first).
     PaperPdf(PathBuf, String),
+    /// A PDF converted without going online (a paper added without online lookups).
+    OfflinePdf(PathBuf),
 }
 
 type Converted = (Vec<u8>, String, ConversionResult);
@@ -93,10 +100,11 @@ fn run(input: Conv, say: &Say) -> std::result::Result<Converted, String> {
         Conv::PaperPdf(_, d) if !d.is_empty() => Some(d.clone()),
         _ => None,
     };
-    let opts = Options { log: Some(Box::new(move |m: &str| s.say(m))), offline: false, doi, work_type: None, ..Default::default() };
+    let offline = matches!(input, Conv::OfflinePdf(_));
+    let opts = Options { log: Some(Box::new(move |m: &str| s.say(m))), offline, doi, work_type: None, ..Default::default() };
     let r = match &input {
         Conv::Input(s) => convert::convert_with(s, &tmp, &opts),
-        Conv::File(p) | Conv::PaperPdf(p, _) => convert::convert_file_with(p, &tmp, &opts),
+        Conv::File(p) | Conv::PaperPdf(p, _) | Conv::OfflinePdf(p) => convert::convert_file_with(p, &tmp, &opts),
     };
     let out = match r {
         Ok(r) => std::fs::read(&r.file).map(|d| (d, r.fulltext.clone(), r)).map_err(|e| e.to_string()),
@@ -128,6 +136,20 @@ pub(crate) fn fill_missing(m: &mut PaperMeta, got: &PaperMeta) -> bool {
 #[cfg(test)]
 mod fill_missing_tests {
     use super::*;
+
+    #[test]
+    fn a_web_page_protected_meanwhile_is_not_joined() {
+        let dir = std::env::temp_dir().join(format!("lunta-adder-{}", uuid::Uuid::new_v4()));
+        let lib = Library::open(dir.join("lib").to_string_lossy().into(), dir.join("cache").to_string_lossy().into(), "test".into()).unwrap();
+        let web = |title: &str, url: &str| PaperMeta { title: title.into(), url: url.into(), work_type: "webpage".into(), ..Default::default() };
+        let there = lib.add_paper(web("A post", "https://blog.example.org/post"), None, None, None).unwrap();
+        let adding = lib.add_paper(web("blog.example.org/p?id=1", "https://blog.example.org/p?id=1"), None, None, None).unwrap();
+        assert_eq!(lib.web_page_there(&adding, "https://blog.example.org/post").map(|p| p.id), Some(there.id.clone()));
+        lib.set_keep_from_ai(adding.id.clone(), true).unwrap();
+        let adding = lib.paper(adding.id.clone()).unwrap();
+        assert!(lib.web_page_there(&adding, "https://blog.example.org/post").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn a_remade_reading_view_fills_only_missing_details() {
         let got = PaperMeta { authors: vec!["Ada Lovelace".into()], date: "2026-12-01".into(), abstract_text: "A.".into(), ..Default::default() };
@@ -208,7 +230,7 @@ impl Library {
             Err(e) => (None, None, Some(e)),
         };
         let paper = self.add_paper(m, None, epub, text)?;
-        Ok(AddOutcome { paper, note })
+        Ok(AddOutcome { paper, note, kept_other_pdf: false })
     }
 
     /// The rest of adding a paper `start_add` put in at once: its details looked up (and the
@@ -227,6 +249,9 @@ impl Library {
     /// Blocks (network).
     pub fn finish_add(&self, id: String, input: String, find_pdf: bool, stage: Option<Arc<dyn ProgressListener>>) -> Result<AddOutcome> {
         let input = input.trim().to_string();
+        if self.paper(id.clone()).is_some_and(|p| p.no_lookups) {
+            return Err(crate::no_lookups_error());
+        }
         if !self.claim_add(&id) {
             return Err(inv("This paper is being added already."));
         }
@@ -268,6 +293,16 @@ impl Library {
 }
 
 impl Library {
+    /// The paper in the library already with the address a web page being added (`old`) turned
+    /// out to have, to join it into. None when `old` was protected meanwhile (Keep Away from AI
+    /// turned on while the page was read): it would go for good with the join.
+    fn web_page_there(&self, old: &Paper, url: &str) -> Option<Paper> {
+        if old.keep_from_ai || old.no_lookups {
+            return None;
+        }
+        self.url_match(url, true).filter(|p| p.id != old.id)
+    }
+
     /// A web page put in by `start_add`: read, then its details and reading view from it.
     fn finish_web_add(&self, id: String, url: &str, find_pdf: bool, say: &Say) -> Result<AddOutcome> {
         let host = url.split('/').nth(2).unwrap_or(url).trim_start_matches("www.");
@@ -287,11 +322,11 @@ impl Library {
             return self.finish_paper_add(id, page.scholarly_id.clone(), find_pdf, say);
         }
         let old = self.paper(id.clone()).ok_or(CoreError::NotFound(id.clone()))?;
-        if let Some(there) = self.find_by_url(page.url.clone()).filter(|p| p.id != id) {
+        if let Some(there) = self.web_page_there(&old, &page.url) {
             // in the library already by its address (redirected, or its canonical one)
             let now = self.join_into(&old, there.id, &PaperMeta::default())?;
             let paper = self.paper(now.clone()).ok_or(CoreError::NotFound(now))?;
-            return Ok(AddOutcome { paper, note: None });
+            return Ok(AddOutcome { paper, note: None, kept_other_pdf: false });
         }
         let mut m = page.meta.clone();
         if m.title.trim().is_empty() {
@@ -316,7 +351,7 @@ impl Library {
             Err(e) => Some(e),
         };
         let paper = self.paper(id.clone()).ok_or(CoreError::NotFound(id))?;
-        Ok(AddOutcome { paper, note })
+        Ok(AddOutcome { paper, note, kept_other_pdf: false })
     }
 
     /// A paper put in by `start_add` with an identifier (`input`): its details, reading view and PDF.
@@ -404,7 +439,7 @@ impl Library {
                 }
             }
             let paper = self.paper(id.clone()).ok_or(CoreError::NotFound(id))?;
-            Ok(AddOutcome { paper, note })
+            Ok(AddOutcome { paper, note, kept_other_pdf: false })
         })
     }
 }
@@ -432,9 +467,9 @@ impl Library {
             say.say(&format!("The page is a paper's: {}", page.scholarly_id));
             return self.add_from_input(page.scholarly_id.clone(), progress);
         }
-        if let Some(p) = self.find_by_url(page.url.clone()) {
+        if let Some(p) = self.url_match(&page.url, true) {
             if p.has_epub {
-                return Ok(AddOutcome { paper: p, note: None });
+                return Ok(AddOutcome { paper: p, note: None, kept_other_pdf: false });
             }
         }
         say.say("Making the reading view…");
@@ -454,7 +489,7 @@ impl Library {
             Err(e) => (None, None, Some(e)),
         };
         let paper = self.add_paper(m, None, epub, text)?;
-        Ok(AddOutcome { paper, note })
+        Ok(AddOutcome { paper, note, kept_other_pdf: false })
     }
 
     /// Adds a PDF file as a new paper (the converter reads its metadata and, via the DOI, an open
@@ -488,30 +523,64 @@ impl Library {
         // a paper already in the library (the PDF downloaded after Find PDF pointed to PubMed
         // Central, shared to Lunta): it gets the PDF and the reading view only if it has none, so
         // a PDF it has, and a reading view made from the publisher's text (and the highlights in
-        // them), stay
+        // them), stay. One that keeps another PDF doesn't get this one's reading view either: a
+        // missing one is made from the PDF it keeps.
         if !m.doi.is_empty() {
-            if let Some(p) = self.find_by_doi(m.doi.clone()) {
-                self.attach_pdf_if_missing(p.id.clone(), data)?;
-                if !p.has_epub {
-                    if let (Some(e), Some(t)) = (epub, text) {
-                        self.attach_file(p.id.clone(), FileKind::Epub, e)?;
-                        self.attach_file(p.id.clone(), FileKind::Fulltext, t.into_bytes())?;
-                    }
+            if let Some(p) = self.doi_match(&m.doi, true) {
+                let f = self.add_missing_files(p.id.clone(), Some(data), epub, text)?;
+                let mut note = if p.has_epub || f.reading_view_added { None } else { note };
+                if f.kept_other_pdf && !p.has_epub {
+                    note = self.make_reading_view(p.id.clone(), say.0.clone()).err().map(|e| e.to_string());
                 }
-                let note = if p.has_epub { None } else { note };
                 let paper = self.paper(p.id.clone()).ok_or(CoreError::NotFound(p.id))?;
-                return Ok(AddOutcome { paper, note });
+                return Ok(AddOutcome { paper, note, kept_other_pdf: f.kept_other_pdf });
             }
         }
         let paper = self.add_paper(m, Some(data), epub, text)?;
-        Ok(AddOutcome { paper, note })
+        Ok(AddOutcome { paper, note, kept_other_pdf: false })
+    }
+
+    /// Add Without Online Lookups, from a PDF file: a new paper (never joined with one in the
+    /// library) with the details the PDF itself has and its reading view made from it, offline;
+    /// nothing about it is looked up, now or later (`Library::add_protected_paper`, with
+    /// `keep_from_ai` as given). For manuscripts under review.
+    pub fn add_protected_from_pdf(&self, path: String, keep_from_ai: bool, progress: Option<Arc<dyn ProgressListener>>) -> Result<AddOutcome> {
+        let say = Say(progress);
+        let data = std::fs::read(&path).map_err(|e| inv(format!("Couldn't read the file: {e}")))?;
+        if !data.starts_with(b"%PDF") {
+            return Err(inv("That isn't a readable PDF."));
+        }
+        say.say("Reading the PDF (nothing is looked up online)…");
+        let conv = run(Conv::OfflinePdf(PathBuf::from(&path)), &say);
+        let mut m = match &conv {
+            Ok((_, _, r)) => meta_from(r),
+            Err(_) => PaperMeta::default(),
+        };
+        if m.title.trim().is_empty() {
+            m.title = Path::new(&path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Untitled".into());
+        }
+        let (epub, text, note) = match conv {
+            Ok((e, t, _)) => (Some(e), Some(t), None),
+            Err(e) => (None, None, Some(e)),
+        };
+        let paper = self.add_protected_paper(m, Some(data), epub, text, keep_from_ai, true)?;
+        Ok(AddOutcome { paper, note, kept_other_pdf: false })
     }
 
     /// Makes the reading view for a paper that has none: arXiv's HTML for arXiv papers, else the
-    /// converter on the PDF, else the PMCID / DOI, else an open-access PDF.
+    /// converter on the PDF, else the PMCID / DOI, else an open-access PDF. For a paper added
+    /// without online lookups: from its own PDF only, offline.
     pub fn make_reading_view(&self, id: String, progress: Option<Arc<dyn ProgressListener>>) -> Result<()> {
         let say = Say(progress);
         let p = self.paper(id.clone()).ok_or(CoreError::NotFound(id.clone()))?;
+        if p.no_lookups {
+            // from its own PDF only, offline (no XML version looked for by its DOI)
+            let pdf = self.file_path(id.clone(), FileKind::Pdf).ok_or_else(|| inv("This paper has no PDF on this device to make its reading view from."))?;
+            let (epub, text, _) = run(Conv::OfflinePdf(PathBuf::from(pdf)), &say).map_err(inv)?;
+            self.attach_file(id.clone(), FileKind::Epub, epub)?;
+            self.attach_file(id, FileKind::Fulltext, text.into_bytes())?;
+            return Ok(());
+        }
         let arxiv = if !p.meta.arxiv.is_empty() {
             p.meta.arxiv.clone()
         } else if p.meta.doi.to_lowercase().starts_with("10.48550/arxiv.") {

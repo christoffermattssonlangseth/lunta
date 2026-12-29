@@ -6,13 +6,17 @@ import Foundation
 //
 //   GET  /api/status                         → {ok, papers, api}
 //   GET  /api/search?q=…[&limit=n]           → [item]   (item: id, title, authors, families, year, journal, doi, meta;
-//                                                         retracted, concern, notice when the checks found one)
-//   POST /api/bibliography {style, ids, papers?}
-//        → {entries: [item + entry]}; an id the library lacks is formatted from `papers[id]` (the
-//          details the document keeps) as {fromDocument: true}, or found again by DOI or title
-//          ({libraryId}), or else {missing: true}
+//                                                         retracted, concern, notice when the checks found one;
+//                                                         findings: [{id, kind, quote, note, color, link}], the
+//                                                         reader's highlights and notes that match)
+//   POST /api/bibliography {style, ids, papers?, decisions?}   (core: Library.citeBibliographyRequest)
+//        → {entries: [item + entry]}; each id resolved with the details the document keeps
+//          (`papers[id]`) by core/src/docsource.rs: the library's paper ({libraryId} when found again
+//          under another id by identifiers that agree), the document's copy ({fromDocument: true}:
+//          not in the library, or a version that may have changed, until `decisions[id]` says
+//          "keep" or "update"), or {missing: true}; `source` (api 6) on those the panels mark
 //   GET  /api/styles?q=…                     → journal styles in the CSL catalogue [{id, title, format}]
-//   POST /api/render {style, citations, papers?, options?}
+//   POST /api/render {style, citations, papers?, decisions?, options?}   (core: Library.citeRenderRequest)
 //        → a journal style: {title, citations: [{text, superscript, before, after}], bibliography: [{id, text}],
 //          items: [item], missing: [id]}; `options` (api 4), one per citation (null: none):
 //          {id: {locator, label, prefix, suffix, mode}} (mode "", "suppress" or "narrative")
@@ -20,7 +24,7 @@ import Foundation
 //   POST /api/placeholders {texts: [text], latex?}
 //        → {placeholders: [[{start, end, text, kind, cites: [cite]}]]} (UTF-16 offsets; cite: text,
 //          surnames, etAl, year, hints, key)
-//   POST /api/suggest {cite} | {query}, external? (default true)
+//   POST /api/suggest {cite} | {query}, external? (default false: the library only; true sends the cite to Crossref/OpenAlex)
 //        → {candidates: [item + {source, confidence, exact, inLibrary, citeKey}], exact, note}; a
 //          candidate from outside the library has id "" and its details in meta
 //   POST /api/add {meta} → item + {added}: a paper the writer confirmed, added (or the library's)
@@ -33,7 +37,8 @@ import Foundation
 //          source, verdict, verdictLabel, byModel, reason, note, evidence: [{quote, section, link}],
 //          passages: [{text, section, score, link}]}]}; the on-device model (`judge`) when there is
 //          one, else the passages with their word overlap. Nothing leaves the Mac.
-//   POST /api/open {id, find?} → {ok}: Lunta shows the paper, found at those words (the evidence)
+//   POST /api/open {id, find?, highlight?} → {ok}: Lunta shows the paper, found at those words (the
+//        evidence) or at that highlight of it (a finding)
 //
 // Who may ask: pages from this server, the hosted Word panel, and the Google Docs sidebar (served
 // from *.googleusercontent.com, so it must also present the pairing key). Requests a web page
@@ -137,7 +142,7 @@ public enum CitationHTTP {
 public final class CitationAPI: @unchecked Sendable {
     public static let port: UInt16 = 47481
     /// Bumped when the API grows; the add-ins read it from /api/status.
-    public static let version = 5
+    public static let version = 6
     /// Where the hosted Word panel lives (see .github/workflows/pages.yml).
     public static let hostedPanelOrigin = "https://getlunta.app"
     /// Where it was before the site moved (panels Word cached from there still ask).
@@ -156,6 +161,8 @@ public final class CitationAPI: @unchecked Sendable {
     public var judge: (@Sendable (String, String) -> String?)?
     /// Check Citations' "open the paper at this passage": (paper id, words to find, maybe "").
     public var openPaper: (@Sendable (String, String) -> Void)?
+    /// POST /api/open with a highlight of the paper: (paper id, annotation id).
+    public var openHighlight: (@Sendable (String, String) -> Void)?
 
     /// `cacheDir`: where journal styles are kept. `token`: the Google Docs pairing key.
     public init(library: Library?, cacheDir: String, token: String) {
@@ -254,42 +261,18 @@ public final class CitationAPI: @unchecked Sendable {
             let q = (r.query["q"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let limit = min(max(Int(r.query["limit"] ?? "") ?? 30, 1), 50)
             if q.isEmpty { return .json(200, [Any]()) }
-            // a pasted DOI, the search's hits, and the software versions kept with them (core's search_citable)
-            let papers = lib.searchCitable(query: q, limit: UInt32(limit))
-            return .json(200, papers.prefix(limit + 10).map { Self.withNotice(Self.item($0), id: $0.id, lib) })
+            // a pasted DOI, the search's hits, and the software versions kept with them (core's search_citable),
+            // each with the reader's highlights and notes that match; then papers found by those alone
+            let hits = lib.searchCitableFindings(query: q, limit: UInt32(limit), perPaper: 3)
+            return .json(200, hits.prefix(limit + 20).map { h in
+                var d = Self.withNotice(Self.item(h.paper), id: h.paper.id, lib)
+                if !h.findings.isEmpty { d["findings"] = h.findings.map(Self.findingJSON) }
+                return d
+            })
         case ("POST", "/api/bibliography"):
-            guard let j = Self.object(r.body), let ids = j["ids"] as? [String], ids.count <= 10_000 else {
-                return .error(400, "Expected {style, ids}.")
-            }
-            let key = ((j["style"] as? String) ?? "apa").trimmingCharacters(in: .whitespaces).lowercased()
-            guard let style = citationStyles().first(where: { $0.key == key })?.style else {
-                return .error(400, "Unknown citation style “\(key)”.")
-            }
-            let given = (j["papers"] as? [String: Any]) ?? [:]
-            var entries: [[String: Any]] = []
-            for id in Self.unique(ids) {
-                if let p = lib.paper(id: id) {
-                    var d = Self.item(p)
-                    d["entry"] = lib.citation(id: id, style: style) ?? ""
-                    entries.append(d)
-                } else if let m = (given[id] as? [String: Any]).flatMap(Self.meta) {
-                    if let p = lib.findCited(doi: m.doi, title: m.title) {
-                        var d = Self.item(p)
-                        d["id"] = id
-                        d["libraryId"] = p.id
-                        d["entry"] = lib.citation(id: p.id, style: style) ?? ""
-                        entries.append(d)
-                    } else {
-                        var d = Self.item(id: id, meta: m)
-                        d["fromDocument"] = true
-                        d["entry"] = formatCitation(meta: m, style: style)
-                        entries.append(d)
-                    }
-                } else {
-                    entries.append(["id": id, "missing": true, "entry": ""])
-                }
-            }
-            return .json(200, ["entries": entries])
+            // the document's sources resolved as for journal styles and Check Citations (core/src/docsource.rs)
+            let out = lib.citeBibliographyRequest(body: String(decoding: r.body, as: UTF8.self))
+            return CitationResponse(status: Int(out.status), body: Data(out.body.utf8), contentType: "application/json")
         case ("GET", "/api/styles"):
             let q = r.query["q"] ?? ""
             do {
@@ -299,49 +282,8 @@ public final class CitationAPI: @unchecked Sendable {
                 return .error(502, "Couldn’t load the list of journal styles (\(Self.describe(error))). Check the internet connection; styles used before still work.")
             }
         case ("POST", "/api/render"):
-            guard let j = Self.object(r.body), let style = j["style"] as? String, let cites = j["citations"] as? [[String]] else {
-                return .error(400, "Expected {style, citations}.")
-            }
-            let given = (j["papers"] as? [String: Any]) ?? [:]
-            var swap: [String: String] = [:]          // document id → the library's id
-            var extra: [CitedPaper] = [], missing: [String] = [], items: [[String: Any]] = []
-            for id in Self.unique(cites.flatMap { $0 }) {
-                if let p = lib.paper(id: id) {
-                    items.append(Self.item(p))
-                } else if let m = (given[id] as? [String: Any]).flatMap(Self.meta) {
-                    if let p = lib.findCited(doi: m.doi, title: m.title) {
-                        swap[id] = p.id
-                        var d = Self.item(p)
-                        d["id"] = id
-                        d["libraryId"] = p.id
-                        items.append(d)
-                    } else {
-                        extra.append(CitedPaper(id: id, meta: m))
-                        var d = Self.item(id: id, meta: m)
-                        d["fromDocument"] = true
-                        items.append(d)
-                    }
-                } else {
-                    missing.append(id)
-                }
-            }
-            let options = (j["options"] as? [Any]) ?? []
-            let mapped = cites.enumerated().map { (n, list) in
-                list.map { id in Self.citeItem(id: swap[id] ?? id, options: (options.indices.contains(n) ? options[n] as? [String: Any] : nil)?[id] as? [String: Any]) }
-            }
-            let back = Dictionary(swap.map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
-            do {
-                let out = try lib.citeCslItems(cacheDir: cacheDir, styleId: style, citations: mapped, extra: extra)
-                return .json(200, [
-                    "title": out.styleTitle,
-                    "citations": out.citations.map { ["text": $0.text, "superscript": $0.superscript, "before": $0.before, "after": $0.after] },
-                    "bibliography": out.bibliography.map { ["id": back[$0.id] ?? $0.id, "text": $0.text] },
-                    "items": items,
-                    "missing": missing,
-                ])
-            } catch {
-                return .error(502, "Couldn’t format in this journal style (\(Self.describe(error))). The first time a style is used it is downloaded: check the internet connection.")
-            }
+            let out = lib.citeRenderRequest(cacheDir: cacheDir, body: String(decoding: r.body, as: UTF8.self))
+            return CitationResponse(status: Int(out.status), body: Data(out.body.utf8), contentType: "application/json")
         case ("POST", "/api/placeholders"):
             guard let j = Self.object(r.body), let texts = j["texts"] as? [String], texts.count <= 100_000 else {
                 return .error(400, "Expected {texts}.")
@@ -351,7 +293,7 @@ public final class CitationAPI: @unchecked Sendable {
             return .json(200, ["placeholders": all])
         case ("POST", "/api/suggest"):
             guard let j = Self.object(r.body) else { return .error(400, "Expected {cite} or {query}.") }
-            let external = j["external"] as? Bool ?? true
+            let external = j["external"] as? Bool ?? false   // the library only, unless the writer allowed more (sends the citation text)
             let found: CitationSuggestions
             if let c = j["cite"] as? [String: Any] {
                 found = lib.suggestCitation(cite: Self.cite(c), external: external)
@@ -393,7 +335,14 @@ public final class CitationAPI: @unchecked Sendable {
             guard let id = Self.object(r.body)?["id"] as? String, lib.paper(id: id) != nil else {
                 return .error(404, "That paper isn’t in your Lunta library.")
             }
-            openPaper?(id, String(((Self.object(r.body)?["find"] as? String) ?? "").prefix(200)))
+            // `highlight` (Cite from a Finding's Open at Highlight): the reader at that highlight; an
+            // older app ignores it and finds the passage by `find`
+            let j = Self.object(r.body)
+            if let h = j?["highlight"] as? String, !h.isEmpty, lib.annotation(id: h)?.paperId == id, let openHighlight {
+                openHighlight(id, h)
+                return .json(200, ["ok": true])
+            }
+            openPaper?(id, String(((j?["find"] as? String) ?? "").prefix(200)))
             return .json(200, ["ok": true])
         default:
             return .error(404, "Not found.")
@@ -454,6 +403,11 @@ public final class CitationAPI: @unchecked Sendable {
         d["concern"] = level == .concern
         d["notice"] = updatesHeadline(updates: u)
         return d
+    }
+
+    /// A highlight or note under its paper in the pickers (Cite from a Finding): shown, never inserted.
+    static func findingJSON(_ f: CitationFinding) -> [String: Any] {
+        ["id": f.annotationId, "kind": f.kind, "quote": f.quote, "note": f.note, "color": f.color, "link": f.link]
     }
 
     static func candidateJSON(_ c: CitationCandidate) -> [String: Any] {

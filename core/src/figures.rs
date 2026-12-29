@@ -103,13 +103,13 @@ pub fn split_label(caption: &str) -> (String, String) {
     (String::new(), c)
 }
 
-fn is_box(n: Node) -> bool {
+pub(crate) fn is_box(n: Node) -> bool {
     n.name() == "figure" || n.has_class("fig")
 }
 
 /// Text of a caption as the reader shows it: reference numbers (a linked superscript) left out,
 /// whitespace runs as one space.
-fn caption_text(n: Node) -> String {
+pub(crate) fn caption_text(n: Node) -> String {
     fn rec(n: Node, out: &mut String) {
         for c in n.children() {
             if c.is_text() {
@@ -148,7 +148,7 @@ fn next_element<'a>(n: Node<'a>) -> Option<Node<'a>> {
     None
 }
 
-fn caption_of<'a>(b: Node<'a>) -> Option<Node<'a>> {
+pub(crate) fn caption_of<'a>(b: Node<'a>) -> Option<Node<'a>> {
     if let Some(c) = b.elements().find(|c| c.name() == "figcaption" || c.has_class("caption")) {
         return Some(c);
     }

@@ -297,7 +297,7 @@ mod tests {
             tags: vec![],
             annotation_count: 0,
             cite_key: String::new(),
-            keep_from_ai: false,
+            keep_from_ai: false, no_lookups: false,
         }
     }
 

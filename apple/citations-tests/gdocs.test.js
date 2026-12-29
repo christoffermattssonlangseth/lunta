@@ -40,7 +40,7 @@ test('citations in document order, footnotes where their marks are, runs split b
   const body = Body(P(t1, c1), P('More ', note, cite('[2]', ['b'])), P(split));
   const gs = load(makeDocument({ body }));
   assert.deepEqual(gs.call('getState').citations, [['a'], ['n'], ['b'], ['b', 'c']]);
-  assert.equal(gs.call('version'), 6);
+  assert.equal(gs.call('version'), 7);
 });
 
 test('Check Citations: every paragraph’s text and its citations, footnotes after the body; nothing written', () => {

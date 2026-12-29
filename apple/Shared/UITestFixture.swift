@@ -46,7 +46,7 @@ enum UITestFixture {
 
     /// A paper of fixture.json: its details (PaperMeta's names, "abstract" for abstractText), and
     /// "epub"/"fulltext" (files beside it), "pdf" (one drawn here), "tags", "collections",
-    /// "starred", "mustRead", "read", "highlights" ([{quote, color, note}]), "paperSummary" ({focus, by, text}: a
+    /// "starred", "mustRead", "read", "highlights" ([{quote, color, note, id?, daysOld?}]), "paperSummary" ({focus, by, text}: a
     /// model's summary of the whole paper), "summary" (summary.json's
     /// text, shown whatever it was made from: UI tests only), "updates" (PaperUpdates as the change
     /// log keeps them).
@@ -84,6 +84,7 @@ enum UITestFixture {
             folders[name] = c.id
         }
         var updates: [[String: Any]] = []
+        var highlights: [String: String] = [:]   // a highlight's "id" in fixture.json → its id
         for p in (spec["papers"] as? [[String: Any]] ?? []).map(FixturePaper.init) {
             let meta = PaperMeta(title: p.s("title"), authors: p.list("authors"), date: p.s("date"), journal: p.s("journal"),
                                  volume: p.s("volume"), issue: p.s("issue"), pages: p.s("pages"), publisher: p.s("publisher"),
@@ -99,7 +100,18 @@ enum UITestFixture {
             if p.flag("mustRead") { try library.setMustRead(id: paper.id, mustRead: true) }
             try library.setRead(id: paper.id, read: p.flag("read"))
             for h in p.d["highlights"] as? [[String: String]] ?? [] {
-                _ = try library.addHighlight(paper: paper.id, quote: h["quote"] ?? "", before: nil, color: h["color"] ?? "yellow", note: h["note"] ?? "")
+                // (a paper without a reading view: the quote kept as it is, as a PDF's would be)
+                var a = epub == nil && text == nil
+                    ? try library.saveAnnotation(a: Annotation(
+                        id: "", paperId: paper.id, kind: .highlight, color: h["color"] ?? "yellow", location: "", position: "",
+                        quote: h["quote"] ?? "", prefix: "", suffix: "", note: h["note"] ?? "", created: 0, modified: 0))
+                    : try library.addHighlight(paper: paper.id, quote: h["quote"] ?? "", before: nil, color: h["color"] ?? "yellow", note: h["note"] ?? "")
+                // "daysOld": made that many days ago (Review shows highlights a week old or more)
+                if let days = h["daysOld"].flatMap(Int64.init) {
+                    a.created -= days * 86_400_000
+                    a = try library.saveAnnotation(a: a)
+                }
+                if let name = h["id"] { highlights[name] = a.id }
             }
             // a model's summary of the whole paper, on the paper's page and in the reading view
             if let sum = p.d["paperSummary"] as? [String: String], let text = sum["text"] {
@@ -118,6 +130,24 @@ enum UITestFixture {
             if let u = p.d["updates"] as? [String: Any] {
                 updates.append(["device": "ui-test", "op": "set_updates", "paper": paper.id, "updates": u])
             }
+        }
+        // "links": two highlights linked as findings (LinkedFindings.swift), by their "id"s
+        for l in spec["links"] as? [[String: String]] ?? [] {
+            guard let from = l["from"].flatMap({ highlights[$0] }), let to = l["to"].flatMap({ highlights[$0] }) else { continue }
+            let relation: LinkRelation = l["relation"] == "disagrees" ? .disagrees : l["relation"] == "agrees" ? .agrees : .extends
+            _ = try library.addLink(from: from, to: to, relation: relation, note: l["note"] ?? "")
+        }
+        // "agentChanges": what an AI agent changed, through its own change log (Agent Changes)
+        if let changes = spec["agentChanges"] as? [[String: Any]], !changes.isEmpty {
+            let cache = root.appendingPathComponent("agent-cache", isDirectory: true)
+            try fm.createDirectory(at: cache, withIntermediateDirectories: true)
+            let agent = try Library.open(root: lib.path, cacheDir: cache.path, deviceId: "agent-1a2b3c4d")
+            for c in changes {
+                guard let id = (c["paper"] as? String).flatMap({ ids[$0] }) else { continue }
+                if let t = c["tag"] as? String { try agent.setTag(id: id, tag: t, present: true) }
+                if let r = c["read"] as? Bool { try agent.setRead(id: id, read: r) }
+            }
+            _ = try library.refresh()
         }
         // what the checks found: written to the change log as the checks would (no setter in the API)
         if !updates.isEmpty {

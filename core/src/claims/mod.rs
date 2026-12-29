@@ -33,6 +33,8 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
+pub mod stamps;
+
 /// The on-device model, as the app gives it (blocking).
 #[uniffi::export(with_foreign)]
 pub trait ClaimJudge: Send + Sync {
@@ -220,6 +222,10 @@ pub const TOP: usize = 3;
 /// What the panels and windows say about privacy.
 pub const PRIVACY: &str = "Checked on this device: the document's sentences and the papers stay on it, nothing is sent anywhere.";
 pub const NO_MODEL: &str = "No on-device model here, so Lunta shows the passages that share the most words with each sentence (word overlap). Read them and judge for yourself.";
+/// A cited source whose library record is another version than the document's copy.
+pub const VERSION_CHANGED: &str = "The document cites another version of this paper than the one in your library (a preprint since published, or a record whose identifiers changed), so Lunta gives no verdict.";
+/// A switched paper's text may be the preprint's.
+pub const SWITCHED_TEXT: &str = "This paper was switched to its published version; the text Lunta has may still be the preprint’s.";
 pub const BY_MODEL: &str = "Suggested by the on-device model from the passages shown, and checked: every quote is word for word in the paper. It can be wrong; read the passages and decide.";
 
 // ---------------------------------------------------------------- words
@@ -416,20 +422,19 @@ pub fn strip_citations(s: &str) -> String {
     tidy_spaces(&out)
 }
 
-/// The sentence a citation at [start, end) (UTF-16) of a paragraph is in, and the one before it
-/// (in the paragraph, else the last of `before`, the paragraph before). `others`: the other
-/// citations in the paragraph, taken out of the claim too. A citation with no letters ("[3]",
-/// a superscript "3") that starts a sentence is the sentence before's: "…microglia.³ Next…".
-pub fn citing_sentence(text: &str, start: u32, end: u32, others: &[CiteSpan], before: &str) -> CitingSentence {
-    let chars: Vec<char> = text.chars().collect();
-    let (s, e) = (utf16_to_char(&chars, start), utf16_to_char(&chars, end.max(start)));
-    let mut spans: Vec<(usize, usize)> = others.iter().map(|o| (utf16_to_char(&chars, o.start), utf16_to_char(&chars, o.end.max(o.start)))).collect();
-    spans.push((s, e));
-    // citations masked, so their brackets and dots don't end sentences: a numeric one as space
-    // (a full stop before it still ends the sentence), "Smith et al. (2020)" as a word that may
-    // start one
-    let mut masked = chars.clone();
-    for &(a, b) in &spans {
+/// A paragraph's characters with its citations masked, and its sentences ([`sentence_bounds`]
+/// of the masked text).
+pub(crate) struct Masked {
+    pub masked: Vec<char>,
+    pub bounds: Vec<(usize, usize)>,
+}
+
+/// Citations at `spans` (characters) masked, so their brackets and dots don't end sentences: a
+/// numeric one as space (a full stop before it still ends the sentence), "Smith et al. (2020)"
+/// as a word that may start one.
+pub(crate) fn mask_citations(chars: &[char], spans: &[(usize, usize)]) -> Masked {
+    let mut masked = chars.to_vec();
+    for &(a, b) in spans {
         let b = b.min(chars.len());
         let letters = chars[a.min(b)..b].iter().any(|c| c.is_alphabetic());
         for c in masked.iter_mut().take(b).skip(a) {
@@ -437,22 +442,60 @@ pub fn citing_sentence(text: &str, start: u32, end: u32, others: &[CiteSpan], be
         }
     }
     let bounds = sentence_bounds(&masked);
+    Masked { masked, bounds }
+}
+
+/// The sentence of a citation: its index in `Masked::bounds`, its [start, end) in characters
+/// (a numeric citation after its full stop included), and where it is shown from (a citation
+/// before its first word included).
+pub(crate) struct CiteSentence {
+    pub k: usize,
+    pub start: usize,
+    pub end: usize,
+    pub shown_from: usize,
+}
+
+/// The sentence the citation at characters [s, e) belongs to (see [`citing_sentence`]).
+pub(crate) fn citation_sentence(chars: &[char], m: &Masked, s: usize, e: usize) -> Option<CiteSentence> {
+    let bounds = &m.bounds;
     if bounds.is_empty() {
-        return CitingSentence::default();
+        return None;
     }
     let mut k = bounds.iter().position(|&(a, b)| s < b && e > a).or_else(|| bounds.iter().rposition(|&(a, _)| a <= s)).unwrap_or(0);
-    let cite: String = chars[s..e.min(chars.len())].iter().collect();
+    let cite: String = chars[s.min(chars.len())..e.min(chars.len())].iter().collect();
     let numeric = !cite.chars().any(|c| c.is_alphabetic());
     if numeric && k > 0 && s <= bounds[k].0 + 1 {
         k -= 1;
     }
     // a numeric citation right after the last sentence's full stop is that sentence's too
     let (a, mut b) = bounds[k];
-    if numeric && e > b && masked[b..e.min(masked.len())].iter().all(|c| c.is_whitespace()) {
+    if numeric && e > b && m.masked[b..e.min(m.masked.len())].iter().all(|c| c.is_whitespace()) {
         b = e.min(chars.len());
     }
     // a citation before the sentence's first word ("Smith et al. (2020) showed…") is in it
     let shown_from = if s < a && (k == 0 || s >= bounds[k - 1].1) { s } else { a };
+    Some(CiteSentence { k, start: a, end: b, shown_from })
+}
+
+/// The sentence a citation at [start, end) (UTF-16) of a paragraph is in, and the one before it
+/// (in the paragraph, else the last of `before`, the paragraph before). `others`: the other
+/// citations in the paragraph, taken out of the claim too. A citation with no letters ("[3]",
+/// a superscript "3") that starts a sentence is the sentence before's: "…microglia.³ Next…".
+pub fn citing_sentence(text: &str, start: u32, end: u32, others: &[CiteSpan], before: &str) -> CitingSentence {
+    citing_parts(text, start, end, others, before).0
+}
+
+/// `citing_sentence`, and the sentence with this citation's place kept (`stamps::placed`).
+pub(crate) fn citing_parts(text: &str, start: u32, end: u32, others: &[CiteSpan], before: &str) -> (CitingSentence, String) {
+    let chars: Vec<char> = text.chars().collect();
+    let (s, e) = (utf16_to_char(&chars, start), utf16_to_char(&chars, end.max(start)));
+    let mut spans: Vec<(usize, usize)> = others.iter().map(|o| (utf16_to_char(&chars, o.start), utf16_to_char(&chars, o.end.max(o.start)))).collect();
+    spans.push((s, e));
+    let m = mask_citations(&chars, &spans);
+    let Some(CiteSentence { k, start: a, end: b, shown_from }) = citation_sentence(&chars, &m, s, e) else {
+        return (CitingSentence::default(), String::new());
+    };
+    let bounds = &m.bounds;
     let sentence: String = chars[shown_from..b].iter().collect();
     // the claim: the sentence without the citations in it
     let mut kept = String::new();
@@ -472,7 +515,8 @@ pub fn citing_sentence(text: &str, start: u32, end: u32, others: &[CiteSpan], be
         let bc: Vec<char> = before.chars().collect();
         sentence_bounds(&bc).last().map(|&(pa, pb)| bc[pa..pb].iter().collect::<String>()).unwrap_or_default()
     };
-    CitingSentence { sentence: tidy_spaces(&sentence), previous: strip_citations(&previous), claim: strip_citations(&kept) }
+    let placed = stamps::placed(&chars, (a, b), (s, e), &spans);
+    (CitingSentence { sentence: tidy_spaces(&sentence), previous: strip_citations(&previous), claim: strip_citations(&kept) }, placed)
 }
 
 // ---------------------------------------------------------------- passages
@@ -1236,16 +1280,19 @@ impl Library {
         for t in top.iter_mut() {
             t.link = passage_link(&p.id, &t.text);
         }
-        let prompt = (!top.is_empty()).then(|| ModelPrompt { instructions: instructions(), prompt: prompt_for(claim, context, &p, &label, source, &top), max_tokens: 220, ids: vec![p.id.clone()] });
+        // a paper kept away from AI: its passages for the writer, no model's verdict
+        let prompt = (!top.is_empty() && !p.keep_from_ai).then(|| ModelPrompt { instructions: instructions(), prompt: prompt_for(claim, context, &p, &label, source, &top), max_tokens: 220, ids: vec![p.id.clone()] });
         ClaimPaper { paper_id: p.id.clone(), title: p.meta.title.clone(), label, source, passages: top, prompt }
     }
 
     /// The library's paper for each citation key (`""` when none): its own key (case aside), else
     /// the .bib's entry for the key (`bib`, the document's .bib text) found by DOI or title.
+    /// Only papers in the library: a paper kept away from AI keeps its key in an agent's view
+    /// (so no other key changes), but no key leads to it there.
     pub fn papers_for_keys(&self, keys: &[String], bib: &str) -> Vec<String> {
         let by_key: HashMap<String, String> = {
             let g = self.inner.lock().unwrap();
-            g.state.cite_keys.iter().map(|(id, k)| (k.to_lowercase(), id.clone())).collect()
+            g.state.cite_keys.iter().filter(|(id, _)| g.state.papers.contains_key(*id)).map(|(k_id, k)| (k.to_lowercase(), k_id.clone())).collect()
         };
         let entries = if bib.trim().is_empty() { vec![] } else { crate::import::parse_bibtex_raw(bib) };
         keys.iter()
@@ -1300,75 +1347,125 @@ impl Library {
     ///   document cites under another library's id is found by DOI or title); judge? (default true)
     ///   → {claim, sentence, context, judged, note, privacy, results: [{id, libraryId?, title, label,
     ///      source, verdict, verdictLabel, byModel, reason, note, evidence: [{quote, section, link}],
-    ///      passages: [{text, section, score, link}]}]}
+    ///      passages: [{text, section, score, link}], stamp}], placed}
+    /// `placed` and each result's `stamp` are for the panels' approvals (`stamps`); a body with
+    /// `revalidate` asks whether approved evidence is still in the papers (`revalidate_answer`).
     pub fn claims_answer(&self, body: &str, judge: Option<&dyn ClaimJudge>) -> (u16, Value) {
         let Ok(Value::Object(j)) = serde_json::from_str::<Value>(body) else {
             return (400, json!({"error": "Expected {text, start, end, ids} or {claim, ids}."}));
         };
         let s = |k: &str| j.get(k).and_then(Value::as_str).map(|v| v.chars().take(20_000).collect::<String>()).unwrap_or_default();
+        let given = j.get("papers").and_then(Value::as_object).cloned().unwrap_or_default();
+        if let Some(list) = j.get("revalidate").and_then(Value::as_array) {
+            return (200, self.revalidate_answer(list, &given));
+        }
         let ids: Vec<String> = j.get("ids").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).take(50).collect()).unwrap_or_default();
         if ids.is_empty() {
             return (400, json!({"error": "Expected ids."}));
         }
-        let (claim, sentence, context) = if j.get("text").is_some() {
+        let (claim, sentence, context, placed) = if j.get("text").is_some() {
             let num = |k: &str| j.get(k).and_then(Value::as_u64).unwrap_or(0) as u32;
             let others: Vec<CiteSpan> = j
                 .get("others")
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(|o| Some(CiteSpan { start: o.get(0)?.as_u64()? as u32, end: o.get(1)?.as_u64()? as u32 })).take(500).collect())
                 .unwrap_or_default();
-            let cs = citing_sentence(&s("text"), num("start"), num("end"), &others, &s("before"));
-            (cs.claim, cs.sentence, cs.previous)
+            let (cs, placed) = citing_parts(&s("text"), num("start"), num("end"), &others, &s("before"));
+            (cs.claim, cs.sentence, cs.previous, placed)
         } else {
             let c = s("claim");
-            (strip_citations(&c), c, s("context"))
+            (strip_citations(&c), c, s("context"), String::new())
         };
         if terms(&claim).is_empty() {
             return (200, json!({"claim": claim, "sentence": sentence, "context": context, "judged": false, "privacy": PRIVACY,
-                "note": "The sentence has no words to check (only the citation?).", "results": []}));
+                "note": "The sentence has no words to check (only the citation?).", "results": [], "placed": placed}));
         }
-        // a paper the document has under another library's id: the library's copy
-        let given = j.get("papers").and_then(Value::as_object).cloned().unwrap_or_default();
-        let mut swap: HashMap<String, String> = HashMap::new();
-        let lib_ids: Vec<String> = ids
-            .iter()
-            .map(|id| {
-                if self.paper(id.clone()).is_some() {
-                    return id.clone();
-                }
-                let m = given.get(id);
-                let f = |k: &str| m.and_then(|m| m.get(k)).and_then(Value::as_str).unwrap_or("").to_string();
-                match self.find_cited(f("doi"), f("title")) {
-                    Some(p) => {
-                        swap.insert(p.id.clone(), id.clone());
-                        p.id
-                    }
-                    None => id.clone(),
-                }
-            })
-            .collect();
+        // each cited source as the document has it (crate::docsource): the library's paper is checked
+        // only when it is the one cited; a version that may have changed gets its passages without a
+        // verdict, one Lunta can't tell gets candidates; the rest of the citation is checked as usual
+        let ids = {
+            let mut seen = HashSet::new();
+            ids.into_iter().filter(|i| !i.trim().is_empty() && seen.insert(i.clone())).collect::<Vec<_>>()
+        };
+        let sources = self.sources_of(&ids, &j);
+        let lib_ids: Vec<String> = sources.iter().filter_map(|s| s.library_id().map(str::to_string)).collect();
         let use_model = j.get("judge").and_then(Value::as_bool).unwrap_or(true);
         let report = self.check_claim_with(&claim, &context, &lib_ids, if use_model { judge } else { None });
-        let results: Vec<Value> = report
-            .results
-            .iter()
-            .map(|r| {
-                let mut d = json!({
-                    "id": swap.get(&r.paper_id).cloned().unwrap_or_else(|| r.paper_id.clone()),
-                    "title": r.title, "label": r.label, "source": r.source.key(),
-                    "verdict": r.verdict.key(), "verdictLabel": r.verdict.label(r.by_model), "byModel": r.by_model,
-                    "reason": r.reason, "note": r.note,
-                    "evidence": r.evidence.iter().map(|e| json!({"quote": e.quote, "section": e.section, "link": e.link})).collect::<Vec<_>>(),
-                    "passages": r.passages.iter().map(|p| json!({"text": p.text, "section": p.section, "score": p.score, "link": p.link})).collect::<Vec<_>>(),
-                });
-                if swap.contains_key(&r.paper_id) {
-                    d["libraryId"] = json!(r.paper_id);
+        let result_json = |id: &str, r: &ClaimResult| {
+            let mut d = json!({
+                "id": id,
+                "title": r.title, "label": r.label, "source": r.source.key(),
+                "verdict": r.verdict.key(), "verdictLabel": r.verdict.label(r.by_model), "byModel": r.by_model,
+                "reason": r.reason, "note": r.note,
+                "evidence": r.evidence.iter().map(|e| json!({"quote": e.quote, "section": e.section, "link": e.link})).collect::<Vec<_>>(),
+                "passages": r.passages.iter().map(|p| json!({"text": p.text, "section": p.section, "score": p.score, "link": p.link})).collect::<Vec<_>>(),
+                "stamp": self.evidence_stamp(r),
+            });
+            if r.paper_id != id && !r.paper_id.is_empty() {
+                d["libraryId"] = json!(r.paper_id);
+            }
+            d
+        };
+        let given = j.get("papers").and_then(Value::as_object);
+        let snapshot_title = |id: &str| given.and_then(|g| g.get(id)).and_then(|m| m.get("title")).and_then(Value::as_str).unwrap_or("").to_string();
+        let candidates = |s: &crate::docsource::DocumentSource| {
+            json!(s.candidates.iter().filter_map(|c| self.paper(c.clone())).map(|p| json!({"id": p.id, "title": p.meta.title, "label": crate::outline::author_year(&p.meta), "doi": p.meta.doi})).collect::<Vec<_>>())
+        };
+        let mut results: Vec<Value> = vec![];
+        let mut done: HashSet<String> = HashSet::new();
+        for (id, s) in ids.iter().zip(&sources) {
+            let mut d = match (s.state, s.library_id(), s.target.as_deref()) {
+                (_, Some(lib_id), _) => {
+                    // a paper cited twice under two ids is checked once
+                    let Some(r) = report.results.iter().find(|r| r.paper_id == lib_id) else { continue };
+                    if !done.insert(lib_id.to_string()) {
+                        continue;
+                    }
+                    let mut d = result_json(id, r);
+                    if s.evidence_version == "unknown" && r.source == ClaimTextSource::FullText {
+                        d["note"] = json!(join_notes(&r.note, SWITCHED_TEXT));
+                        if r.verdict == ClaimVerdict::Supported {
+                            d["verdictLabel"] = json!("Supported (version unclear)");
+                        }
+                    }
+                    d
                 }
-                d
-            })
-            .collect();
+                (crate::docsource::SourceState::VersionChanged | crate::docsource::SourceState::IdentityChanged | crate::docsource::SourceState::FromDocument, None, Some(t)) => {
+                    // the library's text may be another version's than the one cited: passages, no verdict
+                    let r = self.check_claim_with(&claim, &context, &[t.to_string()], None).results.remove(0);
+                    let mut d = result_json(id, &r);
+                    d["verdict"] = json!("versionChanged");
+                    d["verdictLabel"] = json!(if s.state == crate::docsource::SourceState::FromDocument { "Kept as cited: another version in your library" } else { "Version may have changed" });
+                    d["byModel"] = json!(false);
+                    d["evidence"] = json!([]);
+                    d["note"] = json!(join_notes(VERSION_CHANGED, if r.passages.is_empty() { "" } else { "The passages are from your library’s version: read them knowing that." }));
+                    d["candidates"] = candidates(s);
+                    d
+                }
+                (crate::docsource::SourceState::Ambiguous, _, _) => json!({
+                    "id": id, "title": snapshot_title(id), "label": "", "source": "missing", "verdict": "unresolved",
+                    "verdictLabel": "Which paper? Not checked", "byModel": false, "reason": "",
+                    "note": format!("{} papers in your library may be the one cited (by {}): Lunta doesn’t choose for you. Update All lets you pick one.", s.candidates.len(), if s.how == "title" { "title only" } else { "identifiers that don’t agree" }),
+                    "evidence": [], "passages": [], "candidates": candidates(s),
+                }),
+                _ => {
+                    // not in the library: nothing to check it against
+                    let r = self.check_claim_with(&claim, &context, std::slice::from_ref(id), None).results.remove(0);
+                    let mut d = result_json(id, &r);
+                    if d["title"].as_str().unwrap_or("").is_empty() {
+                        d["title"] = json!(snapshot_title(id));
+                    }
+                    d
+                }
+            };
+            d["sourceState"] = json!(s.state.key());
+            if !s.evidence_version.is_empty() {
+                d["evidenceVersion"] = json!(s.evidence_version);
+            }
+            results.push(d);
+        }
         (200, json!({"claim": report.claim, "sentence": sentence, "context": report.context, "judged": report.judged,
-            "note": if report.judged { BY_MODEL } else { NO_MODEL }, "privacy": PRIVACY, "results": results}))
+            "note": if report.judged { BY_MODEL } else { NO_MODEL }, "privacy": PRIVACY, "results": results, "placed": placed}))
     }
 }
 
