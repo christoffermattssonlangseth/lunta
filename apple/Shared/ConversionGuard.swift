@@ -8,11 +8,11 @@ import Foundation
 /// Before a reading view is made, the paper's id is written down here (in a file on this device,
 /// not synced; written at once), and taken off when making it ends, made or not. An id still there
 /// at the next launch means the app stopped while making it:
-/// - it was the only one being made: that paper is the cause. It is marked (`stopped`), and
-///   reading views aren't made for it by themselves again; the user can still try by hand.
-/// - several were being made at once (the automatic pass makes six together): any of them could be
-///   the cause. They become `suspects`, which the automatic pass makes one at a time, before the
-///   others, so if it happens again the one being made is the cause.
+/// - the app may have stopped for another reason (iOS ending it in the background, Force Quit,
+///   another crash), and the automatic pass makes six at once, so each id left becomes a `suspect`:
+///   the automatic pass makes suspects one at a time, before the others.
+/// - a suspect being made alone when the app stops again is the cause. It is marked (`stopped`),
+///   and its reading view isn't made by itself again; the user can still try by hand.
 /// Quitting the app takes the ids off (`quitting`), so a quit while reading views are being made
 /// isn't taken for a crash.
 final class ConversionGuard: @unchecked Sendable {
@@ -33,10 +33,14 @@ final class ConversionGuard: @unchecked Sendable {
         self.file = file
         var s = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(State.self, from: $0) } ?? State()
         let left = s.inFlight
-        if left.count == 1 {
+        if left.count == 1, s.suspects.contains(left[0]) {
+            // a suspect, made alone, stopped the app again: that paper is the cause
             s.stopped = Self.adding(left, to: s.stopped)
             s.suspects.removeAll { left.contains($0) }
-        } else if left.count > 1 {
+        } else if !left.isEmpty {
+            // the app stopped while these were being made, but it may have been something else
+            // (iOS ending it in the background, Force Quit, another crash): each is tried once
+            // more, alone, before it is marked
             s.suspects = Self.adding(left.filter { !s.stopped.contains($0) }, to: s.suspects)
         }
         s.inFlight = []

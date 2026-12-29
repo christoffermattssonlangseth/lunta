@@ -166,10 +166,11 @@ That ends the app and can't be caught, and the Mac makes missing reading views b
 launch, so one such PDF would stop it at every launch. `ConversionGuard` (apple/Shared) writes the
 paper's id to Application Support/Lunta/converting.json (this device only) while its reading view
 is made (`makeReadingView`, and the PDF pass of `remakeMissingFigures`), and takes it off when that
-ends; quitting clears it. At the next launch an id left over alone marks that paper: the automatic
-passes leave it out, and the paper's info and the reader say why, with Reading View / Make Reading
-View to try by hand (a try that ends normally clears the mark). Several left over (six are made at
-once) become suspects, made one at a time before the others, so a second stop pins the paper.
+ends; quitting clears it. At the next launch the ids left over become suspects (the app may have
+stopped for another reason: iOS ending it in the background, Force Quit, another crash), made one
+at a time before the others. A suspect being made alone when the app stops again marks that paper:
+the automatic passes leave it out, and the paper's info and the reader say why, with Reading View /
+Make Reading View to try by hand (a try that ends normally clears the mark).
 Tests: `node --test apple/conversion-tests/`.
 
 ### Scanned PDFs: Recognize Text

@@ -71,9 +71,15 @@ struct Main {
         check(g.current.inFlight, [], "then done")
 
         // a marked paper left over with others doesn't become a suspect again
+        // a lone paper left over may not be the cause (iOS ended the app, Force Quit): tried once more alone first
         g = ConversionGuard(file: file)
         g.begin("x")
         g = ConversionGuard(file: file)
+        check(g.stoppedApp("x"), false, "one left over once: not marked yet")
+        check(g.suspects, ["x"], "one left over once: a suspect")
+        g.begin("x")
+        g = ConversionGuard(file: file)
+        check(g.stoppedApp("x"), true, "a suspect made alone stops the app again: marked")
         g.begin("x"); g.begin("y")
         g = ConversionGuard(file: file)
         check(g.stoppedApp("x"), true, "still marked")
