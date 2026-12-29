@@ -322,7 +322,10 @@ fn route(cx: &Ctx, r: &Request) -> (u16, Value) {
     let q = |k: &str| r.query.get(k).cloned().unwrap_or_default();
     match (r.method.as_str(), r.path.as_str()) {
         ("GET", "/status") => {
-            let p = pagetext::find_paper(&lib, &q("doi"), &q("title")).or_else(|| if q("url").is_empty() { None } else { lib.find_by_url(q("url")) });
+            // (never a protected paper: kept away from AI or added without lookups, as find_paper)
+            let p = pagetext::find_paper(&lib, &q("doi"), &q("title")).or_else(|| {
+                if q("url").is_empty() { None } else { lib.find_by_url(q("url")).filter(|p| !p.keep_from_ai && !p.no_lookups) }
+            });
             (200, status(p.as_ref()))
         }
         // a web page or blog post (no paper on it): saved with the page as the browser has it
