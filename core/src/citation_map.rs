@@ -207,6 +207,10 @@ impl Library {
             Some(id) => self.paper_connections_with(get, &id, refresh, now)?,
             None => self.work_connections_with(get, &n.hit.meta, refresh, now)?,
         };
+        // OpenAlex doesn't have it: said, and the paper stays unexplored (it may be there later)
+        if c.openalex.is_empty() {
+            return Err(CoreError::Invalid("OpenAlex doesn't have this paper (yet), so its connections can't be shown.".into()));
+        }
         map.add(key, &c, |h| self.explorable(h), PER_LIST);
         Ok(map)
     }

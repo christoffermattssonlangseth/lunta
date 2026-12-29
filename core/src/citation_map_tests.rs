@@ -201,3 +201,17 @@ fn a_paper_added_to_the_library_from_the_map_stays_one_node() {
     assert_eq!(node.hit.in_library.as_deref(), Some(a.id.as_str()));
     assert_eq!(edges(&m), vec![("C".into(), "A".into(), MapLink::Cites), ("C".into(), "S".into(), MapLink::Cites), ("S".into(), "A".into(), MapLink::Cites)]);
 }
+
+/// Exploring a paper OpenAlex doesn't have says so, and the paper stays unexplored (found by a Codex helper, 29 Dec).
+#[test]
+fn exploring_a_paper_openalex_lacks_says_so() {
+    let w = World { t: "m9", ids: vec!["S", "A"], cites: vec![("S", "A")], similar: vec![], calls: AtomicUsize::new(0) };
+    let lib = open();
+    let s = lib.add_paper(meta("m9", "S"), None, None, None).unwrap();
+    let missing = format!("/works/doi:{}?", doi("m9", "a"));
+    let get = |u: &str| if u.to_lowercase().replace("%2f", "/").replace("%3a", ":").contains(&missing) { Err(CoreError::Network("api.openalex.org answered HTTP 404".into())) } else { w.get(u) };
+    let m = lib.citation_map_with(&get, &s.id, true, 1_000).unwrap();
+    let a = m.nodes.iter().find(|n| n.hit.meta.title == "Paper A").unwrap().key.clone();
+    assert!(lib.citation_map_explore_with(&get, m.clone(), &a, true, 2_000).is_err());
+    assert!(!m.nodes.iter().find(|n| n.key == a).unwrap().explored);
+}
