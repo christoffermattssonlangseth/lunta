@@ -112,4 +112,21 @@ class LibraryMoveTest {
         assertTrue(LibraryMove.ask(12_300_000, signedIn = false).contains("about 12 MB"))
         assertTrue(LibraryMove.exists(3, "Lunta").contains("library with 3 papers"))
     }
+
+    /** Nothing moved (Drive has a library): what the look downloaded goes, what was there stays. */
+    @Test fun aLookThatMovesNothingLeavesNoTrace() {
+        val dst = tmp.newFolder("library-drive")
+        write(dst, "notes/mine.txt", "was here")
+        val before = LibraryMove.present(dst)
+        write(dst, "ops/mac.jsonl", "{}")
+        write(dst, "papers/p9/paper.pdf", "%PDF")
+        write(dst, "notes/new.txt", "downloaded")
+        val state = tmp.newFile("drive-state.json").also { it.writeText("{}") }
+        LibraryMove.forgetLook(dst, before, state)
+        assertEquals(setOf("notes/mine.txt"), LibraryMove.present(dst))
+        assertFalse(File(dst, "ops").exists())
+        assertFalse(File(dst, "papers").exists())
+        assertTrue(File(dst, "notes").exists())
+        assertFalse(state.exists())
+    }
 }

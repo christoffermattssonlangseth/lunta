@@ -468,10 +468,13 @@ class AppModel(val app: Application) {
         val dst = driveRoot
         moveProgress = LibraryMove.LOOKING
         var copied: List<String> = emptyList()
+        // what the look at Google Drive brings into the folder here: taken away again if nothing is moved
+        var before: Set<String>? = null
         try {
             val found = withContext(Dispatchers.IO) {
                 if (LibraryMove.hasLibrary(dst)) return@withContext -1
                 dst.mkdirs()
+                before = LibraryMove.present(dst)
                 // sync bookkeeping without the library it was for (its folder emptied): set aside, so this
                 // phone looks at Drive as a new device would, and can't take the missing files for deletions
                 if (driveState.exists()) driveState.renameTo(File(app.filesDir, "${driveState.name}.before-move-${System.currentTimeMillis()}"))
@@ -494,6 +497,9 @@ class AppModel(val app: Application) {
                 null
             }
             if (found != null) {
+                // Drive has a library: nothing moved, and what the look downloaded is taken away again
+                // (opening that library downloads it afresh)
+                before?.let { b -> withContext(Dispatchers.IO) { LibraryMove.forgetLook(dst, b, driveState) } }
                 moveProgress = null
                 moveFoundOnPhone = found < 0
                 moveFoundLibrary = found.takeIf { it >= 0 }
@@ -528,6 +534,7 @@ class AppModel(val app: Application) {
             // 4. switch: the library on this phone is left where it was (filesDir/library-local); the
             // copy is the Google Drive library from here on, so a failure now doesn't remove it
             copied = emptyList()
+            before = null
             moveProgress = LibraryMove.OPENING
             settings.testRemoteDir = ""
             settings.mode = LibraryMode.Drive
@@ -552,7 +559,10 @@ class AppModel(val app: Application) {
             syncNow()
         } catch (e: Exception) {
             // nothing moved: what this move copied into the Drive folder is removed again, the library here is as it was
-            withContext(Dispatchers.IO) { if (copied.isNotEmpty()) LibraryMove.undo(dst, copied) }
+            withContext(Dispatchers.IO) {
+                if (copied.isNotEmpty()) LibraryMove.undo(dst, copied)
+                before?.let { LibraryMove.forgetLook(dst, it, driveState) }
+            }
             moveProgress = null
             error = if (e is MoveRefused) e.message else "Nothing was moved: ${e.message ?: e}. Your library stays on this phone, as it was."
         }

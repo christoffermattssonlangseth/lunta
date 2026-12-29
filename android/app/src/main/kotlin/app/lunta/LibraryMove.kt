@@ -105,6 +105,22 @@ object LibraryMove {
     }
 
     /** Removes the files a copy wrote ([Result.copied]) and the folders it left empty; the source is never touched. */
+    /** Every file under [root] now, as paths relative to it (what was there before a look at Drive). */
+    fun present(root: File): Set<String> =
+        root.walkTopDown().filter { it.isFile }.map { it.relativeTo(root).path }.toSet()
+
+    /**
+     * Takes away what a look at Google Drive brought into [dst] (every file not in [before], then the
+     * folders left empty) and the sync bookkeeping it wrote ([state]; an older one set aside before the
+     * look stays aside). Used when nothing is moved.
+     */
+    fun forgetLook(dst: File, before: Set<String>, state: File) {
+        dst.walkTopDown().filter { it.isFile && it.relativeTo(dst).path !in before }.toList().forEach { it.delete() }
+        // bottom up, lazily: a folder is looked at after its own folders went
+        dst.walkBottomUp().forEach { if (it.isDirectory && it != dst && it.relativeTo(dst).path !in before && it.list()?.isEmpty() == true) it.delete() }
+        if (state.exists()) state.delete()
+    }
+
     fun undo(dst: File, copied: List<String>) {
         for (path in copied) File(dst, path).delete()
         for (path in copied.map { File(dst, it).parentFile }.distinct().sortedByDescending { it?.path?.length ?: 0 }) {
