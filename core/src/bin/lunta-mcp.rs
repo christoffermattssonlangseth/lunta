@@ -3020,8 +3020,9 @@ fn elicit(input: &std::cell::RefCell<Incoming>, n: u64, question: &str) -> Conse
                 return Consent::CantAsk(format!("the client couldn't ask the user ({})", e["message"].as_str().unwrap_or("an error")));
             }
             let r = &msg["result"];
-            // accept: the user's own answer in the client; decline or cancel: no
-            return if r["action"] == "accept" && r["content"]["allow"].as_bool() != Some(false) { Consent::Yes } else { Consent::No };
+            // accept with allow ticked: the user's own yes in the client; anything else (decline,
+            // cancel, accept with no answer) is no
+            return if r["action"] == "accept" && r["content"]["allow"].as_bool() == Some(true) { Consent::Yes } else { Consent::No };
         }
         if msg.get("id").is_some_and(|i| !i.is_null()) {
             if msg["method"] == "ping" {
@@ -3176,15 +3177,20 @@ fn cli(args: &[String]) -> Result<(), String> {
             }
             println!("{}", cite(&lib, &ids, &st)?)
         }
-        "path" => {
-            let id = rest.first().ok_or("usage: path <id> [pdf|epub|text]")?;
-            let k = match rest.get(1).map(|s| s.as_str()) { Some("epub") => FileKind::Epub, Some("text") => FileKind::Fulltext, _ => FileKind::Pdf };
-            println!("{}", lib.file_path(id.clone(), k).ok_or("no such file")?)
-        }
+        "path" => println!("{}", cli_path(&lib, rest)?),
         "help" | "--help" | "-h" => println!("{}", include_str!("lunta-mcp.rs").lines().take(11).map(|l| l.trim_start_matches("//!").trim_start_matches(' ')).collect::<Vec<_>>().join("\n")),
         other => return Err(format!("unknown command {other} (try: help)")),
     }
     Ok(())
+}
+
+/// `lunta-mcp path <id> [pdf|epub|text]`: where a paper's file is. Not for a paper kept away
+/// from AI (`lib.paper` doesn't give it), as for the tools.
+fn cli_path(lib: &Library, rest: &[String]) -> Result<String, String> {
+    let id = rest.first().ok_or("usage: path <id> [pdf|epub|text]")?;
+    lib.paper(id.clone()).ok_or(format!("no paper with id {id}"))?;
+    let k = match rest.get(1).map(|s| s.as_str()) { Some("epub") => FileKind::Epub, Some("text") => FileKind::Fulltext, _ => FileKind::Pdf };
+    lib.file_path(id.clone(), k).ok_or_else(|| "no such file".to_string())
 }
 
 /// `lunta-mcp folders [add|remove <folder>]`: the folders the user lets agents have manuscripts
@@ -3437,6 +3443,9 @@ mod tests {
             assert!(e.contains("no paper with id"), "{tool}: {e}");
         }
         assert!(call(&agent, "read_paper", &json!({"id": id, "source": "pdf"})).is_err());
+        // nor where its files are (lunta-mcp path)
+        assert!(cli_path(&agent, &[secret.id.clone(), "text".into()]).unwrap_err().contains("no paper with id"));
+        assert!(cli_path(&agent, &[open.id.clone(), "text".into()]).is_ok());
         assert!(call(&agent, "list_highlights", &json!({"paper_id": id})).is_err());
         assert!(call(&agent, "cite", &json!({"ids": [id.clone()]})).is_err());
         assert!(call(&agent, "tag_papers", &json!({"ids": [id.clone()], "tag": "x"})).is_err());
@@ -3908,6 +3917,10 @@ mod tests {
         assert_eq!(elicit(&input, 2, "q"), Consent::No);
         let input = lines(vec![json!({"jsonrpc": "2.0", "id": "lunta-ask-3", "result": {"action": "accept", "content": {"allow": false}}})]);
         assert_eq!(elicit(&input, 3, "q"), Consent::No);
+        for content in [json!({}), json!({"allow": "true"}), Value::Null] {
+            let input = lines(vec![json!({"jsonrpc": "2.0", "id": "lunta-ask-6", "result": {"action": "accept", "content": content}})]);
+            assert_eq!(elicit(&input, 6, "q"), Consent::No, "an accept without allow: true is no");
+        }
         let input = lines(vec![json!({"jsonrpc": "2.0", "id": "lunta-ask-4", "error": {"code": -32601, "message": "Method not found"}})]);
         assert!(matches!(elicit(&input, 4, "q"), Consent::CantAsk(w) if w.contains("Method not found")));
         assert!(matches!(elicit(&lines(vec![]), 5, "q"), Consent::CantAsk(_)));
