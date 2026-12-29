@@ -56,6 +56,9 @@ struct PaperInfoView: View {
                     }
                     if let busy { HStack { ProgressView(); Text(busy).font(.footnote).foregroundStyle(.secondary) } }
                     if let note { Text(note).font(.footnote).foregroundStyle(.secondary) }
+                    else if !p.hasEpub, ConversionGuard.shared.stoppedApp(p.id) {
+                        Text(ConversionGuard.stoppedNote).font(.footnote).foregroundStyle(.secondary)
+                    }
                     FreeToReadNote(paper: p)
                     LibraryAccessRow(paper: p)   // LibraryAccessViews.swift
                     if !p.meta.abstractText.isEmpty {

@@ -159,6 +159,19 @@ the summary's model gets the caption's start too, the only text besides the note
 mark may be checked against. Markdown gives the label, the caption's start and the note (no image).
 The MCP's `list_highlights` lists marks (kind `figure_mark`, figure, region, caption), read-only.
 
+### A PDF that stops the app (Mac, iPhone, iPad)
+
+macOS's PDF code can trap on a page (`PDFSelection.selectionsByLine()` on a data table, issue #5).
+That ends the app and can't be caught, and the Mac makes missing reading views by itself 3 s after
+launch, so one such PDF would stop it at every launch. `ConversionGuard` (apple/Shared) writes the
+paper's id to Application Support/Lunta/converting.json (this device only) while its reading view
+is made (`makeReadingView`, and the PDF pass of `remakeMissingFigures`), and takes it off when that
+ends; quitting clears it. At the next launch an id left over alone marks that paper: the automatic
+passes leave it out, and the paper's info and the reader say why, with Reading View / Make Reading
+View to try by hand (a try that ends normally clears the mark). Several left over (six are made at
+once) become suspects, made one at a time before the others, so a second stop pins the paper.
+Tests: `node --test apple/conversion-tests/`.
+
 ### Scanned PDFs: Recognize Text
 
 A PDF with no text layer (`Paper2Epub.needsTextRecognition`: fewer than 40 letters and digits a page on its first 12

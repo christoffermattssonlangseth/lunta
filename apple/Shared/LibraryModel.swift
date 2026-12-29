@@ -195,6 +195,13 @@ final class LibraryModel: ObservableObject {
         }
         if inCloud { opsWatcher = CloudOpsWatcher { [weak self] in self?.refreshFromDisk() } }
         NowPlaying.shared.model = self   // Highlight Sentence while listening, the listening queue
+        // quitting while reading views are being made isn't the app stopping (ConversionGuard)
+        #if os(macOS)
+        let quit = NSApplication.willTerminateNotification
+        #else
+        let quit = UIApplication.willTerminateNotification
+        #endif
+        NotificationCenter.default.addObserver(forName: quit, object: nil, queue: nil) { _ in ConversionGuard.shared.quitting() }
     }
 
     // MARK: - Reading the library
@@ -1614,6 +1621,9 @@ final class LibraryModel: ObservableObject {
             return true
         }
         #endif
+        // written down while it's made: macOS's PDF code can stop the app on a page (ConversionGuard)
+        ConversionGuard.shared.begin(id)
+        defer { ConversionGuard.shared.end(id) }
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("lunta-conv-\(UUID())")
         defer { try? FileManager.default.removeItem(at: tmp) }
         var result: ConversionResult?
@@ -1710,6 +1720,7 @@ final class LibraryModel: ObservableObject {
         let todo: [Paper] = await Task.detached(priority: .utility) {
             all.filter { p in
                 guard p.hasEpub, p.hasPdf, !UserDefaults.standard.bool(forKey: "figuresFromPDF.\(p.id)"),
+                      !ConversionGuard.shared.stoppedApp(p.id),   // (reading its PDF stopped the app)
                       !onDemand || lib.fileStatus(id: p.id, kind: .pdf) != .inCloud,   // (a PDF left in Google Drive isn't downloaded for this)
                       let path = lib.filePath(id: p.id, kind: .fulltext),
                       let text = try? String(contentsOfFile: path, encoding: .utf8) else { return false }
@@ -1727,8 +1738,13 @@ final class LibraryModel: ObservableObject {
             let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("lunta-figs-\(UUID())")
             defer { try? FileManager.default.removeItem(at: tmp) }
             let r: ConversionResult
-            // (offline for a paper added without online lookups)
-            do { r = try await Paper2Epub.$offline.withValue(p.noLookups) { try await Paper2Epub.convert(file: pdf, into: tmp) } } catch {
+            // (offline for a paper added without online lookups; written down while it's made: ConversionGuard)
+            ConversionGuard.shared.begin(p.id)
+            do {
+                r = try await Paper2Epub.$offline.withValue(p.noLookups) { try await Paper2Epub.convert(file: pdf, into: tmp) }
+                ConversionGuard.shared.end(p.id)
+            } catch {
+                ConversionGuard.shared.end(p.id)
                 Self.figLog("\(p.id): conversion failed: \(error.localizedDescription)"); continue
             }
             guard r.notes.contains(where: { $0.contains("taken from the PDF") }),
@@ -1800,15 +1816,30 @@ final class LibraryModel: ObservableObject {
         defer { converting = false; progress = nil }
         let all = lib.papers(filter: PaperFilter(collection: nil, tag: nil, starredOnly: false, unreadOnly: false), sort: .added)
         let weekAgo = Date().timeIntervalSince1970 - 7 * 86400
+        let crash = ConversionGuard.shared
         let todo = all.filter { !$0.hasEpub && ($0.hasPdf || !$0.meta.pmcid.isEmpty || !$0.meta.doi.isEmpty || !$0.meta.arxiv.isEmpty) }
             .filter { $0.hasPdf || UserDefaults.standard.double(forKey: "noFullText.\($0.id)") < weekAgo }
+            // making it stopped the app: only by hand (the paper says so, with Make Reading View)
+            .filter { !crash.stoppedApp($0.id) }
             // papers with a PDF first (no network needed), then PubMed Central papers, then the rest
             .sorted { ($0.hasPdf ? 0 : 1, !$0.meta.pmcid.isEmpty ? 0 : 1) < ($1.hasPdf ? 0 : 1, !$1.meta.pmcid.isEmpty ? 0 : 1) }
         NSLog("Lunta: reading views to make: %d (of %d papers)", todo.count, all.count)
         guard !todo.isEmpty else { return }
         var done = 0, ok = 0
+        // being made with others when the app stopped: first, one at a time, so that if one of them
+        // stops it again, that one is known (and is then left out)
+        let suspects = crash.suspects
+        let alone = todo.filter { suspects.contains($0.id) }
+        if !alone.isEmpty { NSLog("Lunta: reading views made one at a time first: %d", alone.count) }
+        for p in alone {
+            if await makeReadingView(p.id) { ok += 1 }
+            done += 1
+            status = "Making reading views: \(done) of \(todo.count) (\(ok) ready)"
+            progress = Double(done) / Double(todo.count)
+        }
+        let rest = todo.filter { !suspects.contains($0.id) }
         await withTaskGroup(of: Bool.self) { group in
-            var it = todo.makeIterator()
+            var it = rest.makeIterator()
             for _ in 0..<6 { if let p = it.next() { group.addTask { await self.makeReadingView(p.id) } } }
             for await success in group {
                 done += 1

@@ -511,7 +511,11 @@ struct ReaderWindow: View {
         // (fetchFile records only what it is asked for, and the PDF pane doesn't ask when it's local)
         if model.onDemand != nil { DriveLibrarySync.used(paperID) }
         if let m = Self.requestedMode.removeValue(forKey: paperID) { mode = m }
-        if !p.hasEpub { mode = p.hasPdf ? .pdf : .reading; error = "Use “Make Reading View” in the library."; return }
+        if !p.hasEpub {
+            mode = p.hasPdf ? .pdf : .reading
+            error = ConversionGuard.shared.stoppedApp(paperID) ? ConversionGuard.stoppedNote : "Use “Make Reading View” in the library."
+            return
+        }
         switch await model.fetchFile(paperID, .epub) {
         case .ready: break
         case .failed(let why): error = "The reading view isn’t downloaded. \(why)"; return
