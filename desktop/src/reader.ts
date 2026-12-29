@@ -1,6 +1,7 @@
 // One paper: the reading view (the converted EPUB with the Apple apps' reader CSS and scripts,
 // served by the lunta:// scheme into an iframe) or the original PDF (PDF.js). Mirrors
-// apple/Mac/ReaderWindow.swift: contents on the left, highlights in four colours with notes,
+// apple/Mac/ReaderWindow.swift: contents on the left, highlights in four colours with notes (in the
+// reading view and in the PDF, pdf.ts),
 // scroll or page mode, text size, and the reading position synced through the library folder.
 //
 // The page's scripts post messages through window.webkit.messageHandlers (src/reader/bridge.js
@@ -10,7 +11,8 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import { ask } from '@tauri-apps/plugin-dialog';
 import { api, isExplanation, type Annotation, type Paper, type PageSelection, type TocItem } from './api';
 import { fill, h, $, status, copy, menu, authorsShort, type MenuItem } from './ui';
-import { showPdf, closePdf, pdfZoom, pdfFind, pdfFindStep, pdfFindClear, pdfPage, pdfPageY, pdfGoToPage, pdfPageCount } from './pdf';
+import { showPdf, closePdf, pdfZoom, pdfFind, pdfFindStep, pdfFindClear, pdfPage, pdfPageY, pdfGoToPage, pdfPageCount,
+  pdfSelection, pdfClearSelection, pdfSetHighlights, pdfShowHighlight } from './pdf';
 import { closeFigureOverlay, figMarks, figureList, figureOpen, refreshFigureMarks, shownCaption, showFigureGrid, showFigureViewer, type CaptionHighlights, type Fig } from './figures';
 import { cropStyle, fileName, hashBytes, markTitle, placeMarks, regionOf, type FigureRegion, type Mark } from './figure-marks';
 import { openFind, closeFind, findOpen, findStep, findUpdate, type FindResult, type FindTarget } from './find';
@@ -307,9 +309,22 @@ async function show() {
   }
   if (mode === 'pdf') {
     frame = null;
-    try { await showPdf(page, p.id, (id) => openRef(id), { ready: () => pdfReady(p.id), changed: (n) => pdfPageChanged(p.id, n) }); }
-    catch (e) { page.replaceChildren(h('div.empty', {}, h('p', { text: `Couldn't open the PDF: ${e}` }))); }
-    refreshList();
+    try {
+      await showPdf(page, p.id, (id) => openRef(id), {
+        ready: () => pdfReady(p.id), changed: (n) => pdfPageChanged(p.id, n),
+        // text selected in the PDF: the colour bar over it (window coordinates; the bar's are the page's)
+        selection: (r) => {
+          const f = $('#page')?.getBoundingClientRect();
+          selectionBar(r && f ? { x: r.x - f.left, y: r.y - f.top, w: r.w, h: r.h } : null);
+        },
+        clicked: (id) => editAnnotation(id),
+      });
+    } catch (e) { page.replaceChildren(h('div.empty', {}, h('p', { text: `Couldn't open the PDF: ${e}` }))); }
+    // its highlights, wherever they were made, drawn on it (without telling the notes folder: nothing changed)
+    if (paper?.id === p.id && mode === 'pdf') {
+      const list = await api.annotations(p.id).catch(() => [] as Annotation[]);
+      if (paper?.id === p.id && mode === 'pdf') { await pdfSetHighlights(list); renderList(list); }
+    }
     return;
   }
   if (!p.has_epub) {
@@ -628,7 +643,7 @@ document.addEventListener('keydown', (e) => {
   if (!paper || $('#reader').hidden || (e.target as HTMLElement).closest?.('input, textarea')) return;
   if (document.querySelector('.modal-back, #figure, #figures')) { if (e.key === 'Escape') closeOverlay(); return; }
   const mod = e.metaKey || e.ctrlKey;
-  if (e.key === 'Escape') { if (!closeAppearance() && !closeFind()) closeReader(); return; }
+  if (e.key === 'Escape') { if (!closeAppearance() && !closeFind() && !closePdfSelection()) closeReader(); return; }
   if (mod && !e.shiftKey && !e.altKey && e.code === 'KeyF') { e.preventDefault(); startFind(); return; }
   if (mode === 'reading' && mod && e.altKey && !e.shiftKey && e.code === 'KeyG') { e.preventDefault(); goToPage(); return; }
   if (e.key === 'F3' || (mod && !e.altKey && e.code === 'KeyG')) { e.preventDefault(); if (findOpen()) findStep(!e.shiftKey); else startFind(); return; }
@@ -645,11 +660,14 @@ document.addEventListener('keydown', (e) => {
 
 // ---- highlights ----
 
+/** The colour bar over the selection, `r` in the page's coordinates (the reading view's frame, or
+ *  the PDF's #page); null hides it. */
 function selectionBar(r: { x: number; y: number; w: number; h: number } | null) {
   const bar = $('#selbar');
   if (!bar) return;
-  if (!r || !frame || mode !== 'reading') { bar.hidden = true; return; }
-  const f = frame.getBoundingClientRect();
+  const host = mode === 'reading' ? frame : document.querySelector<HTMLElement>('#page');
+  if (!r || !host) { bar.hidden = true; return; }
+  const f = host.getBoundingClientRect();
   bar.hidden = false;
   const bw = bar.offsetWidth, bh = bar.offsetHeight;
   let top = f.top + r.y - bh - 8;
@@ -658,19 +676,43 @@ function selectionBar(r: { x: number; y: number; w: number; h: number } | null) 
   bar.style.left = `${Math.max(f.left + 4, Math.min(f.left + r.x + r.w / 2 - bw / 2, f.right - bw - 4))}px`;
 }
 
+/** Text selected in the PDF: the selection cleared and the bar hidden (Escape); false if there was none. */
+function closePdfSelection(): boolean {
+  const bar = $('#selbar');
+  if (mode !== 'pdf' || !bar || bar.hidden) return false;
+  pdfClearSelection();
+  bar.hidden = true;
+  return true;
+}
+
+/** A highlight of the selected passage: in the reading view as it does it (add_highlight); in the
+ *  PDF as the Apple apps' PDF view does (location "pdf", the place in the PDF's text as its
+ *  position, no `spans`: those are PDFKit's page ranges, which PDF.js's text doesn't share). */
+function addSelectionHighlight(id: string, sel: PageSelection, color: string): Promise<Annotation> {
+  if (mode !== 'pdf') return api.addHighlight(id, sel, color, '');
+  return api.saveAnnotation({ id: '', paper_id: id, kind: 'Highlight', color, location: 'pdf', position: String(sel.start),
+    quote: sel.quote, prefix: sel.prefix, suffix: sel.suffix, note: '', created: 0, modified: 0, spans: '' });
+}
+
+function clearPageSelection() {
+  if (mode === 'pdf') pdfClearSelection();
+  else run('window.getSelection().removeAllRanges()');
+}
+
 async function pageSelection(): Promise<PageSelection | null> {
+  if (mode === 'pdf') return pdfSelection();
   const json = await run<string>('luntaSelection()');
   if (!json) return null;
   try { return JSON.parse(json) as PageSelection; } catch { return null; }
 }
 
 async function highlight(color: string) {
-  if (!paper || mode !== 'reading') return;
+  if (!paper) return;
   const sel = await pageSelection();
   if (!sel) { status('Select some text first, then highlight it.'); return; }
   try {
-    await api.addHighlight(paper.id, sel, color, '');
-    run('window.getSelection().removeAllRanges()');
+    await addSelectionHighlight(paper.id, sel, color);
+    clearPageSelection();
     selectionBar(null);
     await refreshHighlights();
   } catch (e) { status(String(e), 'error'); }
@@ -695,8 +737,8 @@ async function noteOnSelection() {
   const sel = await pageSelection();
   if (!sel) return;
   try {
-    const a = await api.addHighlight(paper.id, sel, 'yellow', '');
-    run('window.getSelection().removeAllRanges()');
+    const a = await addSelectionHighlight(paper.id, sel, 'yellow');
+    clearPageSelection();
     selectionBar(null);
     await refreshHighlights();
     openEditor(a);
@@ -722,6 +764,7 @@ async function refreshHighlights() {
     await run(`window.luntaFigures && luntaFigures.setRegions && luntaFigures.setRegions(${JSON.stringify(JSON.stringify(by))})`);
     refreshFigureMarks();   // an open figure's caption (and its marks) shows them too
   }
+  if (mode === 'pdf') await pdfSetHighlights(list);
   renderList(list);
 }
 
@@ -905,11 +948,11 @@ function renderList(all: Annotation[]) {
   };
   fill(box,
     h('h4', { text: 'Highlights & Notes' }),
-    list.length ? null : h('p.hint', { text: 'No highlights yet. Select text in the reading view, then pick a colour or Note.' }),
+    list.length ? null : h('p.hint', { text: 'No highlights yet. Select text, then pick a colour or Note.' }),
     ...list.map((a) => isMark(a) ? markRow(a) : h('div.hl-item', {
       onclick: () => {
-        if (a.location !== 'epub') { status('This highlight was made in the PDF on another device; PDF highlights show on the Mac and iPhone for now.'); return; }
-        if (mode !== 'reading') return;
+        if (mode === 'pdf') { if (!pdfShowHighlight(a.id)) status('This highlight isn’t found in the PDF’s text.'); return; }
+        if (a.location !== 'epub') { status('This highlight was made in the PDF: switch to PDF to see it there.'); return; }
         const safe = a.id.replace(/[^A-Za-z0-9-]/g, '');
         run(`luntaShowAnnotation('${safe}')`);
       },
