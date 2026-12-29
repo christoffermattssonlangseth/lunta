@@ -479,6 +479,26 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     serde_json::from_str(&text).ok()
 }
 
+/// A synced file read to be changed and written back: the defaults only if there truly is none.
+/// One that can't be read or parsed, or is still an iCloud placeholder (".name.icloud") or
+/// half-synced, is an error, so writing back can't replace what other devices wrote with nothing.
+pub fn read_to_change<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> Result<T> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| {
+            CoreError::Io(format!("{} can't be read yet (still syncing?): {e}", path.file_name().unwrap_or_default().to_string_lossy()))
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let placeholder = path.with_file_name(format!(".{name}.icloud"));
+            if placeholder.exists() {
+                return Err(CoreError::Io(format!("{name} isn't downloaded from iCloud yet; try again in a moment")));
+            }
+            Ok(T::default())
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Writes whole, through a temporary file (not named *.json, so no syncer picks it up half-written).
 pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     let dir = path.parent().ok_or_else(|| CoreError::Io("no folder".into()))?;
