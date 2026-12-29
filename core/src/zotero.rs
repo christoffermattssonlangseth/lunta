@@ -1766,7 +1766,8 @@ mod tests {
         assert!(anns.iter().any(|x| x.note.starts_with("# Reading notes")), "{anns:?}");
         assert!(anns.iter().any(|x| x.note.contains("of Zotero's copy of the PDF: ") || x.note.starts_with("In Zotero's copy of the PDF: ")), "the note on a page comes now: {anns:?}");
         let map = load_map(&t.path().join("lib").join(MAP_FILE));
-        assert!(!map.annotations.iter().any(|k| k.starts_with("1/ANNAAAA")), "deferred marks aren't kept as imported: {:?}", map.annotations);
+        assert!(!map.annotations.iter().any(|k| k == "1/ANNAAAA1" || k == "1/ANNAAAA2"), "deferred marks aren't kept as imported: {:?}", map.annotations);
+        assert!(map.annotations.contains("1/ANNAAAA3"), "the note on a page came, so it is kept as imported: {:?}", map.annotations);
 
         // again: still waiting, counted again, nothing twice
         let r2 = lib.import_zotero(zdir.to_string_lossy().into(), opts(), None).unwrap();
