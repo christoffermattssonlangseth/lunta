@@ -228,7 +228,7 @@ class ForYouModel(private val model: AppModel) {
             try {
                 val id = withContext(Dispatchers.IO) {
                     p.inLibrary
-                        ?: p.doi.takeIf { it.isNotBlank() }?.let { lib.findByDoi(it)?.id }
+                        ?: p.doi.takeIf { it.isNotBlank() }?.let { lib.findByDoiToAdd(it)?.id }
                         ?: p.doi.takeIf { it.isNotBlank() }?.let { model.addQuickly(it, l.findMeta(p.key)) }   // in the library at once, the rest after
                         ?: l.findMeta(p.key)?.let { lib.addPaper(it, null, null, null).id }
                 } ?: throw IllegalStateException("Couldn't add “${p.title}”.")
@@ -316,7 +316,7 @@ class ForYouModel(private val model: AppModel) {
             try {
                 val id = withContext(Dispatchers.IO) {
                     p.inLibrary
-                        ?: p.doi.takeIf { it.isNotBlank() }?.let { lib.findByDoi(it)?.id }
+                        ?: p.doi.takeIf { it.isNotBlank() }?.let { lib.findByDoiToAdd(it)?.id }
                         ?: p.doi.takeIf { it.isNotBlank() }?.let { model.addQuickly(it, a.findMeta(p.key)) }   // in the library at once, the rest after
                         ?: a.findMeta(p.key)?.let { lib.addPaper(it, null, null, null).id }
                 } ?: throw IllegalStateException("Couldn't add “${p.title}”.")
@@ -425,7 +425,7 @@ class ForYouModel(private val model: AppModel) {
             try {
                 val id = withContext(Dispatchers.IO) {
                     p.inLibrary
-                        ?: p.doi.takeIf { it.isNotBlank() }?.let { lib.findByDoi(it)?.id }
+                        ?: p.doi.takeIf { it.isNotBlank() }?.let { lib.findByDoiToAdd(it)?.id }
                         ?: p.doi.takeIf { it.isNotBlank() }?.let { model.addQuickly(it, h.findMeta(p.key)) }   // in the library at once, the rest after
                         ?: h.findMeta(p.key)?.let { lib.addPaper(it, null, null, null).id }
                 } ?: throw IllegalStateException("Couldn't add “${p.title}”.")
@@ -514,7 +514,7 @@ class ForYouModel(private val model: AppModel) {
                 val id = (if (p.doi.isNotBlank()) {
                     withContext(Dispatchers.IO) {
                         p.inLibrary
-                            ?: lib.findByDoi(p.doi)?.id
+                            ?: lib.findByDoiToAdd(p.doi)?.id
                             ?: model.addQuickly(p.doi, f.itemMeta(p.key))   // in the library at once, the rest after
                             ?: f.itemMeta(p.key)?.let { lib.addPaper(it, null, null, null).id }
                     }
@@ -616,7 +616,7 @@ class ForYouModel(private val model: AppModel) {
             try {
                 val id = withContext(Dispatchers.IO) {
                     f.inLibrary
-                        ?: f.doi.takeIf { it.isNotBlank() }?.let { lib.findByDoi(it)?.id }
+                        ?: f.doi.takeIf { it.isNotBlank() }?.let { lib.findByDoiToAdd(it)?.id }
                         ?: f.doi.takeIf { it.isNotBlank() }?.let { model.addQuickly(it, fy.findMeta(f.key)) }   // in the library at once, the rest after
                         ?: fy.findMeta(f.key)?.let { lib.addPaper(it, null, null, null).id }
                 } ?: throw IllegalStateException("Couldn't add “${f.title}”.")

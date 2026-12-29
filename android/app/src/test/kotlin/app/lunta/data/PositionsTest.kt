@@ -65,6 +65,20 @@ class PositionsTest {
         root.deleteRecursively()
     }
 
+    @Test fun aPlaceNearTheStartAfterOnlyAPage() {
+        val root = library()
+        val pos = Positions(root, "android-1", "Pixel 8 (Android)")
+        pos.savePage("p1", 2)
+        assertNull(pos.latest("p1"))
+        pos.save("p1", 25)
+        assertEquals(25, pos.latest("p1")!!.offset)
+        assertEquals(2, pos.latestPage("p1")!!.page)
+        // a small move from a saved place is still not written again
+        pos.save("p1", 30)
+        assertEquals(25, pos.latest("p1")!!.offset)
+        root.deleteRecursively()
+    }
+
     @Test fun howLongAgo() {
         assertEquals("just now", Positions.ago(20.0))
         assertEquals("5 min ago", Positions.ago(300.0))

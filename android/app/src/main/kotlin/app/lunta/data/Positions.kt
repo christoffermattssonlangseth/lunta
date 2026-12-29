@@ -40,7 +40,8 @@ class Positions(private val root: File, private val deviceId: String, private va
     fun save(paper: String, offset: Int) {
         val mine = read(File(dir(), "$deviceId.json"))
         val old = mine.optJSONObject(paper)
-        if (old != null && kotlin.math.abs(old.optInt("offset") - offset) < 40) return
+        // (a spot with only the PDF's page has no place yet: saved however near the start)
+        if (old != null && time(old, reading = true) != null && kotlin.math.abs(old.optInt("offset") - offset) < 40) return
         // (the PDF's page kept)
         mine.put(paper, (old ?: JSONObject()).put("offset", offset).put("at", now()).put("device", label))
         write(mine)

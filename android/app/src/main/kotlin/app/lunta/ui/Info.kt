@@ -84,7 +84,7 @@ fun InfoScreen(model: AppModel, id: String) {
                         DropdownMenu(menu, { menu = false }) {
                             DropdownMenuItem({ Text(if (p.read) "Mark as unread" else "Mark as read") }, { menu = false; model.toggleRead(p) })
                             DropdownMenuItem({ Text("Folders & tags…") }, { menu = false; organizing = true })
-                            // a confidential paper (a manuscript under review): AI agents don't see it
+                            // a confidential paper (a manuscript under review): no AI model gets it, agents or on-device
                             DropdownMenuItem({ Text("Keep away from AI") }, { menu = false; model.toggleKeepFromAi(p) },
                                 leadingIcon = { Icon(Icons.Outlined.Lock, null) },
                                 trailingIcon = { if (p.keepFromAi) Icon(Icons.Filled.Check, "On") })
