@@ -66,6 +66,9 @@ pub enum OpKind {
     /// and time say who adds it and since when); None: done. The latest wins; older versions
     /// skip this op.
     SetAdding { paper: String, adding: Option<crate::model::PendingAdd> },
+    /// An agent asks for a new reading view (Some, empty if no reason was given).
+    /// None completes or cancels only this request, even if a newer one has synced since.
+    SetReadingViewRemake { paper: String, request: String, reason: Option<String> },
     /// Moves a paper to Recently Deleted (`trashed`) or back from it. Nothing else changes: its
     /// files stay in its folder and its highlights, notes, tags and folders in the logs, so
     /// putting it back is this op again. When it was moved there is the op's time; the latest
@@ -147,6 +150,7 @@ impl OpKind {
             | SetUpdates { paper, .. }
             | SetBibFields { paper, .. }
             | SetAdding { paper, .. }
+            | SetReadingViewRemake { paper, .. }
             | SetTrashed { paper, .. }
             | SetReview { paper, .. }
             | SetSoftware { paper, .. }
@@ -223,6 +227,8 @@ pub struct PaperState {
     pub key_claim: Option<(String, i64, String)>,
     /// Being added, or its details not found (`SetAdding`).
     pub adding: Option<crate::model::PendingAdd>,
+    /// Id of the outstanding reading view request. Its reason stays in Agent Changes.
+    pub reading_view_remake: Option<String>,
     /// In Recently Deleted since then (Unix ms): the time of its latest `SetTrashed`, if that
     /// one moved it there.
     pub trashed: Option<i64>,
@@ -308,6 +314,20 @@ pub struct State {
 }
 
 impl State {
+    /// A move (including Undo) must leave a path back to the top. Concurrent moves
+    /// on different devices may already have left a cycle elsewhere in the tree.
+    pub(crate) fn check_parent(&self, id: &str, parent: Option<&str>) -> Result<()> {
+        let mut cur = parent;
+        let mut seen = BTreeSet::new();
+        while let Some(c) = cur {
+            if c == id || !seen.insert(c) {
+                return Err(CoreError::Invalid("a folder can't go inside itself or one of its subfolders".into()));
+            }
+            cur = self.collections.get(c).ok_or_else(|| CoreError::NotFound(c.into()))?.1.as_deref();
+        }
+        Ok(())
+    }
+
     pub(crate) fn apply(&mut self, op: &Op) {
         match &op.kind {
             OpKind::AddPaper { paper, meta } => {
@@ -435,6 +455,15 @@ impl State {
             OpKind::SetAdding { paper, adding } => {
                 if let Some(p) = self.papers.get_mut(paper) {
                     p.adding = adding.clone().map(|a| crate::model::PendingAdd { device: op.device.clone(), since: op.at, ..a });
+                }
+            }
+            OpKind::SetReadingViewRemake { paper, request, reason } => {
+                if let Some(p) = self.papers.get_mut(paper) {
+                    if reason.is_some() {
+                        p.reading_view_remake = Some(request.clone());
+                    } else if p.reading_view_remake.as_ref() == Some(request) {
+                        p.reading_view_remake = None;
+                    }
                 }
             }
             OpKind::SetBibtexOptions { max_authors, shown_authors } => {

@@ -51,7 +51,8 @@ pub struct AgentChange {
     /// What kind of change: "added" (a paper), "details", "tag", "folder" (a paper put in one or
     /// taken out), "mark" (read, starred, Must Read), "note" (highlights and notes), "deleted"
     /// (Recently Deleted, put back, deleted for good), "folders" (a folder made, renamed, moved,
-    /// deleted), "link" (a link between two findings made, changed or deleted).
+    /// deleted), "link" (a link between two findings made, changed or deleted), "remake" (a
+    /// request for a new reading view).
     pub kind: String,
     /// What it did, in a sentence: "Added the tag “review” to “…”".
     pub summary: String,
@@ -170,6 +171,10 @@ fn before_of(st: &State, op: &Op) -> Option<Before> {
             Before::Meta(old)
         }
         OpKind::SetRead { paper: id, read } => flag(paper(id)?.read, *read)?,
+        OpKind::SetReadingViewRemake { paper: id, reason: Some(_), .. } => {
+            paper(id)?;
+            Before::Nothing
+        }
         OpKind::SetStarred { paper: id, starred } => flag(paper(id)?.starred, *starred)?,
         OpKind::SetMustRead { paper: id, must_read } => flag(paper(id)?.must_read, *must_read)?,
         OpKind::Tag { paper: id, tag, present } => flag(paper(id)?.tags.contains(tag), *present)?,
@@ -361,6 +366,7 @@ fn paper_of_op(op: &Op) -> Option<&str> {
         OpKind::AddPaper { paper, .. }
         | OpKind::SetMeta { paper, .. }
         | OpKind::SetRead { paper, .. }
+        | OpKind::SetReadingViewRemake { paper, .. }
         | OpKind::SetStarred { paper, .. }
         | OpKind::SetMustRead { paper, .. }
         | OpKind::Tag { paper, .. }
@@ -389,6 +395,8 @@ fn describe(e: &Entry, st: &State, title: &str, folders: &BTreeMap<String, Strin
     let yes_no = |b: bool, yes: &str, no: &str| if b { yes.to_string() } else { no.to_string() };
     match (&e.op.kind, &e.before) {
         (OpKind::AddPaper { .. }, _) => (format!("Added {t}"), String::new(), "In the library".into()),
+        (OpKind::SetReadingViewRemake { reason: Some(reason), .. }, _) =>
+            (format!("Asked to remake the reading view of {t}"), String::new(), reason.clone()),
         (OpKind::SetMeta { meta, .. }, Before::Meta(old)) => {
             let d = meta_diff(old, meta);
             let b = d.iter().map(|(k, v, _)| format!("{}: {}", field_label(k), value_text(v))).collect::<Vec<_>>().join("\n");
@@ -467,6 +475,12 @@ fn undo_ops(e: &Entry, st: &State) -> std::result::Result<Vec<OpKind>, String> {
                 Err(gone(paper))
             }
         }
+        (OpKind::SetReadingViewRemake { paper, request, .. }, _) => {
+            if paper_now(paper)?.reading_view_remake.as_ref() != Some(request) {
+                return Err("The request is no longer pending".into());
+            }
+            Ok(vec![OpKind::SetReadingViewRemake { paper: paper.clone(), request: request.clone(), reason: None }])
+        }
         (OpKind::SetMeta { paper, meta }, Before::Meta(old)) => {
             let cur = &paper_now(paper)?.meta;
             let mut now = serde_json::to_value(cur).map_err(|e| e.to_string())?;
@@ -541,7 +555,12 @@ fn undo_ops(e: &Entry, st: &State) -> std::result::Result<Vec<OpKind>, String> {
                     }
                     Ok(vec![OpKind::CollectionDelete { id: id.clone() }])
                 }
-                Some((n, p)) => Ok(vec![OpKind::CollectionUpsert { id: id.clone(), name: n.clone(), parent: p.clone() }]),
+                Some((n, p)) => {
+                    if p != parent {
+                        st.check_parent(id, p.as_deref()).map_err(|e| e.to_string())?;
+                    }
+                    Ok(vec![OpKind::CollectionUpsert { id: id.clone(), name: n.clone(), parent: p.clone() }])
+                }
             }
         }
         (OpKind::CollectionDelete { id }, Before::DeletedFolder(name, parent, papers)) => {
@@ -647,6 +666,7 @@ pub fn group_runs(mut changes: Vec<AgentChange>, gap: i64) -> Vec<AgentRun> {
 fn kind_of(op: &OpKind) -> &'static str {
     match op {
         OpKind::AddPaper { .. } => "added",
+        OpKind::SetReadingViewRemake { .. } => "remake",
         OpKind::SetMeta { .. } | OpKind::SetAdded { .. } => "details",
         OpKind::Tag { .. } => "tag",
         OpKind::Member { .. } => "folder",
@@ -669,6 +689,7 @@ fn run_summary(changes: &[AgentChange]) -> String {
         ("folder", "filed"),
         ("mark", "marked"),
         ("deleted", "deleted or put back"),
+        ("remake", "requested new reading views for"),
     ] {
         let ids: BTreeSet<&str> = changes.iter().filter(|c| c.kind == kind).map(|c| c.paper_id.as_str()).collect();
         if !ids.is_empty() {
@@ -841,6 +862,26 @@ mod tests {
 
     fn all(lib: &Library) -> Vec<AgentChange> {
         lib.agent_changes(0).unwrap().into_iter().flat_map(|r| r.changes).collect()
+    }
+
+    #[test]
+    fn undo_move_respects_a_later_manual_move_of_the_old_parent() {
+        let root = tmp();
+        let mac = open(&root, "mac");
+        let a = mac.create_collection("A".into(), None).unwrap();
+        let b = mac.create_collection("B".into(), Some(a.id.clone())).unwrap();
+        pause();
+        let agent = open(&root, "agent-test");
+        agent.move_collection(b.id.clone(), None).unwrap();
+        mac.refresh().unwrap();
+        let change = all(&mac).remove(0);
+        assert_eq!(change.state, AgentChangeState::CanUndo);
+        pause();
+        mac.move_collection(a.id.clone(), Some(b.id.clone())).unwrap();
+        let result = mac.undo_agent_changes(vec![change.id]).unwrap();
+        assert_eq!(result.skipped.len(), 1);
+        assert!(result.undone.is_empty());
+        assert!(mac.collections().iter().any(|c| c.id == b.id && c.parent.is_none()));
     }
 
     #[test]

@@ -194,6 +194,7 @@ struct Sidebar {
     unread: usize,
     /// Papers in Recently Deleted.
     trashed: usize,
+    remakes: HashMap<String, String>,
     folders: Vec<Folder>,
     tags: Vec<String>,
     smart: Vec<(String, String)>,
@@ -289,6 +290,7 @@ async fn sidebar(state: State<'_, AppState>) -> R<Sidebar> {
         must_read: every.iter().filter(|p| p.must_read).count(),
         unread: every.iter().filter(|p| !p.read).count(),
         trashed: lib.trashed_papers().len(),
+        remakes: lib.pending_reading_view_remakes(),
         folders,
         tags: lib.tags(),
         smart,
@@ -859,13 +861,21 @@ async fn pdf_replace_warning(state: State<'_, AppState>, id: String, path: Strin
 }
 
 #[tauri::command]
-async fn make_reading_view(app: AppHandle, state: State<'_, AppState>, id: String) -> R<()> {
+async fn make_reading_view(app: AppHandle, state: State<'_, AppState>, id: String, request: Option<String>) -> R<()> {
     let lib = state.lib()?;
     let log = logger(&app);
     state.books.lock().unwrap().remove(&id);
     tauri::async_runtime::spawn_blocking(move || {
+        if let Some(token) = &request {
+            if lib.pending_reading_view_remakes().get(&id) != Some(token) {
+                return Err("This reading view request is no longer pending.".into());
+            }
+        }
         // made from the PDF when nothing better is found: a PDF only in Google Drive comes down first
         drivesync::ensure_local(&app, &id, &[FileKind::Pdf])?;
+        if let Some(token) = request {
+            return lib.make_requested_reading_view(id, token).map_err(err);
+        }
         add::make_reading_view(&lib, &id, &log)
     })
     .await

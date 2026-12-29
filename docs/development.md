@@ -436,7 +436,7 @@ and its editor extensions alike; the apps edit that table and leave the rest of 
 
 Tools: `search_papers`, `list_papers`, `get_paper`, `read_paper` (full text, or the passages matching a query; with `source: "pdf"` the PDF's own text layer page by page, under the printed page number and the PDF's, a page or range with `pages`, for checking a suspected typo or garbled passage against the PDF rather than Lunta's conversion; PDFKit through `osascript` on the Mac, PDFium elsewhere), `cite`
 (APA, Vancouver, Nature, …, BibTeX with the fixed keys, `latex` for `\cite{…}`, RIS), `library_overview`, `find_new_papers` (OpenAlex), `connected_papers` (a paper's citing works, references and similar papers on OpenAlex, or what a collection is missing), `add_paper` (also a web page or blog post by its link), `find_pdf`,
-`tag_papers`, `add_to_collection`, `set_status`, `add_note`, `update_paper`, `suggest_categories` and `propose_categories` (Organize: groups of alike papers to name, then a proposal the user approves in the app; see Organize), `resolve_citations` (the placeholders in a text the
+`tag_papers`, `add_to_collection`, `create_folder`, `rename_folder`, `move_folder`, `set_status`, `add_note`, `lookup_record`, `update_paper`, `remake_reading_view`, `suggest_categories` and `propose_categories` (Organize: groups of alike papers to name, then a proposal the user approves in the app; see Organize), `resolve_citations` (the placeholders in a text the
 user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) `update_highlight` (note, colour, delete; the user's own only with their yes), and for linked findings `list_linked_findings` (by paper, highlight or relation) and `add_link` (two highlights, disagrees / agrees / extends, a note; see Linked findings).
 
 Evidence tools (`core/src/evidence/`; all read-only, local, no network or model, `readOnlyHint` set):
@@ -594,6 +594,38 @@ paper's id when another visible paper has the new DOI; `merge_duplicates`
 with different DOIs or PubMed IDs; it is written in the agent's log like its other changes, so Agent Changes
 lists it and Undo puts the merged paper back. Papers kept away from AI are in none of them (the agent's
 library never has them; tests in `review.rs`).
+
+**Folders.** `create_folder(name, parent?)` makes an empty folder at the top level or under a parent id.
+`rename_folder(id, name)` and `move_folder(id, parent)` use folder ids from `library_overview`. Pass
+`parent: null` to move to the top level. All three return `id`, `name`, `parent` and `path` (such as
+`Reading › Methods`). Empty names, unknown ids and moves into the folder itself or any descendant fail.
+The core writes the usual `collection_upsert` in the agent's run. Undo also checks that restoring the old
+parent would still be a valid move.
+
+**One record.** `lookup_record(paper_id)` is read-only. It resolves a DOI, PubMed ID or PMCID with
+Add's resolver, including its fallback providers. Otherwise it uses `find_missing_dois` for just this paper.
+Tidy derives a preprint's arXiv DOI locally and the tool asks for its details, keeping the DOI if that fails.
+For other papers Tidy searches Crossref by title, first author and year. Neither Crossref path sends a
+contact email. The tool refuses papers kept away from AI or added without online lookups before any request.
+The result gives the `candidate` (null if no match), `source`, `matched_by` fields and `differences` keyed
+by field, each with `library` and `candidate` values. Missing provider fields are omitted. Check the record
+against the PDF before proposing edits.
+
+**Reading views.** `remake_reading_view(paper_id, reason?)` requires a PDF and returns `pending: true`
+and a `request_id`. Repeated calls share the pending request. The paper's details show it and Agent Changes
+shows the reason. Mac, Windows and Linux try requests on opening or reloading the library, one at a time.
+The converter follows the paper's online lookup setting. Failure leaves the request for another device or
+the next launch. Undo can cancel a pending request. Once the app saves the new EPUB and text, the files
+cannot be restored through Agent Changes.
+
+**Reading the logs.** Treat `ops/*.jsonl` as read-only. Each device appends one JSON object per line
+with `at` (Unix milliseconds), `device`, a snake_case `op` and its fields. Replay by (`at`, `device`) in
+stable order with the last write winning. Skip unknown operations and a half-synced last line. Folders use
+`collection_upsert {id, name, parent}`, `collection_delete {id}` and `member {collection, paper, present}`.
+Leave out papers kept away from AI (`set_keep_from_ai`, `add_protected_paper`), in Recently Deleted
+(`set_trashed`) or permanently deleted (`delete_paper`). Older versions skip `set_reading_view_remake`.
+It carries `paper`, `request` and `reason` (empty string if omitted). A null reason clears only the matching
+request, so a delayed completion cannot cancel a later request.
 
 user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), `search_figures` (the captions of the reading views' figures and tables, across the library or a collection; read-only, see Find a paper by its figure), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) and `update_highlight` (note, colour, delete).
 

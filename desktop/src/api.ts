@@ -22,7 +22,7 @@ export interface Row { paper: Paper; snippet: string; }
 /** A paper in Recently Deleted: when it was deleted, and when it is deleted for good (Unix ms). */
 export interface TrashedPaper { paper: Paper; trashed_at: number; purge_at: number; }
 export interface Folder { id: string; name: string; parent: string | null; paper_count: number; }
-export interface Sidebar { all: number; starred: number; must_read: number; unread: number; trashed: number; folders: Folder[]; tags: string[]; smart: [string, string][]; }
+export interface Sidebar { all: number; starred: number; must_read: number; unread: number; trashed: number; remakes: Record<string, string>; folders: Folder[]; tags: string[]; smart: [string, string][]; }
 export interface Info { library: string | null; opened: boolean; error: string | null; device_id: string; device_label: string; storage: 'drive' | 'folder'; }
 export interface Source { kind: 'all' | 'starred' | 'must_read' | 'unread' | 'folder' | 'tag' | 'smart' | 'foryou' | 'trash'; id?: string; }
 export interface TocItem { title: string; level: number; anchor: string; }
@@ -94,7 +94,7 @@ export const api = {
   attachPdf: (id: string, path: string) => invoke<string | null>('attach_pdf', { id, path }),
   /** The "Replace PDF?" message: what replacing does to the highlights and drawings made in the PDF. */
   pdfReplaceWarning: (id: string, path: string) => invoke<string>('pdf_replace_warning', { id, path }),
-  makeReadingView: (id: string) => invoke<void>('make_reading_view', { id }),
+  makeReadingView: (id: string, request?: string) => invoke<void>('make_reading_view', { id, request: request ?? null }),
   findPdf: (id: string) => invoke<string | null>('find_pdf', { id }),
   /** Find PDF, and without one where the paper is free to read (a site that doesn't let apps download its PDFs). */
   findPdfOrPage: (id: string) => invoke<{ source: string | null; readable_at: { url: string; label: string; note: string } | null }>('find_pdf_or_page', { id }),

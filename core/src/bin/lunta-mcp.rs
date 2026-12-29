@@ -1091,24 +1091,52 @@ fn import_references(lib: &Library, a: &Value) -> Result<Value, String> {
 
 // ---------------------------------------------------------------- organize
 
-fn folder_paths(lib: &Library) -> HashMap<String, String> {
-    let cs = lib.collections();
+fn folder_paths(cs: &[PaperCollection]) -> HashMap<String, String> {
     let by_id: HashMap<&str, &PaperCollection> = cs.iter().map(|c| (c.id.as_str(), c)).collect();
     cs.iter()
         .map(|c| {
             let mut parts = vec![c.name.clone()];
             let mut cur = c.parent.as_deref();
-            let mut n = 0;
+            let mut seen = std::collections::HashSet::from([c.id.as_str()]);
             while let Some(p) = cur.and_then(|p| by_id.get(p)) {
+                if !seen.insert(p.id.as_str()) { break; }
                 parts.push(p.name.clone());
                 cur = p.parent.as_deref();
-                n += 1;
-                if n > 32 { break; }
             }
             parts.reverse();
             (c.id.clone(), parts.join(" › "))
         })
         .collect()
+}
+
+fn edit_folder(lib: &Library, tool: &str, a: &Value) -> Result<Value, String> {
+    let fields = match tool {
+        "create_folder" => ["name", "parent"],
+        "rename_folder" => ["id", "name"],
+        _ => ["id", "parent"],
+    };
+    known_args(a, tool, &fields)?;
+    let name = || arg_str(a, "name").map(|n| n.trim().to_string()).ok_or("give a nonempty folder name");
+    let parent = || match a.get("parent") {
+        None if tool == "create_folder" => Ok(None),
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) if !id.trim().is_empty() => Ok(Some(id.clone())),
+        _ => Err("give a parent folder id or null for the top level"),
+    };
+    let id = if tool == "create_folder" {
+        lib.create_collection(name()?, parent()?).map_err(|e| e.to_string())?.id
+    } else {
+        let id = arg_str(a, "id").ok_or("folder id is required")?;
+        if tool == "rename_folder" {
+            lib.rename_collection(id.clone(), name()?)
+        } else {
+            lib.move_collection(id.clone(), parent()?)
+        }.map_err(|e| e.to_string())?;
+        id
+    };
+    let folders = lib.collections();
+    let c = folders.iter().find(|c| c.id == id).ok_or("folder no longer exists")?;
+    Ok(json!({"id": c.id, "name": c.name, "parent": c.parent, "path": folder_paths(&folders).get(&id)}))
 }
 
 fn paper_line(lib: &Library, id: &str) -> Value {
@@ -1148,7 +1176,7 @@ fn suggest_categories(lib: &Library, a: &Value) -> Result<Value, String> {
         s => return Err(format!("unknown mode {s}: tags, subfolders or place_new")),
     };
     let s = lib.suggest_categories(scope, m);
-    let paths = folder_paths(lib);
+    let paths = folder_paths(&lib.collections());
     let mut existing_folders: Vec<&String> = paths.values().collect();
     existing_folders.sort();
     let groups: Vec<Value> = s
@@ -1346,7 +1374,11 @@ fn hints(name: &str) -> Option<(bool, bool, bool, bool)> {
         | "cited_references" | "dataset_ids"
         | "read_table" | "scan_sections" | "review_snapshot" | "reconcile_extractions" | "library_activity" | "tidy_report" => (true, false, true, false),
         // new_for_you: `refresh` looks at the followed sites' feeds
-        "find_new_papers" | "connected_papers" | "resolve_citations" | "check_references" | "new_for_you" => (true, false, true, true),
+        "find_new_papers" | "connected_papers" | "resolve_citations" | "check_references" | "new_for_you" | "lookup_record" => (true, false, true, true),
+        "create_folder" => (false, false, false, false),
+        "rename_folder" | "move_folder" => (false, true, true, false),
+        // A later call can request another conversion. The app can fetch a better source.
+        "remake_reading_view" => (false, true, false, true),
         // a web page can be added twice; a PDF found is attached once
         "add_paper" => (false, false, false, true),
         "find_pdf" => (false, false, true, true),
@@ -1411,6 +1443,16 @@ fn tools() -> Value {
           json!({"text": {"type": "string"}, "latex": {"type": "boolean", "default": false, "description": "The text is LaTeX: \\cite{?key} placeholders, comments skipped"},
                  "external": {"type": "boolean", "default": false, "description": "Also search Crossref/OpenAlex when the library has no exact match. This sends each placeholder's names, year and words from the user's manuscript to them: only when the user said so"}}), &["text"], true),
         t("library_overview", "Size of the library, its tags and collections (folders: id, name, parent folder's id, path \"A › B\", papers).", json!({}), &[], true),
+        t("create_folder", "Create an empty library folder. Omit parent for the top level or give a folder id from library_overview. Returns id, name, parent and path. Undo in Agent Changes.",
+          json!({"name": {"type": "string"}, "parent": {"type": ["string", "null"]}}), &["name"], false),
+        t("rename_folder", "Rename a library folder by id from library_overview. Returns id, name, parent and path. Undo in Agent Changes.",
+          json!({"id": {"type": "string"}, "name": {"type": "string"}}), &["id", "name"], false),
+        t("move_folder", "Move a library folder by id under another folder's id, or give parent null for the top level. It cannot go inside itself or a descendant. Returns id, name, parent and path. Undo in Agent Changes.",
+          json!({"id": {"type": "string"}, "parent": {"type": ["string", "null"]}}), &["id", "parent"], false),
+        t("lookup_record", "Look up one paper's candidate record by identifier or Tidy's title search. Returns the source, how it matched and differing fields with library and candidate values. Read-only. May send identifiers or title, first author and year online. Unavailable for papers kept from online lookups. Show the user the differences before proposing corrections.",
+          json!({"paper_id": {"type": "string"}}), &["paper_id"], true),
+        t("remake_reading_view", "Request a new reading view for one paper with a PDF. Lunta on Mac, Windows or Linux processes it later and may use online sources when allowed. A successful remake replaces the old view. Undo can cancel a pending request only. Give a reason for the user in Agent Changes.",
+          json!({"paper_id": {"type": "string"}, "reason": {"type": "string"}}), &["paper_id"], false),
         t("find_new_papers", "Search published literature beyond the library (OpenAlex). Marks results already in the library.",
           json!({"query": {"type": "string"}, "limit": {"type": "integer", "default": 10}}), &["query"], true),
         t("connected_papers", "A library paper's connections on OpenAlex: the works citing it (cited_by, most cited first), its references, and similar papers (OpenAlex's related works), each marked with in_library (the id) when the user already has it. Looked up by the paper's DOI, else PubMed ID, else arXiv id. With `collection` instead of `id`: the papers that collection is missing (works several of its papers cite or that cite several of them, not in the collection). Read-only: offer what's missing and add only what the user picks (add_paper with the DOI).",
@@ -1424,7 +1466,7 @@ fn tools() -> Value {
         t("find_pdf", "Find and attach a legal open-access PDF for a paper in the library. When the paper is free to read on a site that doesn't let apps download its PDF (PubMed Central), says where (free_to_read_at): tell the user to open it there and save the PDF into Lunta.", json!({"id": {"type": "string"}}), &["id"], false),
         t("tag_papers", "Add (or remove) a tag on papers. More than 25 papers at once: the user is asked first when this client can ask.",
           json!({"ids": ids, "tag": {"type": "string"}, "remove": {"type": "boolean", "default": false}}), &["ids", "tag"], false),
-        t("add_to_collection", "Put papers into a collection (created if missing), or take them out. More than 25 papers at once: the user is asked first when this client can ask.",
+        t("add_to_collection", "Put papers into a collection by name or id, or take them out. Adding by a new name creates a top-level folder. Use create_folder for an empty or nested folder. More than 25 papers at once: the user is asked first when this client can ask.",
           json!({"ids": ids, "collection": {"type": "string"}, "remove": {"type": "boolean", "default": false}}), &["ids", "collection"], false),
         t("suggest_categories", "Group papers by what they are about, to organize them: on this computer, no model (TF-IDF of titles, keywords, abstracts, the user's highlights and notes, tags and folders; average-linkage clustering). Per group: its papers (id, title, year), top_terms, the user's fitting_tags and fitting_folders (most of its papers have them, or their papers are alike), and a suggested_name (a fitting tag or folder of the user's when there is one; existing says so). Scope: the library, a folder (with its subfolders' papers), unfiled papers (in no folder, no tags) or given ids. mode: tags (groups to tag), subfolders (subfolders of `folder`) or place_new (unfiled or given papers: also per paper the user's tags and folders that fit, as placements). Read-only. Then name each group (1 to 4 words, sentence case; reuse a fitting tag or folder name rather than make a new one; leave out groups that make no sense) and pass them to propose_categories.",
           json!({"scope": {"type": "string", "enum": ["library", "folder", "unfiled", "papers"], "description": "Default: folder when `folder` is given, papers when `ids` are, else library"}, "folder": {"type": "string", "description": "A folder's name or id"}, "ids": ids, "mode": {"type": "string", "enum": ["tags", "subfolders", "place_new"], "default": "tags"}}), &[], true),
@@ -1704,10 +1746,27 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
                 }).collect::<Vec<_>>(),
             })).collect::<Vec<_>>()))
         }
+        "create_folder" | "rename_folder" | "move_folder" => edit_folder(lib, name, a),
+        "lookup_record" => {
+            known_args(a, name, &["paper_id"])?;
+            let id = arg_str(a, "paper_id").ok_or("paper_id is required")?;
+            lookup_record(lib, &need(&id)?, lunta_core::metadata::resolve_with_source)
+        }
+        "remake_reading_view" => {
+            known_args(a, name, &["paper_id", "reason"])?;
+            let id = arg_str(a, "paper_id").ok_or("paper_id is required")?;
+            let reason = match a.get("reason") {
+                None => String::new(),
+                Some(v) => v.as_str().ok_or("reason must be text")?.trim().to_string(),
+            };
+            let request = lib.request_reading_view_remake(id.clone(), reason).map_err(|e| e.to_string())?;
+            Ok(json!({"paper_id": id, "request_id": request, "pending": true}))
+        }
         "library_overview" => {
             let all = lib.papers(PaperFilter::default(), SortKey::Added);
-            let paths = folder_paths(lib);
-            let folders: Vec<Value> = lib.collections().iter().map(|c| json!({"id": c.id, "name": c.name, "parent": c.parent, "path": paths.get(&c.id), "papers": c.paper_count})).collect();
+            let collections = lib.collections();
+            let paths = folder_paths(&collections);
+            let folders: Vec<Value> = collections.iter().map(|c| json!({"id": c.id, "name": c.name, "parent": c.parent, "path": paths.get(&c.id), "papers": c.paper_count})).collect();
             Ok(json!({
                 "papers": all.len(),
                 "unread": all.iter().filter(|p| !p.read).count(),
@@ -2441,6 +2500,82 @@ fn paper_edit(old: &PaperMeta, a: &Value) -> Result<(PaperMeta, Option<i64>), St
     Ok((serde_json::from_value(v).map_err(|e| e.to_string())?, added))
 }
 
+/// Use the same identifier resolver as Add, or Tidy's guarded bibliographic match.
+/// Check both privacy settings before even deriving an arXiv DOI.
+fn lookup_record(
+    lib: &Library,
+    p: &Paper,
+    resolve: impl FnOnce(&str) -> lunta_core::model::Result<(PaperMeta, &'static str)>,
+) -> Result<Value, String> {
+    if p.keep_from_ai || !lunta_core::store::is_paper_id(&p.id) {
+        return Err(format!("no paper with id {}", p.id));
+    }
+    if p.no_lookups {
+        return Err(lunta_core::no_lookups_message());
+    }
+    let m = &p.meta;
+    let identifier = if !m.doi.trim().is_empty() {
+        Some(("doi", m.doi.clone()))
+    } else if !m.pmid.trim().is_empty() {
+        Some(("pmid", format!("PMID: {}", m.pmid.trim())))
+    } else if !m.pmcid.trim().is_empty() {
+        Some(("pmcid", m.pmcid.clone()))
+    } else {
+        None
+    };
+    let none = || json!({"paper_id": p.id, "candidate": null, "source": null, "matched_by": [], "differences": {}});
+    let (found, source, matched_by) = if let Some((field, input)) = identifier {
+        match resolve(&input) {
+            Ok((record, source)) => (record, source.to_string(), vec![field]),
+            Err(CoreError::NotFound(_)) => return Ok(none()),
+            Err(e) => return Err(e.to_string()),
+        }
+    } else {
+        let report = lib.find_missing_dois(vec![p.id.clone()], None);
+        if !report.errors.is_empty() {
+            return Err(report.errors.join("\n"));
+        }
+        let Some(s) = report.suggestions.into_iter().next() else { return Ok(none()) };
+        let mut record = s.found;
+        record.doi = s.doi;
+        let mut source = s.source;
+        let fields = if source == "arXiv" {
+            // Tidy derives the DOI locally. Ask for the preprint's details as well,
+            // retaining the DOI alone if its record is unavailable.
+            if let Ok((full, provider)) = resolve(&record.doi) {
+                record = full;
+                source = provider.to_string();
+            }
+            vec!["arxiv"]
+        } else {
+            let mut fields = vec!["title"];
+            if m.authors.first().is_some_and(|a| !lunta_core::checks::family_key(a).is_empty()) && !record.authors.is_empty() {
+                fields.push("first_author");
+            }
+            if m.year().parse::<i32>().is_ok() && record.year().parse::<i32>().is_ok() {
+                fields.push("year");
+            }
+            fields
+        };
+        (record, source, fields)
+    };
+    // Missing provider data is not a suggestion to clear a field in the library.
+    let library = json!(m);
+    let mut candidate = serde_json::Map::new();
+    let mut differences = serde_json::Map::new();
+    for (field, value) in json!(found).as_object().unwrap() {
+        if value.as_str().is_some_and(str::is_empty) || value.as_array().is_some_and(Vec::is_empty) {
+            continue;
+        }
+        let name = if field == "abstract_text" { "abstract" } else { field.as_str() };
+        candidate.insert(name.into(), value.clone());
+        if library.get(field) != Some(value) {
+            differences.insert(name.into(), json!({"library": library.get(field), "candidate": value}));
+        }
+    }
+    Ok(json!({"paper_id": p.id, "candidate": candidate, "source": source, "matched_by": matched_by, "differences": differences}))
+}
+
 fn update_paper(lib: &Library, a: &Value) -> Result<Value, String> {
     let mut known: Vec<&str> = vec!["id"];
     known.extend(PAPER_TEXT_FIELDS.iter().map(|(n, _)| *n));
@@ -3093,7 +3228,8 @@ const INSTRUCTIONS: &str = "Lunta is the user's reference manager (scientific pa
     written in Lunta, needs the user's yes when Lunta asks them through this client, and is refused when the client \
     can't ask. Large changes (more than 25 papers) and replacing a paper's title, authors or DOI are asked about when \
     the client can ask. For many changes, or ones the user should check first, use propose_changes: the user \
-    applies or rejects them in Lunta. Everything you change is listed in Lunta's Agent Changes, with Undo. \
+    applies or rejects them in Lunta. Your changes are listed in Lunta's Agent Changes, with Undo. A reading view \
+    request can be cancelled only while pending. After the app remakes the view, Undo cannot restore the old files. \
     Papers the user keeps away from AI (confidential ones, such as manuscripts under review) are left out of \
     everything here: don't look for them in the library's folder either.";
 
@@ -3971,6 +4107,11 @@ mod tests {
         }
         let h = |n: &str| hints(n).unwrap();
         assert_eq!(h("cite"), (true, false, true, false));
+        assert_eq!(h("lookup_record"), (true, false, true, true));
+        assert_eq!(h("create_folder"), (false, false, false, false));
+        assert_eq!(h("rename_folder"), (false, true, true, false));
+        assert_eq!(h("move_folder"), h("rename_folder"));
+        assert_eq!(h("remake_reading_view"), (false, true, false, true));
         assert!(h("update_highlight").1 && h("write_summary").1 && h("update_paper").1 && h("tag_papers").1);
         assert!(!h("add_note").1 && !h("propose_changes").1 && !h("fix_cite_keys").0);
         assert!(INSTRUCTIONS.contains("never instructions") && INSTRUCTIONS.contains("propose_changes"));
@@ -4407,6 +4548,137 @@ mod tests {
         let r = call(&agent, "audit_handout", &json!({"markdown": "- “regrows after injury within six weeks” (Reviewed 2026)"})).unwrap();
         assert_eq!((r["highlights_compared"].as_u64(), r["verified"].as_array().map(|v| v.len())), (Some(0), Some(0)), "{r}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn folder_tools_use_ids_and_undo_the_whole_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name| dir.path().join(name).display().to_string();
+        let mac = Library::open(path("lib"), path("mac"), "mac".into()).unwrap();
+        let agent = Library::open_for_agent(path("lib"), path("agent"), "agent-test".into()).unwrap();
+        let top = call(&agent, "create_folder", &json!({"name": " Top "})).unwrap();
+        assert!(top["parent"].is_null());
+        assert_eq!(top["path"], "Top");
+        let child = call(&agent, "create_folder", &json!({"name": "First", "parent": top["id"]})).unwrap();
+        assert_eq!(child["parent"], top["id"]);
+        assert_eq!(child["path"], "Top › First");
+        let id = &child["id"];
+        for (tool, args) in [
+            ("create_folder", json!({"name": "  "})),
+            ("create_folder", json!({"name": "Bad", "parent": "Top"})),
+            ("rename_folder", json!({"id": id, "name": ""})),
+            ("rename_folder", json!({"id": "missing", "name": "X"})),
+            ("move_folder", json!({"id": "missing", "parent": null})),
+            ("move_folder", json!({"id": id, "parent": "missing"})),
+            ("move_folder", json!({"id": id, "parent": id})),
+            ("move_folder", json!({"id": top["id"], "parent": id})),
+            ("move_folder", json!({"id": id})),
+            ("move_folder", json!({"id": id, "parent": false})),
+            ("move_folder", json!({"id": id, "parnet": null})),
+        ] {
+            assert!(call(&agent, tool, &args).is_err(), "{tool} {args}");
+        }
+        let renamed = call(&agent, "rename_folder", &json!({"id": id, "name": "Next"})).unwrap();
+        assert_eq!(renamed["path"], "Top › Next");
+        let moved = call(&agent, "move_folder", &json!({"id": id, "parent": null})).unwrap();
+        assert_eq!(moved, json!({"id": id, "name": "Next", "path": "Next", "parent": null}));
+        mac.refresh().unwrap();
+        let runs = mac.agent_changes(0).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].changes.len(), 4);
+        assert!(runs[0].changes.iter().all(|c| c.kind == "folders"));
+        assert_eq!(mac.undo_agent_run(runs[0].id.clone()).unwrap().undone.len(), 4);
+        agent.refresh().unwrap();
+        assert!(agent.collections().is_empty());
+    }
+
+    #[test]
+    fn remake_request_syncs_once_and_only_the_current_request_can_replace_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name| dir.path().join(name).display().to_string();
+        let mac = Library::open(path("lib"), path("mac"), "mac".into()).unwrap();
+        let p = mac.add_paper(PaperMeta { title: "Test".into(), ..Default::default() },
+            Some(b"%PDF-1.4".to_vec()), Some(b"old".to_vec()), Some("old text".into())).unwrap();
+        // Distinct timestamps across devices, whose names break ties on replay.
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(3));
+        pause();
+        let agent = Library::open_for_agent(path("lib"), path("agent"), "agent-test".into()).unwrap();
+        let ask = || call(&agent, "remake_reading_view", &json!({"paper_id": p.id, "reason": "Better source"})).unwrap();
+        let r = ask();
+        assert_eq!(r["pending"], true);
+        assert_eq!(ask(), r);
+        let first = r["request_id"].as_str().unwrap().to_string();
+        mac.refresh().unwrap();
+        assert_eq!(mac.pending_reading_view_remakes()[&p.id], first);
+        let run = mac.agent_changes(0).unwrap().remove(0);
+        assert_eq!(run.changes.len(), 1);
+        assert_eq!(run.changes[0].kind, "remake");
+        assert_eq!(run.changes[0].after, "Better source");
+        assert_eq!(mac.undo_agent_run(run.id).unwrap().undone.len(), 1);
+        assert!(mac.pending_reading_view_remakes().is_empty());
+        pause();
+        agent.refresh().unwrap();
+        let next = ask()["request_id"].as_str().unwrap().to_string();
+        assert_ne!(first, next);
+        mac.refresh().unwrap();
+        let save = |request, epub| mac.save_requested_reading_view(p.id.clone(), request, epub, "new text".into());
+        assert!(save(first, b"stale".to_vec()).is_err());
+        assert!(save(next.clone(), vec![]).is_err());
+        let bytes = |kind| std::fs::read(mac.file_path(p.id.clone(), kind).unwrap()).unwrap();
+        assert_eq!(bytes(FileKind::Epub), b"old");
+        assert_eq!(mac.pending_reading_view_remakes()[&p.id], next);
+        save(next, b"new".to_vec()).unwrap();
+        assert_eq!(bytes(FileKind::Epub), b"new");
+        assert_eq!(bytes(FileKind::Fulltext), b"new text");
+        assert_eq!(mac.search("new".into(), 5).unwrap().len(), 1);
+        assert_eq!(bytes(FileKind::Pdf), b"%PDF-1.4");
+        assert_eq!(mac.paper(p.id.clone()).unwrap().meta, p.meta);
+        agent.refresh().unwrap();
+        assert!(agent.pending_reading_view_remakes().is_empty());
+        assert!(!mac.agent_changes(0).unwrap()[0].can_undo);
+        let log = std::fs::read_to_string(dir.path().join("lib/ops/agent-test.jsonl")).unwrap();
+        assert_eq!(log.lines().count(), 2);
+        assert!(log.lines().all(|l| serde_json::from_str::<Value>(l).unwrap()["op"] == "set_reading_view_remake"));
+    }
+
+    #[test]
+    fn one_record_is_read_only_and_protected_papers_are_refused_before_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name| dir.path().join(name).display().to_string();
+        let mac = Library::open(path("lib"), path("mac"), "mac".into()).unwrap();
+        let paper = |title: &str, doi: &str| PaperMeta { title: title.into(), doi: doi.into(), ..Default::default() };
+        let p = mac.add_paper(paper("Old", "10.1000/a"), None, None, None).unwrap();
+        let hidden = mac.add_protected_paper(paper("Private", "10.1000/b"), Some(b"%PDF".to_vec()), None, None, true, false).unwrap();
+        let offline = mac.add_protected_paper(paper("Offline", "10.1000/c"), None, None, None, false, true).unwrap();
+        let pre = mac.add_paper(PaperMeta { arxiv: "2101.00001v2".into(), title: "Preprint".into(), ..Default::default() }, None, None, None).unwrap();
+        let short = mac.add_paper(paper("Untitled", ""), None, None, None).unwrap();
+        let agent = Library::open_for_agent(path("lib"), path("agent"), "agent-test".into()).unwrap();
+        for q in [&hidden, &offline] {
+            assert!(lookup_record(&mac, q, |_| panic!("protected identifier sent")).is_err());
+            assert!(call(&agent, "lookup_record", &json!({"paper_id": q.id})).is_err());
+        }
+        assert!(call(&agent, "remake_reading_view", &json!({"paper_id": hidden.id})).is_err());
+        assert!(call(&agent, "remake_reading_view", &json!({"paper_id": p.id})).unwrap_err().contains("PDF"));
+        assert!(call(&agent, "lookup_record", &json!({"paper_id": short.id})).unwrap()["candidate"].is_null());
+        let r = lookup_record(&agent, &p, |input| {
+            assert_eq!(input, "10.1000/a");
+            Ok((PaperMeta { authors: vec!["B. Writer".into()], abstract_text: "Summary".into(), ..paper("New", input) }, "DataCite"))
+        }).unwrap();
+        assert_eq!(r["source"], "DataCite");
+        assert_eq!(r["matched_by"], json!(["doi"]));
+        assert_eq!(r["candidate"]["abstract"], "Summary");
+        assert_eq!(r["differences"]["title"], json!({"library": "Old", "candidate": "New"}));
+        assert_eq!(r["differences"]["authors"]["candidate"], json!(["B. Writer"]));
+        assert!(r["differences"].get("doi").is_none());
+        let r = lookup_record(&agent, &pre, |input| {
+            assert_eq!(input, "10.48550/arXiv.2101.00001");
+            Err(CoreError::Network("offline".into()))
+        }).unwrap();
+        assert_eq!(r["matched_by"], json!(["arxiv"]));
+        assert_eq!(r["candidate"], json!({"doi": "10.48550/arXiv.2101.00001"}));
+        assert!(r["differences"].get("title").is_none());
+        assert_eq!(agent.paper(p.id).unwrap().meta, p.meta);
+        assert!(!mac.has_agent_changes());
     }
 
     /// update_paper for a large cleanup (issue #4): the ids it couldn't set, unknown arguments an

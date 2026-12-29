@@ -151,6 +151,21 @@ mod fill_missing_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
+    fn a_request_waits_for_a_local_pdf_and_respects_a_later_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(dir.path().join("lib").display().to_string(), dir.path().join("cache").display().to_string(), "test".into()).unwrap();
+        let p = lib.add_protected_paper(PaperMeta { title: "Offline".into(), ..Default::default() }, None, None, None, false, true).unwrap();
+        lib.set_remote_files(vec![format!("papers/{}/paper.pdf", p.id)]);
+        let token = lib.request_reading_view_remake(p.id.clone(), String::new()).unwrap();
+        assert!(lib.make_requested_reading_view(p.id.clone(), token.clone()).is_err());
+        assert_eq!(lib.pending_reading_view_remakes()[&p.id], token);
+        lib.set_keep_from_ai(p.id.clone(), true).unwrap();
+        assert!(lib.pending_reading_view_remakes().is_empty());
+        assert!(lib.save_requested_reading_view(p.id.clone(), token, b"book".to_vec(), "words".into()).is_err());
+        assert!(!lib.paper(p.id).unwrap().has_epub);
+    }
+
+    #[test]
     fn a_remade_reading_view_fills_only_missing_details() {
         let got = PaperMeta { authors: vec!["Ada Lovelace".into()], date: "2026-12-01".into(), abstract_text: "A.".into(), ..Default::default() };
         let mut m = PaperMeta { date: "2026".into(), ..Default::default() };
@@ -571,15 +586,40 @@ impl Library {
     /// converter on the PDF, else the PMCID / DOI, else an open-access PDF. For a paper added
     /// without online lookups: from its own PDF only, offline.
     pub fn make_reading_view(&self, id: String, progress: Option<Arc<dyn ProgressListener>>) -> Result<()> {
+        let (epub, text, report) = self.convert_reading_view(id.clone(), progress)?;
+        self.attach_file(id.clone(), FileKind::Epub, epub)?;
+        self.attach_file(id.clone(), FileKind::Fulltext, text.into_bytes())?;
+        // details the paper lacks (a PDF added before the converter could read its byline): filled
+        // from the new conversion, never replacing what the paper has
+        if let Some(p) = self.paper(id.clone()).filter(|p| !p.no_lookups) {
+            let got = meta_from(&report);
+            let mut m = p.meta.clone();
+            if fill_missing(&mut m, &got) {
+                self.update_meta(id, m)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Library {
+    /// Windows and Linux use the Rust converter. A failed conversion leaves the request
+    /// for another device. An agent's request only replaces the view, never the metadata.
+    pub fn make_requested_reading_view(&self, id: String, request: String) -> Result<()> {
+        if self.pending_reading_view_remakes().get(&id) != Some(&request) || self.file_path(id.clone(), FileKind::Pdf).is_none() {
+            return Err(inv("No pending request with a PDF on this device."));
+        }
+        let (epub, text, _) = self.convert_reading_view(id.clone(), None)?;
+        self.save_requested_reading_view(id, request, epub, text)
+    }
+
+    fn convert_reading_view(&self, id: String, progress: Option<Arc<dyn ProgressListener>>) -> Result<Converted> {
         let say = Say(progress);
         let p = self.paper(id.clone()).ok_or(CoreError::NotFound(id.clone()))?;
         if p.no_lookups {
             // from its own PDF only, offline (no XML version looked for by its DOI)
             let pdf = self.file_path(id.clone(), FileKind::Pdf).ok_or_else(|| inv("This paper has no PDF on this device to make its reading view from."))?;
-            let (epub, text, _) = run(Conv::OfflinePdf(PathBuf::from(pdf)), &say).map_err(inv)?;
-            self.attach_file(id.clone(), FileKind::Epub, epub)?;
-            self.attach_file(id, FileKind::Fulltext, text.into_bytes())?;
-            return Ok(());
+            return run(Conv::OfflinePdf(PathBuf::from(pdf)), &say).map_err(inv);
         }
         let arxiv = if !p.meta.arxiv.is_empty() {
             p.meta.arxiv.clone()
@@ -636,24 +676,16 @@ impl Library {
                 }
             }
         }
-        let Some((epub, text, report)) = result else {
+        let Some(converted) = result else {
             errors.dedup();
             return Err(inv(if errors.is_empty() { "No open full text found for this paper.".to_string() } else { errors.join("\n") }));
         };
-        self.attach_file(id.clone(), FileKind::Epub, epub)?;
-        self.attach_file(id.clone(), FileKind::Fulltext, text.into_bytes())?;
-        // details the paper lacks (a PDF added before the converter could read its byline): filled
-        // from the new conversion, never replacing what the paper has
-        if let Some(p) = self.paper(id.clone()) {
-            let got = meta_from(&report);
-            let mut m = p.meta.clone();
-            if fill_missing(&mut m, &got) {
-                self.update_meta(id, m)?;
-            }
-        }
-        Ok(())
+        Ok(converted)
     }
+}
 
+#[uniffi::export]
+impl Library {
     /// Gives a paper its PDF (replacing any it had), then makes the reading view if it has none.
     /// Returns a note when the PDF went in but no reading view could be made.
     pub fn attach_pdf_file(&self, id: String, path: String, progress: Option<Arc<dyn ProgressListener>>) -> Result<Option<String>> {

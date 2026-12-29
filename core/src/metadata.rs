@@ -809,11 +809,16 @@ pub fn has_identifier(input: &str) -> bool {
 
 /// Looks up metadata for a DOI, PMID, PMCID, arXiv ID, or a link containing one of these.
 pub fn resolve(input: &str) -> Result<PaperMeta> {
+    resolve_with_source(input).map(|(m, _)| m)
+}
+
+/// Keep the provider that actually answered, including fallbacks and enrichment.
+pub fn resolve_with_source(input: &str) -> Result<(PaperMeta, &'static str)> {
     let s = input.trim();
     match identify(s) {
-        Some(Ident::Arxiv(a)) => arxiv(&a),
+        Some(Ident::Arxiv(a)) => arxiv_with_source(&a),
         Some(Ident::Pmcid(p)) => by_pubmed_id(&format!("PMCID:{p}"), &p),
-        Some(Ident::Ppr(p)) => europe_pmc(&format!("EXT_ID:{p} AND SRC:PPR")),
+        Some(Ident::Ppr(p)) => europe_pmc(&format!("EXT_ID:{p} AND SRC:PPR")).map(|m| (m, "Europe PMC")),
         Some(Ident::Doi(d)) => by_doi(&d),
         Some(Ident::Pii(p)) => by_doi(&crossref_pii(&p)?),
         Some(Ident::Pmid(p)) => by_pubmed_id(&format!("EXT_ID:{p} AND SRC:MED"), &p),
@@ -824,17 +829,17 @@ pub fn resolve(input: &str) -> Result<PaperMeta> {
 /// A DOI's details: Crossref's (Europe PMC, asked at the same time, adds the PubMed ids and an
 /// abstract: Crossref rarely has them for biomedical papers; it isn't waited for long), else
 /// DataCite's (Zenodo, figshare, Dryad, many repositories), else Europe PMC's.
-fn by_doi(d: &str) -> Result<PaperMeta> {
+fn by_doi(d: &str) -> Result<(PaperMeta, &'static str)> {
     let q = format!("DOI:\"{d}\"");
     let epmc = answer_later(move || europe_pmc_within(&q, Some(LOOKUP_LIMIT)));
     let crossref = crossref(d);
     let mut m = match crossref {
         Ok(m) => m,
         Err(CoreError::NotFound(_)) => match datacite(d) {
-            Ok(m) => return Ok(m),
+            Ok(m) => return Ok((m, "DataCite")),
             Err(e) => {
                 return match epmc.recv_timeout(LOOKUP_LIMIT) {
-                    Ok(Ok(m)) => Ok(m),
+                    Ok(Ok(m)) => Ok((m, "Europe PMC")),
                     _ => Err(match e {
                         CoreError::NotFound(_) => CoreError::NotFound(format!("No record of the DOI {d} at Crossref or DataCite: check that it is typed right.")),
                         e => e,
@@ -846,19 +851,20 @@ fn by_doi(d: &str) -> Result<PaperMeta> {
             // Crossref unreachable: bioRxiv / medRxiv know their preprints, Europe PMC may know the paper
             if is_biorxiv_doi(d) {
                 if let Ok(m) = biorxiv(d) {
-                    return Ok(m);
+                    return Ok((m, "bioRxiv/medRxiv"));
                 }
             }
             return match epmc.recv_timeout(LOOKUP_LIMIT) {
-                Ok(Ok(m)) => Ok(m),
+                Ok(Ok(m)) => Ok((m, "Europe PMC")),
                 _ => Err(e),
             };
         }
     };
     if let Ok(Ok(e)) = epmc.recv_timeout(GRACE) {
         fill(&mut m, e);
+        return Ok((m, "Crossref + Europe PMC"));
     }
-    Ok(m)
+    Ok((m, "Crossref"))
 }
 
 /// A bioRxiv / medRxiv DOI: 10.1101/ with a date-numbered or (before December 2019) six-digit
@@ -925,10 +931,10 @@ pub(crate) fn biorxiv_item(j: &Value) -> Option<PaperMeta> {
 
 /// A PubMed ID's or PMCID's details: Europe PMC's, else (it has minutes when it answers in 15 s
 /// or not at all) NCBI's: the DOI from PubMed or PMC, and Crossref's details for it.
-fn by_pubmed_id(query: &str, id: &str) -> Result<PaperMeta> {
+fn by_pubmed_id(query: &str, id: &str) -> Result<(PaperMeta, &'static str)> {
     let epmc = europe_pmc_within(query, Some(LOOKUP_LIMIT));
     let e = match epmc {
-        Ok(m) => return Ok(m),
+        Ok(m) => return Ok((m, "Europe PMC")),
         Err(e) => e,
     };
     match ncbi(id) {
@@ -956,7 +962,7 @@ fn crossref_pii(pii: &str) -> Result<String> {
 
 /// NCBI's record of a PubMed ID or PMCID: Crossref's details by the DOI PubMed or PMC gives (with
 /// the PubMed ids), else PubMed's own summary. None: NCBI doesn't know it.
-fn ncbi(id: &str) -> Result<Option<PaperMeta>> {
+fn ncbi(id: &str) -> Result<Option<(PaperMeta, &'static str)>> {
     let pmid = if id.to_uppercase().starts_with("PMC") {
         let j = get_json_within(&format!("https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/?ids={id}&format=json&tool=lunta"), Some(LOOKUP_LIMIT))?;
         let r = &j["records"][0];
@@ -965,7 +971,7 @@ fn ncbi(id: &str) -> Result<Option<PaperMeta>> {
             if let Ok(mut m) = crossref(&doi) {
                 m.pmcid = id.to_uppercase();
                 m.pmid = s(&r["pmid"]);
-                return Ok(Some(m));
+                return Ok(Some((m, "NCBI + Crossref")));
             }
         }
         s(&r["pmid"])
@@ -982,10 +988,10 @@ fn ncbi(id: &str) -> Result<Option<PaperMeta>> {
         if let Ok(mut m) = crossref(&p.doi) {
             m.pmid = p.pmid.clone();
             fill(&mut m, p);
-            return Ok(Some(m));
+            return Ok(Some((m, "NCBI + Crossref")));
         }
     }
-    Ok(Some(p))
+    Ok(Some((p, "PubMed")))
 }
 
 /// A PubMed esummary record as details.
@@ -1182,8 +1188,12 @@ pub(crate) fn strip_tags(x: &str) -> String {
     Regex::new(r" ([.,;:?!)\]])").unwrap().replace_all(&t, "$1").replace("( ", "(").replace("[ ", "[")
 }
 
+fn crossref_url(doi: &str) -> String {
+    format!("https://api.crossref.org/works/{}", enc(doi))
+}
+
 pub fn crossref(doi: &str) -> Result<PaperMeta> {
-    let j = match get_json(&format!("https://api.crossref.org/works/{}", enc(doi))) {
+    let j = match get_json(&crossref_url(doi)) {
         Err(CoreError::Network(e)) if e.ends_with("HTTP 404") => return Err(CoreError::NotFound(format!("Crossref has no record for {doi}"))),
         r => r?,
     };
@@ -1340,6 +1350,10 @@ fn xml_field(block: &str, tag: &str) -> Vec<String> {
 }
 
 pub fn arxiv(id: &str) -> Result<PaperMeta> {
+    arxiv_with_source(id).map(|(m, _)| m)
+}
+
+fn arxiv_with_source(id: &str) -> Result<(PaperMeta, &'static str)> {
     let xml = match get_text_within(&format!("https://export.arxiv.org/api/query?id_list={}", enc(id)), Some(Duration::from_secs(12))) {
         Ok(x) => x,
         // arXiv's API has slow minutes: its DOI's DataCite record has the details too
@@ -1352,13 +1366,13 @@ pub fn arxiv(id: &str) -> Result<PaperMeta> {
                     m.doi = format!("10.48550/arXiv.{id}");
                     m.url = format!("https://arxiv.org/abs/{id}");
                     m.publisher.clear();
-                    Ok(m)
+                    Ok((m, "DataCite"))
                 }
                 Err(_) => Err(e),
             };
         }
     };
-    arxiv_entry(&xml, id).ok_or_else(|| CoreError::NotFound(format!("arXiv has no paper {id}")))
+    arxiv_entry(&xml, id).map(|m| (m, "arXiv")).ok_or_else(|| CoreError::NotFound(format!("arXiv has no paper {id}")))
 }
 
 /// The paper in an arXiv API answer. Its DOI is arXiv's: the journal's DOI the authors gave
@@ -2521,6 +2535,22 @@ pub fn citing_new(doi: &str, exclude_author: &str, since: &str, limit: u32) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crossref_record_requests_have_no_contact_email() {
+        assert_eq!(crossref_url("10.1000/example"), "https://api.crossref.org/works/10.1000/example");
+        assert!(!UA.contains('@') && !UA.contains("mailto"));
+        assert!(!crate::checks::net::USER_AGENT.contains('@'));
+        struct Search;
+        impl crate::checks::net::Net for Search {
+            fn get(&self, url: &str) -> Result<Option<String>> {
+                assert!(url.starts_with("https://api.crossref.org/works?query.bibliographic="));
+                assert!(!url.contains("mailto") && !url.contains('@') && !url.contains("%40"));
+                Ok(None)
+            }
+        }
+        assert!(crate::checks::refcheck::crossref_search(&Search, "A title Author 2020").unwrap().is_empty());
+    }
 
     #[test]
     fn author_names_match_across_spellings() {

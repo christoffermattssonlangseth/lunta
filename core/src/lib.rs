@@ -869,6 +869,53 @@ impl Library {
         self.op(OpKind::Tag { paper: id, tag, present })
     }
 
+    /// Ask an app to remake a reading view. Repeating a pending request leaves it alone.
+    pub fn request_reading_view_remake(&self, id: String, reason: String) -> Result<String> {
+        let mut g = self.inner.lock().unwrap();
+        let p = g.state.papers.get(&id).filter(|p| !p.keep_from_ai).ok_or_else(|| CoreError::NotFound(id.clone()))?;
+        if !g.store.has_file(&id, FileKind::Pdf) {
+            return Err(CoreError::Invalid("This paper has no PDF.".into()));
+        }
+        if let Some(request) = &p.reading_view_remake {
+            return Ok(request.clone());
+        }
+        let request = uuid::Uuid::new_v4().to_string();
+        g.write(OpKind::SetReadingViewRemake { paper: id, request: request.clone(), reason: Some(reason) })?;
+        Ok(request)
+    }
+
+    /// Paper id to request id, across the library regardless of the app's current filter.
+    pub fn pending_reading_view_remakes(&self) -> std::collections::HashMap<String, String> {
+        let g = self.inner.lock().unwrap();
+        g.state.papers.iter().filter(|(_, p)| !p.keep_from_ai)
+            .filter_map(|(id, p)| p.reading_view_remake.clone().map(|request| (id.clone(), request))).collect()
+    }
+
+    /// The app has converted the paper. Check again before replacing files in case
+    /// the request was cancelled or another device finished while it was working.
+    pub fn save_requested_reading_view(&self, id: String, request: String, epub: Vec<u8>, fulltext: String) -> Result<()> {
+        self.refresh()?;
+        let mut g = self.inner.lock().unwrap();
+        let pending = g.state.papers.get(&id).filter(|p| !p.keep_from_ai).and_then(|p| p.reading_view_remake.as_ref());
+        if pending != Some(&request) {
+            return Err(CoreError::Invalid("This reading view request is no longer pending.".into()));
+        }
+        if epub.is_empty() || !g.store.has_file(&id, FileKind::Pdf) {
+            return Err(CoreError::Invalid("Missing PDF or reading view.".into()));
+        }
+        g.store.write_file(&id, FileKind::Epub, &epub)?;
+        g.store.write_file(&id, FileKind::Fulltext, fulltext.as_bytes())?;
+        // Both caches normally detect a change by file size. The replacement can
+        // be exactly as long as the original.
+        let _ = std::fs::remove_dir_all(g.cache.join("epub").join(&id));
+        g.files.entry(id.clone()).or_default().1 = true;
+        let meta = g.state.papers[&id].meta.clone();
+        let notes = notes_text(&g.state, &id);
+        let sig = index::signature(&meta, &notes, fulltext.len() as u64);
+        g.index.upsert(&id, &meta, &notes, &fulltext, &sig)?;
+        g.write(OpKind::SetReadingViewRemake { paper: id, request, reason: None })
+    }
+
     pub fn collections(&self) -> Vec<PaperCollection> {
         let g = self.inner.lock().unwrap();
         let mut v: Vec<PaperCollection> = g
@@ -888,34 +935,25 @@ impl Library {
 
     pub fn create_collection(&self, name: String, parent: Option<String>) -> Result<PaperCollection> {
         let id = uuid::Uuid::new_v4().to_string();
-        self.op(OpKind::CollectionUpsert { id: id.clone(), name: name.clone(), parent: parent.clone() })?;
+        let mut g = self.inner.lock().unwrap();
+        g.state.check_parent(&id, parent.as_deref())?;
+        g.write(OpKind::CollectionUpsert { id: id.clone(), name: name.clone(), parent: parent.clone() })?;
         Ok(PaperCollection { id, name, parent, paper_count: 0 })
     }
 
     pub fn rename_collection(&self, id: String, name: String) -> Result<()> {
-        let parent = {
-            let g = self.inner.lock().unwrap();
-            g.state.collections.get(&id).ok_or(CoreError::NotFound(id.clone()))?.1.clone()
-        };
-        self.op(OpKind::CollectionUpsert { id, name, parent })
+        let mut g = self.inner.lock().unwrap();
+        let parent = g.state.collections.get(&id).ok_or(CoreError::NotFound(id.clone()))?.1.clone();
+        g.write(OpKind::CollectionUpsert { id, name, parent })
     }
 
     /// Moves a collection under another one (None = top level). Refuses to move it into itself
     /// or one of its own subcollections.
     pub fn move_collection(&self, id: String, parent: Option<String>) -> Result<()> {
-        let name = {
-            let g = self.inner.lock().unwrap();
-            let name = g.state.collections.get(&id).ok_or(CoreError::NotFound(id.clone()))?.0.clone();
-            let mut cur = parent.clone();
-            while let Some(c) = cur {
-                if c == id {
-                    return Err(CoreError::Invalid("a folder can't go inside itself".into()));
-                }
-                cur = g.state.collections.get(&c).and_then(|x| x.1.clone());
-            }
-            name
-        };
-        self.op(OpKind::CollectionUpsert { id, name, parent })
+        let mut g = self.inner.lock().unwrap();
+        let name = g.state.collections.get(&id).ok_or(CoreError::NotFound(id.clone()))?.0.clone();
+        g.state.check_parent(&id, parent.as_deref())?;
+        g.write(OpKind::CollectionUpsert { id, name, parent })
     }
 
     pub fn delete_collection(&self, id: String) -> Result<()> {

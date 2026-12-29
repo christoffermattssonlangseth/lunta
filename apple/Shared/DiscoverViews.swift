@@ -48,7 +48,7 @@ extension EnvironmentValues {
 
 /// A paper being added: what is being done for it now ("Finding the details…", "Finding the
 /// PDF…", "Making the reading view…"), or why its details couldn't be found, with Retry.
-/// Nothing once it is in.
+/// Also shows an agent's pending reading view request in the paper's details.
 struct AddingStatus: View {
     @EnvironmentObject var model: LibraryModel
     let paperID: String
@@ -69,6 +69,10 @@ struct AddingStatus: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("adding.progress")
+        }
+        if model.pendingRemakes[paperID] != nil {
+            Label("An agent asked for this reading view to be remade", systemImage: "wand.and.stars")
+                .font(.callout).foregroundStyle(.secondary)
         }
     }
 }
