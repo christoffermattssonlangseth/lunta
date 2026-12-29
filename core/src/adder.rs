@@ -136,6 +136,20 @@ pub(crate) fn fill_missing(m: &mut PaperMeta, got: &PaperMeta) -> bool {
 #[cfg(test)]
 mod fill_missing_tests {
     use super::*;
+
+    #[test]
+    fn a_web_page_protected_meanwhile_is_not_joined() {
+        let dir = std::env::temp_dir().join(format!("lunta-adder-{}", uuid::Uuid::new_v4()));
+        let lib = Library::open(dir.join("lib").to_string_lossy().into(), dir.join("cache").to_string_lossy().into(), "test".into()).unwrap();
+        let web = |title: &str, url: &str| PaperMeta { title: title.into(), url: url.into(), work_type: "webpage".into(), ..Default::default() };
+        let there = lib.add_paper(web("A post", "https://blog.example.org/post"), None, None, None).unwrap();
+        let adding = lib.add_paper(web("blog.example.org/p?id=1", "https://blog.example.org/p?id=1"), None, None, None).unwrap();
+        assert_eq!(lib.web_page_there(&adding, "https://blog.example.org/post").map(|p| p.id), Some(there.id.clone()));
+        lib.set_keep_from_ai(adding.id.clone(), true).unwrap();
+        let adding = lib.paper(adding.id.clone()).unwrap();
+        assert!(lib.web_page_there(&adding, "https://blog.example.org/post").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn a_remade_reading_view_fills_only_missing_details() {
         let got = PaperMeta { authors: vec!["Ada Lovelace".into()], date: "2026-12-01".into(), abstract_text: "A.".into(), ..Default::default() };
@@ -279,6 +293,16 @@ impl Library {
 }
 
 impl Library {
+    /// The paper in the library already with the address a web page being added (`old`) turned
+    /// out to have, to join it into. None when `old` was protected meanwhile (Keep Away from AI
+    /// turned on while the page was read): it would go for good with the join.
+    fn web_page_there(&self, old: &Paper, url: &str) -> Option<Paper> {
+        if old.keep_from_ai || old.no_lookups {
+            return None;
+        }
+        self.url_match(url, true).filter(|p| p.id != old.id)
+    }
+
     /// A web page put in by `start_add`: read, then its details and reading view from it.
     fn finish_web_add(&self, id: String, url: &str, find_pdf: bool, say: &Say) -> Result<AddOutcome> {
         let host = url.split('/').nth(2).unwrap_or(url).trim_start_matches("www.");
@@ -298,7 +322,7 @@ impl Library {
             return self.finish_paper_add(id, page.scholarly_id.clone(), find_pdf, say);
         }
         let old = self.paper(id.clone()).ok_or(CoreError::NotFound(id.clone()))?;
-        if let Some(there) = self.url_match(&page.url, true).filter(|p| p.id != id) {
+        if let Some(there) = self.web_page_there(&old, &page.url) {
             // in the library already by its address (redirected, or its canonical one)
             let now = self.join_into(&old, there.id, &PaperMeta::default())?;
             let paper = self.paper(now.clone()).ok_or(CoreError::NotFound(now))?;
