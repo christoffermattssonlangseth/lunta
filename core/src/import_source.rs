@@ -58,7 +58,8 @@ pub struct ImportSummary {
 }
 
 impl ImportSummary {
-    fn sentence(&self) -> String {
+    /// `unread`: entries in the export that couldn't be read.
+    fn sentence(&self, unread: u32) -> String {
         let n = self.pdfs + self.matched;
         let mut s = format!("Added {} {}", self.added, if self.added == 1 { "paper" } else { "papers" });
         if self.merged > 0 {
@@ -73,6 +74,9 @@ impl ImportSummary {
         }
         if self.missing_pdfs > 0 {
             s += &format!(" {} PDFs named in the export weren't found.", self.missing_pdfs);
+        }
+        if unread > 0 {
+            s += &format!(" {unread} {} in the file couldn't be read.", if unread == 1 { "entry" } else { "entries" });
         }
         s
     }
@@ -255,6 +259,12 @@ pub fn read_text(path: &Path) -> Result<String> {
 /// Reads an export and finds its PDFs, looking next to the export and in `source.root`. Blocks.
 #[uniffi::export]
 pub fn read_import_source(source: &ImportSource) -> Result<ExportRead> {
+    read_export(source).map(|(read, _)| read)
+}
+
+/// The export read (`read_import_source`), and how many of a BibTeX file's entries couldn't be
+/// read: its lines that start an entry (`@article{`) less the entries read.
+fn read_export(source: &ImportSource) -> Result<(ExportRead, u32)> {
     let export = PathBuf::from(&source.export);
     let mut roots: Vec<PathBuf> = export.parent().map(|d| vec![d.to_path_buf()]).unwrap_or_default();
     if let Some(r) = &source.root {
@@ -263,7 +273,7 @@ pub fn read_import_source(source: &ImportSource) -> Result<ExportRead> {
     let text = read_text(&export)?;
     let mut found = HashSet::new();
     let mut missing = 0;
-    let entries = import::parse_any(&text)
+    let entries: Vec<ImportEntry> = import::parse_any(&text)
         .into_iter()
         .map(|mut e| {
             let mut any = false;
@@ -287,7 +297,8 @@ pub fn read_import_source(source: &ImportSource) -> Result<ExportRead> {
         .collect();
     let mut found: Vec<String> = found.into_iter().collect();
     found.sort();
-    Ok(ExportRead { entries, found, missing })
+    let unread = if import::is_ris(&text) { 0 } else { import::bibtex_entry_lines(&text).saturating_sub(entries.len()) as u32 };
+    Ok((ExportRead { entries, found, missing }, unread))
 }
 
 fn canonical(p: &Path) -> String {
@@ -379,7 +390,7 @@ impl Library {
     fn import_library_inner(&self, source: &ImportSource, folder: Option<String>, progress: &Option<Arc<dyn ImportProgress>>) -> Result<ImportSummary> {
         let name = file_name(Path::new(&source.export));
         say(progress, format!("Importing {name}…"), 0, 0);
-        let read = read_import_source(source)?;
+        let (read, unread) = read_export(source)?;
         let total = read.entries.len();
         let mut sum = ImportSummary { missing_pdfs: read.missing, ..Default::default() };
         let mut seen = HashSet::new();
@@ -413,7 +424,7 @@ impl Library {
         if let Some(root) = &source.root {
             sum.matched = self.match_pdf_folder(root.clone(), read.found.clone(), progress.clone())?.by_doi_and_title();
         }
-        sum.text = sum.sentence();
+        sum.text = sum.sentence(unread);
         Ok(sum)
     }
 }
@@ -427,6 +438,24 @@ impl PdfMatchReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_summary_says_when_entries_could_not_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let bib = dir.path().join("x.bib");
+        // `b` is inside a value of `a` (a line starting "@misc{"): two entry lines, one entry read
+        std::fs::write(&bib, "@misc{a, title = {A}, note = {see\n@misc{b, title = {B}}\n}}\n").unwrap();
+        let src = ImportSource { export: bib.to_string_lossy().to_string(), root: None, temporary: None, suggested_folder: String::new() };
+        let (read, unread) = read_export(&src).unwrap();
+        assert_eq!((read.entries.len(), unread), (1, 1));
+        let sum = ImportSummary { added: 1, ..Default::default() };
+        assert_eq!(sum.sentence(unread), "Added 1 paper, 0 PDFs. 1 entry in the file couldn't be read.");
+        assert_eq!(sum.sentence(0), "Added 1 paper, 0 PDFs.");
+        // the issue's example: all three read, nothing said
+        std::fs::write(&bib, "@article{a, title = {First}, abstract = {A set \\{x, y}}\n\n@article{b, title = {Second}}\n\n@article{c, title = {Third}}\n").unwrap();
+        let (read, unread) = read_export(&src).unwrap();
+        assert_eq!((read.entries.len(), unread), (3, 0));
+    }
 
     const BIB: &str = r#"
 @article{a,
