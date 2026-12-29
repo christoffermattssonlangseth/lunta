@@ -1376,7 +1376,7 @@ final class LibraryModel: ObservableObject {
         let read = try await Task.detached { try ImportSource.read(file, roots: roots) }.value
         let (entries, found, missing) = (read.entries, read.found, read.missing)
         // in batches, so the status shows how far it has got and the library fills in as it goes
-        var summary = ImportSummary(missingPDFs: missing)
+        var summary = ImportSummary(missingPDFs: missing, unread: read.unread)
         var ids: [String] = []
         let step = 20
         for start in stride(from: 0, to: entries.count, by: step) {

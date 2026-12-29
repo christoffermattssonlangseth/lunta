@@ -107,8 +107,9 @@ struct ImportSource: Sendable {
 
     /// Reads an export and finds its PDFs on this device (downloading them from iCloud Drive if needed);
     /// the entries' PDF paths become the files found. `found`: their resolved paths; `missing`: entries
-    /// whose PDFs weren't found. Blocks: off the main thread.
-    static func read(_ file: URL, roots: [URL]) throws -> (entries: [ImportEntry], found: Set<String>, missing: Int) {
+    /// whose PDFs weren't found; `unread`: a BibTeX file's entries that couldn't be read (its lines
+    /// that start an entry, `@article{`, less the entries read). Blocks: off the main thread.
+    static func read(_ file: URL, roots: [URL]) throws -> (entries: [ImportEntry], found: Set<String>, missing: Int, unread: Int) {
         let text = try readText(file)
         var found = Set<String>()
         var missing = 0
@@ -125,7 +126,19 @@ struct ImportSource: Sendable {
             if !e.files.isEmpty && !any { missing += 1 }
             return e
         }
-        return (entries, found, missing)
+        return (entries, found, missing, max(0, bibtexEntryLines(text) - entries.count))
+    }
+
+    /// How many entries a BibTeX file has by its lines that start one (`@article{`, not @string,
+    /// @comment or @preamble), as the core's `bibtex_entry_lines` counts them; 0 for RIS.
+    static func bibtexEntryLines(_ text: String) -> Int {
+        let t = text.drop(while: { $0 == "\u{feff}" || $0.isWhitespace })
+        if t.hasPrefix("TY  -") || t.contains("\nTY  -") { return 0 }
+        guard let re = try? NSRegularExpression(pattern: "^[ \\t]*@([A-Za-z]+)[ \\t]*[{(]", options: [.anchorsMatchLines]) else { return 0 }
+        let ns = text as NSString
+        return re.matches(in: text, range: NSRange(location: 0, length: ns.length)).filter {
+            !["comment", "preamble", "string"].contains(ns.substring(with: $0.range(at: 1)).lowercased())
+        }.count
     }
 
     /// The export's text: UTF-8, else Latin-1 (older EndNote and RIS files).
@@ -160,6 +173,8 @@ struct ImportSummary: Sendable {
     var matched = 0
     /// Papers whose export names a PDF that wasn't found.
     var missingPDFs = 0
+    /// Entries in a BibTeX export that couldn't be read.
+    var unread = 0
     var folder: String?
 
     var text: String {
@@ -169,6 +184,7 @@ struct ImportSummary: Sendable {
         if let folder, !folder.isEmpty { s += " In the folder “\(folder)”." }
         if skipped > 0 { s += " \(skipped) without a title or DOI left out." }
         if missingPDFs > 0 { s += " \(missingPDFs) PDFs named in the export weren't found." }
+        if unread > 0 { s += " \(unread) \(unread == 1 ? "entry" : "entries") in the file couldn't be read." }
         return s
     }
 }
