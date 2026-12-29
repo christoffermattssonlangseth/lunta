@@ -202,6 +202,8 @@ private fun EpubReader(model: AppModel, paper: Paper) {
     }
     // the page's figures came after its highlights were drawn: their cards' badges now
     LaunchedEffect(figures.size, restored) { if (figures.isNotEmpty() && restored) refreshHighlights() }
+    // a deleted or changed highlight put back by Undo (AppModel.undoAnnotations)
+    LaunchedEffect(model.annotationsRestored) { if (model.annotationsRestored > 0 && restored) refreshHighlights() }
     // Highlight Sentence while listening to this paper: the new highlight shows
     LaunchedEffect(Narrator.highlightsMade) {
         if (Narrator.highlightsMade > 0 && Narrator.paperId == id && restored) refreshHighlights()
@@ -826,33 +828,45 @@ private fun EpubReader(model: AppModel, paper: Paper) {
         val file = p?.let { figures.getOrNull(it.first)?.images?.getOrNull(it.second) }?.let { imageFile(it) }
             ?: lib.figureMarkImage(a.paperId, a.id)?.let { File(it) }
         MarkDialog(a, file, { editing = null }, onDelete = {
-            scope.launch { withContext(Dispatchers.IO) { lib.deleteAnnotation(a.paperId, a.id) }; editing = null; model.reload(); refreshHighlights() }
+            scope.launch {
+                withContext(Dispatchers.IO) { lib.deleteAnnotation(a.paperId, a.id) }; editing = null; model.reload(); refreshHighlights()
+                model.undoAnnotations("Mark deleted", listOf(a))
+            }
         }, onSave = { color, note, ellipse ->
             scope.launch {
-                withContext(Dispatchers.IO) {
+                val saved = withContext(Dispatchers.IO) {
                     val r = figureRegion(a)
                     val b = a.copy(color = color, note = note.trim())
                     lib.saveAnnotation(if (r != null) setFigureRegion(b, r.copy(shape = if (ellipse) "ellipse" else "rect")) else b)
                 }
                 editing = null; model.reload(); refreshHighlights()
+                if (saved.color != a.color || saved.note != a.note || saved.location != a.location) model.undoAnnotations("Mark changed", listOf(a))
             }
         })
     }
     // an explanation: read-only (its colour is the model that wrote it; the highlight editor would overwrite it)
     editing?.takeIf { it.isExplanation() }?.let { a ->
         ExplanationDialog(a, { editing = null }, onRemove = {
-            scope.launch { withContext(Dispatchers.IO) { lib.deleteAnnotation(a.paperId, a.id) }; editing = null; model.reload(); refreshHighlights() }
+            scope.launch {
+                withContext(Dispatchers.IO) { lib.deleteAnnotation(a.paperId, a.id) }; editing = null; model.reload(); refreshHighlights()
+                model.undoAnnotations("Explanation removed", listOf(a))
+            }
         })
     }
     editing?.takeIf { !it.isFigureMark() && !it.isExplanation() }?.let { a ->
         AnnotationDialog(a, ctx, { editing = null }, onDelete = {
-            scope.launch { withContext(Dispatchers.IO) { lib.deleteAnnotation(a.paperId, a.id) }; editing = null; model.reload(); refreshHighlights() }
+            scope.launch {
+                withContext(Dispatchers.IO) { lib.deleteAnnotation(a.paperId, a.id) }; editing = null; model.reload(); refreshHighlights()
+                model.undoAnnotations(if (a.note.isBlank()) "Highlight deleted" else "Note deleted", listOf(a))
+            }
         }, onSave = { color, note ->
             scope.launch {
                 withContext(Dispatchers.IO) {
                     lib.saveAnnotation(a.copy(color = color, note = note.trim(), kind = if (note.isBlank()) AnnotationKind.HIGHLIGHT else AnnotationKind.NOTE))
                 }
                 editing = null; model.reload(); refreshHighlights()
+                // a colour or note changed: Undo puts the highlight back as it was
+                if (color != a.color || note.trim() != a.note) model.undoAnnotations(if (note.trim() != a.note) "Note changed" else "Color changed", listOf(a))
             }
         }, onCopyCited = {
             // the link opens the paper at this highlight on the Mac

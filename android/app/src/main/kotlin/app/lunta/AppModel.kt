@@ -5,6 +5,10 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -20,12 +24,14 @@ import app.lunta.data.SmartFolder
 import app.lunta.update.Updater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.lunta_core.*
+import uniffi.lunta_core.Annotation
 import java.io.File
 import java.io.InputStream
 
@@ -121,6 +127,30 @@ class AppModel(val app: Application) {
     var status by mutableStateOf<String?>(null)
     var error by mutableStateOf<String?>(null)
     var info by mutableStateOf<String?>(null)
+
+    /** "Highlight deleted · Undo", "Moved to Recently Deleted · Undo" (the host is in LuntaRoot). */
+    val snackbar = SnackbarHostState()
+    private var undoJob: Job? = null
+    /** Counts annotations put back by an Undo: the reader shows its highlights again when it changes. */
+    var annotationsRestored by mutableIntStateOf(0)
+        private set
+
+    /** Shows [message] with Undo; tapping it runs [undo] (on IO), then reloads. A newer one replaces it. */
+    fun offerUndo(message: String, undo: (Library) -> Unit) {
+        val lib = library ?: return
+        undoJob?.cancel()
+        undoJob = scope.launch {
+            val r = snackbar.showSnackbar(message, "Undo", withDismissAction = true, duration = SnackbarDuration.Long)
+            if (r != SnackbarResult.ActionPerformed || library !== lib) return@launch
+            try { withContext(Dispatchers.IO) { undo(lib) }; reload() } catch (e: Exception) { error = "Couldn't undo: ${e.message ?: e}" }
+        }
+    }
+
+    /** Deleted (or changed) highlights and notes back as they were: saved again with the same id. */
+    fun undoAnnotations(message: String, before: List<Annotation>) = offerUndo(message) { lib ->
+        for (a in before) lib.saveAnnotation(a)
+        scope.launch { annotationsRestored++ }
+    }
 
     val stack = mutableStateListOf<Screen>(Screen.Home)
     val screen: Screen get() = stack.last()
@@ -304,6 +334,7 @@ class AppModel(val app: Application) {
             val redirect = "${BuildConfig.REDIRECT_SCHEME}:/oauth2redirect"
             val req = auth.beginSignIn(redirect)
             settings.pendingPick = false
+            settings.pendingMove = false
             settings.pendingVerifier = req.verifier
             settings.pendingState = req.state
             settings.pendingRedirect = redirect
@@ -341,6 +372,8 @@ class AppModel(val app: Application) {
                 status = "Signing in to Google…"
                 val picking = settings.pendingPick
                 settings.pendingPick = false
+                val moving = settings.pendingMove && mode == LibraryMode.Local
+                settings.pendingMove = false
                 val noFolder = withContext(Dispatchers.IO) {
                     val auth = driveAuth ?: makeAuth().also { driveAuth = it }
                     val code = auth.codeFromRedirect(redirectUrl, settings.pendingState)
@@ -354,6 +387,8 @@ class AppModel(val app: Application) {
                     folder.size != 2
                 }
                 if (noFolder) info = "No folder was chosen, so Lunta keeps using the folder “${settings.driveFolder}”."
+                // Move to Google Drive…: signed in for it, so the move goes on (the library here stays open meanwhile)
+                if (moving) { status = null; runMove(driveAuth!!); return@launch }
 
                 settings.mode = LibraryMode.Drive
                 mode = LibraryMode.Drive
@@ -367,6 +402,181 @@ class AppModel(val app: Application) {
             } catch (e: Exception) {
                 status = null
                 error = e.message ?: "Sign-in failed"
+            }
+        }
+    }
+
+    // ---- Move to Google Drive… (a library on this phone; LibraryMove.kt) ----
+
+    /** Settings asks first (MoveToDriveDialogs): the library's size, and whether Google sign-in comes first. */
+    var moveAsk by mutableStateOf<Pair<Long, Boolean>?>(null)
+    /** The move going on: what it is doing ("Copying your library… 12 of 340"). */
+    var moveProgress by mutableStateOf<String?>(null)
+        private set
+    /** Google Drive already has a library, so nothing was moved: open it instead? (its papers, or null) */
+    var moveFoundLibrary by mutableStateOf<Int?>(null)
+    var moveFoundOnPhone by mutableStateOf(false)
+
+    private val driveRoot get() = rootDir(LibraryMode.Drive)
+    private val driveState get() = File(app.filesDir, "sync-state-${LibraryMode.Drive.name}.json")
+
+    /** Only a library on this phone moves (not one synced with a test folder), and not while one is moving. */
+    val canMoveToDrive: Boolean get() = mode == LibraryMode.Local && librarySync == null && moveProgress == null
+
+    /** Settings › Move to Google Drive…: asks first (the size, the sign-in), or says this phone has a Drive library already. */
+    fun askMoveToDrive() {
+        if (!canMoveToDrive) return
+        if (LibraryMove.hasLibrary(driveRoot)) { moveFoundOnPhone = true; moveFoundLibrary = null; return }
+        scope.launch {
+            val (size, signedIn) = withContext(Dispatchers.IO) {
+                LibraryMove.size(rootDir(LibraryMode.Local)) to runCatching { makeAuth().isConnected() }.getOrDefault(false)
+            }
+            moveAsk = size to signedIn
+        }
+    }
+
+    /** "Sign In and Move" / "Move": signs in to Google first if needed (the move goes on in finishGoogleSignIn). */
+    fun moveToDrive(context: Context) {
+        moveAsk = null
+        if (!canMoveToDrive) return
+        if (clientIdMissing) { beginGoogleSignIn(context); return }
+        scope.launch {
+            val auth = withContext(Dispatchers.IO) { (driveAuth ?: makeAuth()).also { driveAuth = it } }
+            if (withContext(Dispatchers.IO) { auth.isConnected() }) runMove(auth)
+            else { beginGoogleSignIn(context); settings.pendingMove = true }
+        }
+    }
+
+    /**
+     * The move. Nothing in the library on this phone is changed at any step, and Lunta goes on using
+     * it until the copy has been checked:
+     * 1. a look at Google Drive: its library (if any) synced into the empty Drive library folder here,
+     *    only the change logs (papers' files stay in Drive). If that brings a library, nothing is
+     *    moved (moveFoundLibrary: open it instead?).
+     * 2. the library's files copied into that folder, room for them checked first;
+     * 3. the copy checked: every file there with its size, and the copy opened as a library with the
+     *    same papers, highlights and Recently Deleted as the one on this phone; if not, what was
+     *    copied is removed again and nothing is moved;
+     * 4. only then: the Google Drive library opened, and its first sync uploads it.
+     */
+    private suspend fun runMove(auth: DriveAuth) {
+        // back from Google's sign-in in an app Android had closed meanwhile: the library here opens first
+        if (library == null && mode == LibraryMode.Local) runCatching { ensureOpen() }
+        if (!canMoveToDrive) return
+        val local = library ?: run { error = "The library isn't open yet, so nothing was moved. Try again."; return }
+        val src = rootDir(LibraryMode.Local)
+        val dst = driveRoot
+        moveProgress = LibraryMove.LOOKING
+        var copied: List<String> = emptyList()
+        try {
+            val found = withContext(Dispatchers.IO) {
+                if (LibraryMove.hasLibrary(dst)) return@withContext -1
+                dst.mkdirs()
+                // sync bookkeeping without the library it was for (its folder emptied): set aside, so this
+                // phone looks at Drive as a new device would, and can't take the missing files for deletions
+                if (driveState.exists()) driveState.renameTo(File(app.filesDir, "${driveState.name}.before-move-${System.currentTimeMillis()}"))
+                val r = LibrarySync.googleDrive(
+                    dst.absolutePath, settings.deviceId, driveState.absolutePath, auth,
+                    settings.driveFolder, settings.driveFolderId.ifBlank { null }, true,
+                    object : ProgressListener { override fun onProgress(message: String) { scope.launch { moveProgress = message } } },
+                ).use { look ->
+                    try { look.syncNow() } catch (e: Exception) { throw MoveRefused(LibraryMove.syncFailed(e.message ?: e.toString())) }
+                }
+                r.errors.firstOrNull()?.let { throw MoveRefused(LibraryMove.syncFailed(it)) }
+                if (LibraryMove.hasLibrary(dst)) {
+                    return@withContext runCatching {
+                        val cache = File(app.cacheDir, "lunta-move-look").also { it.mkdirs() }
+                        Library.open(dst.absolutePath, cache.absolutePath, settings.deviceId)
+                            .use { it.papers(PaperFilter(null, null, false, false), SortKey.ADDED).size }
+                            .also { cache.deleteRecursively() }
+                    }.getOrDefault(0)
+                }
+                null
+            }
+            if (found != null) {
+                moveProgress = null
+                moveFoundOnPhone = found < 0
+                moveFoundLibrary = found.takeIf { it >= 0 }
+                return
+            }
+
+            val papers = withContext(Dispatchers.IO) {
+                val need = LibraryMove.size(src)
+                val free = dst.usableSpace
+                if (need + 50_000_000 > free) throw MoveRefused(LibraryMove.noSpace(need, free))
+                val res = LibraryMove.copy(src, dst) { i, n -> if (i % 10 == 0 || i == n) scope.launch { moveProgress = LibraryMove.copying(i, n) } }
+                copied = res.copied
+                if (res.failed.isNotEmpty()) throw MoveRefused(LibraryMove.copyFailed(res.failed))
+                scope.launch { moveProgress = LibraryMove.CHECKING }
+                val problems = LibraryMove.verify(src, dst, res.kept).toMutableList()
+                // the copy read as a library: the same papers, highlights and Recently Deleted
+                val filter = PaperFilter(null, null, false, false)
+                val mine = local.papers(filter, SortKey.ADDED)
+                val cache = File(app.cacheDir, "lunta-move-check").also { it.deleteRecursively(); it.mkdirs() }
+                if (problems.isEmpty()) Library.open(dst.absolutePath, cache.absolutePath, settings.deviceId).use { copy ->
+                    val theirs = copy.papers(filter, SortKey.ADDED)
+                    if (theirs.map { it.id }.toSet() != mine.map { it.id }.toSet()) problems += "${theirs.size} papers, not ${mine.size}"
+                    val hl = { ps: List<Paper> -> ps.sumOf { it.annotationCount.toLong() } }
+                    if (hl(theirs) != hl(mine)) problems += "${hl(theirs)} highlights and notes, not ${hl(mine)}"
+                    if (copy.trashedPapers().size != local.trashedPapers().size) problems += "Recently Deleted differs"
+                }
+                cache.deleteRecursively()
+                if (problems.isNotEmpty()) throw MoveRefused(LibraryMove.checkFailed(problems))
+                mine.size
+            }
+
+            // 4. switch: the library on this phone is left where it was (filesDir/library-local); the
+            // copy is the Google Drive library from here on, so a failure now doesn't remove it
+            copied = emptyList()
+            moveProgress = LibraryMove.OPENING
+            settings.testRemoteDir = ""
+            settings.mode = LibraryMode.Drive
+            mode = LibraryMode.Drive
+            opened = false
+            try {
+                withContext(Dispatchers.IO) { openBlocking(LibraryMode.Drive) }
+            } catch (e: Exception) {
+                // back to the library on this phone (still open, unchanged); the copy stays, so Move to
+                // Google Drive… offers to open it next time
+                settings.mode = LibraryMode.Local
+                mode = LibraryMode.Local
+                opened = true
+                throw MoveRefused("The library was copied to Google Drive’s folder on this phone, but couldn’t be opened there (${e.message ?: e}), so Lunta goes on using the library on this phone, unchanged.")
+            }
+            opened = true
+            reload()
+            resetTo(Screen.Home)
+            SyncWorker.schedule(app, settings.syncMinutes, true)
+            moveProgress = null
+            info = LibraryMove.done(papers)
+            syncNow()
+        } catch (e: Exception) {
+            // nothing moved: what this move copied into the Drive folder is removed again, the library here is as it was
+            withContext(Dispatchers.IO) { if (copied.isNotEmpty()) LibraryMove.undo(dst, copied) }
+            moveProgress = null
+            error = if (e is MoveRefused) e.message else "Nothing was moved: ${e.message ?: e}. Your library stays on this phone, as it was."
+        }
+    }
+
+    private class MoveRefused(message: String) : Exception(message)
+
+    /** Google Drive has a library already: open it instead (the library on this phone stays, unchanged). */
+    fun openFoundDriveLibrary() {
+        moveFoundLibrary = null; moveFoundOnPhone = false
+        scope.launch {
+            try {
+                settings.testRemoteDir = ""
+                settings.mode = LibraryMode.Drive
+                mode = LibraryMode.Drive
+                opened = false
+                withContext(Dispatchers.IO) { openBlocking(LibraryMode.Drive) }
+                opened = true
+                reload()
+                resetTo(Screen.Home)
+                SyncWorker.schedule(app, settings.syncMinutes, librarySync != null)
+                syncNow()
+            } catch (e: Exception) {
+                error = "Couldn't open the library: ${e.message}"
             }
         }
     }
@@ -511,7 +721,24 @@ class AppModel(val app: Application) {
     fun renameFolder(id: String, name: String) = launchLib { withContext(Dispatchers.IO) { it.renameCollection(id, name.trim()) } }
     fun deleteFolder(id: String) = launchLib { withContext(Dispatchers.IO) { it.deleteCollection(id) } }
     /** To Recently Deleted (on every device), its files kept until it is deleted for good. */
-    fun deletePaper(id: String) = launchLib { withContext(Dispatchers.IO) { it.deletePaper(id) } }
+    fun deletePaper(id: String) = launchLib {
+        withContext(Dispatchers.IO) { it.deletePaper(id) }
+        offerUndo("Moved to Recently Deleted") { lib -> lib.restorePaper(id) }
+    }
+    /**
+     * Edit Details: the paper's details saved through the core (on every device), with Undo. The
+     * title can't be empty (the editor says so). A paper kept away from AI, or without online
+     * lookups, is edited the same way.
+     */
+    fun updateDetails(id: String, meta: PaperMeta) {
+        val before = paper(id)?.meta ?: return
+        if (meta.title.isBlank()) { error = DetailsEdit.NEEDS_TITLE; return }
+        if (meta == before) return
+        launchLib("Couldn't save the details") {
+            withContext(Dispatchers.IO) { it.updateMeta(id, meta) }
+            offerUndo("Details saved") { lib -> lib.updateMeta(id, before) }
+        }
+    }
     /** Back from Recently Deleted, as they were. */
     fun putBack(ids: List<String>) = launchLib("Couldn't put it back") { lib -> withContext(Dispatchers.IO) { for (id in ids) lib.restorePaper(id) } }
     /** Deleted for good, their files too, on every device (Recently Deleted's Delete now; asked first). */
