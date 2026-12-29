@@ -749,6 +749,9 @@ struct PaperDetail: View {
                 AddingStatus(paperID: paper.id)
                 actions
                 if let note { Text(note).font(.callout).foregroundStyle(.secondary) }
+                else if !paper.hasEpub, ConversionGuard.shared.stoppedApp(paper.id) {
+                    Text(ConversionGuard.stoppedNote).font(.callout).foregroundStyle(.secondary)
+                }
                 FreeToReadNote(paper: paper)
                 LibraryAccessRow(paper: paper)   // LibraryAccessViews.swift
                 if !paper.meta.abstractText.isEmpty {
