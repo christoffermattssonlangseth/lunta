@@ -77,7 +77,6 @@ struct CitationMapSheet: View {
     @State private var selected: String?
     @State private var hovered: String?
     @State private var exploring: String?
-    @State private var rebuilding = false
     @State private var exploreFailed: [String: String] = [:]
     @State private var adding: Set<String> = []
     @State private var drawn = Drawn()
@@ -125,7 +124,7 @@ struct CitationMapSheet: View {
                 }
                 ToolbarItem(placement: .automatic) {
                     Button { Task { await lookUp(refresh: true) } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-                        .disabled(looking || exploring != nil || rebuilding)
+                        .disabled(looking || exploring != nil)
                         .help("Ask OpenAlex again (the map starts again from this paper)")
                 }
             }
@@ -616,7 +615,7 @@ struct CitationMapSheet: View {
                 } else {
                     Button { explore(n.key) } label: { Label("Explore Connections", systemImage: "point.3.connected.trianglepath.dotted") }
                         .modifier(MapButton(compact: compact, prominent: false))
-                        .disabled(exploring != nil || rebuilding)
+                        .disabled(exploring != nil)
                         .help("Add its references and the works citing it to the map")
                 }
             }
@@ -703,7 +702,7 @@ struct CitationMapSheet: View {
 
     /// Adds the paper's connections to the map; the selection stays, an error is shown in the panel.
     private func explore(_ key: String) {
-        guard exploring == nil, !rebuilding, let m = map else { return }
+        guard exploring == nil, let m = map else { return }
         exploring = key
         exploreFailed[key] = nil
         let lib = model.lib
@@ -735,43 +734,12 @@ struct CitationMapSheet: View {
         Task {
             if let id = await model.addDiscovered(n.hit), var m = map, let i = m.nodes.firstIndex(where: { $0.key == key }) {
                 m.nodes[i].hit.inLibrary = id
-                map = m   // no new layout: only its colour changes
-                await rebuild()
+                // no new layout: only its colour changes. The key stays; the core matches the paper to
+                // this node when an Explore finds it again (citation_map.rs, node)
+                map = m
             }
             adding.remove(key)
         }
-    }
-
-    /// The map made again: the seed's, then each paper explored on it, in the same order, from what
-    /// the core kept of OpenAlex's answers (refresh: false). A paper whose key changed (added to the
-    /// library) is found again by its DOI or PubMed ID. Nothing changes if any step fails.
-    private func rebuild() async {
-        guard exploring == nil, !rebuilding, let old = map else { return }
-        rebuilding = true
-        defer { rebuilding = false }
-        let explored = old.nodes.filter { $0.explored && !$0.seed }
-        let lib = model.lib
-        let id = paperID
-        let made: (CitationMap, [String: String])? = await Task.detached {
-            guard var m = try? lib.citationMap(id: id, refresh: false) else { return nil }
-            var renamed: [String: String] = [:]
-            for o in explored {
-                let doi = o.hit.meta.doi.lowercased(), pmid = o.hit.meta.pmid
-                guard let k = m.nodes.first(where: { $0.key == o.key })?.key
-                    ?? m.nodes.first(where: { (!doi.isEmpty && $0.hit.meta.doi.lowercased() == doi) || (!pmid.isEmpty && $0.hit.meta.pmid == pmid) })?.key
-                else { continue }
-                if k != o.key { renamed[o.key] = k }
-                guard let next = try? lib.citationMapExplore(map: m, key: k, refresh: false) else { return nil }
-                m = next
-            }
-            return (m, renamed)
-        }.value
-        guard let made, exploring == nil else { return }
-        let (m, renamed) = made
-        if let s = selected { selected = renamed[s] ?? s }
-        for (a, b) in renamed { if let e = exploreFailed.removeValue(forKey: a) { exploreFailed[b] = e } }
-        map = m
-        revision += 1
     }
 
     /// Lays out the papers shown (off the main thread: up to 300 papers).
