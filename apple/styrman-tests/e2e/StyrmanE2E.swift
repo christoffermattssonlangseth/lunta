@@ -153,7 +153,10 @@ struct E2E {
         check(await until { client.connection == .connected }, "paired and connected", "\(client.connection) \(client.pairingState)")
         let p = client.pairing
         check(p?.dir == canonical, "pairing dir from the answer", "\(p?.dir ?? "nil")")
-        check(p?.displayDir == "~/Lunta Agent", "pairing shows ~/Lunta Agent", "\(p?.displayDir ?? "nil")")
+        // the callback has no dir_display, so Lunta shortens the path against its own home. This driver keeps the
+        // real HOME (for its Keychain item) while the folder is in the test daemon's HOME, so here it is shown whole.
+        let shown = canonical.hasPrefix(NSHomeDirectory() + "/") ? "~/Lunta Agent" : canonical
+        check(p?.displayDir == shown, "pairing shows the folder", "\(p?.displayDir ?? "nil") vs \(shown)")
         check(p?.id?.isEmpty == false, "pairing id kept")
         check(p?.allowedAgents == [.claude, .codex], "agents claude, codex", "\(p?.agents ?? [])")
         check(client.features.contains("files") && client.features.contains("start"), "hello features", "\(client.features)")

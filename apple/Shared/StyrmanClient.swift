@@ -562,10 +562,12 @@ enum StyrmanKeychain {
     }
 
     /// The Mac's data-protection keychain needs a signed app; an unsigned build falls back to the login keychain.
-    private static func attempt(_ body: ([String: Any]) -> OSStatus) -> OSStatus {
+    /// `orNotFound`: an unsigned build's SecItemCopyMatching there answers errSecItemNotFound, not
+    /// errSecMissingEntitlement (checked 29 Dec), so a read looks in the login keychain then too.
+    private static func attempt(orNotFound: Bool = false, _ body: ([String: Any]) -> OSStatus) -> OSStatus {
         let s = body(base(true))
         #if os(macOS)
-        if s == errSecMissingEntitlement { return body(base(false)) }
+        if s == errSecMissingEntitlement || (orNotFound && s == errSecItemNotFound) { return body(base(false)) }
         #endif
         return s
     }
@@ -584,7 +586,7 @@ enum StyrmanKeychain {
 
     static func load() -> String? {
         var out: CFTypeRef?
-        let s = attempt { q in
+        let s = attempt(orNotFound: true) { q in
             var get = q
             get[kSecReturnData as String] = true
             get[kSecMatchLimit as String] = kSecMatchLimitOne
