@@ -58,8 +58,10 @@ pub(crate) fn tools() -> Vec<Value> {
         tool("library_activity", "What happened in the library since a day, for a weekly digest or a supervision meeting: papers added, papers marked read (when; by_agent when an AI agent marked it), the highlights and notes made (with their text) by paper, and what waits on the Must Read list. `since`: a date (2026-12-21, from midnight UTC) or a time (2026-12-21T09:00:00Z), or days back (\"7d\"). `collection` limits it to a folder. It shows the user's reading habits: use it only for what the user asked. Read-only.",
           json!({"since": {"type": "string", "description": "2026-12-21, an ISO time, or \"7d\""}, "collection": {"type": "string", "description": "Collection (folder) name or id"},
                  "limit": {"type": "integer", "default": 50, "description": "At most this many in each list"}}), &["since"], true, false),
-        tool("tidy_report", "Lunta's Tidy Library suggestions, without going online: papers that look like duplicates (same DOI; same title, first author and year; a preprint and its published version), each group with the paper Tidy would keep and why; papers missing a DOI, a PDF or a reading view; preprints with a published version; existing tags for untagged papers. Read-only: change nothing on your own. Merge a pair only when the user asks (merge_duplicates).",
-          json!({"limit": {"type": "integer", "default": 50, "description": "At most this many in each list"}}), &[], true, false),
+        tool("tidy_report", "Lunta's Tidy Library suggestions, without going online: papers that look like duplicates (same DOI; same title, first author and year; a preprint and its published version), each group with the paper Tidy would keep and why; papers missing a DOI, a PDF or a reading view; papers whose details look wrong (`details`: no title, title looks wrong, title is the journal name, title is a file name, no authors, authors look wrong, no year; as Tidy's Details list); preprints with a published version; existing tags for untagged papers. Every list has its full count and paper ids; page through one with `offset`, and `problem` keeps only the papers with that detail problem. Read-only: change nothing on your own. Fix details with update_paper; merge a pair only when the user asks (merge_duplicates).",
+          json!({"limit": {"type": "integer", "default": 50, "description": "At most this many in each list"},
+                 "offset": {"type": "integer", "default": 0, "description": "Skip this many in each list (to page through)"},
+                 "problem": {"type": "string", "description": "Only the details list, with this problem (e.g. \"no authors\", \"title is a file name\")"}}), &[], true, false),
         tool("merge_duplicates", "Merge one pair of duplicate papers, only when the user asked you to merge this pair: `merge` goes into `keep` (details' empty fields filled, tags, folders, read, star and Must Read, highlights, notes and files carried over), then `merge` goes to Recently Deleted. One pair per call; refused when the two have different DOIs (a preprint and its published version are two records: the user can link or switch them in Lunta). Changes which paper citations point to. Recorded in the agent's change log: the user can undo it in Lunta (Agent Changes).",
           json!({"keep": {"type": "string", "description": "The paper to keep (Tidy's keep)"}, "merge": {"type": "string", "description": "The duplicate to merge into it"}}), &["keep", "merge"], false, true),
     ]
@@ -372,8 +374,39 @@ fn library_activity(lib: &Library, a: &Value) -> Result<Value, String> {
 }
 
 fn tidy_report(lib: &Library, a: &Value) -> Result<Value, String> {
-    let r = lib.tidy_report();
     let limit = arg_u(a, "limit", 50).clamp(1, 500) as usize;
+    let offset = arg_u(a, "offset", 0) as usize;
+    let issues = lib.detail_issues();
+    let problem_counts = {
+        let mut c: std::collections::BTreeMap<&str, usize> = Default::default();
+        for i in &issues {
+            for p in &i.problems {
+                *c.entry(p.as_str()).or_default() += 1;
+            }
+        }
+        json!(c)
+    };
+    let issue_json = |i: &lunta_core::tidy::DetailIssue| -> Value {
+        match lib.paper(i.paper_id.clone()) {
+            Some(p) => json!({"id": p.id, "title": p.meta.title, "authors": short_authors(&p.meta.authors), "year": p.meta.year(), "doi": p.meta.doi, "has_pdf": p.has_pdf, "problems": i.problems}),
+            None => json!({"id": i.paper_id, "problems": i.problems}),
+        }
+    };
+    if let Some(want) = arg_str(a, "problem") {
+        let key = |s: &str| s.to_lowercase().replace(['_', '-'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
+        let want = key(&want);
+        let known: std::collections::BTreeSet<&str> = ["no title", "title looks wrong", "title is the journal name", "title is a file name", "no authors", "authors look wrong", "no year"].into();
+        if !known.contains(want.as_str()) {
+            return Err(format!("problem: one of {}", known.iter().copied().collect::<Vec<_>>().join(", ")));
+        }
+        let with: Vec<&lunta_core::tidy::DetailIssue> = issues.iter().filter(|i| i.problems.iter().any(|p| key(p) == want)).collect();
+        return Ok(json!({
+            "problem": want, "count": with.len(), "offset": offset,
+            "papers": with.iter().skip(offset).take(limit).map(|i| issue_json(i)).collect::<Vec<_>>(),
+            "note": "Read-only: nothing was changed. Check each against its PDF (read_paper with source \"pdf\") before update_paper; a looked-up record must match the first page.",
+        }));
+    }
+    let r = lib.tidy_report();
     let brief = |id: &String| -> Value {
         match lib.paper(id.clone()) {
             Some(p) => json!({"id": p.id, "title": p.meta.title, "label": label(&p), "doi": p.meta.doi, "journal": p.meta.journal, "type": p.meta.work_type, "has_pdf": p.has_pdf, "highlights": p.annotation_count}),
@@ -384,10 +417,11 @@ fn tidy_report(lib: &Library, a: &Value) -> Result<Value, String> {
         let d: std::collections::BTreeSet<String> = ids.iter().filter_map(|i| lib.paper(i.clone())).map(|p| lunta_core::metadata::normalize_doi(&p.meta.doi)).filter(|d| !d.is_empty()).collect();
         d.len() > 1
     };
-    let ids_list = |v: &[String]| -> Value { json!({"count": v.len(), "papers": v.iter().take(limit).map(brief).collect::<Vec<_>>()}) };
+    let ids_list = |v: &[String]| -> Value { json!({"count": v.len(), "papers": v.iter().skip(offset).take(limit).map(brief).collect::<Vec<_>>()}) };
     Ok(json!({
         "papers": r.papers,
-        "duplicates": r.duplicates.iter().take(limit).map(|g| json!({
+        "offset": offset,
+        "duplicates": r.duplicates.iter().skip(offset).take(limit).map(|g| json!({
             "why": g.reason_text, "keep": g.keep, "papers": g.paper_ids.iter().map(brief).collect::<Vec<_>>(),
             "merge_duplicates": if dois_differ(&g.paper_ids) { json!("not here: their DOIs differ (Tidy in Lunta can merge them, or the checks can link or switch a preprint)") } else { json!("one pair at a time, keep first, when the user asks") },
             "note": g.note,
@@ -397,10 +431,11 @@ fn tidy_report(lib: &Library, a: &Value) -> Result<Value, String> {
             "no_doi": ids_list(&r.missing.no_doi),
             "no_pdf": ids_list(&r.missing.no_pdf),
             "no_reading_view": ids_list(&r.missing.no_reading_view),
-            "published_versions": r.missing.published.iter().take(limit).map(|s| json!({"paper": brief(&s.paper_id), "published": {"doi": s.version.doi, "title": s.version.title, "journal": s.version.journal}})).collect::<Vec<_>>(),
+            "published_versions": r.missing.published.iter().skip(offset).take(limit).map(|s| json!({"paper": brief(&s.paper_id), "published": {"doi": s.version.doi, "title": s.version.title, "journal": s.version.journal}})).collect::<Vec<_>>(),
         },
-        "tag_suggestions": r.tag_suggestions.iter().take(limit).map(|t| json!({"paper_id": t.paper_id, "tag": t.tag, "because": t.because})).collect::<Vec<_>>(),
-        "note": "Suggestions only: nothing was changed. Ask the user before acting on any (tag_papers for tags; merge_duplicates for one duplicate pair; find_pdf for a PDF).",
+        "details": {"count": issues.len(), "by_problem": problem_counts, "papers": issues.iter().skip(offset).take(limit).map(issue_json).collect::<Vec<_>>()},
+        "tag_suggestions": r.tag_suggestions.iter().skip(offset).take(limit).map(|t| json!({"paper_id": t.paper_id, "tag": t.tag, "because": t.because})).collect::<Vec<_>>(),
+        "note": "Suggestions only: nothing was changed. Ask the user before acting on any (tag_papers for tags; merge_duplicates for one duplicate pair; find_pdf for a PDF; update_paper for details).",
     }))
 }
 

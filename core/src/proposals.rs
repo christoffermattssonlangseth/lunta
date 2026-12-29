@@ -28,7 +28,7 @@ pub const MAX_CHANGES: usize = 500;
 
 /// The paper details a proposal may change (field names as in `PaperMeta`).
 pub const DETAIL_FIELDS: &[&str] =
-    &["title", "authors", "date", "journal", "volume", "issue", "pages", "publisher", "doi", "url", "abstract_text", "keywords", "work_type", "series"];
+    &["title", "authors", "date", "journal", "volume", "issue", "pages", "publisher", "doi", "pmid", "pmcid", "arxiv", "url", "abstract_text", "keywords", "work_type", "series"];
 
 /// One proposed change, with what was there when the agent proposed it (filled in by
 /// `propose_agent_changes`, checked again on Apply).
@@ -570,7 +570,7 @@ mod tests {
         assert!(p.changes.iter().all(|c| c.problem.is_empty()), "{p:?}");
         // nothing changed yet
         assert!(agent.paper(a.id.clone()).unwrap().tags.is_empty());
-        assert!(agent.propose_agent_changes("x", vec![Change::Detail { paper: a.id.clone(), field: "pmid".into(), before: Value::Null, after: Value::String("1".into()) }]).is_err());
+        assert!(agent.propose_agent_changes("x", vec![Change::Detail { paper: a.id.clone(), field: "license".into(), before: Value::Null, after: Value::String("CC-BY".into()) }]).is_err());
         assert!(agent.propose_agent_changes("x", vec![Change::Detail { paper: a.id.clone(), field: "authors".into(), before: Value::Null, after: Value::String("A".into()) }]).is_err());
 
         // meanwhile the user renames paper b themselves: that change is left

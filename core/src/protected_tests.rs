@@ -270,7 +270,7 @@ fn protected_papers_are_never_joined_automatically() {
     assert_ne!(added.id, p.id);
     assert_eq!(std::fs::read(mac.file_path(p.id.clone(), FileKind::Pdf).unwrap()).unwrap(), b"%PDF-1.4 secret");
     let r = mac
-        .import_entries(vec![import::ImportEntry { meta: manuscript(), files: vec![], tags: vec!["imported".into()], note: String::new() }])
+        .import_entries(vec![import::ImportEntry { meta: manuscript(), files: vec![], tags: vec!["imported".into()], note: String::new(), added: 0 }])
         .unwrap();
     assert!(!r.paper_ids.contains(&p.id), "an import doesn't merge into it, by DOI or title");
     assert!(mac.paper(p.id.clone()).unwrap().tags.is_empty());

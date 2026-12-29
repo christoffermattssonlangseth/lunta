@@ -564,7 +564,11 @@ one side, rows on one side only, ambiguous rows left uncompared; nothing decided
 (since a date, time or "7d": papers added, marked read, from the logs' `SetRead` times, with `by_agent` for
 an agent's, the highlights and notes made, and the Must Read list; optionally in one folder) are read-only.
 `tidy_report` is Tidy Library's report without going online (duplicates with the paper to keep, papers
-missing a DOI, PDF or reading view, published versions, tag suggestions), read-only; `merge_duplicates`
+missing a DOI, PDF or reading view, papers whose details look wrong from `tidy::detail_problems`, the checks
+of Cleanup.swift's Details list, published versions, tag suggestions; `offset` pages, `problem` lists one
+detail problem), read-only; `update_paper` refuses an argument it doesn't have and an empty value (`clear`
+empties fields), sets arXiv, PubMed and PMC ids and the date added (`SetAdded`), and warns with the other
+paper's id when another visible paper has the new DOI; `merge_duplicates`
 (`destructiveHint`) merges one pair, `merge` into `keep`, with `Library::merge_papers`, refusing two papers
 with different DOIs or PubMed IDs; it is written in the agent's log like its other changes, so Agent Changes
 lists it and Undo puts the merged paper back. Papers kept away from AI are in none of them (the agent's
