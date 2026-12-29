@@ -121,6 +121,12 @@ pub enum OpKind {
     /// wrote the highlight (`annotation_authors`): one the user wrote stays the user's though
     /// an agent did the merge. Older versions skip this op.
     AnnotationsMerged { paper: String, copies: Vec<(String, String)> },
+    /// When the paper was added, as the user sees and sorts it (Unix ms): the date added in the
+    /// reference manager it was imported from (BibTeX `date-added`), or set by hand or an agent.
+    /// The latest wins. Citation keys still go by the first `AddPaper` (`PaperState::added`), so
+    /// they stay as older versions make them. Older versions skip this op (they show the day the
+    /// paper came into Lunta).
+    SetAdded { paper: String, added: i64 },
 }
 
 impl OpKind {
@@ -148,7 +154,8 @@ impl OpKind {
             | PdfMarksImported { paper, .. }
             | SetKeepFromAi { paper, .. }
             | AddProtectedPaper { paper, .. }
-            | AnnotationsMerged { paper, .. } => vec![paper.as_str()],
+            | AnnotationsMerged { paper, .. }
+            | SetAdded { paper, .. } => vec![paper.as_str()],
             AnnotationUpsert { annotation } => vec![annotation.paper_id.as_str()],
             LinkUpsert { link } => vec![link.from_paper.as_str(), link.to_paper.as_str()],
             CollectionUpsert { .. } | CollectionDelete { .. } | CollectionBib { .. } | SetBibtexOptions { .. } | LinkDelete { .. } | AgentUndone { .. } | SetUpdateChecks { .. } => vec![],
@@ -202,7 +209,10 @@ pub struct Op {
 #[derive(Clone, Debug, Default)]
 pub struct PaperState {
     pub meta: PaperMeta,
+    /// When it came into Lunta: the time of its first `AddPaper` (citation keys go by it).
     pub added: i64,
+    /// The date added as set (`SetAdded`), shown and sorted by instead of `added`.
+    pub added_set: Option<i64>,
     pub modified: i64,
     pub read: bool,
     pub starred: bool,
@@ -234,6 +244,11 @@ impl PaperState {
     /// (Keep Away from AI, no online lookups).
     pub fn protection(&self) -> (bool, bool) {
         (self.keep_from_ai, self.no_lookups)
+    }
+
+    /// The date added the user sees (Unix ms): as set (`SetAdded`), else when it came into Lunta.
+    pub fn date_added(&self) -> i64 {
+        self.added_set.unwrap_or(self.added)
     }
 }
 
@@ -461,6 +476,11 @@ impl State {
                 let m = self.pdf_marks.entry(paper.clone()).or_default();
                 for x in marks {
                     m.insert(x.key.clone(), x.clone());
+                }
+            }
+            OpKind::SetAdded { paper, added } => {
+                if let Some(p) = self.papers.get_mut(paper).or_else(|| self.trashed.get_mut(paper).map(|t| &mut t.paper)) {
+                    p.added_set = Some(*added);
                 }
             }
             OpKind::SetKeepFromAi { paper, keep } => {

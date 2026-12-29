@@ -10,6 +10,29 @@ pub struct ImportEntry {
     pub files: Vec<String>,
     pub tags: Vec<String>,
     pub note: String,
+    /// When it was added in the reference manager it came from (Unix ms; BibTeX `date-added`,
+    /// JabRef's `creationdate`), 0 when the export doesn't say.
+    #[uniffi(default = 0)]
+    pub added: i64,
+}
+
+/// A date added as reference managers write it, as Unix ms: "2019-03-14 10:21:33 +0000"
+/// (BibDesk, ReadCube Papers), "2021-03-04T10:22:33" (JabRef, taken as UTC), an ISO time with
+/// its offset, or a day ("2019-03-14", midnight UTC). None for anything else, or a time before
+/// 1970 or in the future.
+pub fn date_added_ms(s: &str) -> Option<i64> {
+    let s = s.trim();
+    let c = regex::Regex::new(r"^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2})(:\d{2}(?:\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})?)?$").unwrap().captures(s)?;
+    let iso = format!(
+        "{}T{}{}{}",
+        &c[1],
+        c.get(2).map_or("00:00", |m| m.as_str()),
+        c.get(3).map_or(":00", |m| m.as_str()),
+        c.get(4).map_or("Z", |m| m.as_str())
+    );
+    let ms = crate::foryou::time::parse_iso8601(&iso)?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(i64::MAX);
+    (ms >= 0 && ms <= now + 86_400_000).then_some(ms)
 }
 
 #[derive(uniffi::Record, Clone, Debug, Default)]
@@ -651,7 +674,8 @@ pub(crate) fn entry_from_bib(kind: &str, f: &[(String, String)]) -> ImportEntry 
     }
     // annote and note both kept, a blank line between them
     let note = [get("annote"), note].into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
-    ImportEntry { meta, files, tags, note }
+    let added = ["date-added", "dateadded", "creationdate"].iter().find_map(|k| date_added_ms(&get(k))).unwrap_or(0);
+    ImportEntry { meta, files, tags, note, added }
 }
 
 fn split_bib_authors(s: &str) -> Vec<String> {
@@ -938,6 +962,7 @@ fn entry_from_ris(f: &[(String, String)]) -> ImportEntry {
         files,
         tags: vec![],
         note: get(&["N1"]),
+        added: 0,
     }
 }
 

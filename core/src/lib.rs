@@ -639,6 +639,18 @@ impl Library {
         Ok(())
     }
 
+    /// Sets when the paper was added (Unix ms), as the library shows and sorts it
+    /// (`OpKind::SetAdded`): the date added in another reference manager, say.
+    pub fn set_date_added(&self, id: String, added: i64) -> Result<()> {
+        if self.paper(id.clone()).is_none() {
+            return Err(CoreError::NotFound(id));
+        }
+        if added < 0 {
+            return Err(CoreError::Invalid("a date added before 1970".into()));
+        }
+        self.op(OpKind::SetAdded { paper: id, added })
+    }
+
     /// Marks a paper read or unread. Marking it read takes it off the Must Read list.
     pub fn set_read(&self, id: String, read: bool) -> Result<()> {
         if read && self.paper(id.clone()).is_some_and(|p| p.must_read) {
@@ -1135,7 +1147,7 @@ impl Library {
                 .iter()
                 .filter(|(id, p)| p.adding.is_none() && filters.allows(&p.meta.year(), &p.tags) && only.as_ref().map_or(true, |o| o.contains(*id)))
                 .collect();
-            ps.sort_by(|a, b| b.1.added.cmp(&a.1.added));
+            ps.sort_by(|a, b| b.1.date_added().cmp(&a.1.date_added()));
             return Ok(ps
                 .into_iter()
                 .take(limit as usize)
@@ -1491,6 +1503,11 @@ impl Library {
                     self.add_paper(e.meta.clone(), pdf, None, None)?
                 }
             };
+            // the date added in the reference manager it came from, when earlier (importing the
+            // same export again leaves it)
+            if e.added > 0 && e.added < paper.added {
+                self.set_date_added(paper.id.clone(), e.added)?;
+            }
             for t in &e.tags {
                 let _ = self.set_tag(paper.id.clone(), t.clone(), true);
             }
@@ -1770,7 +1787,7 @@ fn paper_from(g: &Inner, id: &str, p: &store::PaperState, files: (bool, bool, bo
     Paper {
         id: id.to_string(),
         meta: p.meta.clone(),
-        added: p.added,
+        added: p.date_added(),
         modified: p.modified,
         has_pdf: files.0,
         has_epub: files.1,

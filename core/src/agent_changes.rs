@@ -104,6 +104,8 @@ enum Before {
     DeletedFolder(String, Option<String>, Vec<String>),
     /// The link that was there before (the whole of it), or none.
     Link(Option<FindingLink>),
+    /// The date added before (Unix ms).
+    Added(i64),
     Nothing,
 }
 
@@ -206,6 +208,13 @@ fn before_of(st: &State, op: &Op) -> Option<Before> {
             Before::Link(old)
         }
         OpKind::LinkDelete { id } => Before::Link(Some(st.links.get(id)?.clone())),
+        OpKind::SetAdded { paper: id, added } => {
+            let was = paper(id)?.date_added();
+            if was == *added {
+                return None;
+            }
+            Before::Added(was)
+        }
         _ => return None,
     })
 }
@@ -358,6 +367,7 @@ fn paper_of_op(op: &Op) -> Option<&str> {
         | OpKind::Member { paper, .. }
         | OpKind::SetTrashed { paper, .. }
         | OpKind::AnnotationDelete { paper, .. }
+        | OpKind::SetAdded { paper, .. }
         | OpKind::DeletePaper { paper, .. } => paper,
         OpKind::AnnotationUpsert { annotation } => &annotation.paper_id,
         OpKind::LinkUpsert { link } => &link.from_paper,
@@ -434,6 +444,10 @@ fn describe(e: &Entry, st: &State, title: &str, folders: &BTreeMap<String, Strin
             Some(o) => (format!("Changed a link of a finding in {t}"), link_text(o, st), link_text(link, st)),
         },
         (OpKind::LinkDelete { .. }, Before::Link(Some(o))) => (format!("Deleted a link of a finding in {t}"), link_text(o, st), String::new()),
+        (OpKind::SetAdded { added, .. }, Before::Added(was)) => {
+            let day = |ms: i64| format!("Date added: {}", crate::foryou::time::utc_date(ms));
+            (format!("Changed the date added of {t}"), day(*was), day(*added))
+        }
         _ => (String::new(), String::new(), String::new()),
     }
 }
@@ -584,6 +598,12 @@ fn undo_ops(e: &Entry, st: &State) -> std::result::Result<Vec<OpKind>, String> {
             link_ends_there(st, o)?;
             Ok(vec![OpKind::LinkUpsert { link: FindingLink { modified: now_ms(), ..o.clone() } }])
         }
+        (OpKind::SetAdded { paper, added }, Before::Added(was)) => {
+            if paper_now(paper)?.date_added() != *added {
+                return Err("Its date added changed since".into());
+            }
+            Ok(vec![OpKind::SetAdded { paper: paper.clone(), added: *was }])
+        }
         (OpKind::DeletePaper { .. }, _) => Err("Deleted for good: it can't be undone".into()),
         _ => Err("It can't be undone".into()),
     }
@@ -627,7 +647,7 @@ pub fn group_runs(mut changes: Vec<AgentChange>, gap: i64) -> Vec<AgentRun> {
 fn kind_of(op: &OpKind) -> &'static str {
     match op {
         OpKind::AddPaper { .. } => "added",
-        OpKind::SetMeta { .. } => "details",
+        OpKind::SetMeta { .. } | OpKind::SetAdded { .. } => "details",
         OpKind::Tag { .. } => "tag",
         OpKind::Member { .. } => "folder",
         OpKind::SetRead { .. } | OpKind::SetStarred { .. } | OpKind::SetMustRead { .. } => "mark",

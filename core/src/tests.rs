@@ -3017,3 +3017,50 @@ fn citation_search_shows_the_readers_findings() {
     assert!(!lib.search_citable_findings("microglia remyelination".into(), 10, 3).iter().any(|h| h.paper.id == b.id));
     assert!(lib.search_citable_findings("  ".into(), 10, 3).is_empty());
 }
+
+/// The date added (`SetAdded`): read from an export's `date-added`, kept when earlier on a second
+/// import, shown and sorted by, the earliest kept when merging; citation keys don't move.
+#[test]
+fn date_added_from_an_export() {
+    use crate::import::date_added_ms;
+    assert_eq!(date_added_ms("2019-03-14 10:21:33 +0000"), Some(1_552_558_893_000));
+    assert_eq!(date_added_ms("2019-03-14T11:21:33+01:00"), Some(1_552_558_893_000));
+    assert_eq!(date_added_ms("2019-03-14T10:21:33"), Some(1_552_558_893_000));
+    assert_eq!(date_added_ms("2019-03-14"), Some(1_552_521_600_000));
+    assert_eq!(date_added_ms("14/03/2019"), None);
+    assert_eq!(date_added_ms("2999-01-01"), None);
+    assert_eq!(date_added_ms("1960-01-01"), None);
+
+    let bib = "@article{a, title = {Old paper on rims}, author = {Smith, Jo}, year = {2018}, doi = {10.1000/old}, date-added = {2019-03-14 10:21:33 +0000}}\n\
+               @article{b, title = {A newer paper on rims}, author = {Lee, Al}, year = {2020}, doi = {10.1000/new}, creationdate = {2021-03-04T10:22:33}}\n\
+               @article{c, title = {No date added here at all}, year = {2020}}\n";
+    let e = import::parse_bibtex(bib);
+    assert_eq!(e.iter().map(|x| x.added).collect::<Vec<_>>(), vec![1_552_558_893_000, 1_614_853_353_000, 0]);
+    let root = tmp().join("lib");
+    let lib = open(&root, "mac");
+    let keys_before: Vec<String>;
+    let r = lib.import_entries(e).unwrap();
+    assert_eq!(r.added, 3);
+    let old = lib.find_by_doi("10.1000/old".into()).unwrap();
+    assert_eq!(old.added, 1_552_558_893_000);
+    let none = lib.papers(PaperFilter::default(), SortKey::Added).into_iter().find(|p| p.meta.title.starts_with("No date")).unwrap();
+    assert!(none.added > 1_700_000_000_000, "the import's time");
+    // newest added first
+    let order: Vec<String> = lib.papers(PaperFilter::default(), SortKey::Added).into_iter().map(|p| p.meta.doi).collect();
+    assert_eq!(order, vec!["".to_string(), "10.1000/new".into(), "10.1000/old".into()]);
+    keys_before = lib.papers(PaperFilter::default(), SortKey::Title).into_iter().map(|p| p.cite_key).collect();
+    // importing again: kept; an export with a later date doesn't move it
+    lib.import_entries(import::parse_bibtex(&bib.replace("2019-03-14", "2020-01-01"))).unwrap();
+    assert_eq!(lib.paper(old.id.clone()).unwrap().added, 1_552_558_893_000);
+    // set by hand, synced to another device
+    lib.set_date_added(none.id.clone(), 1_500_000_000_000).unwrap();
+    let other = open(&root, "iphone");
+    assert_eq!(other.paper(none.id.clone()).unwrap().added, 1_500_000_000_000);
+    assert!(lib.set_date_added("no-such-paper".into(), 1).is_err());
+    let keys_after: Vec<String> = lib.papers(PaperFilter::default(), SortKey::Title).into_iter().map(|p| p.cite_key).collect();
+    assert_eq!(keys_before, keys_after, "citation keys go by when the paper came into Lunta");
+    // merged: the earliest date added of the two
+    let dup = lib.add_paper(PaperMeta { title: "Old paper on rims (copy)".into(), ..Default::default() }, None, None, None).unwrap();
+    let kept = lib.merge_papers(dup.id.clone(), vec![old.id.clone()]).unwrap();
+    assert_eq!(kept.added, 1_552_558_893_000);
+}

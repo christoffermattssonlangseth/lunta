@@ -460,8 +460,8 @@ struct PaperTable: View {
     @Binding var selection: Set<String>
     @Environment(\.openWindow) private var openWindow
     @State private var pendingPDF: PendingPDF?
-    /// The column headers sort the list (Title, Authors, Year; none: newest added first). The core
-    /// sorts; a second click on a header turns its order round.
+    /// The column headers sort the list (Title, Authors, Year, Added: newest first; none: newest
+    /// added first). The core sorts; a second click on a header turns its order round.
     @State private var order: [KeyPathComparator<Paper>] = []
 
     private var rows: [Paper] { order.first?.order == .reverse ? model.papers.reversed() : model.papers }
@@ -531,6 +531,11 @@ struct PaperTable: View {
             TableColumn("Authors", value: \.meta.authorLine) { p in Text(p.meta.authorLine).lineLimit(1).foregroundStyle(.secondary) }
                 .width(min: 90, ideal: 140)
             TableColumn("Year", value: \.meta.year) { p in Text(p.meta.year).monospacedDigit().foregroundStyle(.secondary) }.width(42)
+            TableColumn("Added", value: \.added) { p in
+                Text(Date(timeIntervalSince1970: TimeInterval(p.added) / 1000), format: .dateTime.year().month(.abbreviated).day())
+                    .monospacedDigit().lineLimit(1).foregroundStyle(.secondary)
+            }
+            .width(min: 70, ideal: 86)
             TableColumn("") { p in
                 HStack(spacing: 4) {
                     UpdatesPill(updates: model.paperUpdates[p.id])

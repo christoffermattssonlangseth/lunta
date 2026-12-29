@@ -228,6 +228,8 @@ fn details(lib: &Library, p: &Paper) -> Value {
         "journal": p.meta.journal,
         "volume": p.meta.volume, "issue": p.meta.issue, "pages": p.meta.pages,
         "doi": p.meta.doi, "pmid": p.meta.pmid, "pmcid": p.meta.pmcid, "arxiv": p.meta.arxiv, "url": p.meta.url,
+        "work_type": p.meta.work_type, "publisher": p.meta.publisher, "series": p.meta.series,
+        "date_added": date(p.added),
         "abstract": p.meta.abstract_text,
         "keywords": p.meta.keywords,
         "cite_key": p.cite_key,
@@ -1408,7 +1410,7 @@ fn tools() -> Value {
         t("resolve_citations", "Find citation placeholders in a text the user is writing ((Langseth et al. 2025), (Smith 2019; Lee 2020), [Smith 2019 hint words], {Smith 2019}; with latex: \\cite{?smith2019}) and propose, for each, up to 5 papers it may mean, from the library (family names, year, hint words); with external, also Crossref/OpenAlex. Read-only: nothing is added or changed; show the candidates and let the user confirm each one (then cite them, adding an outside paper with add_paper).",
           json!({"text": {"type": "string"}, "latex": {"type": "boolean", "default": false, "description": "The text is LaTeX: \\cite{?key} placeholders, comments skipped"},
                  "external": {"type": "boolean", "default": false, "description": "Also search Crossref/OpenAlex when the library has no exact match. This sends each placeholder's names, year and words from the user's manuscript to them: only when the user said so"}}), &["text"], true),
-        t("library_overview", "Size of the library, its tags and collections.", json!({}), &[], true),
+        t("library_overview", "Size of the library, its tags and collections (folders: id, name, parent folder's id, path \"A › B\", papers).", json!({}), &[], true),
         t("find_new_papers", "Search published literature beyond the library (OpenAlex). Marks results already in the library.",
           json!({"query": {"type": "string"}, "limit": {"type": "integer", "default": 10}}), &["query"], true),
         t("connected_papers", "A library paper's connections on OpenAlex: the works citing it (cited_by, most cited first), its references, and similar papers (OpenAlex's related works), each marked with in_library (the id) when the user already has it. Looked up by the paper's DOI, else PubMed ID, else arXiv id. With `collection` instead of `id`: the papers that collection is missing (works several of its papers cite or that cite several of them, not in the collection). Read-only: offer what's missing and add only what the user picks (add_paper with the DOI).",
@@ -1458,14 +1460,18 @@ fn tools() -> Value {
           json!({"from_highlight_id": {"type": "string"}, "to_highlight_id": {"type": "string"},
                  "relation": {"type": "string", "enum": ["disagrees", "agrees", "extends"]},
                  "note": {"type": "string", "description": "Why they are linked"}}), &["from_highlight_id", "to_highlight_id", "relation"], false),
-        t("update_paper", "Correct a paper's details. Only the fields given are changed; returns each changed field before and after. Replacing a title, authors or DOI asks the user first when this client can ask. Undoable in Lunta (Agent Changes).",
+        t("update_paper", "Correct a paper's details. Only the fields given are changed; `clear` takes wrong ones away (an empty value is refused, as is an argument the tool doesn't have). Returns each changed field before and after, and `warnings` when another paper in the library has the new DOI (likely a duplicate: tell the user). Replacing or clearing a title, authors or DOI asks the user first when this client can ask. Undoable in Lunta (Agent Changes).",
           json!({"id": {"type": "string"}, "title": {"type": "string"}, "authors": {"type": "array", "items": {"type": "string"}},
                  "date": {"type": "string"}, "journal": {"type": "string"}, "doi": {"type": "string"}, "abstract": {"type": "string"},
                  "keywords": {"type": "array", "items": {"type": "string"}},
                  "work_type": {"type": "string", "description": "Crossref's words: journal-article, proceedings-article, book-chapter, book, posted-content (preprint), report, dissertation, dataset, standard, webpage, post-weblog"},
                  "publisher": {"type": "string", "description": "Publisher; for a dissertation or report, the university or institution"},
                  "url": {"type": "string"}, "volume": {"type": "string"}, "issue": {"type": "string"}, "pages": {"type": "string"},
-                 "series": {"type": "string"}}), &["id"], false),
+                 "series": {"type": "string"},
+                 "pmid": {"type": "string", "description": "PubMed ID"}, "pmcid": {"type": "string", "description": "PubMed Central ID (PMC…)"},
+                 "arxiv": {"type": "string", "description": "arXiv id (2308.13418)"},
+                 "date_added": {"type": "string", "description": "When the user added the paper, as the library sorts it: a day (2019-03-14) or a time (2019-03-14T10:21:33Z); e.g. from another reference manager"},
+                 "clear": {"type": "array", "items": {"type": "string"}, "description": "Fields to empty, e.g. [\"journal\", \"pmid\"] (not title)"}}), &["id"], false),
         t("check_references", "Check a reference list (a manuscript's, or one being reviewed) against the published record: each reference looked up by DOI (Crossref, DataCite), else by its details (Crossref, OpenAlex, PubMed), and its title, first author, number of authors, year, venue, volume, pages and DOI compared. Results per reference: verified, minor differences (which fields), not found (\"could not be found in Crossref, OpenAlex or PubMed\": report it as that, not as invented), DOI points to a different work, or not a paper. Retracted or corrected works are flagged. Pass `text` (a pasted list, numbered or author-year, or RIS) or `bibtex`. Read-only; about a second per reference.",
           json!({"text": {"type": "string", "description": "The references: a pasted list (one per line or numbered) or RIS"},
                  "bibtex": {"type": "string", "description": "A .bib file's contents"},
@@ -1700,6 +1706,8 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
         }
         "library_overview" => {
             let all = lib.papers(PaperFilter::default(), SortKey::Added);
+            let paths = folder_paths(lib);
+            let folders: Vec<Value> = lib.collections().iter().map(|c| json!({"id": c.id, "name": c.name, "parent": c.parent, "path": paths.get(&c.id), "papers": c.paper_count})).collect();
             Ok(json!({
                 "papers": all.len(),
                 "unread": all.iter().filter(|p| !p.read).count(),
@@ -1707,7 +1715,7 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
                 "must_read": all.iter().filter(|p| p.must_read).count(),
                 "with_full_text": all.iter().filter(|p| p.has_epub).count(),
                 "tags": lib.tags(),
-                "collections": lib.collections().iter().map(|c| json!({"name": c.name, "papers": c.paper_count})).collect::<Vec<_>>(),
+                "collections": folders,
                 "library_folder": library_root().display().to_string(),
             }))
         }
@@ -2029,51 +2037,7 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
             v["status"] = json!(status);
             Ok(v)
         }
-        "update_paper" => {
-            let id = arg_str(a, "id").ok_or("id is required")?;
-            let old = need(&id)?.meta;
-            let mut m = old.clone();
-            if let Some(v) = arg_str(a, "title") { m.title = v; }
-            if let Some(v) = a.get("authors").and_then(|v| v.as_array()) { m.authors = v.iter().filter_map(|x| x.as_str().map(String::from)).collect(); }
-            if let Some(v) = arg_str(a, "date") { m.date = v; }
-            if let Some(v) = arg_str(a, "journal") { m.journal = v; }
-            if let Some(v) = arg_str(a, "doi") { m.doi = v; }
-            if let Some(v) = arg_str(a, "abstract") { m.abstract_text = v; }
-            if let Some(v) = a.get("keywords").and_then(|v| v.as_array()) { m.keywords = v.iter().filter_map(|x| x.as_str().map(String::from)).collect(); }
-            if let Some(v) = arg_str(a, "work_type") { m.work_type = v; }
-            if let Some(v) = arg_str(a, "publisher") { m.publisher = v; }
-            if let Some(v) = arg_str(a, "url") { m.url = v; }
-            if let Some(v) = arg_str(a, "volume") { m.volume = v; }
-            if let Some(v) = arg_str(a, "issue") { m.issue = v; }
-            if let Some(v) = arg_str(a, "pages") { m.pages = v; }
-            if let Some(v) = arg_str(a, "series") { m.series = v; }
-            let (was, now) = (serde_json::to_value(&old).unwrap_or_default(), serde_json::to_value(&m).unwrap_or_default());
-            let mut changed = serde_json::Map::new();
-            if let (Some(was), Some(now)) = (was.as_object(), now.as_object()) {
-                for (k, v) in now {
-                    if was.get(k) != Some(v) {
-                        changed.insert(if k == "abstract_text" { "abstract".into() } else { k.clone() }, json!({"before": was.get(k), "after": v}));
-                    }
-                }
-            }
-            if changed.is_empty() {
-                let mut v = summary(&need(&id)?);
-                v["changed"] = json!({});
-                return Ok(v);
-            }
-            // a paper's identity (its title, authors, DOI) replaced: asked when the client can
-            let replaced: Vec<&str> = [("title", old.title.is_empty() || old.title == m.title), ("authors", old.authors.is_empty() || old.authors == m.authors), ("DOI", old.doi.is_empty() || old.doi == m.doi)]
-                .iter()
-                .filter(|(_, same)| !same)
-                .map(|(k, _)| *k)
-                .collect();
-            let asked = !replaced.is_empty() && confirm_if_possible(&format!("Replace the {} of {}?", replaced.join(" and "), quoted_title(lib, &id)))?;
-            lib.update_meta(id.clone(), m).map_err(|e| e.to_string())?;
-            let mut v = summary(&need(&id)?);
-            v["changed"] = Value::Object(changed);
-            v["asked_user"] = json!(asked);
-            Ok(v)
-        }
+        "update_paper" => update_paper(lib, a),
         "check_citation" => {
             let claim = arg_str(a, "claim").ok_or("claim is required")?;
             // a list, the list as a string, or one id (as the other tools take `ids`)
@@ -2390,6 +2354,155 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
     }
 }
 
+/// update_paper's text fields: (argument, the field in the paper's details).
+const PAPER_TEXT_FIELDS: &[(&str, &str)] = &[
+    ("title", "title"), ("date", "date"), ("journal", "journal"), ("doi", "doi"), ("abstract", "abstract_text"), ("work_type", "work_type"),
+    ("publisher", "publisher"), ("url", "url"), ("volume", "volume"), ("issue", "issue"), ("pages", "pages"), ("series", "series"),
+    ("pmid", "pmid"), ("pmcid", "pmcid"), ("arxiv", "arxiv"),
+];
+/// update_paper's list fields.
+const PAPER_LIST_FIELDS: &[&str] = &["authors", "keywords"];
+
+/// Every argument is one the tool knows: a misspelt or unsupported one is an error rather than a
+/// success that changed nothing.
+fn known_args(a: &Value, tool: &str, known: &[&str]) -> Result<(), String> {
+    let Some(o) = a.as_object() else { return Ok(()) };
+    let unknown: Vec<&str> = o.keys().map(String::as_str).filter(|k| !known.contains(k)).collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    Err(format!("{tool} has no argument {}: it takes {}. Nothing was changed.", unknown.join(", "), known.join(", ")))
+}
+
+/// The paper's details as update_paper would leave them, with the date added to set: the fields
+/// given replaced, those in `clear` emptied. Errors name the argument at fault.
+fn paper_edit(old: &PaperMeta, a: &Value) -> Result<(PaperMeta, Option<i64>), String> {
+    let mut v = serde_json::to_value(old).map_err(|e| e.to_string())?;
+    let o = v.as_object_mut().ok_or("unreadable details")?;
+    let clear: Vec<String> = match a.get("clear") {
+        None | Some(Value::Null) => vec![],
+        Some(Value::String(s)) => s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
+        Some(Value::Array(l)) => l.iter().map(|x| x.as_str().map(|s| s.trim().to_string()).ok_or("clear: a list of field names")).collect::<Result<_, _>>()?,
+        Some(_) => return Err("clear: a list of field names, e.g. [\"journal\"]".into()),
+    };
+    for k in &clear {
+        if k == "title" {
+            return Err("clear: a paper keeps a title; give the right one in title".into());
+        }
+        if a.get(k.as_str()).is_some() {
+            return Err(format!("{k} is both given and in clear: give one"));
+        }
+        if let Some((_, f)) = PAPER_TEXT_FIELDS.iter().find(|(n, _)| n == k) {
+            o.insert(f.to_string(), json!(""));
+        } else if PAPER_LIST_FIELDS.contains(&k.as_str()) {
+            o.insert(k.clone(), json!([]));
+        } else {
+            let names: Vec<&str> = PAPER_TEXT_FIELDS.iter().map(|(n, _)| *n).filter(|n| *n != "title").chain(PAPER_LIST_FIELDS.iter().copied()).collect();
+            return Err(format!("clear: no field {k}; it takes {}", names.join(", ")));
+        }
+    }
+    for (k, f) in PAPER_TEXT_FIELDS {
+        match a.get(*k) {
+            None | Some(Value::Null) => {}
+            Some(Value::String(s)) if s.trim().is_empty() => {
+                return Err(format!("{k} is empty: to take a wrong {k} away, use clear: [\"{k}\"]. Nothing was changed."));
+            }
+            Some(Value::String(s)) => {
+                let mut s = s.trim().to_string();
+                if *k == "doi" {
+                    s = lunta_core::metadata::doi_in(&s).ok_or(format!("doi: {s} isn't a DOI (10.…)"))?;
+                }
+                if *k == "arxiv" {
+                    s = s.trim_start_matches("arXiv:").trim_start_matches("arxiv:").trim().to_string();
+                }
+                o.insert(f.to_string(), json!(s));
+            }
+            Some(_) => return Err(format!("{k}: a text")),
+        }
+    }
+    for k in PAPER_LIST_FIELDS {
+        match a.get(*k) {
+            None | Some(Value::Null) => {}
+            Some(Value::Array(l)) => {
+                let items: Vec<String> = l.iter().filter_map(|x| x.as_str()).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+                if items.is_empty() {
+                    return Err(format!("{k} is empty: to take them all away, use clear: [\"{k}\"]. Nothing was changed."));
+                }
+                o.insert(k.to_string(), json!(items));
+            }
+            Some(_) => return Err(format!("{k}: a list of texts")),
+        }
+    }
+    let added = match a.get("date_added") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(lunta_core::import::date_added_ms(s).ok_or(format!("date_added: {s} isn't a day (2019-03-14) or a time (2019-03-14T10:21:33Z), from 1970 to today"))?),
+        Some(_) => return Err("date_added: a day (2019-03-14) or a time (2019-03-14T10:21:33Z)".into()),
+    };
+    Ok((serde_json::from_value(v).map_err(|e| e.to_string())?, added))
+}
+
+fn update_paper(lib: &Library, a: &Value) -> Result<Value, String> {
+    let mut known: Vec<&str> = vec!["id"];
+    known.extend(PAPER_TEXT_FIELDS.iter().map(|(n, _)| *n));
+    known.extend(PAPER_LIST_FIELDS.iter().copied());
+    known.extend(["clear", "date_added"]);
+    known_args(a, "update_paper", &known)?;
+    let id = arg_str(a, "id").ok_or("id is required")?;
+    let paper = lib.paper(id.clone()).ok_or(format!("no paper with id {id}"))?;
+    let old = paper.meta.clone();
+    let (m, added) = paper_edit(&old, a)?;
+    let added = added.filter(|t| *t != paper.added);
+    let (was, now) = (serde_json::to_value(&old).unwrap_or_default(), serde_json::to_value(&m).unwrap_or_default());
+    let mut changed = serde_json::Map::new();
+    if let (Some(was), Some(now)) = (was.as_object(), now.as_object()) {
+        for (k, v) in now {
+            if was.get(k) != Some(v) {
+                changed.insert(if k == "abstract_text" { "abstract".into() } else { k.clone() }, json!({"before": was.get(k), "after": v}));
+            }
+        }
+    }
+    if let Some(t) = added {
+        changed.insert("date_added".into(), json!({"before": date(paper.added), "after": date(t)}));
+    }
+    // another paper the agent can see with the new DOI: likely a duplicate (protected papers
+    // aren't in the agent's view, so never named)
+    let mut warnings: Vec<Value> = vec![];
+    let doi = lunta_core::metadata::normalize_doi(&m.doi);
+    if !doi.is_empty() && doi != lunta_core::metadata::normalize_doi(&old.doi) {
+        for p in lib.papers(PaperFilter::default(), SortKey::Added).into_iter().filter(|p| p.id != id && lunta_core::metadata::normalize_doi(&p.meta.doi) == doi) {
+            warnings.push(json!({"duplicate_doi": {"id": p.id, "title": p.meta.title},
+                "note": "Another paper in the library has this DOI: they are likely the same paper. Tell the user; merge_duplicates merges them when the user asks."}));
+        }
+    }
+    if changed.is_empty() {
+        let mut v = summary(&paper);
+        v["changed"] = json!({});
+        return Ok(v);
+    }
+    let meta_changed = m != old;
+    // a paper's identity (its title, authors, DOI) replaced or taken away: asked when the client can
+    let replaced: Vec<&str> = [("title", old.title.is_empty() || old.title == m.title), ("authors", old.authors.is_empty() || old.authors == m.authors), ("DOI", old.doi.is_empty() || old.doi == m.doi)]
+        .iter()
+        .filter(|(_, same)| !same)
+        .map(|(k, _)| *k)
+        .collect();
+    let asked = !replaced.is_empty() && confirm_if_possible(&format!("Replace the {} of {}?", replaced.join(" and "), quoted_title(lib, &id)))?;
+    if meta_changed {
+        lib.update_meta(id.clone(), m).map_err(|e| e.to_string())?;
+    }
+    if let Some(t) = added {
+        lib.set_date_added(id.clone(), t).map_err(|e| e.to_string())?;
+    }
+    let p = lib.paper(id.clone()).ok_or(format!("no paper with id {id}"))?;
+    let mut v = summary(&p);
+    v["changed"] = Value::Object(changed);
+    v["asked_user"] = json!(asked);
+    if !warnings.is_empty() {
+        v["warnings"] = json!(warnings);
+    }
+    Ok(v)
+}
+
 /// One item of propose_changes ({tool, arguments}, or the arguments beside `tool`) as the
 /// changes it proposes.
 fn proposed(lib: &Library, item: &Value) -> Result<Vec<lunta_core::proposals::Change>, String> {
@@ -2429,21 +2542,24 @@ fn proposed(lib: &Library, item: &Value) -> Result<Vec<lunta_core::proposals::Ch
         }
         "update_paper" => {
             let paper = arg_str(a, "id").ok_or("id is required")?;
-            need(&paper)?;
+            let old = need(&paper)?.meta;
+            let mut known: Vec<&str> = vec!["id"];
+            known.extend(PAPER_TEXT_FIELDS.iter().map(|(n, _)| *n));
+            known.extend(PAPER_LIST_FIELDS.iter().copied());
+            known.push("clear");
+            known_args(a, "update_paper (proposed)", &known)?;
+            let (m, _) = paper_edit(&old, a)?;
+            let (was, now) = (serde_json::to_value(&old).unwrap_or_default(), serde_json::to_value(&m).unwrap_or_default());
             let mut out = vec![];
-            for (k, field) in [("title", "title"), ("authors", "authors"), ("date", "date"), ("journal", "journal"), ("doi", "doi"), ("abstract", "abstract_text"),
-                ("keywords", "keywords"), ("work_type", "work_type"), ("publisher", "publisher"), ("url", "url"), ("volume", "volume"), ("issue", "issue"),
-                ("pages", "pages"), ("series", "series")]
-            {
-                let after = match a.get(k) {
-                    Some(Value::Array(v)) => json!(v.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>()),
-                    Some(Value::String(s)) if !s.trim().is_empty() => json!(s),
-                    _ => continue,
-                };
-                out.push(Change::Detail { paper: paper.clone(), field: field.into(), before: Value::Null, after });
+            if let (Some(was), Some(now)) = (was.as_object(), now.as_object()) {
+                for (k, v) in now {
+                    if was.get(k) != Some(v) {
+                        out.push(Change::Detail { paper: paper.clone(), field: k.clone(), before: Value::Null, after: v.clone() });
+                    }
+                }
             }
             if out.is_empty() {
-                return Err("give the details to change (title, authors, date, journal, doi, …)".into());
+                return Err("give the details to change (title, authors, date, journal, doi, …) or clear".into());
             }
             out
         }
@@ -4290,6 +4406,93 @@ mod tests {
         assert!(!r.to_string().contains(secret.id.as_str()) && r["alternate_versions"].as_array().unwrap().is_empty(), "{r}");
         let r = call(&agent, "audit_handout", &json!({"markdown": "- “regrows after injury within six weeks” (Reviewed 2026)"})).unwrap();
         assert_eq!((r["highlights_compared"].as_u64(), r["verified"].as_array().map(|v| v.len())), (Some(0), Some(0)), "{r}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// update_paper for a large cleanup (issue #4): the ids it couldn't set, unknown arguments an
+    /// error, clearing a field, a DOI another paper has, and the date added; get_paper and
+    /// library_overview say what is needed to tell papers and folders apart; tidy_report's details.
+    #[test]
+    fn update_paper_for_a_cleanup() {
+        let dir = std::env::temp_dir().join(format!("lunta-mcp-cleanup-{}", uuid_like()));
+        let root = dir.join("lib").display().to_string();
+        let mac = Library::open(root.clone(), dir.join("mac").display().to_string(), "mac".into()).unwrap();
+        let p = mac.add_paper(PaperMeta { title: "smith_2019_final.pdf".into(), journal: "Wrong Journal".into(), ..Default::default() }, None, None, None).unwrap();
+        let other = mac.add_paper(PaperMeta { title: "Iron rim lesions in multiple sclerosis".into(), authors: vec!["Anna Kukanja".into()], date: "2024".into(), doi: "10.1000/rims".into(), ..Default::default() }, None, None, None).unwrap();
+        let secret = mac.add_paper(PaperMeta { title: "Confidential manuscript".into(), doi: "10.1000/secret".into(), ..Default::default() }, None, None, None).unwrap();
+        mac.set_keep_from_ai(secret.id.clone(), true).unwrap();
+        let top = mac.create_collection("Neuro".into(), None).unwrap();
+        mac.create_collection("MS".into(), Some(top.id.clone())).unwrap();
+        let elsewhere = mac.create_collection("Other".into(), None).unwrap();
+        mac.create_collection("MS".into(), Some(elsewhere.id)).unwrap();
+        let agent = Library::open_for_agent(root.clone(), dir.join("agent").display().to_string(), "agent-t".into()).unwrap();
+        set_asker(None);
+
+        // tidy_report lists the details that look wrong, with ids
+        let t = call(&agent, "tidy_report", &json!({})).unwrap();
+        let d = &t["details"]["papers"][0];
+        assert_eq!((d["id"].as_str(), t["details"]["count"].as_u64()), (Some(p.id.as_str()), Some(1)), "{t}");
+        assert_eq!(d["problems"], json!(["title is a file name", "no authors", "no year"]));
+        let only = call(&agent, "tidy_report", &json!({"problem": "no_authors"})).unwrap();
+        assert_eq!((only["count"].as_u64(), only["papers"][0]["id"].as_str()), (Some(1), Some(p.id.as_str())), "{only}");
+        assert!(call(&agent, "tidy_report", &json!({"problem": "bad vibes"})).unwrap_err().contains("no authors"));
+        assert_eq!(call(&agent, "tidy_report", &json!({"offset": 1})).unwrap()["details"]["papers"], json!([]));
+
+        // arXiv, PubMed and PMC ids are set; unknown arguments and empty values are errors
+        let r = call(&agent, "update_paper", &json!({"id": p.id, "arxiv": "arXiv:2308.13418", "pmid": "31234567", "pmcid": "PMC6543210"})).unwrap();
+        assert_eq!(r["changed"]["arxiv"]["after"], json!("2308.13418"), "{r}");
+        let m = agent.paper(p.id.clone()).unwrap().meta;
+        assert_eq!((m.arxiv.as_str(), m.pmid.as_str(), m.pmcid.as_str()), ("2308.13418", "31234567", "PMC6543210"));
+        let e = call(&agent, "update_paper", &json!({"id": p.id, "arxiv_id": "1"})).unwrap_err();
+        assert!(e.contains("no argument arxiv_id") && e.contains("arxiv"), "{e}");
+        let e = call(&agent, "update_paper", &json!({"id": p.id, "journal": ""})).unwrap_err();
+        assert!(e.contains("clear"), "{e}");
+        assert_eq!(agent.paper(p.id.clone()).unwrap().meta.journal, "Wrong Journal", "nothing changed");
+
+        // clearing a wrong value
+        let r = call(&agent, "update_paper", &json!({"id": p.id, "clear": ["journal", "pmid"], "title": "A study of rims", "authors": ["Jo Smith"], "date": "2019"})).unwrap();
+        assert_eq!(r["changed"]["journal"], json!({"before": "Wrong Journal", "after": ""}), "{r}");
+        let m = agent.paper(p.id.clone()).unwrap().meta;
+        assert_eq!((m.journal.as_str(), m.pmid.as_str(), m.pmcid.as_str()), ("", "", "PMC6543210"));
+        assert!(call(&agent, "update_paper", &json!({"id": p.id, "clear": ["title"]})).is_err());
+        assert!(call(&agent, "update_paper", &json!({"id": p.id, "clear": ["colour"]})).unwrap_err().contains("no field colour"));
+        assert!(call(&agent, "update_paper", &json!({"id": p.id, "clear": ["journal"], "journal": "Brain"})).is_err());
+
+        // a DOI another paper has: a warning naming it; a protected paper's never
+        let r = call(&agent, "update_paper", &json!({"id": p.id, "doi": "https://doi.org/10.1000/RIMS"})).unwrap();
+        assert_eq!(r["warnings"][0]["duplicate_doi"]["id"], json!(other.id), "{r}");
+        assert_eq!(agent.paper(p.id.clone()).unwrap().meta.doi, "10.1000/RIMS");
+        let r = call(&agent, "update_paper", &json!({"id": p.id, "doi": "10.1000/secret"})).unwrap();
+        assert!(r.get("warnings").is_none() && !r.to_string().contains(&secret.id), "{r}");
+        assert!(call(&agent, "update_paper", &json!({"id": p.id, "doi": "not a doi"})).is_err());
+
+        // the date added: set, shown, sorted by, and undone in Agent Changes
+        let r = call(&agent, "update_paper", &json!({"id": p.id, "date_added": "2019-03-14"})).unwrap();
+        assert_eq!(r["changed"]["date_added"]["after"], json!("2019-03-14"), "{r}");
+        let g = call(&agent, "get_paper", &json!({"id": p.id})).unwrap();
+        assert_eq!((g["date_added"].as_str(), g["arxiv"].as_str()), (Some("2019-03-14"), Some("2308.13418")), "{g}");
+        assert!(g.get("work_type").is_some() && g.get("publisher").is_some() && g.get("series").is_some());
+        let l = call(&agent, "list_papers", &json!({"sort": "added"})).unwrap();
+        assert_eq!(l["papers"][1]["id"], json!(p.id), "oldest last: {l}");
+        assert!(call(&agent, "update_paper", &json!({"id": p.id, "date_added": "yesterday"})).is_err());
+        let _ = mac.refresh();
+        let run = mac.agent_changes(30).unwrap().into_iter().next().unwrap();
+        let c = run.changes.iter().find(|c| c.summary.starts_with("Changed the date added")).unwrap().clone();
+        assert_eq!(c.after, "Date added: 2019-03-14");
+        mac.undo_agent_changes(vec![c.id.clone()]).unwrap();
+        assert_eq!(mac.paper(p.id.clone()).unwrap().added, p.added, "put back");
+
+        // propose_changes takes the same: arXiv id and clear
+        let r = call(&agent, "propose_changes", &json!({"reason": "Fix ids", "changes": [{"tool": "update_paper", "arguments": {"id": other.id, "arxiv": "2401.00001", "clear": ["date"]}}]})).unwrap();
+        assert_eq!(r["changes"].as_array().map(|c| c.len()), Some(2), "{r}");
+        assert!(call(&agent, "propose_changes", &json!({"reason": "x", "changes": [{"tool": "update_paper", "arguments": {"id": other.id, "colour": "red"}}]})).is_err());
+
+        // folders with ids and parents: the two "MS" are told apart
+        let o = call(&agent, "library_overview", &json!({})).unwrap();
+        let ms: Vec<&Value> = o["collections"].as_array().unwrap().iter().filter(|c| c["name"] == "MS").collect();
+        assert_eq!(ms.len(), 2, "{o}");
+        assert!(ms.iter().any(|c| c["parent"] == json!(top.id) && c["path"] == json!("Neuro › MS")), "{o}");
+        assert!(ms.iter().all(|c| c["id"].as_str().is_some_and(|i| !i.is_empty())));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

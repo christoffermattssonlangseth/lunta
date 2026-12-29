@@ -34,6 +34,45 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// A paper whose details look wrong, and how (`detail_problems`).
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct DetailIssue {
+    pub paper_id: String,
+    pub problems: Vec<String>,
+}
+
+/// What looks wrong with a paper's details, as Tidy's Details list says it (the Apple apps'
+/// `LibraryModel.problems`, Cleanup.swift): "no title", "title looks wrong", "title is the journal
+/// name", "title is a file name", "no authors", "authors look wrong", "no year". Empty: nothing.
+pub fn detail_problems(m: &PaperMeta) -> Vec<String> {
+    let mut out: Vec<&str> = vec![];
+    let title = m.title.trim();
+    let bad_author = |a: &String| {
+        let t = a.trim();
+        t.chars().count() < 3 || t.chars().all(|c| c.is_numeric() || c.is_ascii_punctuation() || c == ' ')
+    };
+    let bad_authors = m.authors.is_empty() || m.authors.iter().any(bad_author);
+    if title.is_empty() {
+        out.push("no title");
+    } else if title.chars().count() < 16 && title.split_whitespace().count() <= 2 && bad_authors {
+        // a one- or two-word title is fine ("Hyperagents") unless the authors are wrong too
+        out.push("title looks wrong");
+    } else if !m.journal.is_empty() && title.to_lowercase() == m.journal.trim().to_lowercase() {
+        out.push("title is the journal name");
+    } else if title.to_lowercase().ends_with(".pdf") || regex::Regex::new(r"^[\w-]+_\d+").unwrap().is_match(title) {
+        out.push("title is a file name");
+    }
+    if m.authors.is_empty() {
+        out.push("no authors");
+    } else if m.authors.iter().any(bad_author) {
+        out.push("authors look wrong");
+    }
+    if m.date.trim().is_empty() {
+        out.push("no year");
+    }
+    out.into_iter().map(String::from).collect()
+}
+
 /// Why papers look like one.
 #[derive(uniffi::Enum, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -268,6 +307,17 @@ fn dismissed_file(cache: &std::path::Path) -> PathBuf {
 impl Library {
     fn all_papers(&self) -> Vec<Paper> {
         self.papers(PaperFilter::default(), SortKey::Added)
+    }
+
+    /// The papers whose details look wrong (`detail_problems`), newest first: (id, problems).
+    pub fn detail_issues(&self) -> Vec<DetailIssue> {
+        self.all_papers()
+            .into_iter()
+            .filter_map(|p| {
+                let problems = detail_problems(&p.meta);
+                (!problems.is_empty()).then(|| DetailIssue { paper_id: p.id, problems })
+            })
+            .collect()
     }
 
     fn dismissed(&self) -> BTreeSet<String> {
@@ -725,6 +775,12 @@ impl Library {
                     continue;
                 }
                 ops.push(OpKind::SetReview { paper: keep.clone(), annotation: new.clone(), state: state.clone() });
+            }
+        }
+        // the date added: the earliest of them (a paper imported twice was first added then)
+        if let Some(first) = others.iter().filter_map(|o| self.paper(o.clone())).map(|p| p.added).filter(|a| *a > 0).min() {
+            if first < keeper.added {
+                ops.push(OpKind::SetAdded { paper: keep.clone(), added: first });
             }
         }
         if !merged.is_empty() {

@@ -121,7 +121,7 @@ pub(crate) fn citable(g: &Inner, id: &str) -> Option<Paper> {
     Some(Paper {
         id: id.to_string(),
         meta: meta_of(&p.meta, e),
-        added: p.added,
+        added: p.date_added(),
         modified: p.modified,
         has_pdf: false,
         has_epub: false,
