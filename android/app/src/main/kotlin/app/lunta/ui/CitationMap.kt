@@ -86,7 +86,14 @@ private class MapSession(val model: AppModel, val scope: CoroutineScope, val dis
         adding = node.key
         errors.remove(node.key)
         scope.launch {
-            val id = model.addQuickly(meta.doi.ifBlank { "PMID:${meta.pmid}" }, meta)
+            // the paper's identifier as Add would take it typed in (a work found only by title: its title)
+            val input = when {
+                meta.doi.isNotBlank() -> meta.doi
+                meta.pmid.isNotBlank() -> "PMID:${meta.pmid}"
+                meta.arxiv.isNotBlank() -> "arXiv:${meta.arxiv}"
+                else -> meta.title
+            }
+            val id = model.addQuickly(input, meta)
             if (id == null) {
                 errors[node.key] = "Couldn't add this paper to your library."
             } else {
