@@ -435,7 +435,7 @@ Codex keeps the server in `~/.codex/config.toml` (`[mcp_servers.lunta]`), read b
 and its editor extensions alike; the apps edit that table and leave the rest of the file as it is.
 
 Tools: `search_papers`, `list_papers`, `get_paper`, `read_paper` (full text, or the passages matching a query; with `source: "pdf"` the PDF's own text layer page by page, under the printed page number and the PDF's, a page or range with `pages`, for checking a suspected typo or garbled passage against the PDF rather than Lunta's conversion; PDFKit through `osascript` on the Mac, PDFium elsewhere), `cite`
-(APA, Vancouver, Nature, …, BibTeX with the fixed keys, `latex` for `\cite{…}`, RIS), `library_overview`, `find_new_papers` (OpenAlex), `connected_papers` (a paper's citing works, references and similar papers on OpenAlex, or what a collection is missing), `add_paper` (also a web page or blog post by its link), `find_pdf`,
+(APA, Vancouver, Nature, …, BibTeX with the fixed keys, `latex` for `\cite{…}`, RIS), `library_overview`, `find_new_papers` (OpenAlex), `connected_papers` (a paper's citing works, references and similar papers on OpenAlex, or what a collection is missing), `add_paper` (also a web page or blog post by its link), `find_pdf`, `attach_pdf` (a PDF file on this computer as a paper's PDF; see Agent Changes),
 `tag_papers`, `add_to_collection`, `create_folder`, `rename_folder`, `move_folder`, `set_status`, `add_note`, `lookup_record`, `update_paper`, `remake_reading_view`, `suggest_categories` and `propose_categories` (Organize: groups of alike papers to name, then a proposal the user approves in the app; see Organize), `resolve_citations` (the placeholders in a text the
 user is writing, "(Smith et al. 2019)" or `\cite{?smith2019}`, each with up to five candidate papers; read-only, see Resolve Citations), `check_references` (a reference list checked against the published record) and `library_status` (papers flagged retracted or corrected, preprints since published; both read-only, see Checks against the published record), `outline_from_highlights` (a Markdown outline of the highlights in some papers, read-only), and for highlights `list_highlights` (across the library; filter by paper, colour, tag, collection or words), `add_highlight` (quote a passage; it shows in the reading view and the PDF) `update_highlight` (note, colour, delete; the user's own only with their yes), and for linked findings `list_linked_findings` (by paper, highlight or relation) and `add_link` (two highlights, disagrees / agrees / extends, a note; see Linked findings).
 
@@ -648,6 +648,15 @@ Links between findings are listed too (kind "link"): a link the agent made is ta
 back whole (its relation, direction, note and dates, from the logs), only while the link is as the agent left it (not
 changed by the user since, nor moved by merging duplicates; for a deleted one, the pair not linked again) and both
 highlights of the link to put back are still there.
+A PDF an agent attached (`attach_pdf`, `core/src/agent_pdf.rs`; kind "pdf") is the one change to files: files aren't in
+the logs, so `PdfAttached { paper, name, size, fingerprint, replaced }` in the agent's log records it, with the PDF it
+replaced copied whole beside it first (`papers/<id>/paper-replaced-<ms>.pdf`, a plain file that syncs like the others;
+never deleted). Undo removes the attached PDF, or renames the kept one back to paper.pdf, only while paper.pdf is still the
+attached file (size and FNV-1a fingerprint; the Apple build has no hashing crate) and no PDF highlight or note was made
+and no Pencil drawing changed since; a PDF not on this device yet waits. `attach_pdf` takes only a whole PDF (`%PDF-` and
+`%%EOF`, under 200 MB) that is really in the home folder or an approved folder (`agent_folders::check_own_file`: links
+resolved, never the library's folder, so no paper's file, nor one kept away from AI, goes into another), never for a paper
+kept away from AI or in Recently Deleted, and doesn't remake the reading view (its answer says so).
 Mac: Lunta › Agent Changes… (also in Connect AI Agents); iPhone and iPad: Agent Changes… in the library's last section,
 once the library has an agent log. Not yet on Windows, Linux and Android.
 

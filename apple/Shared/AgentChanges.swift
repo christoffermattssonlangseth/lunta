@@ -123,6 +123,7 @@ struct AgentChangesView: View {
         case "note": return "highlighter"
         case "deleted": return "trash"
         case "link": return "link"
+        case "pdf": return "doc"
         default: return "sparkles"
         }
     }

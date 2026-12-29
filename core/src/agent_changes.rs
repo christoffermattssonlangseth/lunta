@@ -13,10 +13,15 @@
 //! changed, are left as they are and reported as skipped. Each check is made against the library
 //! as it is after the newer changes were undone, so undoing a whole run in which the agent changed
 //! one thing twice puts back what was there before the run.
+//!
+//! A PDF an agent attached (`OpKind::PdfAttached`, `agent_pdf`) is a change to files, not to the
+//! logs: its Undo takes the attached file away, or puts back the PDF it replaced (kept in the
+//! paper's folder), only while the paper's PDF is still the attached one and no highlight, note
+//! or Pencil drawing was made in it since; the files then sync as any change to a paper's files.
 
 use crate::links::{link_relation_label, FindingLink};
 use crate::model::*;
-use crate::store::{Op, OpKind, State};
+use crate::store::{Op, OpKind, State, Store};
 use crate::Library;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -52,7 +57,7 @@ pub struct AgentChange {
     /// taken out), "mark" (read, starred, Must Read), "note" (highlights and notes), "deleted"
     /// (Recently Deleted, put back, deleted for good), "folders" (a folder made, renamed, moved,
     /// deleted), "link" (a link between two findings made, changed or deleted), "remake" (a
-    /// request for a new reading view).
+    /// request for a new reading view), "pdf" (a PDF attached, or the paper's PDF replaced).
     pub kind: String,
     /// What it did, in a sentence: "Added the tag “review” to “…”".
     pub summary: String,
@@ -220,6 +225,11 @@ fn before_of(st: &State, op: &Op) -> Option<Before> {
             }
             Before::Added(was)
         }
+        // what it replaced is in the op itself (the kept PDF)
+        OpKind::PdfAttached { paper: id, .. } => {
+            paper(id)?;
+            Before::Nothing
+        }
         _ => return None,
     })
 }
@@ -374,6 +384,7 @@ fn paper_of_op(op: &Op) -> Option<&str> {
         | OpKind::SetTrashed { paper, .. }
         | OpKind::AnnotationDelete { paper, .. }
         | OpKind::SetAdded { paper, .. }
+        | OpKind::PdfAttached { paper, .. }
         | OpKind::DeletePaper { paper, .. } => paper,
         OpKind::AnnotationUpsert { annotation } => &annotation.paper_id,
         OpKind::LinkUpsert { link } => &link.from_paper,
@@ -455,6 +466,13 @@ fn describe(e: &Entry, st: &State, title: &str, folders: &BTreeMap<String, Strin
         (OpKind::SetAdded { added, .. }, Before::Added(was)) => {
             let day = |ms: i64| format!("Date added: {}", crate::foryou::time::utc_date(ms));
             (format!("Changed the date added of {t}"), day(*was), day(*added))
+        }
+        (OpKind::PdfAttached { name, size, replaced, .. }, _) => {
+            let after = format!("{name} ({})", crate::agent_pdf::size_text(*size));
+            match replaced {
+                None => (format!("Attached a PDF to {t}"), "No PDF".into(), after),
+                Some(k) => (format!("Replaced the PDF of {t}"), format!("The PDF it had ({}), kept as {}", crate::agent_pdf::size_text(k.size), k.file), after),
+            }
         }
         _ => (String::new(), String::new(), String::new()),
     }
@@ -624,7 +642,110 @@ fn undo_ops(e: &Entry, st: &State) -> std::result::Result<Vec<OpKind>, String> {
             Ok(vec![OpKind::SetAdded { paper: paper.clone(), added: *was }])
         }
         (OpKind::DeletePaper { .. }, _) => Err("Deleted for good: it can't be undone".into()),
+        // files, not ops: `pdf_undo`
         _ => Err("It can't be undone".into()),
+    }
+}
+
+/// What undoing an attached PDF does to the paper's files.
+#[derive(Debug, PartialEq)]
+enum PdfUndo {
+    /// The paper had no PDF: the attached one is taken away.
+    Remove { pdf: std::path::PathBuf },
+    /// The PDF it had is put back in its place (the attached one goes).
+    PutBack { kept: std::path::PathBuf, pdf: std::path::PathBuf },
+}
+
+/// What undoing a PDF an agent attached (`PdfAttached`) would do now, or why it can't: only while
+/// the paper's PDF is the one attached (size and fingerprint), on this device, with no highlight
+/// or note made in it and no Pencil drawing changed since, and the PDF it replaced is still kept.
+fn pdf_undo(e: &Entry, st: &State, store: &Store) -> std::result::Result<PdfUndo, String> {
+    const NOT_HERE: &str = "isn't on this device yet: open the paper in Lunta so it is downloaded, then undo again";
+    let OpKind::PdfAttached { paper, size, fingerprint, replaced, .. } = &e.op.kind else {
+        return Err("It can't be undone".into());
+    };
+    if now_paper(st, paper).is_none() {
+        return Err(if st.deleted.contains(paper) { "The paper has been deleted".into() } else { "The paper isn't in the library".into() });
+    }
+    let dir = store.checked_dir(paper).map_err(|_| "The paper's folder is a link to another place, so Lunta doesn't change files in it".to_string())?;
+    let pdf = match store.local_file(paper, FileKind::Pdf) {
+        Some(p) => p,
+        None if store.has_file(paper, FileKind::Pdf) => return Err(format!("The PDF {NOT_HERE}")),
+        None => return Err("The PDF has been removed since".into()),
+    };
+    let same = |p: &std::path::Path, n: u64, f: &str| -> std::result::Result<bool, String> {
+        // the size first: no need to read a file of another size
+        if std::fs::metadata(p).map(|m| m.len()).map_err(|e| format!("Lunta couldn't read the PDF ({e})"))? != n {
+            return Ok(false);
+        }
+        let (m, g) = crate::agent_pdf::fingerprint_file(p).map_err(|e| format!("Lunta couldn't read the PDF ({e})"))?;
+        Ok(m == n && g == f)
+    };
+    if !same(&pdf, *size, fingerprint)? {
+        return Err("The PDF has been replaced since".into());
+    }
+    // made in this PDF since it was attached (the agent's own, in the same run, are undone first)
+    let anns: Vec<Annotation> = st
+        .annotations
+        .get(paper)
+        .or_else(|| st.trashed.get(paper).map(|t| &t.annotations))
+        .map(|m| m.values().filter(|a| a.created >= e.op.at).cloned().collect())
+        .unwrap_or_default();
+    if crate::attachments::pdf_marks(&anns) > 0 {
+        return Err("Highlights or notes were made in this PDF since".into());
+    }
+    if drawn_since(&dir, e.op.at) {
+        return Err("Pencil drawings were made on this PDF since".into());
+    }
+    match replaced {
+        None => Ok(PdfUndo::Remove { pdf }),
+        Some(k) => {
+            if !crate::agent_pdf::is_kept_name(&k.file) {
+                return Err("It can't be undone".into());
+            }
+            let kept = dir.join(&k.file);
+            match std::fs::symlink_metadata(&kept) {
+                Ok(m) if m.file_type().is_file() => {}
+                Ok(_) => return Err("The PDF it replaced isn't a plain file now".into()),
+                Err(_) if store.paper_files(paper).contains_key(&k.file) => return Err(format!("The PDF it replaced {NOT_HERE}")),
+                Err(_) => return Err("The PDF it replaced is gone".into()),
+            }
+            if !same(&kept, k.size, &k.fingerprint)? {
+                return Err("The PDF it replaced has changed since".into());
+            }
+            Ok(PdfUndo::PutBack { kept, pdf })
+        }
+    }
+}
+
+/// A Pencil drawing ("ink-page-<n>.drawing") in the paper's folder changed at or after `at` (ms).
+fn drawn_since(dir: &std::path::Path, at: i64) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else { return false };
+    rd.filter_map(|e| e.ok()).any(|e| {
+        let n = e.file_name().to_string_lossy().to_string();
+        n.starts_with("ink-page-")
+            && n.ends_with(".drawing")
+            && e.metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .is_some_and(|d| d.as_millis() as i64 >= at)
+    })
+}
+
+fn do_pdf_undo(u: PdfUndo) -> std::result::Result<(), String> {
+    match u {
+        PdfUndo::Remove { pdf } => std::fs::remove_file(&pdf).map_err(|e| format!("Lunta couldn't take the PDF away ({e})")),
+        // a rename within the folder: the PDF is the one or the other, never half of either
+        PdfUndo::PutBack { kept, pdf } => std::fs::rename(&kept, &pdf).map_err(|e| format!("Lunta couldn't put the PDF back ({e})")),
+    }
+}
+
+/// Whether the change can be undone now: by ops, or for an attached PDF by its files.
+fn undoable(e: &Entry, st: &State, store: &Store) -> bool {
+    match &e.op.kind {
+        OpKind::PdfAttached { .. } => pdf_undo(e, st, store).is_ok(),
+        _ => undo_ops(e, st).is_ok(),
     }
 }
 
@@ -674,6 +795,7 @@ fn kind_of(op: &OpKind) -> &'static str {
         OpKind::AnnotationUpsert { .. } | OpKind::AnnotationDelete { .. } => "note",
         OpKind::SetTrashed { .. } | OpKind::DeletePaper { .. } => "deleted",
         OpKind::LinkUpsert { .. } | OpKind::LinkDelete { .. } => "link",
+        OpKind::PdfAttached { .. } => "pdf",
         _ => "folders",
     }
 }
@@ -690,6 +812,7 @@ fn run_summary(changes: &[AgentChange]) -> String {
         ("mark", "marked"),
         ("deleted", "deleted or put back"),
         ("remake", "requested new reading views for"),
+        ("pdf", "gave a PDF to"),
     ] {
         let ids: BTreeSet<&str> = changes.iter().filter(|c| c.kind == kind).map(|c| c.paper_id.as_str()).collect();
         if !ids.is_empty() {
@@ -750,7 +873,7 @@ impl Library {
                     AgentChangeState::Undone
                 } else if matches!(e.op.kind, OpKind::DeletePaper { .. }) {
                     AgentChangeState::CantUndo
-                } else if undo_ops(e, st).is_ok() {
+                } else if undoable(e, st, &g.store) {
                     AgentChangeState::CanUndo
                 } else {
                     AgentChangeState::ChangedSince
@@ -801,6 +924,14 @@ impl Library {
             for (e, c) in picked {
                 if c.state == AgentChangeState::Undone {
                     out.skipped.push(skip(c, "Undone already"));
+                    continue;
+                }
+                if let OpKind::PdfAttached { .. } = &e.op.kind {
+                    // files, checked against the library as it is after the newer undos
+                    match pdf_undo(e, &g.state, &g.store).and_then(do_pdf_undo) {
+                        Ok(()) => out.undone.push(e.id.clone()),
+                        Err(reason) => out.skipped.push(skip(c, &reason)),
+                    }
                     continue;
                 }
                 match undo_ops(e, &g.state) {
@@ -1295,5 +1426,175 @@ mod tests {
         let mut st = State::default();
         st.apply(&op);
         assert!(st.papers.is_empty());
+    }
+
+    fn pdf(text: &str) -> Vec<u8> {
+        format!("%PDF-1.4\n% {text}\n1 0 obj << >> endobj\ntrailer << >>\n%%EOF\n").into_bytes()
+    }
+
+    fn pdf_now(lib: &Library, id: &str) -> Option<Vec<u8>> {
+        lib.file_path(id.to_string(), FileKind::Pdf).map(|p| std::fs::read(p).unwrap())
+    }
+
+    /// The files in the paper's folder, by name.
+    fn files(root: &std::path::Path, id: &str) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(root.join("papers").join(id))
+            .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).collect())
+            .unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    fn pdf_highlight(paper: &str, quote: &str) -> Annotation {
+        Annotation {
+            id: String::new(), paper_id: paper.into(), kind: AnnotationKind::Highlight, color: "yellow".into(), location: "pdf".into(),
+            position: "1200".into(), quote: quote.into(), prefix: String::new(), suffix: String::new(), note: String::new(),
+            created: 0, modified: 0, spans: String::new(),
+        }
+    }
+
+    /// A PDF an agent attaches to a paper without one is listed with its file's name, and Undo
+    /// takes it away again, on every device.
+    #[test]
+    fn an_attached_pdf_is_listed_and_undo_takes_it_away() {
+        let root = tmp();
+        let mac = open(&root, "mac");
+        let p = mac.add_paper(meta("Engine"), None, None, None).unwrap();
+        pause();
+        let agent = open(&root, "agent-1");
+        let r = agent.agent_attach_pdf(p.id.clone(), pdf("one"), "/Users/me/Downloads/smith2020.pdf".into(), false).unwrap();
+        assert_eq!(r, crate::agent_pdf::PdfAttach { same: false, kept: None, has_reading_view: false });
+        assert_eq!(pdf_now(&agent, &p.id), Some(pdf("one")));
+        let log = std::fs::read_to_string(root.join("ops/agent-1.jsonl")).unwrap();
+        assert!(log.contains("\"op\":\"pdf_attached\"") && log.contains("\"name\":\"smith2020.pdf\""), "{log}");
+        assert!(!log.contains("replaced"), "no PDF was replaced: {log}");
+
+        mac.refresh().unwrap();
+        assert!(mac.paper(p.id.clone()).unwrap().has_pdf);
+        let runs = mac.agent_changes(0).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].summary, "Gave a PDF to 1 paper");
+        let c = &runs[0].changes[0];
+        assert_eq!((c.kind.as_str(), c.summary.as_str()), ("pdf", "Attached a PDF to “Engine”"));
+        assert_eq!((c.before.as_str(), c.after.as_str()), ("No PDF", "smith2020.pdf (1 KB)"));
+        assert_eq!(c.paper_id, p.id);
+        assert_eq!(c.state, AgentChangeState::CanUndo);
+
+        let res = mac.undo_agent_changes(vec![c.id.clone()]).unwrap();
+        assert_eq!(res.undone, vec![c.id.clone()], "{res:?}");
+        assert_eq!(pdf_now(&mac, &p.id), None);
+        assert!(!mac.paper(p.id.clone()).unwrap().has_pdf);
+        assert_eq!(all(&mac)[0].state, AgentChangeState::Undone);
+        // the undo is the user's, and the agent's log is as it was
+        assert!(std::fs::read_to_string(root.join("ops/mac.jsonl")).unwrap().contains("\"op\":\"agent_undone\""));
+        assert_eq!(std::fs::read_to_string(root.join("ops/agent-1.jsonl")).unwrap(), log);
+        let phone = open(&root, "phone");
+        assert_eq!(all(&phone)[0].state, AgentChangeState::Undone);
+        assert!(mac.undo_agent_changes(vec![c.id.clone()]).unwrap().skipped[0].reason == "Undone already");
+    }
+
+    /// Replacing a paper's PDF keeps the one it had beside it; Undo puts that one back in its place.
+    #[test]
+    fn a_replaced_pdf_is_kept_and_undo_puts_it_back() {
+        let root = tmp();
+        let mac = open(&root, "mac");
+        let p = mac.add_paper(meta("Engine"), None, None, None).unwrap();
+        mac.attach_file(p.id.clone(), FileKind::Pdf, pdf("mine")).unwrap();
+        pause();
+        let agent = open(&root, "agent-1");
+        // not without replace: the PDF it has stays, and nothing is written
+        let e = agent.agent_attach_pdf(p.id.clone(), pdf("theirs"), "better.pdf".into(), false).unwrap_err().to_string();
+        assert!(e.contains("has a PDF already") && e.contains("replace: true"), "{e}");
+        // the same file again: nothing to do
+        let same = agent.agent_attach_pdf(p.id.clone(), pdf("mine"), "mine.pdf".into(), true).unwrap();
+        assert!(same.same && same.kept.is_none());
+        assert!(!root.join("ops/agent-1.jsonl").exists() || all(&agent).is_empty());
+        assert_eq!(files(&root, &p.id), vec!["paper.pdf"]);
+
+        let r = agent.agent_attach_pdf(p.id.clone(), pdf("theirs"), "better.pdf".into(), true).unwrap();
+        let kept = r.kept.clone().unwrap();
+        assert!(kept.starts_with("paper-replaced-") && kept.ends_with(".pdf"), "{kept}");
+        assert_eq!(pdf_now(&agent, &p.id), Some(pdf("theirs")));
+        assert_eq!(std::fs::read(root.join("papers").join(&p.id).join(&kept)).unwrap(), pdf("mine"));
+        assert_eq!(files(&root, &p.id), vec![kept.clone(), "paper.pdf".to_string()], "no temporary file left");
+
+        mac.refresh().unwrap();
+        let c = all(&mac).remove(0);
+        assert_eq!(c.summary, "Replaced the PDF of “Engine”");
+        assert_eq!(c.before, format!("The PDF it had (1 KB), kept as {kept}"));
+        assert_eq!(c.after, "better.pdf (1 KB)");
+        assert_eq!(c.state, AgentChangeState::CanUndo);
+        let res = mac.undo_agent_changes(vec![c.id.clone()]).unwrap();
+        assert_eq!(res.undone.len(), 1, "{res:?}");
+        assert_eq!(pdf_now(&mac, &p.id), Some(pdf("mine")));
+        assert_eq!(files(&root, &p.id), vec!["paper.pdf"], "the kept PDF is back in its place, not copied");
+    }
+
+    /// Undo leaves a PDF the user replaced since, or made highlights in, or drew on; and a whole
+    /// run with the agent's own highlights in the PDF goes back to before it.
+    #[test]
+    fn undo_leaves_an_attached_pdf_used_since() {
+        let root = tmp();
+        let mac = open(&root, "mac");
+        let a = mac.add_paper(meta("Replaced by the user"), None, None, None).unwrap();
+        let b = mac.add_paper(meta("Highlighted by the user"), None, None, None).unwrap();
+        let d = mac.add_paper(meta("Drawn on by the user"), None, None, None).unwrap();
+        let e = mac.add_paper(meta("Highlighted by the agent"), None, None, None).unwrap();
+        pause();
+        let agent = open(&root, "agent-1");
+        for p in [&a, &b, &d, &e] {
+            agent.agent_attach_pdf(p.id.clone(), pdf(&p.id), "found.pdf".into(), false).unwrap();
+        }
+        agent.save_annotation(pdf_highlight(&e.id, "the agent's highlight")).unwrap();
+        mac.refresh().unwrap();
+        pause();
+        mac.attach_file(a.id.clone(), FileKind::Pdf, pdf("the user's own")).unwrap();
+        mac.save_annotation(pdf_highlight(&b.id, "the user's highlight")).unwrap();
+        mac.inner.lock().unwrap().store.write_named(&d.id, "ink-page-1.drawing", b"ink").unwrap();
+
+        let reason = |id: &str| {
+            let c = all(&mac).into_iter().find(|c| c.paper_id == id && c.kind == "pdf").unwrap();
+            assert_eq!(c.state, AgentChangeState::ChangedSince, "{c:?}");
+            mac.undo_agent_changes(vec![c.id]).unwrap().skipped.remove(0).reason
+        };
+        assert_eq!(reason(&a.id), "The PDF has been replaced since");
+        assert_eq!(reason(&b.id), "Highlights or notes were made in this PDF since");
+        assert_eq!(reason(&d.id), "Pencil drawings were made on this PDF since");
+        assert_eq!(pdf_now(&mac, &a.id), Some(pdf("the user's own")));
+        assert_eq!(pdf_now(&mac, &b.id), Some(pdf(&b.id)));
+
+        // the whole run: the agent's highlight first (newest first), then its PDF
+        let run = mac.agent_changes(0).unwrap().remove(0);
+        let res = mac.undo_agent_run(run.id).unwrap();
+        assert_eq!(res.undone.len(), 2, "{res:?}");
+        assert_eq!(pdf_now(&mac, &e.id), None);
+        assert!(mac.annotations(e.id.clone()).is_empty());
+        assert_eq!(res.skipped.len(), 3);
+    }
+
+    /// A paper kept away from AI isn't there for the agent, and its PDF can't be changed through
+    /// this even where the paper is seen (the app's own library); nor is something not a PDF taken.
+    #[test]
+    fn no_pdf_is_attached_to_a_paper_kept_from_ai_or_from_a_file_that_isnt_one() {
+        let root = tmp();
+        let mac = open(&root, "mac");
+        let secret = mac.add_paper(meta("Manuscript under review"), None, None, None).unwrap();
+        mac.set_keep_from_ai(secret.id.clone(), true).unwrap();
+        let open_one = mac.add_paper(meta("Engine"), None, None, None).unwrap();
+        let cache = root.parent().unwrap().join("cache-agent");
+        let agent = Library::open_for_agent(root.to_string_lossy().into(), cache.to_string_lossy().into(), "agent-1".into()).unwrap();
+        assert!(matches!(agent.agent_attach_pdf(secret.id.clone(), pdf("x"), "x.pdf".into(), true), Err(CoreError::NotFound(_))));
+        let e = mac.agent_attach_pdf(secret.id.clone(), pdf("x"), "x.pdf".into(), true).unwrap_err().to_string();
+        assert!(e.contains("kept away from AI"), "{e}");
+        assert_eq!(files(&root, &secret.id), Vec::<String>::new());
+        for bad in [b"<html>Sign in</html>".to_vec(), b"%PDF-1.7\n1 0 obj".to_vec()] {
+            assert!(agent.agent_attach_pdf(open_one.id.clone(), bad, "x.pdf".into(), false).is_err());
+        }
+        assert_eq!(pdf_now(&mac, &open_one.id), None);
+        // in Recently Deleted: not attached to
+        mac.delete_paper(open_one.id.clone()).unwrap();
+        agent.refresh().unwrap();
+        assert!(agent.agent_attach_pdf(open_one.id.clone(), pdf("x"), "x.pdf".into(), false).is_err());
+        assert!(all(&mac).is_empty());
     }
 }
