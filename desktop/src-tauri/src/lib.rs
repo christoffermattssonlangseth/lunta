@@ -18,6 +18,7 @@ mod citeserver;
 mod citesetup;
 mod claims;
 mod comments;
+mod citationmap;
 mod connected;
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod devsnap;
@@ -1388,6 +1389,8 @@ pub fn run() {
             statcheck::check_statistics,
             connected::paper_connections,
             connected::collection_missing,
+            citationmap::citation_map,
+            citationmap::citation_map_explore,
             pdfmarks::pdf_marks_to_import,
             pdfmarks::import_pdf_marks,
             pdfmarks::pdf_marks_count,

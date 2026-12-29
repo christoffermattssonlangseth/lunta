@@ -7,7 +7,7 @@ use lunta_core::metadata::DiscoverHit;
 use serde_json::{json, Value};
 use tauri::State;
 
-fn hit(h: &DiscoverHit) -> Value {
+pub(crate) fn hit(h: &DiscoverHit) -> Value {
     json!({
         "title": h.meta.title, "authors": h.meta.authors, "year": h.meta.year(), "journal": h.meta.journal,
         "doi": h.meta.doi, "pmid": h.meta.pmid, "cited_by": h.cited_by, "open_access": h.open_access, "in_library": h.in_library,

@@ -1,0 +1,296 @@
+// Citation Map (issue #3; the Mac's is apple/Shared/CitationMap.swift): a paper's references and the works
+// citing it drawn as a map (src-tauri/src/citationmap.rs, lunta_core::citation_map), grown by exploring a
+// paper on it. SVG drawn here, no graph library; where papers go is in citationmap-layout.ts (pure, tested).
+// The List view has every action of the map, for the keyboard and screen readers. OpenAlex is asked only
+// when the map opens and when a paper is explored; nothing is saved or synced.
+import { invoke } from '@tauri-apps/api/core';
+import { h, fill, status, authorsShort } from './ui';
+import { api, type Paper } from './api';
+import { modal, connectedHooks, canConnect } from './connected';
+import {
+  layout, visible, nodeRadius, nodeLabel, ariaLabel, listGroups, edgePoint, fitView,
+  type CitationMap, type MapNode, type Point,
+} from './citationmap-layout';
+
+/** Whether the map can be made: OpenAlex can be asked about it and it isn't kept from online lookups. */
+export const canMap = (p: Paper) => canConnect(p) && !p.no_lookups;
+
+const SVG = 'http://www.w3.org/2000/svg';
+function s(tag: string, attrs: Record<string, string | number> = {}, ...kids: (Node | null)[]): SVGElement {
+  const el = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+  for (const k of kids) if (k) el.append(k);
+  return el;
+}
+
+const citedTimes = (n: number) => (n === 1 ? 'Cited once' : `Cited ${n.toLocaleString()} times`);
+const canAdd = (n: MapNode) => !n.hit.in_library && !!(n.hit.doi || n.hit.pmid);
+
+/** Citation Map… for a library paper. */
+export async function openCitationMap(p: Paper) {
+  let map: CitationMap | null = null;
+  let pos = new Map<string, Point>();
+  let showSimilar = false;
+  let view: 'map' | 'list' = 'map';
+  let selected: string | null = null;
+  let view0 = { x: 0, y: 0, k: 1 };
+  const busy = new Set<string>();
+  const errors = new Map<string, string>();
+  const nodeEls = new Map<string, SVGElement>();
+
+  const bar = h('div.citemap-bar');
+  const stage = h('div.citemap-stage', {}, h('p.hint', { text: 'Asking OpenAlex…' }));
+  const foot = h('div.citemap-foot');
+  const { back, close } = modal('Citation Map', h('div', {}, bar, stage), foot);
+  back.querySelector('.modal')?.classList.add('citemap-modal');
+
+  const svg = s('svg', { class: 'citemap-svg', role: 'group', 'aria-label': `Citation map of ${p.meta.title}` }) as SVGSVGElement;
+  const world = s('g');
+  const panel = h('div.citemap-panel', { 'aria-live': 'polite' });
+  const list = h('div.citemap-list.connected-list');
+  const node = (k: string | null) => (k && map ? map.nodes.find((n) => n.key === k) ?? null : null);
+
+  // ---- pan and zoom (scroll or pinch to zoom, drag the background to pan) ----
+  const apply = () => world.setAttribute('transform', `translate(${view0.x} ${view0.y}) scale(${view0.k})`);
+  const zoomAt = (f: number, cx: number, cy: number) => {
+    const k = Math.min(4, Math.max(0.15, view0.k * f));
+    view0 = { x: cx - (cx - view0.x) * (k / view0.k), y: cy - (cy - view0.y) * (k / view0.k), k };
+    apply();
+  };
+  const fit = () => {
+    if (!map) return;
+    const shown = visible(map, showSimilar).nodes.map((n) => pos.get(n.key)!).filter(Boolean);
+    view0 = fitView(shown, svg.clientWidth || 640, svg.clientHeight || 440);
+    apply();
+  };
+  svg.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const r = svg.getBoundingClientRect();
+    zoomAt(Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)), e.clientX - r.left, e.clientY - r.top);
+  }, { passive: false });
+  let drag: { id: number; x: number; y: number; ox: number; oy: number } | null = null;
+  svg.addEventListener('pointerdown', (e) => {
+    if ((e.target as Element).closest('.citemap-node') || e.button !== 0) return;
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, ox: view0.x, oy: view0.y };
+    svg.setPointerCapture(e.pointerId); svg.classList.add('panning');
+  });
+  svg.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    view0 = { ...view0, x: drag.ox + e.clientX - drag.x, y: drag.oy + e.clientY - drag.y }; apply();
+  });
+  const endDrag = (e: PointerEvent) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const moved = Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 3;
+    drag = null; svg.classList.remove('panning');
+    if (!moved && e.type === 'pointerup') select(null); // a click on the background
+  };
+  svg.addEventListener('pointerup', endDrag);
+  svg.addEventListener('pointercancel', endDrag);
+
+  // ---- the map ----
+  const drawMap = () => {
+    if (!map) return;
+    const m = map;
+    const { nodes, edges } = visible(m, showSimilar);
+    const r = (n: MapNode) => nodeRadius(n.hit.cited_by, n.seed);
+    const byKey = new Map(nodes.map((n) => [n.key, n]));
+    const lines = edges.map((e) => {
+      const a = pos.get(e.from)!, b = pos.get(e.to)!;
+      const p0 = edgePoint(a, b, r(byKey.get(e.from)!) + 1), p1 = edgePoint(b, a, r(byKey.get(e.to)!) + (e.link === 'cites' ? 3 : 1));
+      return s('line', {
+        class: `citemap-edge ${e.link}`, 'data-from': e.from, 'data-to': e.to,
+        x1: p0.x.toFixed(1), y1: p0.y.toFixed(1), x2: p1.x.toFixed(1), y2: p1.y.toFixed(1),
+        ...(e.link === 'cites' ? { 'marker-end': 'url(#citemap-arrow)' } : {}),
+      });
+    });
+    nodeEls.clear();
+    // the seed first, so Tab starts there
+    const order = [...nodes].sort((a, b) => Number(b.seed) - Number(a.seed));
+    const circles = order.map((n) => {
+      const q = pos.get(n.key)!, rad = r(n);
+      const right = n.seed || q.x >= 0;
+      const label = s('text', n.seed ? { x: q.x, y: q.y + rad + 13, 'text-anchor': 'middle' }
+        : { x: q.x + (right ? rad + 4 : -rad - 4), y: q.y + 3.5, 'text-anchor': right ? 'start' : 'end' });
+      label.textContent = nodeLabel(n.hit);
+      const tip = s('title'); tip.textContent = n.hit.title;
+      const g = s('g', {
+        class: `citemap-node ${n.hit.in_library ? 'lib' : 'out'}${n.seed ? ' seed' : ''}`, tabindex: 0, role: 'button',
+        'aria-label': ariaLabel(m, n), 'data-key': n.key,
+      }, tip, s('circle', { class: 'ring', cx: q.x, cy: q.y, r: rad + 4 }), s('circle', { class: 'dot', cx: q.x, cy: q.y, r: rad }), label);
+      g.addEventListener('click', () => select(n.key));
+      g.addEventListener('keydown', (e) => {
+        const k = (e as KeyboardEvent).key;
+        if (k === 'Enter' || k === ' ') { e.preventDefault(); select(n.key); }
+      });
+      nodeEls.set(n.key, g);
+      return g;
+    });
+    const defs = s('defs', {}, s('marker', { id: 'citemap-arrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse', markerUnits: 'userSpaceOnUse' },
+      s('path', { d: 'M0,0 L10,5 L0,10 z', class: 'citemap-arrowhead' })));
+    world.replaceChildren(...lines, ...circles);
+    svg.replaceChildren(defs, world);
+    apply();
+    mark();
+  };
+
+  /** Selection, busy and highlighted links, without redrawing. */
+  const mark = () => {
+    for (const [k, g] of nodeEls) {
+      g.classList.toggle('selected', k === selected);
+      g.classList.toggle('busy', busy.has(k));
+      g.setAttribute('aria-pressed', String(k === selected));
+    }
+    world.querySelectorAll('.citemap-edge').forEach((l) => {
+      l.classList.toggle('hi', !!selected && (l.getAttribute('data-from') === selected || l.getAttribute('data-to') === selected));
+    });
+  };
+
+  // ---- actions (the panel and the List view share them) ----
+  const actions = (n: MapNode, after: () => void): HTMLElement[] => {
+    const out: HTMLElement[] = [];
+    if (n.hit.in_library) {
+      out.push(h('button', { type: 'button', text: 'Open', onclick: () => { close(); connectedHooks()?.openPaper(n.hit.in_library!); } }));
+    } else if (canAdd(n)) {
+      const add = h('button', { type: 'button', text: 'Add to Library', onclick: async () => {
+        (add as HTMLButtonElement).disabled = true; add.textContent = 'Adding…';
+        try {
+          const r = await api.addPaper(n.hit.doi || n.hit.pmid);
+          n.hit.in_library = r.paper.id;
+          connectedHooks()?.libraryChanged();
+          drawMap(); after();
+        } catch (e) { (add as HTMLButtonElement).disabled = false; add.textContent = 'Add to Library'; status(String(e), 'error'); }
+      } });
+      out.push(add);
+    }
+    if (n.explorable && !n.explored) {
+      out.push(h('button', { type: 'button', text: busy.has(n.key) ? 'Exploring…' : 'Explore Connections', disabled: busy.has(n.key),
+        title: 'Adds its references and the works citing it to the map (asks OpenAlex)', onclick: () => explore(n.key) }));
+    }
+    return out;
+  };
+
+  const explore = async (key: string) => {
+    if (!map || busy.has(key)) return;
+    busy.add(key); errors.delete(key);
+    redraw();
+    try {
+      const next = await invoke<CitationMap>('citation_map_explore', { map, key, refresh: false });
+      // papers added meanwhile (Add to Library while it was exploring) stay marked
+      for (const n of next.nodes) {
+        const was = map.nodes.find((o) => o.key === n.key);
+        if (was?.hit.in_library && !n.hit.in_library) n.hit.in_library = was.hit.in_library;
+      }
+      pos = layout(next, pos);
+      map = next;
+    } catch (e) {
+      errors.set(key, `Couldn’t explore it: ${e}`);
+    }
+    busy.delete(key);
+    redraw(true);
+  };
+
+  const drawPanel = () => {
+    const n = node(selected);
+    if (!n) {
+      panel.replaceChildren(h('p.hint', { text: 'Select a paper to see its details. Arrows point from the citing paper to the cited one.' }));
+      return;
+    }
+    const authors = n.hit.authors.length > 12 ? n.hit.authors.slice(0, 12).join(', ') + ' et al.' : n.hit.authors.join(', ');
+    const err = errors.get(n.key);
+    fill(panel,
+      h('div.connected-title', { text: n.hit.title || 'Untitled' }),
+      authors ? h('div.citemap-authors', { text: authors }) : null,
+      h('div.hint', { text: [n.hit.journal, n.hit.year].filter(Boolean).join(' · ') }),
+      h('div.hint', { text: [citedTimes(n.hit.cited_by), n.hit.open_access ? 'Open access' : ''].filter(Boolean).join(' · ') }),
+      h('div.hint', { text: n.seed ? 'The paper this map started from.' : n.hit.in_library ? 'In your library.' : 'Not in your library.' }),
+      h('div.citemap-actions', {}, ...actions(n, drawPanel)),
+      !n.hit.in_library && !canAdd(n) ? h('p.hint', { text: 'It has no DOI or PubMed ID, so it can’t be added from here.' }) : null,
+      n.explored && !n.seed ? h('p.hint', { text: 'Its references and the works citing it are on the map.' }) : null,
+      !n.explorable && !n.explored ? h('p.hint', { text: 'It can’t be looked up on OpenAlex (no DOI, PubMed ID or arXiv id).' }) : null,
+      err ? h('p.citemap-problem', { role: 'alert', text: err }) : null);
+  };
+
+  const drawList = () => {
+    if (!map) return;
+    const m = map;
+    const groups = listGroups(m, showSimilar);
+    list.replaceChildren(...(groups.length ? groups.flatMap((g) => [
+      h('h4.citemap-group', { text: g.title }),
+      ...g.keys.map((k) => {
+        const n = node(k)!;
+        const line = [authorsShort(n.hit.authors), n.hit.journal, n.hit.year].filter(Boolean).join(' · ');
+        const extra = [n.hit.cited_by ? citedTimes(n.hit.cited_by) : '', n.hit.in_library ? 'In your library' : '', n.explored ? 'Explored' : ''].filter(Boolean).join(' · ');
+        const err = errors.get(k);
+        return h('div.connected-row', {},
+          h('div.connected-text', {}, h('div.connected-title', { text: n.hit.title || 'Untitled' }), h('div.hint', { text: line }),
+            extra ? h('div.hint', { text: extra }) : null, err ? h('div.citemap-problem', { role: 'alert', text: err }) : null),
+          h('div.citemap-actions', {}, ...actions(n, drawList)));
+      }),
+    ]) : [h('p.hint', { text: 'OpenAlex lists no references or citing papers for this paper.' })]));
+  };
+
+  const drawBar = () => {
+    const seg = (v: 'map' | 'list', label: string) => h('button' + (view === v ? '.primary' : ''), { type: 'button', text: label, 'aria-pressed': String(view === v),
+      onclick: () => { if (view !== v) { view = v; redraw(); } } });
+    const box = h('input', { type: 'checkbox', checked: showSimilar, onchange: (e: Event) => { showSimilar = (e.target as HTMLInputElement).checked; if (selected && node(selected)?.only_similar && !showSimilar) selected = null; redraw(); } });
+    bar.replaceChildren(h('div.citemap-seg', { role: 'group', 'aria-label': 'View' }, seg('map', 'Map'), seg('list', 'List')),
+      h('label.citemap-similar', {}, box, ' Show similar papers'),
+      h('div.spacer'),
+      ...(view === 'map' ? [
+        h('button.icon', { type: 'button', text: '−', title: 'Zoom out', 'aria-label': 'Zoom out', onclick: () => zoomAt(1 / 1.25, (svg.clientWidth || 640) / 2, (svg.clientHeight || 440) / 2) }),
+        h('button.icon', { type: 'button', text: '+', title: 'Zoom in', 'aria-label': 'Zoom in', onclick: () => zoomAt(1.25, (svg.clientWidth || 640) / 2, (svg.clientHeight || 440) / 2) }),
+        h('button', { type: 'button', text: 'Fit', title: 'Show the whole map', onclick: fit })] : []));
+  };
+
+  const drawFoot = () => {
+    if (!map) { foot.replaceChildren(); return; }
+    const legend = h('div.citemap-legend', { 'aria-hidden': 'true' },
+      h('span', {}, h('span.citemap-key.lib'), 'In your library'),
+      h('span', {}, h('span.citemap-key.out'), 'Not in your library'),
+      h('span', {}, h('span.citemap-line'), 'cites'),
+      h('span', {}, h('span.citemap-line.similar'), 'similar (not a citation)'));
+    const hidden = showSimilar ? 0 : map.nodes.filter((n) => n.only_similar && !n.seed).length;
+    fill(foot,
+      ...map.problems.map((t) => h('p.citemap-problem', { role: 'status', text: t })),
+      view === 'map' ? legend : null,
+      ...map.notes.map((t) => h('p.hint', { text: t })),
+      hidden ? h('p.hint', { text: `${hidden} similar ${hidden === 1 ? 'paper is' : 'papers are'} hidden: turn on Show similar papers to see ${hidden === 1 ? 'it' : 'them'}.` }) : null);
+  };
+
+  /** Draws what changed; `full` also redraws the map (after Explore). */
+  let drawn: 'map' | 'list' | null = null;
+  let similarDrawn = showSimilar;
+  const redraw = (full = false) => {
+    if (!map) return;
+    const focusedKey = (document.activeElement as Element | null)?.closest?.('.citemap-node')?.getAttribute('data-key') ?? null;
+    drawBar(); drawFoot();
+    if (view === 'map') {
+      if (drawn !== 'map') stage.replaceChildren(h('div.citemap-split', {}, svg, panel));
+      if (full || drawn !== 'map' || similarDrawn !== showSimilar) drawMap(); else mark();
+      if (drawn !== 'map') fit();
+      drawPanel();
+      if (focusedKey) (nodeEls.get(focusedKey) as unknown as HTMLElement | undefined)?.focus();
+    } else {
+      if (drawn !== 'list') stage.replaceChildren(list);
+      drawList();
+    }
+    drawn = view; similarDrawn = showSimilar;
+  };
+
+  function select(key: string | null) {
+    selected = key;
+    mark(); drawPanel();
+  }
+
+  try {
+    map = await invoke<CitationMap>('citation_map', { id: p.id, refresh: false });
+  } catch (e) {
+    stage.replaceChildren(h('p.hint', { text: `Couldn’t make the map: ${e}` }));
+    return;
+  }
+  pos = layout(map);
+  selected = map.nodes.find((n) => n.seed)?.key ?? null;
+  redraw();
+  if (map.nodes.length <= 1) stage.append(h('p.hint', { text: 'OpenAlex lists no references or citing papers for this paper.' }));
+  (nodeEls.get(selected ?? '') as unknown as HTMLElement | undefined)?.focus();
+}
