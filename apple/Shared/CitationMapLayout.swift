@@ -1,4 +1,4 @@
-// The citation map's layout (issue #3; the map itself: Mac/CitationMap.swift): where each paper
+// The citation map's layout (issue #3; the map itself: Shared/CitationMapViews.swift): where each paper
 // sits, as plain functions of the map, so the same map always draws the same way. The seed is in
 // the middle; its references on the right and the works citing it on the left, oldest at the top;
 // similar papers below. A paper's connections added by exploring it go around it, on the side away

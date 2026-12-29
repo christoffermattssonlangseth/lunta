@@ -48,6 +48,7 @@ struct ReaderView: View {
     /// Check Statistics (⋯): the reported p-values recomputed (CheckStatistics.swift).
     @State private var checkingStatistics = false
     @State private var connected = false
+    @State private var mapping = false   // Citation Map… (CitationMap.swift)
     @State private var importingMarks = false
     @AppStorage("readerFontScale") private var fontScale = 1.0
     @AppStorage("readerPaged") private var paged = false
@@ -381,6 +382,9 @@ struct ReaderView: View {
                     // Cited By, References, Similar from OpenAlex (ConnectedPapers.swift)
                     if let p = model.paper(paperID), canConnect(p) {
                         Button { connected = true } label: { Label("Citations & Similar Papers…", systemImage: "point.3.connected.trianglepath.dotted") }
+                        // the same connections as a map, grown by exploring (CitationMap.swift)
+                        Button { mapping = true } label: { Label("Citation Map…", systemImage: "point.3.filled.connected.trianglepath.dotted") }
+                            .disabled(p.noLookups)
                     }
                     Button { editing = true } label: { Label("Edit Details…", systemImage: "pencil") }
                     Button { sharing = true } label: { Label("Share…", systemImage: "square.and.arrow.up") }
@@ -455,6 +459,7 @@ struct ReaderView: View {
             if let pdfURL, paper?.hasEpub != true { scannedPDF = await TextRecognition.isScanned(pdfURL) } else { scannedPDF = false }
         }
         .sheet(isPresented: $connected) { ConnectedSheet(paperID: paperID).environmentObject(model) }
+        .citationMap(isPresented: $mapping, paperID: paperID, inReader: true)
         .sheet(isPresented: $organizing) { OrganizeView(ids: [paperID]).environmentObject(model).environment(\.libraryUndo, undoManager) }
         .sheet(isPresented: $editing) { MetadataEditor(paperID: paperID).environmentObject(model).environment(\.libraryUndo, undoManager) }
         .sheet(isPresented: $showContents) {
@@ -876,7 +881,7 @@ struct ReaderView: View {
     /// A sheet is open over the reader (the keys go back to where they were when it closes).
     private var sheetShown: Bool {
         editingAnnotation != nil || noteDraft != nil || showHighlights || organizing || editing || showContents
-            || showReferences || asking || agentShown || sharing || showAppearance || showInfo || outline != nil || showFigures || connected
+            || showReferences || asking || agentShown || sharing || showAppearance || showInfo || outline != nil || showFigures || connected || mapping
             || importingMarks || checkingStatistics
     }
 
