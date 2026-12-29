@@ -360,6 +360,8 @@ mod tests {
         assert_eq!(phone.add_link(b.clone(), a.clone(), LinkRelation::Extends, String::new()).unwrap().note, "builds on it");
         assert_eq!(ops(), n);
 
+        // a later change than the phone's: in the same millisecond the phone's would win the tie ("mac" < "phone")
+        std::thread::sleep(std::time::Duration::from_millis(5));
         let l3 = mac.update_link(l.id.clone(), LinkRelation::Agrees, "same cohort".into()).unwrap();
         assert_eq!(l3.relation, LinkRelation::Agrees);
         assert_eq!(mac.links_for(b.clone())[0].link.note, "same cohort");
