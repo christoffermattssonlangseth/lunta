@@ -95,6 +95,7 @@ android {
     sourceSets["main"].apply {
         kotlin.directories.add("src/main/generated/uniffi")
         assets.directories.add(layout.buildDirectory.dir("generated/readerAssets").get().asFile.path)
+        assets.directories.add(layout.buildDirectory.dir("generated/pdfAssets").get().asFile.path)
     }
 }
 
@@ -104,7 +105,38 @@ val readerAssets by tasks.registering(Copy::class) {
     from(rootProject.file("../desktop/src/reader/generated")) { include("*.js", "reader.css") }
     into(layout.buildDirectory.dir("generated/readerAssets/reader"))
 }
-tasks.named("preBuild") { dependsOn(readerAssets) }
+
+// The same two ES modules as desktop, without their types. No generated copy in the source tree.
+val desktop = rootProject.file("../desktop")
+val pdfHighlightModules by tasks.registering(Exec::class) {
+    val out = layout.buildDirectory.dir("generated/pdfModules").get().asFile
+    inputs.files("pdf-modules.mjs", desktop.resolve("src/pdfhighlights.ts"), desktop.resolve("src/pdfhighlights-text.ts"))
+    outputs.dir(out)
+    commandLine("node", "pdf-modules.mjs", desktop.resolve("src"), out)
+}
+
+// Keep PDF.js and its worker on the same locked version as desktop. The modules above are
+// always a source, so a missing node_modules can't silently skip the task as NO-SOURCE.
+val pdfAssets by tasks.registering(Sync::class) {
+    val dist = desktop.resolve("node_modules/pdfjs-dist")
+    val required = listOf("legacy/build/pdf.min.mjs", "legacy/build/pdf.worker.min.mjs",
+        "legacy/web/pdf_viewer.mjs", "legacy/web/pdf_viewer.css", "LICENSE")
+    doFirst {
+        val missing = required.filterNot { dist.resolve(it).isFile }
+        if (missing.isNotEmpty()) throw GradleException(
+            "Missing pdfjs-dist files: $missing. Run npm ci in desktop/ with Node 22.13+ before building Android.")
+    }
+    from(pdfHighlightModules) { into("pdf") }
+    from(desktop.resolve("src/pdfhighlights.css")) { into("pdf") }
+    from(dist) {
+        include(required.dropLast(1))
+        include("legacy/web/images/**", "cmaps/**", "standard_fonts/**", "wasm/**")
+        into("pdf/pdfjs")
+    }
+    from(dist.resolve("LICENSE")) { into("licenses"); rename { "pdfjs-LICENSE.txt" } }
+    into(layout.buildDirectory.dir("generated/pdfAssets"))
+}
+tasks.named("preBuild") { dependsOn(readerAssets, pdfAssets) }
 
 dependencies {
     implementation(platform(libs.compose.bom))

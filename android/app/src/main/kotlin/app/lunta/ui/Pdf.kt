@@ -40,15 +40,25 @@ import uniffi.lunta_core.FileKind
 import uniffi.lunta_core.Paper
 import java.io.File
 
-/** The original PDF, page by page with Android's PdfRenderer (no PDF highlighting in this version). */
+/** The original PDF with selectable text and highlights. Keep the bitmap reader for devices
+ *  where WebView or PDF.js can't open the paper. Both readers use the same saved position. */
 @Composable
 fun PdfReader(model: AppModel, paper: Paper) {
+    key(paper.id) { PdfContent(model, paper) }
+}
+
+@Composable
+private fun PdfContent(model: AppModel, paper: Paper) {
     val path = remember(paper.id) { model.library?.filePath(paper.id, FileKind.PDF) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var overflow by remember { mutableStateOf(false) }
     // the page read, kept with the reading position (data/Positions.kt) and offered on the other
     // devices: the page at the top of the screen
     val list = rememberLazyListState()
+    var bitmap by remember { mutableStateOf(false) }
+    var web by remember { mutableStateOf<PdfWebView?>(null) }
+    var position by remember { mutableStateOf(PdfPosition(0, 0.0)) }
+    var resumeBitmap by remember { mutableStateOf<PdfPosition?>(null) }
     var pages by remember { mutableIntStateOf(0) }
     // pages are saved once the page to open at is settled: the first page would otherwise become
     // the newest, on every device
@@ -57,39 +67,52 @@ fun PdfReader(model: AppModel, paper: Paper) {
     var offer by remember { mutableStateOf<Triple<Int, Double, String>?>(null) }
     var note by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    fun currentPage() = if (bitmap) list.firstVisibleItemIndex else position.page
     // how far down the page at the top the screen's top is (0 its top, 1 its bottom)
     fun pageY(): Double? {
+        if (!bitmap) return position.y
         val first = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == list.firstVisibleItemIndex } ?: return null
         return if (first.size > 0) (list.firstVisibleItemScrollOffset.toDouble() / first.size).coerceIn(0.0, 1.0) else null
     }
     // to a page, `y` of the way down it, once it is laid out
     suspend fun goTo(page: Int, y: Double) {
+        if (!bitmap) {
+            position = PdfPosition(page, y)
+            web?.goTo(page, y)
+            return
+        }
         list.scrollToItem(page)
         if (y <= 0.02) return
         delay(250)     // (the page drawn: its own height)
         val size = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == page }?.size ?: return
         list.scrollToItem(page, (y * size).toInt())
     }
-    LaunchedEffect(paper.id, pages) {
+    LaunchedEffect(bitmap, pages) {
         if (pages == 0 || settled) return@LaunchedEffect
+        resumeBitmap?.let {
+            goTo(it.page.coerceIn(0, pages - 1), it.y)
+            resumeBitmap = null
+            settled = true
+            return@LaunchedEffect
+        }
         val spot = withContext(Dispatchers.IO) { model.positions?.latestPage(paper.id) }
         settled = true
-        if (spot == null || spot.page <= 0 || spot.page >= pages || list.firstVisibleItemIndex == spot.page) return@LaunchedEffect
+        if (spot == null || spot.page <= 0 || spot.page >= pages || currentPage() == spot.page) return@LaunchedEffect
         val from = spot.from
         if (from != null) {
             // "Continue on page 12 (from your Mac, 2 hours ago)"
             offer = Triple(spot.page, spot.y, "$from, ${spot.ago}")
             delay(12_000)
             if (offer?.first == spot.page) offer = null
-        } else if (list.firstVisibleItemIndex == 0) {
+        } else if (currentPage() == 0) {
             goTo(spot.page, spot.y)
             note = "Continuing on page ${spot.page + 1}"
             delay(3000)
             note = null
         }
     }
-    LaunchedEffect(paper.id) {
-        snapshotFlow { list.firstVisibleItemIndex }.collectLatest { p ->
+    LaunchedEffect(bitmap) {
+        snapshotFlow { currentPage() }.collectLatest { p ->
             if (offer?.first == p) offer = null
             if (!settled) return@collectLatest
             delay(2000)
@@ -100,7 +123,7 @@ fun PdfReader(model: AppModel, paper: Paper) {
     // leaving the app or the PDF: the page now (on the app's scope, which outlives this screen)
     fun savePage() {
         if (!settled) return
-        val p = list.firstVisibleItemIndex
+        val p = currentPage()
         val y = pageY()
         model.scope.launch { withContext(Dispatchers.IO) { model.positions?.savePage(paper.id, p, y) } }
     }
@@ -133,7 +156,24 @@ fun PdfReader(model: AppModel, paper: Paper) {
             Box(Modifier.padding(pad).fillMaxSize(), contentAlignment = Alignment.Center) { Text("The PDF isn't on this device yet.") }
         } else {
             Box(Modifier.padding(pad).fillMaxSize()) {
-                PdfPages(File(path), zoom, list, { pages = it }, Modifier.fillMaxSize())
+                if (bitmap) {
+                    PdfPages(File(path), zoom, list, { pages = it }, Modifier.fillMaxSize())
+                } else {
+                    PdfWebPages(model, paper, File(path), zoom,
+                        onReady = { view, count -> web = view; pages = count },
+                        onPosition = { if (it.page < pages) position = it },
+                        onFailure = {
+                            if (!bitmap) {
+                                if (settled) resumeBitmap = position
+                                settled = false
+                                pages = 0
+                                web = null
+                                offer = null
+                                note = null
+                                bitmap = true
+                            }
+                        })
+                }
                 offer?.let { (page, y, from) ->
                     Surface(Modifier.align(Alignment.TopCenter).padding(16.dp), shape = MaterialTheme.shapes.large, tonalElevation = 6.dp, shadowElevation = 3.dp) {
                         Row(Modifier.padding(start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -154,12 +194,22 @@ fun PdfReader(model: AppModel, paper: Paper) {
 
 @Composable
 private fun PdfPages(file: File, zoom: Float, list: LazyListState, onPages: (Int) -> Unit, modifier: Modifier) {
-    val renderer by produceState<PdfRenderer?>(null, file) {
-        value = withContext(Dispatchers.IO) { runCatching { PdfRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)) }.getOrNull() }
+    val renderer by produceState<Result<PdfRenderer>?>(null, file) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                try { PdfRenderer(fd) } catch (e: Exception) { fd.close(); throw e }
+            }
+        }
     }
-    val r = renderer
+    val r = renderer?.getOrNull()
     DisposableEffect(r) { onDispose { runCatching { r?.close() } } }
-    if (r == null) { Box(modifier, contentAlignment = Alignment.Center) { CircularProgressIndicator() }; return }
+    if (r == null) {
+        Box(modifier, contentAlignment = Alignment.Center) {
+            if (renderer == null) CircularProgressIndicator() else Text("Couldn't open this PDF.")
+        }
+        return
+    }
     val lock = remember(r) { Mutex() }
     val pageCount = remember(r) { r.pageCount }
     LaunchedEffect(r) { onPages(pageCount) }

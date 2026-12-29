@@ -1,0 +1,9 @@
+/* highlights in the PDF (pdfhighlights.ts drawPage): under the text layer, so its text stays selectable */
+.pdfViewer .page > .lunta-pdf-hl { position: absolute; inset: 0; pointer-events: none; z-index: 0; }
+.lunta-pdf-hl > div { position: absolute; mix-blend-mode: multiply; opacity: .6; border-radius: 2px; }
+.lunta-pdf-hl > div.underline { background: none; opacity: .9; border-bottom: 2px solid var(--yellow); border-radius: 0; }
+.lunta-pdf-hl > div.underline.c-green { border-bottom-color: var(--green); } .lunta-pdf-hl > div.underline.c-blue { border-bottom-color: var(--blue); }
+.lunta-pdf-hl > div.underline.c-pink { border-bottom-color: var(--pink); }
+.lunta-pdf-hl > div.flash { animation: pdf-hl-flash 1.2s ease-out; }
+@keyframes pdf-hl-flash { 0%, 40% { opacity: 1; box-shadow: 0 0 0 3px var(--accent); } 100% { opacity: .6; box-shadow: none; } }
+.pdf-container.on-hl, .pdf-container.on-hl .textLayer span { cursor: pointer; }

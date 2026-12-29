@@ -1,0 +1,27 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob:; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'">
+  <link rel="stylesheet" href="pdfjs/legacy/web/pdf_viewer.css">
+  <link rel="stylesheet" href="pdfhighlights.css">
+  <style>
+    :root {
+      --yellow: #fad44d; --green: #8cd17a; --blue: #7ab8f2; --pink: #f58fb3;
+      color-scheme: light dark;
+    }
+    body { margin: 0; }
+    .pdf-container { position: absolute; inset: 0; overflow: auto; background: #e3eaec; }
+    @media (prefers-color-scheme: dark) { .pdf-container { background: #40484b; } }
+    .pdfViewer .page { background: white; }
+    .pdfViewer .textLayer span { -webkit-user-select: text; user-select: text; }
+    .c-yellow { background: var(--yellow); } .c-green { background: var(--green); }
+    .c-blue { background: var(--blue); } .c-pink { background: var(--pink); }
+  </style>
+</head>
+<body>
+  <div class="pdf-container"><div class="pdfViewer"></div></div>
+  <script type="module" src="viewer.js"></script>
+</body>
+</html>
