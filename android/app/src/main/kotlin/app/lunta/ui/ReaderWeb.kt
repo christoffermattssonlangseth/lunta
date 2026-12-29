@@ -15,13 +15,37 @@ import java.io.File
 
 const val READER_HOST = "lunta.local"
 
+/** Both readers keep Android's selection handles and show the same Compose selection bar. */
+open class SelectionWebView(context: Context) : WebView(context) {
+    // text selection is offered through the app's own highlight bar: the system's floating menu is emptied
+    override fun startActionMode(callback: ActionMode.Callback?): ActionMode? = super.startActionMode(quiet(callback))
+    override fun startActionMode(callback: ActionMode.Callback?, type: Int): ActionMode? = super.startActionMode(quiet(callback), type)
+
+    private fun quiet(cb: ActionMode.Callback?): ActionMode.Callback? = when (cb) {
+        null -> null
+        is ActionMode.Callback2 -> object : ActionMode.Callback2() {
+            override fun onCreateActionMode(m: ActionMode, menu: Menu) = cb.onCreateActionMode(m, menu).also { menu.clear() }
+            override fun onPrepareActionMode(m: ActionMode, menu: Menu): Boolean { cb.onPrepareActionMode(m, menu); menu.clear(); return true }
+            override fun onActionItemClicked(m: ActionMode, item: MenuItem) = false
+            override fun onDestroyActionMode(m: ActionMode) = cb.onDestroyActionMode(m)
+            override fun onGetContentRect(m: ActionMode, v: View, outRect: Rect) = cb.onGetContentRect(m, v, outRect)
+        }
+        else -> object : ActionMode.Callback {
+            override fun onCreateActionMode(m: ActionMode, menu: Menu) = cb.onCreateActionMode(m, menu).also { menu.clear() }
+            override fun onPrepareActionMode(m: ActionMode, menu: Menu): Boolean { cb.onPrepareActionMode(m, menu); menu.clear(); return true }
+            override fun onActionItemClicked(m: ActionMode, item: MenuItem) = false
+            override fun onDestroyActionMode(m: ActionMode) = cb.onDestroyActionMode(m)
+        }
+    }
+}
+
 /**
  * The reading view's web view. It serves the unpacked EPUB (and the Apple apps' reader scripts, with
  * [bridge.js]) from https://lunta.local/, injects the scripts into the continuous document, and
  * receives what those scripts post to window.webkit.messageHandlers through [LuntaBridge].
  */
 @SuppressLint("SetJavaScriptEnabled", "ViewConstructor")
-class LuntaWebView(context: Context, private val bookDir: File, bridge: LuntaBridge) : WebView(context) {
+class LuntaWebView(context: Context, private val bookDir: File, bridge: LuntaBridge) : SelectionWebView(context) {
     private val readerScripts = listOf("style.js", "tracking.js", "narration.js", "annotation.js", "position.js", "paged.js", "find.js", "summary.js")
 
     init {
@@ -57,27 +81,6 @@ class LuntaWebView(context: Context, private val bookDir: File, bridge: LuntaBri
     }
 
     private fun notFoundIfLocal(r: WebResourceRequest): WebResourceResponse? = null
-
-    // text selection is offered through the app's own highlight bar: the system's floating menu is emptied
-    override fun startActionMode(callback: ActionMode.Callback?): ActionMode? = super.startActionMode(quiet(callback))
-    override fun startActionMode(callback: ActionMode.Callback?, type: Int): ActionMode? = super.startActionMode(quiet(callback), type)
-
-    private fun quiet(cb: ActionMode.Callback?): ActionMode.Callback? = when (cb) {
-        null -> null
-        is ActionMode.Callback2 -> object : ActionMode.Callback2() {
-            override fun onCreateActionMode(m: ActionMode, menu: Menu) = cb.onCreateActionMode(m, menu).also { menu.clear() }
-            override fun onPrepareActionMode(m: ActionMode, menu: Menu): Boolean { cb.onPrepareActionMode(m, menu); menu.clear(); return true }
-            override fun onActionItemClicked(m: ActionMode, item: MenuItem) = false
-            override fun onDestroyActionMode(m: ActionMode) = cb.onDestroyActionMode(m)
-            override fun onGetContentRect(m: ActionMode, v: View, outRect: Rect) = cb.onGetContentRect(m, v, outRect)
-        }
-        else -> object : ActionMode.Callback {
-            override fun onCreateActionMode(m: ActionMode, menu: Menu) = cb.onCreateActionMode(m, menu).also { menu.clear() }
-            override fun onPrepareActionMode(m: ActionMode, menu: Menu): Boolean { cb.onPrepareActionMode(m, menu); menu.clear(); return true }
-            override fun onActionItemClicked(m: ActionMode, item: MenuItem) = false
-            override fun onDestroyActionMode(m: ActionMode) = cb.onDestroyActionMode(m)
-        }
-    }
 
     private fun serve(path: String): WebResourceResponse {
         val parts = path.trimStart('/').split('/')

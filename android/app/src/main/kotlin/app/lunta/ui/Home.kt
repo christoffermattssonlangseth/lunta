@@ -333,7 +333,7 @@ private fun SettingsSheet(model: AppModel, onChooseDevices: () -> Unit, onDismis
             Spacer(Modifier.height(20.dp))
             app.lunta.listen.NaturalVoiceSettings()
             Spacer(Modifier.height(20.dp))
-            Text("Lunta for Android ${BuildConfig.VERSION_NAME} · Rust core, PDFium for PDFs (see licenses in the app’s assets).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Lunta for Android ${BuildConfig.VERSION_NAME} · Rust core, PDF.js and PDFium for PDFs (see licenses in the app’s assets).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

@@ -10,9 +10,9 @@ name: Android app
 on:
   push:
     branches: [main]
-    paths: ['android/**', 'core/**', 'desktop/src/reader/**', 'scripts/build-core-android.sh', 'scripts/extract-reader-assets.mjs', '.github/workflows/android.yml']
+    paths: ['android/**', 'core/**', 'desktop/src/reader/**', 'desktop/src/pdfhighlights*', 'desktop/package*.json', 'scripts/build-core-android.sh', 'scripts/extract-reader-assets.mjs', '.github/workflows/android.yml']
   pull_request:
-    paths: ['android/**', 'core/**', 'desktop/src/reader/**', 'scripts/build-core-android.sh', 'scripts/extract-reader-assets.mjs', '.github/workflows/android.yml']
+    paths: ['android/**', 'core/**', 'desktop/src/reader/**', 'desktop/src/pdfhighlights*', 'desktop/package*.json', 'scripts/build-core-android.sh', 'scripts/extract-reader-assets.mjs', '.github/workflows/android.yml']
   workflow_dispatch:
   # release.yml runs this for a version tag and attaches the result to the release
   workflow_call:
@@ -48,6 +48,13 @@ jobs:
 
       - name: cargo-ndk
         run: cargo install cargo-ndk --locked
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: PDF.js for the PDF viewer
+        working-directory: desktop
+        run: npm ci --omit=dev --ignore-scripts
 
       - name: Reader assets are up to date
         run: node scripts/extract-reader-assets.mjs --check

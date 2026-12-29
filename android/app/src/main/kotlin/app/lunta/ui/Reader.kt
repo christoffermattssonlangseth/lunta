@@ -242,13 +242,7 @@ private fun EpubReader(model: AppModel, paper: Paper) {
         js("luntaShowAnnotation('${j.second.filter { it.isLetterOrDigit() || it == '-' }}')")
     }
 
-    suspend fun saveSelection(o: JSONObject, color: String): Annotation {
-        val a = Annotation(
-            "", id, AnnotationKind.HIGHLIGHT, color, "epub", o.optInt("start").toString(),
-            o.optString("quote"), o.optString("prefix"), o.optString("suffix"), "", 0, 0,
-        )
-        return withContext(Dispatchers.IO) { lib.saveAnnotation(a) }
-    }
+    suspend fun saveSelection(o: JSONObject, color: String) = saveReaderSelection(lib, id, "epub", o, color)
 
     /** Copy with Citation: the selected passage in curly quotes, cited author–year, with the paper's lunta://
      *  link on the next line (core quote_with_citation). */
@@ -594,18 +588,8 @@ private fun EpubReader(model: AppModel, paper: Paper) {
             }
         }
 
-        // the highlight bar, while text is selected
-        AnimatedVisibility(hasSelection, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp), enter = fadeIn(), exit = fadeOut()) {
-            Surface(shape = CircleShape, tonalElevation = 8.dp, shadowElevation = 6.dp) {
-                Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    for (c in COLORS) {
-                        Box(Modifier.size(34.dp).clip(CircleShape).background(HighlightColors.getValue(c)).clickable { scope.launch { addHighlight(c) } }.semantics { contentDescription = "Highlight $c" })
-                    }
-                    TextButton({ scope.launch { addHighlight("yellow", thenEdit = true) } }) { Icon(Icons.Outlined.EditNote, null); Spacer(Modifier.width(4.dp)); Text("Note") }
-                    IconButton({ scope.launch { copySelectionWithCitation() } }) { Icon(Icons.Filled.FormatQuote, "Copy with citation") }
-                }
-            }
-        }
+        SelectionBar(hasSelection, { color, edit -> scope.launch { addHighlight(color, edit) } },
+            { scope.launch { copySelectionWithCitation() } })
     }
 
     // contents
@@ -672,7 +656,7 @@ private fun EpubReader(model: AppModel, paper: Paper) {
                 }
                 Row(
                     Modifier.fillMaxWidth().clickable {
-                        if (a.location != "epub") model.info = "This highlight was made in the PDF on another device; PDF highlights show on the Mac and iPhone for now."
+                        if (a.location != "epub") model.info = "Open the PDF to see this highlight on the page."
                         else { showList = false; chrome = false; scope.launch { js("luntaShowAnnotation('${a.id.filter { it.isLetterOrDigit() || it == '-' }}')") } }
                     }.padding(horizontal = 24.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.Top,
@@ -854,24 +838,7 @@ private fun EpubReader(model: AppModel, paper: Paper) {
         })
     }
     editing?.takeIf { !it.isFigureMark() && !it.isExplanation() }?.let { a ->
-        AnnotationDialog(a, ctx, { editing = null }, onDelete = {
-            scope.launch {
-                withContext(Dispatchers.IO) { lib.deleteAnnotation(a.paperId, a.id) }; editing = null; model.reload(); refreshHighlights()
-                model.undoAnnotations(if (a.note.isBlank()) "Highlight deleted" else "Note deleted", listOf(a))
-            }
-        }, onSave = { color, note ->
-            scope.launch {
-                withContext(Dispatchers.IO) {
-                    lib.saveAnnotation(a.copy(color = color, note = note.trim(), kind = if (note.isBlank()) AnnotationKind.HIGHLIGHT else AnnotationKind.NOTE))
-                }
-                editing = null; model.reload(); refreshHighlights()
-                // a colour or note changed: Undo puts the highlight back as it was
-                if (color != a.color || note.trim() != a.note) model.undoAnnotations(if (note.trim() != a.note) "Note changed" else "Color changed", listOf(a))
-            }
-        }, onCopyCited = {
-            // the link opens the paper at this highlight on the Mac
-            scope.launch { withContext(Dispatchers.IO) { lib.quoteWithCitation(a.paperId, a.quote, a.id) }?.let { copyText(ctx, "quote with its citation", it) } }
-        })
+        HighlightEditor(model, a, scope, { editing = null }) { refreshHighlights() }
     }
 
 }
@@ -916,6 +883,57 @@ private fun FindBar(query: String, onQuery: (String) -> Unit, result: FindResult
         IconButton({ onStep(true) }, enabled = canStep) { Icon(Icons.Filled.KeyboardArrowDown, "Next match") }
         TextButton(onDone) { Text("Done") }
     }
+}
+
+internal suspend fun saveReaderSelection(lib: Library, id: String, location: String, o: JSONObject, color: String): Annotation {
+    val a = Annotation(
+        "", id, AnnotationKind.HIGHLIGHT, color, location, o.optInt("start").toString(),
+        o.optString("quote"), o.optString("prefix"), o.optString("suffix"), "", 0, 0, spans = "",
+    )
+    return withContext(Dispatchers.IO) { lib.saveAnnotation(a) }
+}
+
+@Composable
+internal fun BoxScope.SelectionBar(hasSelection: Boolean, onHighlight: (String, Boolean) -> Unit, onCopyCited: () -> Unit) {
+    AnimatedVisibility(hasSelection, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp), enter = fadeIn(), exit = fadeOut()) {
+        Surface(shape = CircleShape, tonalElevation = 8.dp, shadowElevation = 6.dp) {
+            Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                for (c in COLORS) {
+                    Box(Modifier.size(34.dp).clip(CircleShape).background(HighlightColors.getValue(c)).clickable { onHighlight(c, false) }.semantics { contentDescription = "Highlight $c" })
+                }
+                TextButton({ onHighlight("yellow", true) }) { Icon(Icons.Outlined.EditNote, null); Spacer(Modifier.width(4.dp)); Text("Note") }
+                IconButton({ onCopyCited() }) { Icon(Icons.Filled.FormatQuote, "Copy with citation") }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun HighlightEditor(model: AppModel, a: Annotation, scope: CoroutineScope, onDismiss: () -> Unit, refreshHighlights: suspend () -> Unit) {
+    val ctx = LocalContext.current
+    val lib = model.library ?: return
+    AnnotationDialog(a, ctx, onDismiss, onDelete = {
+        scope.launch {
+            withContext(Dispatchers.IO) { lib.deleteAnnotation(a.paperId, a.id) }; onDismiss(); model.reload(); refreshHighlights()
+            model.undoAnnotations(if (a.note.isBlank()) "Highlight deleted" else "Note deleted", listOf(a))
+        }
+    }, onSave = { color, note ->
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                lib.saveAnnotation(a.copy(color = color, note = note.trim(), kind = when {
+                    a.kind == AnnotationKind.UNDERLINE -> a.kind
+                    note.isBlank() -> AnnotationKind.HIGHLIGHT
+                    else -> AnnotationKind.NOTE
+                }))
+            }
+            onDismiss(); model.reload(); refreshHighlights()
+            // a colour or note changed: Undo puts the highlight back as it was
+            if (color != a.color || note.trim() != a.note) model.undoAnnotations(if (note.trim() != a.note) "Note changed" else "Color changed", listOf(a))
+        }
+    }, onCopyCited = {
+        // the link opens the paper at this highlight on the Mac
+        scope.launch { withContext(Dispatchers.IO) { lib.quoteWithCitation(a.paperId, a.quote, a.id) }?.let { copyText(ctx, "quote with its citation", it) } }
+    })
 }
 
 @Composable
