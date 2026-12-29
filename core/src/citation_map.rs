@@ -85,11 +85,27 @@ impl CitationMap {
         self.nodes.iter().position(|n| n.key == key)
     }
 
-    /// The node for `h` (added, unless the map is full: then None).
+    /// The node for `h` (added, unless the map is full: then None). A work already on the map under
+    /// another key (it was added to the library since, or is now found by its DOI) is that node: keys
+    /// never change once given, as edges use them, but the node learns that it is in the library.
     fn node(&mut self, h: &DiscoverHit, explorable: bool) -> Option<String> {
         let key = node_key(h);
         if self.index(&key).is_some() {
             return Some(key);
+        }
+        let doi = text::doi_key(&h.meta.doi);
+        let pmid = h.meta.pmid.trim();
+        let same = |n: &MapNode| {
+            (!doi.is_empty() && text::doi_key(&n.hit.meta.doi) == doi)
+                || (!pmid.is_empty() && n.hit.meta.pmid.trim() == pmid)
+                || (h.in_library.is_some() && n.hit.in_library == h.in_library)
+        };
+        if let Some(n) = self.nodes.iter_mut().find(|n| same(n)) {
+            if n.hit.in_library.is_none() && h.in_library.is_some() {
+                n.hit.in_library = h.in_library.clone();
+                n.explorable = explorable;
+            }
+            return Some(n.key.clone());
         }
         if self.nodes.len() >= MAX_NODES {
             return None;

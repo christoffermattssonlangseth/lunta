@@ -181,3 +181,23 @@ fn a_paper_openalex_doesnt_have_has_no_map() {
     let e = lib.citation_map_with(&get, &s.id, true, 1_000).unwrap_err();
     assert!(e.to_string().contains("OpenAlex doesn't have this paper"), "{e}");
 }
+
+#[test]
+fn a_paper_added_to_the_library_from_the_map_stays_one_node() {
+    // A is on the map unsaved; it is added to the library; exploring C finds A again, now marked
+    let w = World { t: "m7", ids: vec!["S", "A", "C"], cites: vec![("S", "A"), ("C", "S"), ("C", "A")], similar: vec![], calls: AtomicUsize::new(0) };
+    let lib = open();
+    let s = lib.add_paper(meta("m7", "S"), None, None, None).unwrap();
+    let get = |u: &str| w.get(u);
+    let m = lib.citation_map_with(&get, &s.id, true, 1_000).unwrap();
+    let a_key = m.nodes.iter().find(|n| n.hit.meta.title == "Paper A").unwrap().key.clone();
+    assert!(a_key.starts_with("doi:"));
+    let a = lib.add_paper(meta("m7", "A"), None, None, None).unwrap();
+    let c = m.nodes.iter().find(|n| n.hit.meta.title == "Paper C").unwrap().key.clone();
+    let m = lib.citation_map_explore_with(&get, m, &c, true, 1_000).unwrap();
+
+    assert_eq!(m.nodes.len(), 3);
+    let node = m.nodes.iter().find(|n| n.key == a_key).unwrap();
+    assert_eq!(node.hit.in_library.as_deref(), Some(a.id.as_str()));
+    assert_eq!(edges(&m), vec![("C".into(), "A".into(), MapLink::Cites), ("C".into(), "S".into(), MapLink::Cites), ("S".into(), "A".into(), MapLink::Cites)]);
+}
