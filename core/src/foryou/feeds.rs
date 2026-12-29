@@ -30,7 +30,7 @@
 //!
 //! All apps use it through UniFFI ([`SiteFeeds`]); the desktop app's Rust directly.
 
-use super::state::{write_atomic, FeedValidators, Files, LocalState};
+use super::state::{read_to_change, write_atomic, FeedValidators, Files, LocalState};
 use super::text;
 use super::time::{self, iso};
 use crate::convert::xml::Node;
@@ -170,7 +170,8 @@ pub fn read(files: &Files) -> FeedsState {
 
 /// Re-reads the file, changes it and writes it back (another device may have written since).
 fn change<T>(files: &Files, f: impl FnOnce(&mut FeedsState) -> T) -> Result<T> {
-    let mut s = read(files);
+    // not `read`: a placeholder or half-synced file would be written back as no sites at all
+    let mut s: FeedsState = read_to_change(&path(files))?;
     let out = f(&mut s);
     let data = serde_json::to_vec_pretty(&s).map_err(|e| CoreError::Invalid(e.to_string()))?;
     write_atomic(&path(files), &data)?;
@@ -1647,5 +1648,30 @@ mod tests {
         assert_eq!(v["future"], 1);
         assert_eq!(v["sites"][0]["color"], "teal");
         assert!(v["sites"][0]["added"].as_str().unwrap().ends_with('Z'));
+    }
+
+    #[test]
+    fn a_file_still_syncing_is_not_written_over() {
+        let (h, files) = setup();
+        let net = Net::new();
+        h.follow_with(&net, LAB, NOW).unwrap();
+        let p = files.library.join(FILE);
+        let id = h.state().sites[0].id.clone();
+        // half-synced: nothing written, the sites stay
+        let whole = std::fs::read_to_string(&p).unwrap();
+        let half = &whole[..whole.len() / 2];
+        std::fs::write(&p, half).unwrap();
+        assert!(h.unfollow_feed(id.clone()).is_err());
+        assert!(h.dismiss("x".into()).is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), half);
+        // only an iCloud placeholder here: not made anew with no sites
+        std::fs::remove_file(&p).unwrap();
+        std::fs::write(files.library.join(format!(".{FILE}.icloud")), b"").unwrap();
+        assert!(h.unfollow_feed(id.clone()).is_err());
+        assert!(!p.exists());
+        // truly none: a follow makes it
+        std::fs::remove_file(files.library.join(format!(".{FILE}.icloud"))).unwrap();
+        h.follow_with(&net, LAB, NOW).unwrap();
+        assert_eq!(h.state().sites.len(), 1);
     }
 }

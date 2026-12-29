@@ -25,13 +25,43 @@ pub struct AnnotationAuthors {
     pub last_by: String,
 }
 
+/// Each merged copy's original (`AnnotationsMerged`).
+fn merged_from(ops: &[Op]) -> std::collections::HashMap<&str, &str> {
+    let mut from = std::collections::HashMap::new();
+    for o in ops {
+        if let OpKind::AnnotationsMerged { copies, .. } = &o.kind {
+            for (old, new) in copies {
+                from.insert(new.as_str(), old.as_str());
+            }
+        }
+    }
+    from
+}
+
+/// The highlight and those it was copied from, back to the first (merged again and again).
+fn lineage<'a>(id: &'a str, from: &std::collections::HashMap<&'a str, &'a str>) -> Vec<&'a str> {
+    let mut chain = vec![id];
+    while let Some(old) = from.get(chain[chain.len() - 1]) {
+        if chain.contains(old) {
+            break;
+        }
+        chain.push(old);
+    }
+    chain
+}
+
 impl Library {
-    /// Who wrote this highlight or note (any paper): None when no log has it.
+    /// Who wrote this highlight or note (any paper): None when no log has it. A copy made by a
+    /// merge (`AnnotationsMerged`) has the saves of the highlight it was copied from too.
     pub fn annotation_authors(&self, id: &str) -> Option<AnnotationAuthors> {
         let mut g = self.inner.lock().unwrap();
         let ops = g.store.read_ops(false).ok()?;
-        let mut saves: Vec<&Op> =
-            ops.iter().filter(|o| matches!(&o.kind, OpKind::AnnotationUpsert { annotation } if annotation.id == id)).collect();
+        let from = merged_from(&ops);
+        let chain = lineage(id, &from);
+        let mut saves: Vec<&Op> = ops
+            .iter()
+            .filter(|o| matches!(&o.kind, OpKind::AnnotationUpsert { annotation } if chain.contains(&annotation.id.as_str())))
+            .collect();
         saves.sort_by(|a, b| (a.at, &a.device).cmp(&(b.at, &b.device)));
         let (first, last) = (saves.first()?, saves.last()?);
         Some(AnnotationAuthors {
@@ -51,7 +81,11 @@ impl Library {
                 *all.entry(annotation.id.as_str()).or_insert(true) &= is_agent(&o.device);
             }
         }
-        all.into_iter().filter(|(_, agents)| *agents).map(|(id, _)| id.to_string()).collect()
+        let from = merged_from(&ops);
+        all.keys()
+            .filter(|id| lineage(id, &from).iter().all(|x| all.get(x).copied().unwrap_or(true)))
+            .map(|id| id.to_string())
+            .collect()
     }
 
     /// `export_bibtex` without fixing any citation key: the same text, nothing written. A key not
@@ -140,6 +174,34 @@ mod tests {
         assert_eq!(agent.annotation_authors(&theirs.id).map(|a| (a.by_agents_only, a.last_by)), Some((false, "mac".into())));
         assert!(agent.annotation_authors("no-such-note").is_none());
         assert!(agent.agents_own_annotations().is_empty(), "the user changed the agent's only note");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_merge_by_an_agent_keeps_who_wrote_the_notes() {
+        let dir = std::env::temp_dir().join(format!("lunta-safety-{}", uuid::Uuid::new_v4()));
+        let root = dir.join("lib");
+        let mac = open(&root, "mac");
+        let keep = mac.add_paper(PaperMeta { title: "A paper".into(), ..Default::default() }, None, None, None).unwrap();
+        let dup = mac.add_paper(PaperMeta { title: "A paper, again".into(), ..Default::default() }, None, None, None).unwrap();
+        mac.save_annotation(note(&dup.id, "the user's")).unwrap();
+        let agent = open(&root, "agent-1234");
+        let _ = agent.refresh();
+        agent.save_annotation(note(&dup.id, "the agent's")).unwrap();
+        agent.merge_papers(keep.id.clone(), vec![dup.id.clone()]).unwrap();
+        let anns = agent.annotations(keep.id.clone());
+        let by = |text: &str| anns.iter().find(|a| a.note == text).unwrap().id.clone();
+        let (users, agents) = (by("the user's"), by("the agent's"));
+        assert_eq!(agent.annotation_authors(&users).map(|a| (a.by_agents_only, a.created_by)), Some((false, "mac".into())));
+        assert!(agent.annotation_authors(&agents).unwrap().by_agents_only);
+        let own = agent.agents_own_annotations();
+        assert!(own.contains(&agents) && !own.contains(&users), "{own:?}");
+        // merged once more, by the agent: still the user's
+        let third = agent.add_paper(PaperMeta { title: "A paper, third".into(), ..Default::default() }, None, None, None).unwrap();
+        agent.merge_papers(third.id.clone(), vec![keep.id.clone()]).unwrap();
+        let again = agent.annotations(third.id.clone()).into_iter().find(|a| a.note == "the user's").unwrap();
+        assert_eq!(agent.annotation_authors(&again.id).map(|a| a.by_agents_only), Some(false));
+        assert!(!agent.agents_own_annotations().contains(&again.id));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

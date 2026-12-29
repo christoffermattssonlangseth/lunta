@@ -605,7 +605,9 @@ impl Library {
 
     /// Merges papers into `keep`: its details' empty fields filled from the others', their tags,
     /// folders, star, read and Must Read state, highlights and notes (those it has already
-    /// aside: merging a copy put back from Recently Deleted again doesn't double them), and every
+    /// aside: merging a copy put back from Recently Deleted again doesn't double them) with their
+    /// spaced-review schedules, software versions and contribution statement (when `keep` has
+    /// none), and every
     /// file in their folders it lacks (a PDF, reading view, full text, narration with the
     /// reading view it was made from, Pencil drawings made on the same PDF, anything else); a
     /// fixed citation key of another paper is kept when `keep`'s isn't fixed (a manuscript may
@@ -648,6 +650,7 @@ impl Library {
         let mut ops: Vec<OpKind> = vec![];
         let mut key_to_keep: Option<String> = None;
         let (mut starred, mut read, mut must_read) = (keeper.starred, keeper.read, keeper.must_read);
+        let (mut software, mut contribution) = (false, false);
         // the highlights and notes the kept paper has (and is given), as compared
         let same = |a: &Annotation| (format!("{:?}", a.kind), a.location.clone(), a.position.clone(), a.quote.clone(), a.note.clone());
         let mut have: BTreeSet<(String, String, String, String, String)> = self.annotations(keep.clone()).iter().map(same).collect();
@@ -655,6 +658,8 @@ impl Library {
         let mut kept_ids: std::collections::HashMap<(String, String, String, String, String), String> =
             self.annotations(keep.clone()).into_iter().map(|a| (same(&a), a.id)).collect();
         let mut moved: std::collections::HashMap<String, String> = Default::default();
+        // the copies made (old id, new id): they keep who wrote them (`AnnotationsMerged`)
+        let mut merged: Vec<(String, String)> = vec![];
         for o in &others {
             let Some(p) = self.paper(o.clone()) else { continue };
             crate::merge_meta(&mut meta, &p.meta);
@@ -685,7 +690,8 @@ impl Library {
                     continue;
                 }
                 let old_id = std::mem::replace(&mut a.id, uuid::Uuid::new_v4().to_string());
-                moved.insert(old_id, a.id.clone());
+                moved.insert(old_id.clone(), a.id.clone());
+                merged.push((old_id, a.id.clone()));
                 kept_ids.insert(same(&a), a.id.clone());
                 a.paper_id = keep.clone();
                 a.modified = now;
@@ -695,6 +701,34 @@ impl Library {
             if key_to_keep.is_none() && !g.state.fixed_keys.contains(&keep) && g.state.fixed_keys.contains(&p.id) {
                 key_to_keep = g.state.cite_keys.get(&p.id).cloned();
             }
+            // software versions and a contribution statement: the kept paper's, else the first other's
+            if !g.state.software.contains_key(&keep) && !software {
+                if let Some(entries) = g.state.software.get(&p.id) {
+                    software = true;
+                    ops.push(OpKind::SetSoftware { paper: keep.clone(), entries: entries.clone() });
+                }
+            }
+            if !g.state.contributions.contains_key(&keep) && !contribution {
+                if let Some(text) = g.state.contributions.get(&p.id) {
+                    contribution = true;
+                    ops.push(OpKind::SetContribution { paper: keep.clone(), text: text.clone() });
+                }
+            }
+        }
+        // spaced review: each highlight's schedule goes with it (the kept paper's own stays)
+        {
+            let g = self.inner.lock().unwrap();
+            let mut given: BTreeSet<&String> = BTreeSet::new();
+            for (old, new) in &moved {
+                let Some((_, state)) = g.state.reviews.get(old) else { continue };
+                if g.state.reviews.contains_key(new) || !given.insert(new) {
+                    continue;
+                }
+                ops.push(OpKind::SetReview { paper: keep.clone(), annotation: new.clone(), state: state.clone() });
+            }
+        }
+        if !merged.is_empty() {
+            ops.push(OpKind::AnnotationsMerged { paper: keep.clone(), copies: merged });
         }
         // links of the others' highlights move with them (one that would join a highlight to itself goes)
         {
@@ -742,6 +776,9 @@ impl Library {
         }
         if let Some(k) = key_to_keep {
             let _ = self.set_cite_key(keep.clone(), k);
+        } else if software {
+            // the software versions' keys start with the paper's (`set_software_versions`)
+            self.inner.lock().unwrap().fix_keys(std::slice::from_ref(&keep))?;
         }
         self.reindex()?;
         self.paper(keep.clone()).ok_or(CoreError::NotFound(keep))

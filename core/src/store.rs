@@ -116,6 +116,11 @@ pub enum OpKind {
     /// For the whole library, so every device agrees; never set: on. The latest wins. Older
     /// versions skip this op (they go on checking every week).
     SetUpdateChecks { automatic: bool },
+    /// Highlights and notes merged into `paper` (`merge_papers`) under new ids: each (the
+    /// other paper's highlight, its copy). Changes nothing itself; it is how the copy keeps who
+    /// wrote the highlight (`annotation_authors`): one the user wrote stays the user's though
+    /// an agent did the merge. Older versions skip this op.
+    AnnotationsMerged { paper: String, copies: Vec<(String, String)> },
 }
 
 impl OpKind {
@@ -142,7 +147,8 @@ impl OpKind {
             | SetContribution { paper, .. }
             | PdfMarksImported { paper, .. }
             | SetKeepFromAi { paper, .. }
-            | AddProtectedPaper { paper, .. } => vec![paper.as_str()],
+            | AddProtectedPaper { paper, .. }
+            | AnnotationsMerged { paper, .. } => vec![paper.as_str()],
             AnnotationUpsert { annotation } => vec![annotation.paper_id.as_str()],
             LinkUpsert { link } => vec![link.from_paper.as_str(), link.to_paper.as_str()],
             CollectionUpsert { .. } | CollectionDelete { .. } | CollectionBib { .. } | SetBibtexOptions { .. } | LinkDelete { .. } | AgentUndone { .. } | SetUpdateChecks { .. } => vec![],
@@ -450,7 +456,7 @@ impl State {
             OpKind::LinkDelete { id } => {
                 self.links.remove(id);
             }
-            OpKind::AgentUndone { .. } => {}
+            OpKind::AgentUndone { .. } | OpKind::AnnotationsMerged { .. } => {}
             OpKind::PdfMarksImported { paper, marks } => {
                 let m = self.pdf_marks.entry(paper.clone()).or_default();
                 for x in marks {

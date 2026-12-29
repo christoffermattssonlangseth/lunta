@@ -1046,8 +1046,10 @@ struct ZoteroMap {
     annotations: BTreeSet<String>,
 }
 
-fn load_map(path: &Path) -> ZoteroMap {
-    fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+/// Empty only if there is none: one still syncing (or an iCloud placeholder) is an error, else
+/// this import would add again what earlier ones did (and papers deleted since) and write over it.
+fn load_map(path: &Path) -> Result<ZoteroMap> {
+    crate::foryou::state::read_to_change(path)
 }
 
 fn save_map(path: &Path, map: &ZoteroMap) -> Result<()> {
@@ -1137,7 +1139,7 @@ impl Library {
             ..Default::default()
         };
         let map_path = self.inner.lock().unwrap().store.root.join(MAP_FILE);
-        let mut map = load_map(&map_path);
+        let mut map = load_map(&map_path)?;
         let folders = self.zotero_folders(&z, &mut map, &mut rep)?;
         let mut known: HashSet<String> = {
             let g = self.inner.lock().unwrap();
@@ -1714,6 +1716,19 @@ mod tests {
         let r3 = lib.import_zotero(zdir.to_string_lossy().into(), opts(), None).unwrap();
         assert_eq!((r3.added, r3.skipped_removed_in_lunta, r3.highlights), (0, 1, 0), "{r3:?}");
         assert_eq!(lib.annotations(a.id.clone()).len(), 3);
+
+        // what earlier imports made still syncing: no import (it would bring the paper back) and
+        // the file isn't written over
+        let map = t.path().join("lib").join(MAP_FILE);
+        let whole = fs::read_to_string(&map).unwrap();
+        fs::write(&map, &whole[..whole.len() / 2]).unwrap();
+        assert!(lib.import_zotero(zdir.to_string_lossy().into(), opts(), None).is_err());
+        assert_eq!(fs::read_to_string(&map).unwrap(), whole[..whole.len() / 2]);
+        fs::remove_file(&map).unwrap();
+        fs::write(t.path().join("lib").join(format!(".{MAP_FILE}.icloud")), b"").unwrap();
+        assert!(lib.import_zotero(zdir.to_string_lossy().into(), opts(), None).is_err());
+        assert!(!map.exists());
+        assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).len(), 2);
     }
 
     #[test]
@@ -1765,7 +1780,7 @@ mod tests {
         assert!(anns.iter().all(|x| x.location == "paper"), "{anns:?}");
         assert!(anns.iter().any(|x| x.note.starts_with("# Reading notes")), "{anns:?}");
         assert!(anns.iter().any(|x| x.note.contains("of Zotero's copy of the PDF: ") || x.note.starts_with("In Zotero's copy of the PDF: ")), "the note on a page comes now: {anns:?}");
-        let map = load_map(&t.path().join("lib").join(MAP_FILE));
+        let map = load_map(&t.path().join("lib").join(MAP_FILE)).unwrap();
         assert!(!map.annotations.iter().any(|k| k == "1/ANNAAAA1" || k == "1/ANNAAAA2"), "deferred marks aren't kept as imported: {:?}", map.annotations);
         assert!(map.annotations.contains("1/ANNAAAA3"), "the note on a page came, so it is kept as imported: {:?}", map.annotations);
 
