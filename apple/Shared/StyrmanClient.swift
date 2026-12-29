@@ -64,6 +64,8 @@ final class StyrmanClient: ObservableObject {
     private var outbox: [StyrmanClientMessage] = []
     private var backoff: Double = 1
     private var reconnecting: Task<Void, Never>?
+    /// One reconnect with no panel open, to notice a revoke (see lost)
+    private var quietCheck: Task<Void, Never>?
     private var pinging: Task<Void, Never>?
     /// Panels on screen: the connection is kept while there are any.
     private var users = 0
@@ -187,6 +189,7 @@ final class StyrmanClient: ObservableObject {
     /// Disconnect: forgets the token and the Mac. (The Mac keeps listing Lunta under Styrman's devices until it is
     /// revoked there; the token is gone from this device.)
     func unpair() {
+        quietCheck?.cancel(); quietCheck = nil
         close()
         StyrmanKeychain.delete()
         let d = UserDefaults.standard
@@ -285,6 +288,7 @@ final class StyrmanClient: ObservableObject {
 
     private func lost(_ t: URLSessionWebSocketTask, _ error: Error) {
         let status = (t.response as? HTTPURLResponse)?.statusCode
+        let wasConnected = connection == .connected
         close()
         let failure = StyrmanSocketFailure.classify(httpStatus: status)
         if failure == .revoked { revoked(); return }
@@ -294,7 +298,22 @@ final class StyrmanClient: ObservableObject {
         } else {
             connection = .failed(Self.describe(error))
         }
-        guard users > 0 else { return }
+        guard users > 0 else {
+            // No panel open, but a live socket dropped: a revoke on the Mac closes it with no status, so one quiet
+            // try tells (a 401 forgets the pairing, and the Agent items go away at once). Not after a failed try,
+            // so a sleeping Mac isn't retried while nothing is shown; the next panel connects again.
+            guard wasConnected else { return }
+            // its own task: connect() runs close(), which cancels `reconnecting`
+            quietCheck?.cancel()
+            quietCheck = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, users == 0, pairing != nil else { return }
+                connect()
+                try? await Task.sleep(for: .seconds(45))
+                if !Task.isCancelled, users == 0 { close() }
+            }
+            return
+        }
         let wait = backoff
         backoff = min(backoff * 2, 30)
         reconnecting = Task { @MainActor in
