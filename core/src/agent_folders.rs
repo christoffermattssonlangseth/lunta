@@ -225,6 +225,61 @@ impl Scope {
     }
 }
 
+/// `path` made canonical, for a file the user's agent brings into the library (attach_pdf): the
+/// file as it really is (links and `..` resolved) must be inside the user's `home` folder or an
+/// approved folder, and never in a refused one (the library: a paper's files, those kept away from
+/// AI too, are not copied into another paper; Lunta's own folders). A link to a file outside is
+/// refused like the file itself. Read the file at the path returned.
+pub fn check_own_file(path: &Path, home: &Path, approved: &[PathBuf], refused: &[PathBuf]) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err(format!("{}: give the file's absolute path", path.display()));
+    }
+    let refused_msg = || {
+        format!(
+            "{} is in Lunta's own library folder (or its settings): a paper's files aren't attached to another paper. Attach a PDF from elsewhere in your home folder.",
+            path.display()
+        )
+    };
+    let refused: Vec<PathBuf> = usable(refused).flat_map(|r| [Some(lexical(r)), std::fs::canonicalize(r).ok()]).flatten().collect();
+    let lex = lexical(path);
+    if refused.iter().any(|r| is_inside(&lex, r, true)) {
+        return Err(refused_msg());
+    }
+    // a home that is a whole disk (no HOME set: the temporary folder's disk) allows nothing by itself
+    let homes: Vec<PathBuf> = [home.to_path_buf()]
+        .into_iter()
+        .filter(|h| h.is_absolute() && h.parent().is_some())
+        .filter_map(|h| std::fs::canonicalize(h).ok())
+        .filter(|h| h.parent().is_some())
+        .collect();
+    let folders: Vec<PathBuf> = approved.iter().filter(|p| p.is_absolute()).filter_map(|p| std::fs::canonicalize(p).ok()).collect();
+    let allowed: Vec<PathBuf> = homes.into_iter().chain(folders).collect();
+    let outside = || {
+        format!(
+            "{} isn't in your home folder (or is a link to a file outside it), so Lunta doesn't attach it. Save the PDF in your home folder (Downloads, say) and attach it from there.",
+            path.display()
+        )
+    };
+    let canon = match std::fs::canonicalize(path) {
+        Ok(c) => c,
+        // missing outside: the same answer as present outside, so it says nothing about the rest of the disk
+        Err(e) if allowed.iter().any(|d| is_inside(&lex, d, false)) || home_named(&lex, home) => return Err(format!("can't read {}: {e}", path.display())),
+        Err(_) => return Err(outside()),
+    };
+    if refused.iter().any(|r| is_inside(&canon, r, true)) {
+        return Err(refused_msg());
+    }
+    if !allowed.iter().any(|d| is_inside(&canon, d, false)) {
+        return Err(outside());
+    }
+    Ok(canon)
+}
+
+/// `p` is written as a path inside `home` (as given, not resolved).
+fn home_named(p: &Path, home: &Path) -> bool {
+    home.is_absolute() && home.parent().is_some() && is_inside(p, &lexical(home), false)
+}
+
 /// How the user approves a folder, on this system.
 pub fn how_to_approve() -> &'static str {
     if cfg!(target_os = "macos") {
@@ -394,5 +449,52 @@ mod tests {
         assert!(!is_inside(Path::new("/a"), Path::new("/a/b"), false));
         assert_eq!(lexical(Path::new("/a/b/../../c/./d")), PathBuf::from("/c/d"));
         assert_eq!(lexical(Path::new("/../x")), PathBuf::from("/x"));
+    }
+
+    /// attach_pdf's files: inside the home folder (or an approved folder) where they really are,
+    /// never in the library, and not through a link to somewhere else.
+    #[test]
+    fn own_files_are_in_the_home_folder_only() {
+        let d = tmp("own");
+        let home = d.join("home");
+        let lib = home.join("Lunta Library");
+        let out = d.join("elsewhere");
+        let approved = d.join("approved");
+        for x in [home.join("Downloads"), lib.join("papers/p1"), out.clone(), approved.clone()] {
+            std::fs::create_dir_all(x).unwrap();
+        }
+        for f in [home.join("Downloads/smith.pdf"), lib.join("papers/p1/paper.pdf"), out.join("secret.pdf"), approved.join("a.pdf")] {
+            std::fs::write(f, "%PDF-1.4\n%%EOF\n").unwrap();
+        }
+        let refused = vec![lib.clone()];
+        let check = |p: &Path| check_own_file(p, &home, &[], &refused);
+
+        let c = check(&home.join("Downloads/smith.pdf")).unwrap();
+        assert_eq!(c, std::fs::canonicalize(home.join("Downloads/smith.pdf")).unwrap());
+        assert!(check(&home.join("Downloads/../Downloads/smith.pdf")).is_ok());
+
+        for bad in [out.join("secret.pdf"), out.join("none.pdf"), home.join("../elsewhere/secret.pdf"), approved.join("a.pdf")] {
+            let e = check(&bad).unwrap_err();
+            assert!(e.contains("isn't in your home folder"), "{}: {e}", bad.display());
+        }
+        // missing inside: says it can't be read
+        assert!(check(&home.join("Downloads/none.pdf")).unwrap_err().starts_with("can't read"));
+        assert!(check(&lib.join("papers/p1/paper.pdf")).unwrap_err().contains("library folder"));
+        assert!(check(&home.join("Downloads/../Lunta Library/papers/p1/paper.pdf")).unwrap_err().contains("library folder"));
+        assert!(check(Path::new("smith.pdf")).unwrap_err().contains("absolute"));
+        // an approved folder outside the home folder
+        assert!(check_own_file(&approved.join("a.pdf"), &home, std::slice::from_ref(&approved), &refused).is_ok());
+        // a home that is a whole disk allows nothing
+        assert!(check_own_file(&out.join("secret.pdf"), Path::new("/"), &[], &refused).unwrap_err().contains("isn't in your home folder"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(out.join("secret.pdf"), home.join("Downloads/link.pdf")).unwrap();
+            std::os::unix::fs::symlink(lib.join("papers/p1/paper.pdf"), home.join("Downloads/lib.pdf")).unwrap();
+            std::os::unix::fs::symlink(&lib, home.join("shortcut")).unwrap();
+            assert!(check(&home.join("Downloads/link.pdf")).unwrap_err().contains("isn't in your home folder"));
+            assert!(check(&home.join("Downloads/lib.pdf")).unwrap_err().contains("library folder"));
+            assert!(check(&home.join("shortcut/papers/p1/paper.pdf")).unwrap_err().contains("library folder"));
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

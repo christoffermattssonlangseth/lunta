@@ -1350,6 +1350,8 @@ fn hints(name: &str) -> Option<(bool, bool, bool, bool)> {
         // a web page can be added twice; a PDF found is attached once
         "add_paper" => (false, false, false, true),
         "find_pdf" => (false, false, true, true),
+        // replace: true puts another PDF in the paper's (the one it had is kept; Agent Changes undoes it)
+        "attach_pdf" => (false, true, true, false),
         // remove / false takes a tag, folder or mark away
         "tag_papers" | "add_to_collection" | "set_status" => (false, true, true, false),
         "add_note" | "add_highlight" | "add_explanation" => (false, false, false, false),
@@ -1422,6 +1424,10 @@ fn tools() -> Value {
         t("add_paper", "Add a paper to the library by DOI, PubMed ID, PMCID, arXiv id or URL. Fetches its metadata and, when legally available, its open-access PDF. The Lunta app makes the reading view. A link to a web page or blog post without a DOI (e.g. https://karpathy.github.io/2019/04/25/recipe/) is added as a web page (type webpage or post-weblog) with the page's title, authors, date, site, address and today's date as the access date, and a reading view of its text; cite it like any paper.",
           json!({"identifier": {"type": "string"}, "fetch_pdf": {"type": "boolean", "default": true}}), &["identifier"], false),
         t("find_pdf", "Find and attach a legal open-access PDF for a paper in the library. When the paper is free to read on a site that doesn't let apps download its PDF (PubMed Central), says where (free_to_read_at): tell the user to open it there and save the PDF into Lunta.", json!({"id": {"type": "string"}}), &["id"], false),
+        t("attach_pdf", "Attach a PDF file on this computer to a paper in the library as its PDF, when the user asked for this file to go with this paper. `path`: the file's absolute path (or ~/…) inside the user's home folder (a link to a file elsewhere is refused, and so is any file in Lunta's library folder); a whole PDF under 200 MB. A paper that has a PDF keeps it unless `replace` is true; then the PDF it had is kept beside it. Recorded in the agent's change log: the user can undo it in Lunta (Agent Changes), which takes this PDF away again or puts the earlier one back. The reading view isn't remade from the new PDF: tell the user (remake_reading_view asks Lunta for a new one, where this Lunta has it).",
+          json!({"paper_id": {"type": "string", "description": "Paper id"},
+                 "path": {"type": "string", "description": "The PDF file's absolute path, or ~/… for one in the home folder"},
+                 "replace": {"type": "boolean", "default": false, "description": "Replace the paper's PDF if it has one (the one it had is kept, and Undo puts it back)"}}), &["paper_id", "path"], false),
         t("tag_papers", "Add (or remove) a tag on papers. More than 25 papers at once: the user is asked first when this client can ask.",
           json!({"ids": ids, "tag": {"type": "string"}, "remove": {"type": "boolean", "default": false}}), &["ids", "tag"], false),
         t("add_to_collection", "Put papers into a collection (created if missing), or take them out. More than 25 papers at once: the user is asked first when this client can ask.",
@@ -1809,6 +1815,7 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
             }
             Ok(json!({"added": summary(&lib.paper(p.id.clone()).unwrap_or(p)), "pdf": pdf}))
         }
+        "attach_pdf" => attach_pdf(lib, a),
         "find_pdf" => {
             let id = arg_str(a, "id").ok_or("id is required")?;
             need(&id)?;
@@ -2362,6 +2369,82 @@ const PAPER_TEXT_FIELDS: &[(&str, &str)] = &[
 ];
 /// update_paper's list fields.
 const PAPER_LIST_FIELDS: &[&str] = &["authors", "keywords"];
+
+/// The home folder attach_pdf takes files from (a test's own, in tests).
+fn attach_home() -> PathBuf {
+    #[cfg(test)]
+    let test_home = tests::TEST_HOME.with(|t| t.borrow().clone());
+    #[cfg(not(test))]
+    let test_home: Option<PathBuf> = None;
+    test_home.unwrap_or_else(home)
+}
+
+/// attach_pdf: a PDF file on this computer becomes a paper's PDF (`Library::agent_attach_pdf`),
+/// written in the agent's log so Agent Changes lists it and Undo takes it back. The file must
+/// really be in the home folder or a folder approved for agents, never in the library's folder
+/// (`agent_folders::check_own_file`: a paper's files, those kept away from AI too, aren't copied
+/// into another paper), and a whole PDF (`agent_pdf::read_pdf_file`). A paper kept away from AI
+/// isn't there for the agent. Replacing a PDF with highlights or Pencil drawings made in it asks
+/// the user first when the client can (it is undoable, so it goes ahead when it can't).
+fn attach_pdf(lib: &Library, a: &Value) -> Result<Value, String> {
+    use lunta_core::{agent_folders, agent_pdf};
+    known_args(a, "attach_pdf", &["paper_id", "id", "path", "replace"])?;
+    let id = arg_str(a, "paper_id").or_else(|| arg_str(a, "id")).ok_or("paper_id is required")?;
+    let p = lib.paper(id.clone()).filter(|p| !p.keep_from_ai).ok_or(format!("no paper with id {id}"))?;
+    let raw = arg_str(a, "path").ok_or("path is required: the PDF file's absolute path")?;
+    let raw = raw.trim();
+    let path = match raw.strip_prefix("~/") {
+        Some(rest) => attach_home().join(rest),
+        None => PathBuf::from(raw),
+    };
+    if !path.is_absolute() {
+        return Err("path: the PDF file's absolute path (or ~/… in the home folder)".into());
+    }
+    #[cfg(test)]
+    let approved = tests::TEST_FOLDERS.with(|t| t.borrow().clone());
+    #[cfg(not(test))]
+    let approved = agent_folders::approved_folders();
+    let file = agent_folders::check_own_file(&path, &attach_home(), &approved, &agent_folders::always_refused(&lib.root_dir()))?;
+    let data = agent_pdf::read_pdf_file(&file)?;
+    let size = data.len() as u64;
+    let name = agent_pdf::shown_name(&path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+    let replace = arg_bool(a, "replace").unwrap_or(false);
+    let mut asked = false;
+    if replace && p.has_pdf {
+        let impact = lib.pdf_replace_impact(id.clone(), Some(data.clone()));
+        if !impact.same && (impact.pdf_marks > 0 || impact.drawn_pages > 0) {
+            asked = confirm_if_possible(&format!("Replace the PDF of {} with {name}? {}", quoted_title(lib, &id), impact.warning))?;
+        }
+    }
+    let r = lib.agent_attach_pdf(id.clone(), data, name.clone(), replace).map_err(|e| match e {
+        CoreError::NotFound(_) => format!("no paper with id {id}"),
+        e => e.to_string(),
+    })?;
+    if r.same {
+        return Ok(json!({"paper_id": id, "attached": false, "same": true, "note": "The paper's PDF is this file already: nothing was changed."}));
+    }
+    let reading_view = if r.has_reading_view {
+        "The reading view wasn't remade: it is still the one made from the paper's earlier PDF, and read_paper reads that. Tell the user; remake_reading_view asks Lunta to make a new one from this PDF, where this Lunta has it."
+    } else {
+        "The paper has no reading view yet, and none is made from this PDF automatically, so read_paper has no full text for it yet (source \"pdf\" reads the PDF's own text). Tell the user; remake_reading_view asks Lunta to make one, where this Lunta has it."
+    };
+    let undo = if r.kept.is_some() {
+        "Listed in Lunta's Agent Changes, where the user can undo it: that puts the earlier PDF back."
+    } else {
+        "Listed in Lunta's Agent Changes, where the user can undo it: that takes this PDF away again."
+    };
+    let mut v = json!({
+        "paper_id": id, "attached": true, "file": name, "size": agent_pdf::size_text(size),
+        "replaced": r.kept.is_some(), "reading_view": reading_view, "undo": undo
+    });
+    if let Some(k) = &r.kept {
+        v["kept_previous_as"] = json!(k);
+    }
+    if asked {
+        v["asked_user"] = json!(true);
+    }
+    Ok(v)
+}
 
 /// Every argument is one the tool knows: a misspelt or unsupported one is an error rather than a
 /// success that changed nothing.
@@ -3361,6 +3444,8 @@ mod tests {
     thread_local! {
         /// The approved folders read_scope uses in a test (on its own thread): none unless set.
         pub(super) static TEST_FOLDERS: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(vec![]) };
+        /// The home folder attach_pdf takes files from in a test (on its own thread): None, the real one.
+        pub(super) static TEST_HOME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
     }
 
     fn approve(folders: &[PathBuf]) {
@@ -3952,6 +4037,84 @@ mod tests {
         let f = call(&lib, "fix_cite_keys", &json!({"ids": [p.id]})).unwrap();
         assert_eq!(f["keys"][0]["key"], json!(key));
         assert!(call(&lib, "cite", &json!({"ids": [p.id], "style": "bibtex"})).unwrap()["keys_not_fixed"].as_array().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// attach_pdf: a PDF from the home folder becomes a paper's PDF, listed in Agent Changes and
+    /// undone there (the earlier PDF back, then none); not over a PDF without replace, not from
+    /// outside the home folder (also by a link) or from the library, not a file that isn't a PDF,
+    /// and never for a paper kept away from AI.
+    #[test]
+    fn attach_pdf_as_an_agent_calls_it() {
+        let dir = std::env::temp_dir().join(format!("lunta-mcp-attach-{}", uuid_like()));
+        let root = dir.join("lib").display().to_string();
+        let mac = Library::open(root.clone(), dir.join("cache").display().to_string(), "mac".into()).unwrap();
+        let p = mac
+            .add_paper(PaperMeta { title: "Iron rim lesions".into(), authors: vec!["Anna Kukanja".into()], date: "2024".into(), ..Default::default() }, None, None, None)
+            .unwrap();
+        let secret = mac.add_paper(PaperMeta { title: "Confidential manuscript".into(), date: "2025".into(), ..Default::default() }, None, None, None).unwrap();
+        let pdf = |s: &str| format!("%PDF-1.4\n% {s}\n%%EOF\n").into_bytes();
+        mac.attach_file(secret.id.clone(), FileKind::Pdf, pdf("secret")).unwrap();
+        mac.set_keep_from_ai(secret.id.clone(), true).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let agent = Library::open_for_agent(root.clone(), dir.join("agent").display().to_string(), "agent-t".into()).unwrap();
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join("Downloads")).unwrap();
+        std::fs::create_dir_all(dir.join("outside")).unwrap();
+        std::fs::write(home.join("Downloads/kukanja2024.pdf"), pdf("one")).unwrap();
+        std::fs::write(home.join("Downloads/better.pdf"), pdf("two")).unwrap();
+        std::fs::write(home.join("Downloads/page.pdf"), "<html>Sign in</html>").unwrap();
+        std::fs::write(dir.join("outside/x.pdf"), pdf("outside")).unwrap();
+        TEST_HOME.with(|t| *t.borrow_mut() = Some(home.clone()));
+        approve(&[]);
+        let at = |path: &std::path::Path| json!({"paper_id": p.id, "path": path.display().to_string()});
+
+        let r = call(&agent, "attach_pdf", &at(&home.join("Downloads/kukanja2024.pdf"))).unwrap();
+        assert_eq!((r["attached"].as_bool(), r["replaced"].as_bool(), r["file"].as_str()), (Some(true), Some(false), Some("kukanja2024.pdf")), "{r}");
+        assert!(r["reading_view"].as_str().unwrap().contains("remake_reading_view"), "{r}");
+        assert!(r["undo"].as_str().unwrap().contains("Agent Changes"), "{r}");
+        assert_eq!(std::fs::read(agent.file_path(p.id.clone(), FileKind::Pdf).unwrap()).unwrap(), pdf("one"));
+        assert_eq!(agent.agent_changes(0).unwrap()[0].changes[0].summary, "Attached a PDF to “Iron rim lesions”");
+
+        // a PDF there already: only with replace; the same file again changes nothing
+        let e = call(&agent, "attach_pdf", &at(&home.join("Downloads/better.pdf"))).unwrap_err();
+        assert!(e.contains("has a PDF already") && e.contains("replace"), "{e}");
+        let r = call(&agent, "attach_pdf", &json!({"paper_id": p.id, "path": "~/Downloads/kukanja2024.pdf", "replace": true})).unwrap();
+        assert_eq!(r["same"], json!(true), "{r}");
+        let r = call(&agent, "attach_pdf", &json!({"paper_id": p.id, "path": "~/Downloads/better.pdf", "replace": true})).unwrap();
+        assert_eq!(r["replaced"], json!(true), "{r}");
+        let kept = r["kept_previous_as"].as_str().unwrap().to_string();
+        assert!(kept.starts_with("paper-replaced-"), "{r}");
+        assert!(r["undo"].as_str().unwrap().contains("earlier PDF back"), "{r}");
+
+        // refused, and nothing changed
+        assert!(call(&agent, "attach_pdf", &at(&home.join("Downloads/page.pdf"))).unwrap_err().contains("isn't a PDF"));
+        assert!(call(&agent, "attach_pdf", &at(&dir.join("outside/x.pdf"))).unwrap_err().contains("isn't in your home folder"));
+        let secret_pdf = std::path::Path::new(&root).join("papers").join(&secret.id).join("paper.pdf");
+        assert!(call(&agent, "attach_pdf", &at(&secret_pdf)).unwrap_err().contains("library folder"));
+        assert!(call(&agent, "attach_pdf", &json!({"paper_id": p.id, "path": "Downloads/better.pdf"})).unwrap_err().contains("absolute"));
+        assert!(call(&agent, "attach_pdf", &json!({"paper_id": p.id, "path": "~/Downloads/better.pdf", "force": true})).unwrap_err().contains("has no argument force"));
+        assert!(call(&agent, "attach_pdf", &json!({"path": "~/Downloads/better.pdf"})).unwrap_err().contains("paper_id is required"));
+        let e = call(&agent, "attach_pdf", &json!({"paper_id": secret.id, "path": "~/Downloads/better.pdf", "replace": true})).unwrap_err();
+        assert!(e.contains("no paper with id"), "{e}");
+        assert_eq!(std::fs::read(&secret_pdf).unwrap(), pdf("secret"), "the confidential paper's PDF is untouched");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("outside/x.pdf"), home.join("Downloads/link.pdf")).unwrap();
+            assert!(call(&agent, "attach_pdf", &at(&home.join("Downloads/link.pdf"))).unwrap_err().contains("isn't in your home folder"));
+        }
+        assert_eq!(std::fs::read(agent.file_path(p.id.clone(), FileKind::Pdf).unwrap()).unwrap(), pdf("two"));
+
+        // the user undoes the run in Lunta: the earlier PDF back, then none, as before the run
+        mac.refresh().unwrap();
+        let run = mac.agent_changes(0).unwrap().remove(0);
+        let made: Vec<&str> = run.changes.iter().map(|c| c.summary.as_str()).collect();
+        assert_eq!(made, ["Attached a PDF to “Iron rim lesions”", "Replaced the PDF of “Iron rim lesions”"]);
+        let res = mac.undo_agent_run(run.id).unwrap();
+        assert_eq!(res.undone.len(), 2, "{res:?}");
+        assert!(mac.file_path(p.id.clone(), FileKind::Pdf).is_none());
+        assert!(!std::path::Path::new(&root).join("papers").join(&p.id).join(&kept).exists());
+        TEST_HOME.with(|t| *t.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

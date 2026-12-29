@@ -16,6 +16,8 @@ pub mod activity;
 pub mod adder;
 pub mod agent_changes;
 pub mod agent_folders;
+/// A PDF an agent attaches from a file on this computer, kept undoable in Agent Changes.
+pub mod agent_pdf;
 pub mod agent_safety;
 pub mod agent_home;
 pub mod agent_tools;

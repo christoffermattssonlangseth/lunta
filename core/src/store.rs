@@ -127,6 +127,21 @@ pub enum OpKind {
     /// they stay as older versions make them. Older versions skip this op (they show the day the
     /// paper came into Lunta).
     SetAdded { paper: String, added: i64 },
+    /// A PDF an agent gave the paper (lunta-mcp's attach_pdf, `agent_pdf`), so that Agent Changes
+    /// lists it and Undo can take it back, files not being in the logs: the file went in as
+    /// papers/<id>/paper.pdf, `size` bytes with this `fingerprint` (`agent_pdf::fingerprint`),
+    /// from a file called `name` (its name only, for showing). `replaced`: the PDF the paper had
+    /// before, kept beside it in the paper's folder under a name of its own (it syncs like any
+    /// paper file) until Undo puts it back. Changes nothing in the library's state itself.
+    /// Older versions skip this op (they show the new PDF; the kept one is an extra file there).
+    PdfAttached {
+        paper: String,
+        name: String,
+        size: u64,
+        fingerprint: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replaced: Option<crate::agent_pdf::KeptPdf>,
+    },
 }
 
 impl OpKind {
@@ -155,7 +170,8 @@ impl OpKind {
             | SetKeepFromAi { paper, .. }
             | AddProtectedPaper { paper, .. }
             | AnnotationsMerged { paper, .. }
-            | SetAdded { paper, .. } => vec![paper.as_str()],
+            | SetAdded { paper, .. }
+            | PdfAttached { paper, .. } => vec![paper.as_str()],
             AnnotationUpsert { annotation } => vec![annotation.paper_id.as_str()],
             LinkUpsert { link } => vec![link.from_paper.as_str(), link.to_paper.as_str()],
             CollectionUpsert { .. } | CollectionDelete { .. } | CollectionBib { .. } | SetBibtexOptions { .. } | LinkDelete { .. } | AgentUndone { .. } | SetUpdateChecks { .. } => vec![],
@@ -471,7 +487,8 @@ impl State {
             OpKind::LinkDelete { id } => {
                 self.links.remove(id);
             }
-            OpKind::AgentUndone { .. } | OpKind::AnnotationsMerged { .. } => {}
+            // a PDF attached by an agent: the file is in the paper's folder; the op is for Agent Changes
+            OpKind::AgentUndone { .. } | OpKind::AnnotationsMerged { .. } | OpKind::PdfAttached { .. } => {}
             OpKind::PdfMarksImported { paper, marks } => {
                 let m = self.pdf_marks.entry(paper.clone()).or_default();
                 for x in marks {
