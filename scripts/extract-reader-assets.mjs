@@ -92,6 +92,8 @@ const annotationCSS = plain('apple/Shared/Highlights.swift', 'annotationCSS');
 const findJS = plain('apple/Shared/FindInPage.swift', 'findJS');
 // the Summary card (SummaryCard.swift): luntaSummarySource / luntaSummaryShow / luntaSummaryHide
 const summaryJS = plain('apple/Shared/SummaryCard.swift', 'summaryJS');
+// the title page with the library's current details (TitlePage.swift): luntaTitlePage
+const titlePageJS = plain('apple/Shared/TitlePage.swift', 'titlePageJS');
 
 // annotationJS is a template: Swift fills in `CSS` with annotationCSS (backticks removed)
 const ann = literal('apple/Shared/Highlights.swift', 'annotationJS');
@@ -121,6 +123,7 @@ const files = {
   'paged.js': [header('apple/Shared/PageTurn.swift (ReaderAssets.pagedJS)'), pagedJS],
   'find.js': [header('apple/Shared/FindInPage.swift (ReaderAssets.findJS)'), findJS],
   'summary.js': [header('apple/Shared/SummaryCard.swift (ReaderAssets.summaryJS)'), summaryJS],
+  'titlepage.js': [header('apple/Shared/TitlePage.swift (ReaderAssets.titlePageJS)'), titlePageJS],
   'reader.css': [header(`${cloud} (ReaderAssets.css)`), css],
 };
 

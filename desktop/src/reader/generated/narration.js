@@ -14,6 +14,8 @@
       c.querySelectorAll('sup, .fn, .fnref, .eqlabel, script, style, img').forEach(function(x){ x.remove(); });
       c.querySelectorAll('math').forEach(function(m){ m.replaceWith(document.createTextNode(' [equation] ')); });
       var t = (c.textContent || '').replace(/\s+/g, ' ').trim();
+      // a title page line showing the library's details (TitlePage.swift): those, not the hidden written words
+      if (el.getAttribute('data-lunta-say') != null) t = el.getAttribute('data-lunta-say').replace(/\s+/g, ' ').trim();
       if (t.length < 2) continue;
       // footnote-style lines from PDFs: affiliations, equal-contribution notes, venue lines
       if (/^[∗*†‡§¶]/.test(t) || /^(Work (was )?performed|Correspond|E-?mail|Present address|\d+(st|nd|rd|th) (Conference|International))/i.test(t)) continue;

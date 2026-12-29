@@ -368,7 +368,8 @@ extension ReaderAssets {
         if (ext || document.body.classList.contains('listening')) return;
         var a = ev.target.closest && ev.target.closest('.lunta-author'); if (!a) return;
         var sel = window.getSelection(); if (sel && !sel.isCollapsed) return;
-        try { window.webkit.messageHandlers.ann.postMessage('__au__:' + a.textContent.trim()); } catch (x) {}
+        // a name drawn on the title page from the library's details (TitlePage.swift) has its words in data-t
+        try { window.webkit.messageHandlers.ann.postMessage('__au__:' + (a.getAttribute('data-t') || a.textContent).trim()); } catch (x) {}
         ev.preventDefault(); ev.stopPropagation();
       }, true);
       window.luntaShowAnnotation = function(id){
@@ -804,6 +805,9 @@ extension ReaderController {
     /// those made in the PDF, found by their text (a PDF highlight's position is a PDF offset,
     /// so it gives no hint here).
     func showAnnotations(_ all: [Annotation]) {
+        // the title page with the library's details as they are now (TitlePage.swift): drawn, not
+        // written, so nothing below moves
+        showTitlePage()
         // regions marked on figures aren't in the text: their figures' cards show them (FigureMarks.swift)
         showFigureMarkBadges(all)
         // the paper's own summary sits at the top of the reading view, in a shadow root of its own
@@ -1558,6 +1562,8 @@ extension WKWebViewConfiguration {
     func addAnnotations(_ controller: ReaderController) {
         userContentController.addUserScript(WKUserScript(source: ReaderAssets.annotationJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         userContentController.addUserScript(WKUserScript(source: ReaderAssets.positionJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        // the title page with the library's current details (TitlePage.swift; showAnnotations gives them)
+        userContentController.addUserScript(WKUserScript(source: ReaderAssets.titlePageJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         let h = AnnotationMessageHandler()
         h.controller = controller
         userContentController.add(h, name: "ann")
