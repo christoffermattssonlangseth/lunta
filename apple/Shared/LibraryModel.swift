@@ -48,6 +48,12 @@ final class LibraryModel: ObservableObject {
     /// Papers just added whose PDF or reading view is still on its way: what is being done
     /// ("Finding the PDF…"), shown in the list next to the paper.
     @Published var preparing: [String: String] = [:]
+    @Published private(set) var pendingRemakes: [String: String] = [:]
+    private var makingViews = Set<String>()
+    #if os(macOS)
+    private var attemptedRemakes = Set<String>()
+    private var handlingRemake = false
+    #endif
     /// Papers Find PDF found free to read on a site that doesn't let apps download the PDF
     /// (PubMed Central): their page says so, with the site to open (`FreeToReadNote`).
     @Published var freeToRead: [String: ReadableAt] = [:]
@@ -220,6 +226,11 @@ final class LibraryModel: ObservableObject {
         var problems = lib.addProblems()
         for (id, p) in addProblems where addTasks[id] != nil { problems[id] = p }
         if problems != addProblems { addProblems = problems }
+        let requests = lib.pendingReadingViewRemakes()
+        if requests != pendingRemakes { pendingRemakes = requests }
+        #if os(macOS)
+        handleRemakes()
+        #endif
         let every = lib.papers(filter: PaperFilter(collection: nil, tag: nil, starredOnly: false, unreadOnly: false), sort: .added)
         counts = (every.count, every.filter(\.starred).count, every.filter(\.mustRead).count, every.filter { !$0.read }.count)
         trashed = lib.trashedPapers()
@@ -1607,17 +1618,50 @@ final class LibraryModel: ObservableObject {
         return ["10.1101/", "10.64898/", "10.48550/", "10.21203/", "10.2139/ssrn", "10.31219/", "10.31234/", "10.26434/", "10.20944/", "10.22541/"].contains { d.hasPrefix($0) }
     }
 
+    #if os(macOS)
+    /// One at a time, once per request this launch. Failed conversions stay pending
+    /// for a manual retry, the next launch or another device.
+    private func handleRemakes() {
+        guard !handlingRemake, let (id, request) = pendingRemakes.first(where: { id, request in
+            !attemptedRemakes.contains(request) && !makingViews.contains(id) && preparing[id] == nil
+                && !ConversionGuard.shared.stoppedApp(id) && lib.paper(id: id)?.hasPdf == true
+        }) else { return }
+        handlingRemake = true
+        attemptedRemakes.insert(request)
+        Task {
+            if lib.pendingReadingViewRemakes()[id] == request {
+                await makeReadingView(id)
+            }
+            handlingRemake = false
+            reload()
+        }
+    }
+    #endif
+
     @discardableResult
     func makeReadingView(_ id: String) async -> Bool {
         guard let p = lib.paper(id: id) else { return false }
+        guard makingViews.insert(id).inserted else { return false }
+        defer { makingViews.remove(id) }
+        let request = pendingRemakes[id]
+        let lib = self.lib
+        func save(_ epub: Data, _ text: String) async -> Bool {
+            do {
+                try await Task.detached {
+                    if let request {
+                        try lib.saveRequestedReadingView(id: id, request: request, epub: epub, fulltext: text)
+                    } else {
+                        try lib.attachFile(id: id, kind: .epub, data: epub)
+                        try lib.attachFile(id: id, kind: .fulltext, data: Data(text.utf8))
+                    }
+                }.value
+                return true
+            } catch { return false }
+        }
         #if DEBUG
         if let stub = Self.addStub {
             guard let c = await stub.readingView("pdf:\(id)") else { return false }
-            let lib = self.lib
-            try? await Task.detached {
-                try lib.attachFile(id: id, kind: .epub, data: c.epub)
-                try lib.attachFile(id: id, kind: .fulltext, data: Data(c.text.utf8))
-            }.value
+            guard await save(c.epub, c.text) else { return false }
             NotificationCenter.default.post(name: .luntaReadingViewMade, object: id)
             return true
         }
@@ -1668,15 +1712,10 @@ final class LibraryModel: ObservableObject {
             UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "noFullText.\(id)")
             return false
         }
-        let lib = self.lib
-        let text = Data(r.fulltext.utf8)
-        try? await Task.detached {
-            try lib.attachFile(id: id, kind: .epub, data: epub)
-            try lib.attachFile(id: id, kind: .fulltext, data: text)
-        }.value
+        guard await save(epub, r.fulltext) else { return false }
         // details the paper lacks (a PDF added before the converter could read its byline): filled from
         // the new conversion, never replacing what the paper has
-        if let fresh = lib.paper(id: id)?.meta {
+        if request == nil, let fresh = lib.paper(id: id)?.meta {
             let got = Self.meta(from: r)
             var m = fresh, changed = false
             if m.authors.isEmpty, !got.authors.isEmpty { m.authors = got.authors; changed = true }

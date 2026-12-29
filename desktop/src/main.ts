@@ -93,6 +93,29 @@ async function reload() {
   await reloadList();
   scheduleBibUpdate();
   scheduleNotesUpdate();
+  void handleRemakes();
+}
+
+// Try each request once this session, serially, regardless of the visible folder.
+// On failure the request stays in the log for a retry or the Mac's converter.
+const attemptedRemakes = new Set<string>();
+let remaking: string | null = null;
+async function handleRemakes() {
+  if (remaking || !side) return;
+  const next = Object.entries(side.remakes).find(([, token]) => !attemptedRemakes.has(token));
+  if (!next) return;
+  const [id, token] = next;
+  remaking = id;
+  attemptedRemakes.add(token);
+  try {
+    await api.makeReadingView(id, token);
+    await paperChanged(id);
+  } catch {
+    status('Couldn’t remake a requested reading view here.');
+  } finally {
+    remaking = null;
+    await reload();
+  }
 }
 
 // ---- the notes folder kept up to date (Keep Notes Folder Updated…: a Markdown file per paper) ----
@@ -569,6 +592,7 @@ function renderDetail() {
     h('h2', { text: m.title || '(untitled)' }),
     h('p.authors', { text: m.authors.join(', ') }),
     addingStatus(p),
+    side?.remakes[p.id] ? h('p.hint', { text: 'An agent asked for this reading view to be remade' }) : null,
     freeToReadNote(p),
     h('p.venue', { text: [m.journal, [m.volume, m.issue && `(${m.issue})`].filter(Boolean).join(''), m.pages, m.date || p.year].filter(Boolean).join(' · ') }),
     ids.length ? h('p.ids', {}, link ? h('a', { href: '#', text: ids.join(' · '), onclick: (e: Event) => { e.preventDefault(); openUrl(link); } }) : ids.join(' · ')) : null,
@@ -734,12 +758,13 @@ function freeToReadNote(p: Paper): HTMLElement | null {
 /** Make Reading View, or Remake Reading View… (asks first: it replaces the one there is; a
  *  conversion that fails leaves it as it was). Highlights are found again by their quoted words. */
 async function makeReadingView(p: Paper) {
+  if (remaking === p.id) return status('The reading view is being remade…');
   const again = p.has_epub;
   if (again && !(await ask('Lunta makes the reading view again from the best source it can find now (the publisher’s text, arXiv or the PDF). '
     + 'Your highlights and notes are kept and found again in the new text by their words; a few may need checking if the text changed. '
     + 'If no new reading view can be made, the current one stays.',
   { title: 'Remake the reading view?', kind: 'info', okLabel: 'Remake', cancelLabel: 'Cancel' }))) return;
-  const ok = await work(again ? 'Remaking the reading view…' : 'Making the reading view…', async () => { await api.makeReadingView(p.id); return true; });
+  const ok = await work(again ? 'Remaking the reading view…' : 'Making the reading view…', async () => { await api.makeReadingView(p.id, side?.remakes[p.id]); return true; });
   if (ok) status(again ? 'Remade the reading view' : 'Made the reading view');
   reload();
 }
