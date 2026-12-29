@@ -11,9 +11,9 @@ fn open() -> Arc<Library> {
     Library::open(d.join("lib").to_string_lossy().into(), d.join("cache").to_string_lossy().into(), "test".into()).unwrap()
 }
 
-/// DOIs are 10.1/<id lowercased>, made unique per test (the lookups are cached across tests).
+/// DOIs are 10.1000/<test>-<id lowercased>, made unique per test (the lookups are cached across tests).
 fn doi(t: &str, id: &str) -> String {
-    format!("10.1/{t}-{}", id.to_lowercase())
+    format!("10.1000/{t}-{}", id.to_lowercase())
 }
 
 fn work(t: &str, id: &str, cited: u64) -> Value {
