@@ -84,14 +84,6 @@ struct ReaderAppearanceSheet: View {
                 } footer: {
                     Text(ExplainModelSetting.explanation + "\n\n" + ExplainAboutMeSetting.explanation)
                 }
-                // paired: the Mac and Disconnect; Styrman here but not paired: the short checklist and Connect
-                if AgentAvailability.offered { Section {
-                    AgentConnectionSettings()   // AgentPanel.swift
-                } header: {
-                    Text("Agent on Your Mac")
-                } footer: {
-                    Text("Agent (in the ⋯ menu) chats with Claude or Codex on your Mac through Styrman, in your Lunta agent folder.")
-                } }
                 Section("Listening") {
                     Picker("Natural Voice", selection: Binding(get: { voice.voice }, set: { voice.voice = $0 })) {
                         ForEach(PhoneVoice.voices, id: \.id) { Text($0.name).tag($0.id) }

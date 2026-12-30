@@ -7,7 +7,7 @@ import AppKit
 /// Whether Lunta shows the Agent panel at all. Lunta is complete without Styrman (Ask is its own assistant), so the
 /// Agent items (the readers' menus, Window › Agent) are there only once this device is paired with a Mac: never an
 /// empty panel. Where Styrman is installed but not paired, the way to connect is only where one looks for it (the
-/// Mac's Set Up with Styrman…, the iPhone and iPad's Viewer Options): a short checklist and Connect to Your Mac….
+/// Mac's Set Up with Styrman…, the iPhone and iPad's library ⋯ menu, Agent on Your Mac…): a short checklist and Connect to Your Mac….
 /// Without Styrman, nothing points at it.
 enum AgentAvailability {
     /// The Agent panel's items: paired with a Mac.
@@ -748,7 +748,7 @@ struct AgentPairingView: View {
 
 // MARK: settings
 
-/// Settings (the Mac's Set Up with Styrman window, the iPhone and iPad's Viewer Options): the Agent panel's Mac.
+/// Settings (the Mac's Set Up with Styrman window, the iPhone and iPad's library ⋯ menu, Agent on Your Mac…): the Agent panel's Mac.
 struct AgentConnectionSettings: View {
     @ObservedObject private var client = StyrmanClient.shared
     @State private var confirming = false

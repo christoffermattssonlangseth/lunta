@@ -239,6 +239,10 @@ struct LibraryHome: View {
     @State private var cleaning = false
     @State private var agentChanges = false
     @State private var hasAgentChanges = false
+    /// Agent (Claude or Codex on the Mac, through Styrman): a place of its own once paired (AgentPanel.swift)
+    @ObservedObject private var styrman = StyrmanClient.shared
+    @State private var agentShown = false
+    @State private var agentConnect = false
     @State private var newSmart = false
     @State private var editingSmart: SmartFolder?
     @State private var prompt: NameRequest?
@@ -262,6 +266,28 @@ struct LibraryHome: View {
         .sheet(isPresented: $updateChecks) { UpdateChecksSheet().environmentObject(model) }
         .sheet(isPresented: $newSmart) { SmartFolderEditor(folder: SmartFolder(), isNew: true).environmentObject(model) }
         .sheet(item: $editingSmart) { f in SmartFolderEditor(folder: f).environmentObject(model) }
+        .sheet(isPresented: $agentShown) {
+            // the iPad's sidebar (its rows select places): the Agent as a sheet over the library
+            AgentPanel { id, highlight in
+                agentShown = false
+                AgentPanel.openPaper(id, highlight: highlight)
+            }
+            .presentationDetents([.large])
+        }
+        .sheet(isPresented: $agentConnect) {
+            NavigationStack {
+                Form {
+                    Section {
+                        AgentConnectionSettings()   // AgentPanel.swift
+                    } footer: {
+                        Text("Agent chats with Claude or Codex on your Mac through Styrman, in your Lunta agent folder. Once connected, it's in the list beside New for You, and in a paper's ⋯ menu.")
+                    }
+                }
+                .navigationTitle("Agent on Your Mac")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { agentConnect = false } } }
+            }
+        }
         .sheet(isPresented: $agentChanges) {
             NavigationStack {
                 AgentChangesView().toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { agentChanges = false } } }
@@ -294,6 +320,17 @@ struct LibraryHome: View {
         Section {
             place(.alerts, "New for You", "bell.badge", count: center.newCount, badge: true)
             place(.discover, "Discover New Papers", "globe.europe.africa")
+            // Claude or Codex on the Mac, about the whole library (a paper's ⋯ › Agent starts from that paper)
+            if styrman.pairing != nil {
+                if selection != nil {
+                    Button { agentShown = true } label: { placeLabel("Agent", "terminal", count: nil, indent: 0, badge: false) }
+                } else {
+                    NavigationLink {
+                        AgentPanel { id, highlight in AgentPanel.openPaper(id, highlight: highlight) }
+                            .navigationTitle("Agent").navigationBarTitleDisplayMode(.inline)
+                    } label: { placeLabel("Agent", "terminal", count: nil, indent: 0, badge: false) }
+                }
+            }
         }
         Section("Folders") {
             ForEach(model.foldersFlat, id: \.folder.id) { item in
@@ -358,6 +395,10 @@ struct LibraryHome: View {
             // what agents on a Mac (Claude, Codex…) changed, synced here: only once there is some
             if hasAgentChanges {
                 Button { agentChanges = true } label: { Label("Agent Changes…", systemImage: "sparkles") }
+            }
+            // connect to (or disconnect from) the Mac: paired, or Styrman is on this device
+            if AgentAvailability.offered {
+                Button { agentConnect = true } label: { Label("Agent on Your Mac…", systemImage: "terminal") }
             }
             Menu {
                 ImportMenuItems()
