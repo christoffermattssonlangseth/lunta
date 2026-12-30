@@ -16,7 +16,7 @@
 //! from the new PDF: the agent is told so, and can ask for that separately.
 
 use crate::model::*;
-use crate::Library;
+use crate::{Library, OpKind};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Path, PathBuf};
