@@ -71,6 +71,28 @@ struct Main {
         check(StyrmanClientMessage.list.encoded, #"{"type":"list"}"#, "list")
         check(StyrmanClientMessage.start(agent: .codex, prompt: "Hi", id: "r1").encoded, #"{"agent":"codex","id":"r1","prompt":"Hi","type":"start"}"#, "start")
         check(StyrmanClientMessage.send(session: "S", text: "go", id: nil).encoded, #"{"session":"S","text":"go","type":"send"}"#, "send")
+        check(StyrmanClientMessage.send(session: "S", text: "go", id: "m1", uploads: ["20261226-101500-paper.pdf"]).encoded,
+              #"{"attachments":[{"upload":"20261226-101500-paper.pdf"}],"id":"m1","session":"S","text":"go","type":"send"}"#, "send with an upload")
+        check(StyrmanClientMessage.start(agent: .claude, prompt: "Hi", id: nil, uploads: ["a.png", "b.pdf"]).encoded,
+              #"{"agent":"claude","attachments":[{"upload":"a.png"},{"upload":"b.pdf"}],"prompt":"Hi","type":"start"}"#, "start with uploads")
+        check(StyrmanLinks.uploadURL(URL(string: "ws://my-mac.tail.ts.net:4719")!, name: "fig 1.png")?.absoluteString,
+              "http://my-mac.tail.ts.net:4719/v1/app/upload?name=fig%201.png", "upload url")
+        check(StyrmanLinks.uploadURL(URL(string: "http://127.0.0.1:4719")!, name: "../../etc/x.pdf")?.absoluteString,
+              "http://127.0.0.1:4719/v1/app/upload?name=x.pdf", "upload url: the name only")
+        check(StyrmanLinks.uploadName(Data(#"{"upload":"20261226-101500-paper.pdf"}"#.utf8)), "20261226-101500-paper.pdf", "upload answer")
+        check(StyrmanLinks.uploadName(Data(#"{"error":"no"}"#.utf8)) == nil, true, "upload error: no name")
+
+        // attached files
+        let sentWithFiles = "Use the PDF too\n\nAttached files:\n- /Users/me/Library/Styrman/uploads/20261226-101500-paper.pdf\n- /x/20261226-101501-fig.png"
+        check(AgentAttachedFiles.split(sentWithFiles)?.text, "Use the PDF too", "attached: the text")
+        check(AgentAttachedFiles.split(sentWithFiles)?.files ?? [], ["paper.pdf", "fig.png"], "attached: the names")
+        check(AgentAttachedFiles.split("Just words") == nil, true, "no files")
+        check(AgentAttachedFiles.compose("Look", names: ["fig.png"]), "Look\n\nAttached files:\n- fig.png", "compose")
+        check(AgentAttachedFiles.split(AgentAttachedFiles.compose("", names: ["fig.png"]))?.files ?? [], ["fig.png"], "files only")
+        var withFiles = AgentTranscript()
+        withFiles.addLocalPrompt(AgentAttachedFiles.compose("Use the PDF too", names: ["paper.pdf"]))
+        withFiles.apply(AgentEvent(session: "S", seq: 1, atMs: 0, kind: .message(role: "user", text: sentWithFiles, message: nil)))
+        check(withFiles.items.count, 1, "a prompt with files: its echo replaces it")
         check(StyrmanClientMessage.answer(request: "R", decision: .deny, note: "no", answers: nil, session: "S").encoded,
               #"{"decision":"deny","note":"no","request":"R","session":"S","type":"answer"}"#, "answer deny")
         check(StyrmanClientMessage.answer(request: "R", decision: .allow, note: nil, answers: ["Which?": .label("A")], session: nil).encoded,

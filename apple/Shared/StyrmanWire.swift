@@ -119,6 +119,22 @@ enum StyrmanLinks {
 
     static func pairURL(_ mac: URL) -> URL? { httpBase(mac)?.appendingPathComponent("v1/app/pair") }
 
+    /// `POST <base>/v1/app/upload?name=<file name>`: a file for a message, sent before the message (docs/apps.md).
+    static func uploadURL(_ mac: URL, name: String) -> URL? {
+        guard let base = httpBase(mac), var c = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
+        let last = (name as NSString).lastPathComponent
+        c.path = "/v1/app/upload"
+        c.queryItems = [URLQueryItem(name: "name", value: last.isEmpty || last == ".." ? "file" : last)]
+        return c.url
+    }
+
+    /// An upload's answer, `{"upload": "<name>"}`: the name a message's `attachments` give.
+    static func uploadName(_ data: Data) -> String? {
+        guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let name = o["upload"] as? String, !name.isEmpty else { return nil }
+        return name
+    }
+
     /// A `file` event's `url` (`/v1/app/file/<session>/<file>`) on the paired Mac. Nil for anything else: an absolute
     /// URL to another host or a path outside /v1/app/file/ never gets the token.
     static func fileURL(_ mac: URL, _ url: String) -> URL? {
@@ -242,8 +258,9 @@ enum AgentKind: String, CaseIterable, Identifiable, Codable {
 enum StyrmanClientMessage {
     case hello
     case list
-    case start(agent: AgentKind, prompt: String, id: String?)
-    case send(session: String, text: String, id: String?)
+    /// `uploads`: files sent before with `POST /v1/app/upload` (the names it returned), at most 10
+    case start(agent: AgentKind, prompt: String, id: String?, uploads: [String] = [])
+    case send(session: String, text: String, id: String?, uploads: [String] = [])
     case answer(request: String, decision: AgentDecision, note: String?, answers: [String: AgentAnswer]?, session: String?)
     case stop(session: String)
     case subscribe(session: String, afterSeq: UInt64?)
@@ -255,13 +272,15 @@ enum StyrmanClientMessage {
         switch self {
         case .hello: return ["type": "hello", "api": Self.api]
         case .list: return ["type": "list"]
-        case let .start(agent, prompt, id):
+        case let .start(agent, prompt, id, uploads):
             var o: [String: Any] = ["type": "start", "agent": agent.rawValue, "prompt": prompt]
             if let id { o["id"] = id }
+            if !uploads.isEmpty { o["attachments"] = uploads.map { ["upload": $0] } }
             return o
-        case let .send(session, text, id):
+        case let .send(session, text, id, uploads):
             var o: [String: Any] = ["type": "send", "session": session, "text": text]
             if let id { o["id"] = id }
+            if !uploads.isEmpty { o["attachments"] = uploads.map { ["upload": $0] } }
             return o
         case let .answer(request, decision, note, answers, session):
             var o: [String: Any] = ["type": "answer", "request": request, "decision": decision.rawValue]
@@ -286,6 +305,40 @@ enum StyrmanClientMessage {
 }
 
 enum AgentDecision: String, Codable { case allow, deny }
+
+/// Files that went with a message: Styrman adds their paths after its text ("Attached files:", then a "- path" line
+/// each). The panel shows the text in the bubble and the files' names as chips under it.
+enum AgentAttachedFiles {
+    static let marker = "Attached files:"
+    /// At most this many per message (docs/apps.md)
+    static let limit = 10
+
+    /// A message as the panel shows it before the Mac echoes it: the text, then the files' names.
+    static func compose(_ text: String, names: [String]) -> String {
+        guard !names.isEmpty else { return text }
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (t.isEmpty ? "" : t + "\n\n") + marker + names.map { "\n- " + $0 }.joined()
+    }
+
+    /// The text and the files' names (a path's last part, without the upload's time stamp), if it has files.
+    static func split(_ message: String) -> (text: String, files: [String])? {
+        guard let r = message.range(of: "\n\n" + marker, options: .backwards) ?? (message.hasPrefix(marker) ? message.range(of: marker) : nil)
+        else { return nil }
+        let text = message[..<r.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        let files = message[r.upperBound...].split(separator: "\n").compactMap { line -> String? in
+            let p = line.trimmingCharacters(in: .whitespaces)
+            guard p.hasPrefix("- ") else { return nil }
+            let name = (String(p.dropFirst(2)) as NSString).lastPathComponent
+            // "20261226-101500-paper.pdf" → "paper.pdf"
+            if let m = name.range(of: #"^\d{8}-\d{6}-"#, options: .regularExpression) { return String(name[m.upperBound...]) }
+            return name
+        }
+        return (text, files)
+    }
+
+    /// The words of a message, without its files (to match a prompt sent from here with its echo).
+    static func text(_ message: String) -> String { split(message)?.text ?? message.trimmingCharacters(in: .whitespacesAndNewlines) }
+}
 
 /// An answer to one of the agent's questions: the chosen label, or a list of labels (a multiple choice).
 enum AgentAnswer: Equatable {
@@ -575,7 +628,8 @@ struct AgentTranscript: Equatable {
         case let .message(role, text, message):
             if role == "user" {
                 // the prompt sent from here, now on the Mac: replaces its stand-in
-                if let i = items.firstIndex(where: { if case let .user(_, t, true) = $0 { return t == text } else { return false } }) {
+                let words = AgentAttachedFiles.text(text)
+                if let i = items.firstIndex(where: { if case let .user(_, t, true) = $0 { return AgentAttachedFiles.text(t) == words } else { return false } }) {
                     items[i] = .user(id: "u:\(e.seq)", text: text, local: false)
                 } else {
                     items.append(.user(id: "u:\(e.seq)", text: text, local: false))

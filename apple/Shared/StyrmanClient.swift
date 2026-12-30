@@ -432,22 +432,55 @@ final class StyrmanClient: ObservableObject {
     // MARK: what the panel does
 
     /// Starts a session in the folder; the echo id, whose transcript is `pendingKey(echo)` until it starts.
+    /// `files`: uploaded before (`upload`), their names as Styrman gave them and as the owner sees them.
     @discardableResult
-    func start(_ agent: AgentKind, prompt: String) -> String {
+    func start(_ agent: AgentKind, prompt: String, files: [Uploaded] = []) -> String {
         let echo = UUID().uuidString
-        pendingStarts[echo] = prompt
+        let shown = AgentAttachedFiles.compose(prompt, names: files.map(\.shown))
+        pendingStarts[echo] = shown
         var t = AgentTranscript()
-        t.addLocalPrompt(prompt)
+        t.addLocalPrompt(shown)
         transcripts[Self.pendingKey(echo)] = t
         notice = nil
-        send(.start(agent: agent, prompt: prompt, id: echo))
+        send(.start(agent: agent, prompt: prompt, id: echo, uploads: files.map(\.upload)))
         return echo
     }
 
-    func send(_ text: String, to session: String) {
-        transcripts[session, default: AgentTranscript()].addLocalPrompt(text)
+    func send(_ text: String, to session: String, files: [Uploaded] = []) {
+        transcripts[session, default: AgentTranscript()].addLocalPrompt(AgentAttachedFiles.compose(text, names: files.map(\.shown)))
         notice = nil
-        send(.send(session: session, text: text, id: nil))
+        send(.send(session: session, text: text, id: nil, uploads: files.map(\.upload)))
+    }
+
+    /// A file sent to the Mac for a message: Styrman's name for it, and its own name.
+    struct Uploaded: Equatable { var upload: String; var shown: String }
+
+    /// Whether this Mac's Styrman takes files with a message (hello's `attachments`; an older one said nothing).
+    var takesFiles: Bool { features.isEmpty || features.contains("attachments") }
+
+    /// Sends a file for the next message (`POST /v1/app/upload`, at most 25 MB, 100 MB for a video).
+    func upload(_ data: Data, name: String) async throws -> Uploaded {
+        guard let pairing, let token = StyrmanKeychain.load(), let u = StyrmanLinks.uploadURL(pairing.mac, name: name) else {
+            throw StyrmanFileError.message("Lunta isn't connected to your Mac.")
+        }
+        var req = URLRequest(url: u, timeoutInterval: 120)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        let s = URLSession(configuration: .ephemeral, delegate: StyrmanPinner(host: pairing.mac.host ?? "", pin: pairing.pin), delegateQueue: nil)
+        defer { s.finishTasksAndInvalidate() }
+        let (body, response) = try await s.upload(for: req, from: data)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 401 { revoked() }
+        guard status == 200, let upload = StyrmanLinks.uploadName(body) else {
+            let why = StyrmanErrorBody.message(body)
+            switch status {
+            case 413: throw StyrmanFileError.message("\(name) is too large to send (25 MB at most).")
+            case 507: throw StyrmanFileError.message(StyrmanErrorText.text("storage_full", ""))
+            default: throw StyrmanFileError.message("Your Mac didn't take \(name)" + (why.map { ": \($0)" } ?? " (\(status))."))
+            }
+        }
+        return Uploaded(upload: upload, shown: (name as NSString).lastPathComponent)
     }
 
     func answer(_ request: String, in session: String, _ decision: AgentDecision, answers: [String: AgentAnswer]? = nil, note: String? = nil) {
