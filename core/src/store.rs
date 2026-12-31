@@ -327,6 +327,9 @@ pub struct State {
     /// view): not in `papers`, `trashed` or anything else but their citation keys. Id -> its
     /// details, kept only so an agent can't add the paper again (`Library::kept_from_ai_has`).
     pub hidden_from_ai: BTreeMap<String, PaperMeta>,
+    /// Which reading of the logs this state is (`Store::catch_up`): 0 for one not made by a
+    /// store, so it is never brought up to date by applying only the new ops to it.
+    pub(crate) generation: u64,
 }
 
 impl State {
@@ -547,6 +550,88 @@ impl State {
         }
     }
 
+    /// Brings this finished state (`finish` of `raw` before some ops were applied to `raw`) up to
+    /// date with `raw` for what those ops touched (`Touched`), as `finish` would make it of
+    /// `raw` now. Not for the agent's view (`hide_kept_from_ai`), which is finished anew.
+    fn sync_from(&mut self, raw: &State, t: &Touched) {
+        if t.collections {
+            self.collections = raw.collections.clone();
+            self.collection_bib = raw.collection_bib.clone();
+        }
+        if t.bibtex_options {
+            self.bibtex_options = raw.bibtex_options;
+        }
+        if t.update_checks {
+            self.update_checks = raw.update_checks;
+        }
+        for a in &t.reviews {
+            copy_entry(&mut self.reviews, &raw.reviews, a);
+        }
+        for l in &t.links {
+            copy_entry(&mut self.links, &raw.links, l);
+        }
+        if t.collections || !t.papers.is_empty() {
+            let ids: BTreeSet<String> = self.collections.keys().cloned().collect();
+            if t.collections {
+                // a folder made, renamed or deleted: every paper's folders as `finish` keeps them
+                let retained = |id: &str| raw.papers.get(id).map(|p| p.collections.iter().filter(|c| ids.contains(*c)).cloned().collect());
+                for (id, p) in self.papers.iter_mut() {
+                    p.collections = retained(id).unwrap_or_default();
+                }
+                for (id, t) in self.trashed.iter_mut() {
+                    t.paper.collections = retained(id).unwrap_or_default();
+                }
+            }
+            for id in &t.papers {
+                self.place_paper(raw, id, &ids);
+            }
+        }
+        if t.keys {
+            self.assign_cite_keys();
+        }
+    }
+
+    /// What `finish` makes of one paper of `raw`, put in place of what this state had of it:
+    /// deleted for good (a `DeletePaper` from a time it is still in Recently Deleted from), in
+    /// Recently Deleted, or in the library, with its folders that exist (`ids`).
+    fn place_paper(&mut self, raw: &State, id: &str, ids: &BTreeSet<String>) {
+        let paper = raw.papers.get(id);
+        let forgotten = paper.is_some_and(|p| raw.delete_if_still_trashed.iter().any(|(q, at)| q == id && p.trashed == Some(*at)));
+        self.papers.remove(id);
+        self.trashed.remove(id);
+        copy_entry(&mut self.annotations, &raw.annotations, id);
+        copy_entry(&mut self.updates, &raw.updates, id);
+        copy_entry(&mut self.bib_fields, &raw.bib_fields, id);
+        copy_entry(&mut self.software, &raw.software, id);
+        copy_entry(&mut self.contributions, &raw.contributions, id);
+        copy_entry(&mut self.pdf_marks, &raw.pdf_marks, id);
+        if forgotten || raw.deleted.contains(id) {
+            self.deleted.insert(id.to_string());
+        } else {
+            self.deleted.remove(id);
+        }
+        if forgotten {
+            self.forget(id);
+            return;
+        }
+        let Some(p) = paper else { return };
+        let mut p = p.clone();
+        p.collections.retain(|c| ids.contains(c));
+        match p.trashed {
+            Some(at) => {
+                let annotations = self.annotations.remove(id).unwrap_or_default();
+                self.updates.remove(id);
+                self.bib_fields.remove(id);
+                self.software.remove(id);
+                self.contributions.remove(id);
+                self.trashed.insert(id.to_string(), TrashedState { paper: p, at, annotations });
+            }
+            None => {
+                self.papers.insert(id.to_string(), p);
+            }
+        }
+    }
+
     /// Drops memberships pointing at collections that no longer exist, and moves the papers in
     /// Recently Deleted out of `papers` into `trashed` (before the citation keys are worked
     /// out: theirs are free while they are there; `Library::restore_paper` sees to a key taken
@@ -694,6 +779,223 @@ pub fn protected_key(id: &str) -> String {
     format!("lunta-{}", short.to_lowercase())
 }
 
+/// `dst[id]` made what `src[id]` is (there or not).
+fn copy_entry<V: Clone>(dst: &mut BTreeMap<String, V>, src: &BTreeMap<String, V>, id: &str) {
+    match src.get(id) {
+        Some(v) => {
+            dst.insert(id.to_string(), v.clone());
+        }
+        None => {
+            dst.remove(id);
+        }
+    }
+}
+
+/// A part of the state that ops read or change (`slots`). Two ops with no slot in common give
+/// the same state whichever is applied first, so an op from another device that is older than
+/// ops already applied can be applied after them if none of those has a slot of its.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum SlotKind {
+    /// Everything of one paper: its details and flags, tags, folders it is in, highlights and
+    /// notes, checks, BibTeX fields, software, contribution, PDF marks, Recently Deleted, deleted.
+    Paper,
+    /// A folder: its name and parent, and its BibTeX entries.
+    Collection,
+    /// Which papers are in a folder. `Member` ops of different papers commute (each also holds
+    /// its paper), so they share it; deleting the folder takes it whole.
+    Members,
+    /// A highlight's spaced review state (by the highlight's id).
+    Review,
+    /// A link between highlights (by its id).
+    Link,
+    BibtexOptions,
+    UpdateChecks,
+}
+
+/// The slots an op reads or changes in `State::apply`, and whether it shares one with other
+/// ops of its kind (`Members`). Every op kind is named, so a new one can't be left out.
+fn slots(kind: &OpKind) -> Vec<(SlotKind, &str, bool)> {
+    use OpKind::*;
+    use SlotKind as S;
+    fn only(slot: SlotKind, id: &str) -> (SlotKind, &str, bool) {
+        (slot, id, false)
+    }
+    match kind {
+        AddPaper { paper, .. }
+        | AddProtectedPaper { paper, .. }
+        | SetMeta { paper, .. }
+        | DeletePaper { paper, .. }
+        | SetRead { paper, .. }
+        | SetStarred { paper, .. }
+        | SetMustRead { paper, .. }
+        | SetCiteKey { paper, .. }
+        | Tag { paper, .. }
+        | AnnotationDelete { paper, .. }
+        | SetUpdates { paper, .. }
+        | SetBibFields { paper, .. }
+        | SetAdding { paper, .. }
+        | SetReadingViewRemake { paper, .. }
+        | SetTrashed { paper, .. }
+        | SetSoftware { paper, .. }
+        | SetContribution { paper, .. }
+        | PdfMarksImported { paper, .. }
+        | SetKeepFromAi { paper, .. }
+        | SetAdded { paper, .. } => vec![only(S::Paper, paper)],
+        AnnotationUpsert { annotation } => vec![only(S::Paper, &annotation.paper_id)],
+        // deleting a folder takes it out of every paper; only `Member` puts papers in one
+        Member { collection, paper, .. } => vec![only(S::Paper, paper), (S::Members, collection.as_str(), true)],
+        CollectionUpsert { id, .. } => vec![only(S::Collection, id)],
+        CollectionDelete { id } => vec![only(S::Collection, id), only(S::Members, id)],
+        CollectionBib { collection, .. } => vec![only(S::Collection, collection)],
+        SetReview { annotation, .. } => vec![only(S::Review, annotation)],
+        LinkUpsert { link } => vec![only(S::Link, &link.id)],
+        LinkDelete { id } => vec![only(S::Link, id)],
+        SetBibtexOptions { .. } => vec![only(S::BibtexOptions, "")],
+        SetUpdateChecks { .. } => vec![only(S::UpdateChecks, "")],
+        // change nothing in the state (they are for Agent Changes)
+        AgentUndone { .. } | AnnotationsMerged { .. } | PdfAttached { .. } => vec![],
+    }
+}
+
+/// Whether the op can change a citation key (`State::assign_cite_keys`: which papers are in
+/// the library, their details, when they were added, their own keys, added protected).
+fn may_change_keys(kind: &OpKind) -> bool {
+    use OpKind::*;
+    matches!(kind, AddPaper { .. } | AddProtectedPaper { .. } | SetMeta { .. } | DeletePaper { .. } | SetCiteKey { .. } | SetTrashed { .. })
+}
+
+/// What ops applied to the raw state touched, for `State::sync_from`.
+#[derive(Default)]
+struct Touched {
+    papers: BTreeSet<String>,
+    collections: bool,
+    reviews: BTreeSet<String>,
+    links: BTreeSet<String>,
+    bibtex_options: bool,
+    update_checks: bool,
+    keys: bool,
+}
+
+impl Touched {
+    fn add(&mut self, kind: &OpKind) {
+        for (slot, id, _) in slots(kind) {
+            match slot {
+                SlotKind::Paper => {
+                    self.papers.insert(id.to_string());
+                }
+                SlotKind::Collection => self.collections = true,
+                // the paper's own slot finishes it again
+                SlotKind::Members => {}
+                SlotKind::Review => {
+                    self.reviews.insert(id.to_string());
+                }
+                SlotKind::Link => {
+                    self.links.insert(id.to_string());
+                }
+                SlotKind::BibtexOptions => self.bibtex_options = true,
+                SlotKind::UpdateChecks => self.update_checks = true,
+            }
+        }
+        self.keys |= may_change_keys(kind);
+    }
+}
+
+/// Where an op is in a full replay's order: by time, then device, then log, then line (the
+/// logs are read in the order of their paths and replay sorts stably by time and device).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+struct Place {
+    at: i64,
+    device: std::sync::Arc<str>,
+    log: std::sync::Arc<Path>,
+    line: u32,
+}
+
+/// Where the last ops that used a slot are.
+#[derive(Clone, Debug)]
+struct LastUse {
+    /// The last op that used it.
+    any: Place,
+    /// The last op that used it without sharing it.
+    whole: Option<Place>,
+}
+
+impl LastUse {
+    /// Whether an op at `place` using the slot (`shared` or not) must come before an op
+    /// already applied that used it, so can't be applied after it.
+    fn after(&self, place: &Place, shared: bool) -> bool {
+        if shared {
+            self.whole.as_ref().is_some_and(|w| w >= place)
+        } else {
+            self.any >= *place
+        }
+    }
+}
+
+/// Notes an op at `place` (the latest so far, or one that may come after those using its
+/// slots, `LastUse::after`) as having used them.
+fn note_use(last: &mut HashMap<(SlotKind, String), LastUse>, kind: &OpKind, place: &Place) {
+    for (slot, id, shared) in slots(kind) {
+        let whole = (!shared).then(|| place.clone());
+        match last.get_mut(&(slot, id.to_string())) {
+            Some(l) => {
+                if l.any < *place {
+                    l.any = place.clone();
+                }
+                if whole.is_some() && l.whole.as_ref().is_none_or(|w| w < place) {
+                    l.whole = whole;
+                }
+            }
+            None => {
+                last.insert((slot, id.to_string()), LastUse { any: place.clone(), whole });
+            }
+        }
+    }
+}
+
+/// How far a log has been read (`Store::catch_up`).
+#[derive(Clone, Debug)]
+struct Cursor {
+    /// Bytes read: whole lines, unless `unfinished`.
+    len: u64,
+    /// Lines in them (the next line's number from 0).
+    lines: u32,
+    /// Their first and last bytes (up to `EDGE` each), to tell a log appended to from one
+    /// replaced by another.
+    head: Vec<u8>,
+    tail: Vec<u8>,
+    /// Its last line has no line break (written or synced partly, or cut short): read anew
+    /// with every other log once it changes.
+    unfinished: bool,
+}
+
+const EDGE: usize = 256;
+
+impl Cursor {
+    fn of(text: &[u8]) -> Cursor {
+        let lines = text.iter().filter(|&&b| b == b'\n').count() as u32 + u32::from(!text.is_empty() && !text.ends_with(b"\n"));
+        Cursor {
+            len: text.len() as u64,
+            lines,
+            head: text[..text.len().min(EDGE)].to_vec(),
+            tail: text[text.len().saturating_sub(EDGE)..].to_vec(),
+            unfinished: !text.is_empty() && !text.ends_with(b"\n"),
+        }
+    }
+}
+
+/// The replay that the state of `Store::catch_up` comes from, kept so that new ops are applied
+/// to it instead of replaying every log again.
+struct Applied {
+    /// Every op applied in order, before `State::finish`.
+    raw: State,
+    /// The last op applied for each slot (`slots`).
+    last: HashMap<(SlotKind, String), LastUse>,
+    cursors: BTreeMap<PathBuf, Cursor>,
+    /// The `State::generation` of the finished state made from `raw`.
+    generation: u64,
+    hide_from_ai: bool,
+}
+
 pub struct Store {
     pub root: PathBuf,
     pub device: String,
@@ -718,6 +1020,16 @@ pub struct Store {
     /// names no paper it can read, so any paper could be one kept away from AI
     /// (`Library::agent_unavailable`).
     pub protection_unreadable: bool,
+    /// The last replay, kept to bring its state up to date (`catch_up`).
+    applied: Option<Applied>,
+    /// The last `State::generation` given out.
+    generation: u64,
+    /// Ops not written by this device were read in (`replay`, `catch_up`) since the library's
+    /// search index was last brought up to date (`Library::reindex_quick`, which clears it).
+    pub(crate) synced: bool,
+    /// Full replays so far, and why `catch_up` last replayed (for tests).
+    pub(crate) replays: u64,
+    pub(crate) replayed_because: &'static str,
 }
 
 impl Store {
@@ -727,7 +1039,7 @@ impl Store {
         }
         fs::create_dir_all(root.join("papers"))?;
         fs::create_dir_all(root.join("ops"))?;
-        Ok(Store { root: root.to_path_buf(), device: device.to_string(), seen: HashMap::new(), remote: BTreeSet::new(), problems: Vec::new(), hide_from_ai: false, protection_damage: Vec::new(), protection_unreadable: false })
+        Ok(Store { root: root.to_path_buf(), device: device.to_string(), seen: HashMap::new(), remote: BTreeSet::new(), problems: Vec::new(), hide_from_ai: false, protection_damage: Vec::new(), protection_unreadable: false, applied: None, generation: 0, synced: false, replays: 0, replayed_because: "" })
     }
 
     /// The paper's folder, papers/<id>. For an id that isn't one (`is_paper_id`) or a folder that
@@ -860,11 +1172,7 @@ impl Store {
         buf.push_str(&line);
         buf.push('\n');
         f.write_all(buf.as_bytes())?;
-        drop(f);
-        // our own write is not a "change from elsewhere"
-        if let Some(sig) = file_sig(&path) {
-            self.seen.insert(path, sig);
-        }
+        // not noted as seen: `catch_up` (or a replay) reads it in, as it reads other devices' ops
         Ok(op)
     }
 
@@ -899,14 +1207,56 @@ impl Store {
         Ok(self.logs()?.1)
     }
 
-    /// Replays every device log into a fresh state.
+    /// Replays every device log into a fresh state, and keeps what it read (the state before
+    /// `State::finish`, how far each log was read) so that `catch_up` can apply only what is
+    /// written after it.
     pub fn replay(&mut self) -> Result<State> {
-        let mut ops = self.read_ops(true)?;
-        ops.sort_by(|a, b| (a.at, &a.device).cmp(&(b.at, &b.device)));
-        let mut st = State::default();
-        for op in &ops {
-            st.apply(op);
+        // if this fails, the next `catch_up` replays again
+        self.applied = None;
+        self.replays += 1;
+        self.synced = true;
+        let (logs, _) = self.logs()?;
+        self.seen.clear();
+        self.problems.clear();
+        self.protection_damage.clear();
+        self.protection_unreadable = false;
+        let mut damage = Damage::default();
+        let mut ops: Vec<(Op, usize, u32)> = Vec::new();
+        let mut cursors = BTreeMap::new();
+        for (k, p) in logs.iter().enumerate() {
+            let (bytes, sig) = read_log(p)?;
+            let text = String::from_utf8(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            parse_lines(&log_name(p), &text, 0, &mut |op, line| ops.push((op, k, line)), &mut self.problems, self.hide_from_ai.then_some(&mut damage));
+            cursors.insert(p.clone(), Cursor::of(text.as_bytes()));
+            if let Some(sig) = sig {
+                self.seen.insert(p.clone(), sig);
+            }
         }
+        self.problems.sort();
+        damage.into_store(self);
+        // stable: ops of the same time and device stay in the order of the logs and their lines
+        ops.sort_by(|a, b| (a.0.at, &a.0.device).cmp(&(b.0.at, &b.0.device)));
+        let mut raw = State::default();
+        let mut last = HashMap::new();
+        let log_paths: Vec<std::sync::Arc<Path>> = logs.iter().map(|p| std::sync::Arc::from(p.as_path())).collect();
+        let mut devices: HashMap<String, std::sync::Arc<str>> = HashMap::new();
+        for (op, k, line) in &ops {
+            raw.apply(op);
+            let device = match devices.get(&op.device) {
+                Some(d) => d.clone(),
+                None => devices.entry(op.device.clone()).or_insert_with(|| std::sync::Arc::from(op.device.as_str())).clone(),
+            };
+            let place = Place { at: op.at, device, log: log_paths[*k].clone(), line: *line };
+            note_use(&mut last, &op.kind, &place);
+        }
+        let st = self.finished(&raw);
+        self.applied = Some(Applied { raw, last, cursors, generation: st.generation, hide_from_ai: self.hide_from_ai });
+        Ok(st)
+    }
+
+    /// The finished state of `raw` (`State::finish`), as the next generation.
+    fn finished(&mut self, raw: &State) -> State {
+        let mut st = raw.clone();
         if self.hide_from_ai {
             // a lock in a record that can't be read: the papers it may name are kept away too
             for (id, p) in st.papers.iter_mut() {
@@ -916,78 +1266,167 @@ impl Store {
             }
         }
         st.finish(self.hide_from_ai);
-        Ok(st)
+        self.generation += 1;
+        st.generation = self.generation;
+        st
+    }
+
+    /// Brings `st`, a state this store made (`replay`, `catch_up`), up to date with the logs:
+    /// reads only what was written to each log since (by this device or synced from others) and
+    /// applies those ops to the state the last replay kept, then finishes again only the papers
+    /// they touched, and works out the citation keys again only if they could change. The result
+    /// is what `replay` would give. Replays every log instead when that can't be made sure of:
+    /// `st` is not the state this store made last, a log is gone, shorter than was read or no
+    /// longer begins and ends as it did (replaced), a log's last line was or is without its line
+    /// break (being written or synced), or a new op belongs before ops already applied that
+    /// touch what it touches (`slots`; an older op from another device is applied after newer
+    /// ones only when no newer one touches the same paper, folder, review or link). The agent's
+    /// view (`hide_from_ai`) is finished anew from the kept state after each change. Returns
+    /// whether anything changed.
+    pub fn catch_up(&mut self, st: &mut State) -> Result<bool> {
+        let usable = st.generation != 0
+            && self.applied.as_ref().is_some_and(|a| a.generation == st.generation && a.hide_from_ai == self.hide_from_ai);
+        if !usable {
+            self.replayed_because = "not the state made last";
+            *st = self.replay()?;
+            return Ok(true);
+        }
+        let mut new = match self.read_new()? {
+            Ok(new) => new,
+            Err(why) => {
+                self.replayed_because = why;
+                *st = self.replay()?;
+                return Ok(true);
+            }
+        };
+        let mut a = self.applied.take().expect("checked above");
+        new.ops.sort_by(|x, y| x.0.cmp(&y.0));
+        let mut touched = Touched::default();
+        for (place, op) in &new.ops {
+            if slots(&op.kind).iter().any(|(k, id, shared)| a.last.get(&(*k, id.to_string())).is_some_and(|l| l.after(place, *shared))) {
+                self.replayed_because = "an older op touching what newer ones touched";
+                *st = self.replay()?;
+                return Ok(true);
+            }
+            note_use(&mut a.last, &op.kind, place);
+            a.raw.apply(op);
+            touched.add(&op.kind);
+        }
+        for (p, c) in new.cursors {
+            a.cursors.insert(p, c);
+        }
+        for (p, sig) in new.seen {
+            self.seen.insert(p, sig);
+        }
+        let problems = !new.problems.is_empty();
+        if problems {
+            self.problems.extend(new.problems);
+            self.problems.sort();
+        }
+        let damaged = !new.damage.ids.is_empty() || new.damage.unreadable;
+        new.damage.into_store(self);
+        let own = self.log_path();
+        if new.ops.iter().any(|(p, _)| *p.log != *own) {
+            self.synced = true;
+        }
+        let changed = !new.ops.is_empty() || problems;
+        if self.hide_from_ai {
+            if !new.ops.is_empty() || damaged {
+                *st = self.finished(&a.raw);
+            }
+        } else if !new.ops.is_empty() {
+            st.sync_from(&a.raw, &touched);
+            self.generation += 1;
+            st.generation = self.generation;
+        }
+        a.generation = st.generation;
+        self.applied = Some(a);
+        Ok(changed)
+    }
+
+    /// What was written to the logs since the last `replay` or `catch_up`, or why they must be
+    /// read anew (see `catch_up`).
+    fn read_new(&self) -> Result<std::result::Result<NewOps, &'static str>> {
+        let a = self.applied.as_ref().expect("read_new needs a replay");
+        let (logs, _) = self.logs()?;
+        if a.cursors.keys().any(|p| logs.binary_search(p).is_err()) {
+            return Ok(Err("a log is gone"));
+        }
+        let mut new = NewOps::default();
+        for p in &logs {
+            let cur = a.cursors.get(p);
+            let sig = file_sig(p);
+            if cur.is_some() && sig.is_some() && self.seen.get(p) == sig.as_ref() {
+                continue;
+            }
+            let mut f = fs::File::open(p)?;
+            let m = f.metadata()?;
+            let len = m.len();
+            if let Some(c) = cur {
+                if len < c.len || (c.unfinished && len != c.len) {
+                    return Ok(Err(if len < c.len { "a log is shorter" } else { "a log's last line was unfinished" }));
+                }
+                if read_at(&mut f, 0, c.head.len())? != c.head || read_at(&mut f, c.len - c.tail.len() as u64, c.tail.len())? != c.tail {
+                    return Ok(Err("a log was replaced"));
+                }
+            }
+            let from = cur.map_or(0, |c| c.len);
+            let bytes = read_at(&mut f, from, (len - from) as usize)?;
+            if let Some(sig) = sig_of(&m) {
+                new.seen.push((p.clone(), sig));
+            }
+            if bytes.is_empty() {
+                continue;
+            }
+            if !bytes.ends_with(b"\n") {
+                return Ok(Err("a log's last line is unfinished"));
+            }
+            let Ok(text) = std::str::from_utf8(&bytes) else {
+                return Ok(Err("not UTF-8"));
+            };
+            let first = cur.map_or(0, |c| c.lines);
+            let log: std::sync::Arc<Path> = std::sync::Arc::from(p.as_path());
+            let ops = &mut new.ops;
+            parse_lines(
+                &log_name(p),
+                text,
+                first,
+                &mut |op, line| ops.push((Place { at: op.at, device: std::sync::Arc::from(op.device.as_str()), log: log.clone(), line }, op)),
+                &mut new.problems,
+                self.hide_from_ai.then_some(&mut new.damage),
+            );
+            let cursor = match cur {
+                None => Cursor::of(&bytes),
+                Some(c) => {
+                    let mut head = c.head.clone();
+                    if head.len() < EDGE {
+                        head.extend_from_slice(&bytes[..bytes.len().min(EDGE - head.len())]);
+                    }
+                    let mut tail = c.tail.clone();
+                    tail.extend_from_slice(&bytes[bytes.len().saturating_sub(EDGE)..]);
+                    let tail = tail[tail.len().saturating_sub(EDGE)..].to_vec();
+                    Cursor { len, lines: first + text.lines().count() as u32, head, tail, unfinished: false }
+                }
+            };
+            new.cursors.push((p.clone(), cursor));
+        }
+        Ok(Ok(new))
     }
 
     /// Every op in every log, in the order of the logs (not of time). `remember`: note the logs
-    /// as seen and their damaged records (`replay`).
+    /// as seen and their damaged records (as `replay` does).
     pub(crate) fn read_ops(&mut self, remember: bool) -> Result<Vec<Op>> {
+        if remember {
+            self.replay()?;
+        }
         let (logs, _) = self.logs()?;
         let mut ops = Vec::new();
-        if remember {
-            self.seen.clear();
-            self.problems.clear();
-            self.protection_damage.clear();
-            self.protection_unreadable = false;
-        }
-        let hide = remember && self.hide_from_ai;
+        let mut problems = Vec::new();
         for p in logs {
             let text = fs::read_to_string(&p)?;
-            let lines: Vec<&str> = text.lines().collect();
-            for (i, line) in lines.iter().enumerate() {
-                if line.trim().is_empty() {
-                    continue;
-                }
-                match serde_json::from_str::<Op>(line) {
-                    Ok(op) if op.kind.paper_ids().iter().all(|id| is_paper_id(id)) => ops.push(op),
-                    // an op naming a paper by something that is no paper id ("../x", a path):
-                    // skipped, and reported like a damaged record, so it never becomes a path
-                    Ok(_) => {
-                        if hide {
-                            self.note_protection_damage(line);
-                        }
-                        if remember {
-                            let name = p.file_name().map_or(String::new(), |n| n.to_string_lossy().to_string());
-                            self.problems.push((name, i as u32 + 1));
-                        }
-                    }
-                    // a partially synced or written last line is skipped and picked up on the next refresh
-                    Err(_) if i + 1 == lines.len() && !text.ends_with('\n') => {
-                        if hide {
-                            self.note_protection_damage(line);
-                        }
-                    }
-                    // written by a newer version (an op or a kind this one doesn't know): skipped
-                    // quietly, as every version skips what was added after it
-                    Err(e) if written_by_newer(&e) => {}
-                    Err(_) if remember => {
-                        if hide {
-                            self.note_protection_damage(line);
-                        }
-                        let name = p.file_name().map_or(String::new(), |n| n.to_string_lossy().to_string());
-                        self.problems.push((name, i as u32 + 1));
-                    }
-                    Err(_) => {}
-                }
-            }
-            if remember {
-                if let Some(sig) = file_sig(&p) {
-                    self.seen.insert(p, sig);
-                }
-            }
+            parse_lines(&log_name(&p), &text, 0, &mut |op, _| ops.push(op), &mut problems, None);
         }
         Ok(ops)
-    }
-
-    /// A record that couldn't be used, in the agent's view: if it is a protection op, the paper
-    /// it names (or the start of its id) is left out (`protection_damage`), and one naming none
-    /// that can be read makes the library unavailable to agents (`protection_unreadable`).
-    fn note_protection_damage(&mut self, line: &str) {
-        match damaged_protection(line) {
-            None => {}
-            Some(Some(id)) => self.protection_damage.push(id),
-            Some(None) => self.protection_unreadable = true,
-        }
     }
 
     /// Change logs not on this device yet (iCloud placeholders in ops/): a replay leaves out
@@ -1078,12 +1517,106 @@ fn written_by_newer(e: &serde_json::Error) -> bool {
 }
 
 fn file_sig(p: &Path) -> Option<(u64, i64)> {
-    let m = fs::metadata(p).ok()?;
-    let mt = m
-        .modified()
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_millis() as i64;
+    sig_of(&fs::metadata(p).ok()?)
+}
+
+/// (size, mtime in ms) of a file.
+fn sig_of(m: &fs::Metadata) -> Option<(u64, i64)> {
+    let mt = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64;
     Some((m.len(), mt))
+}
+
+/// A log's file name, as damaged records are reported with it.
+fn log_name(p: &Path) -> String {
+    p.file_name().map_or(String::new(), |n| n.to_string_lossy().to_string())
+}
+
+/// A whole log as it is now, and its (size, mtime) from when it was opened: only bytes that
+/// were there then are read, so what is appended meanwhile is read the next time.
+fn read_log(p: &Path) -> Result<(Vec<u8>, Option<(u64, i64)>)> {
+    let mut f = fs::File::open(p)?;
+    let m = f.metadata()?;
+    let bytes = read_at(&mut f, 0, m.len() as usize)?;
+    Ok((bytes, sig_of(&m)))
+}
+
+/// `n` bytes of the file from `from` (fewer if it ends before).
+fn read_at(f: &mut fs::File, from: u64, n: usize) -> Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    f.seek(SeekFrom::Start(from))?;
+    let mut buf = Vec::with_capacity(n);
+    f.take(n as u64).read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
+/// Protection ops among a log's damaged and cut-short records, in the agent's view
+/// (`damaged_protection`): the paper ids they name, and whether one names none that can be read.
+#[derive(Default)]
+struct Damage {
+    ids: Vec<String>,
+    unreadable: bool,
+}
+
+impl Damage {
+    fn note(&mut self, line: &str) {
+        match damaged_protection(line) {
+            None => {}
+            Some(Some(id)) => self.ids.push(id),
+            Some(None) => self.unreadable = true,
+        }
+    }
+
+    fn into_store(self, s: &mut Store) {
+        s.protection_damage.extend(self.ids);
+        s.protection_damage.sort();
+        s.protection_unreadable |= self.unreadable;
+    }
+}
+
+/// What `Store::read_new` found written since the last reading of the logs.
+#[derive(Default)]
+struct NewOps {
+    ops: Vec<(Place, Op)>,
+    cursors: Vec<(PathBuf, Cursor)>,
+    seen: Vec<(PathBuf, (u64, i64))>,
+    problems: Vec<(String, u32)>,
+    damage: Damage,
+}
+
+/// The records of a log's `text`, its lines numbered from `first`: each op to `op` with its
+/// line's number, each damaged record to `problems` (the log's `name`, its line from 1; an op
+/// naming a paper by something that is no paper id, "../x", counts as one, so it never becomes
+/// a path). A last line without its line break isn't one: it is still being written or synced,
+/// and is read the next time. A record of an op (or a kind of something) this version doesn't
+/// know is a newer version's, skipped quietly as every version skips what was added after it.
+/// `damage`: in the agent's view, protection ops among the damaged and cut-short records.
+fn parse_lines(name: &str, text: &str, first: u32, op: &mut dyn FnMut(Op, u32), problems: &mut Vec<(String, u32)>, mut damage: Option<&mut Damage>) {
+    let lines: Vec<&str> = text.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let n = first + i as u32;
+        match serde_json::from_str::<Op>(line) {
+            Ok(o) if o.kind.paper_ids().iter().all(|id| is_paper_id(id)) => op(o, n),
+            Ok(_) => {
+                if let Some(d) = damage.as_deref_mut() {
+                    d.note(line);
+                }
+                problems.push((name.to_string(), n + 1));
+            }
+            Err(_) if i + 1 == lines.len() && !text.ends_with('\n') => {
+                if let Some(d) = damage.as_deref_mut() {
+                    d.note(line);
+                }
+            }
+            Err(e) if written_by_newer(&e) => {}
+            Err(_) => {
+                if let Some(d) = damage.as_deref_mut() {
+                    d.note(line);
+                }
+                problems.push((name.to_string(), n + 1));
+            }
+        }
+    }
 }

@@ -166,10 +166,14 @@ impl Library {
     pub fn refresh(&self) -> Result<bool> {
         {
             let mut g = self.inner.lock().unwrap();
-            if !g.store.needs_replay()? {
+            // `synced`: another device's ops read in with a change made here, not indexed yet
+            if !g.store.needs_replay()? && !g.store.synced {
                 return Ok(false);
             }
-            g.state = g.store.replay()?;
+            let Inner { store, state, .. } = &mut *g;
+            if !store.catch_up(state)? && !store.synced {
+                return Ok(false);
+            }
         }
         self.reindex_quick()?;
         Ok(true)
@@ -179,6 +183,7 @@ impl Library {
     /// may still be in iCloud). Full texts are added later by `index_fulltext`.
     pub fn reindex_quick(&self) -> Result<u32> {
         let mut g = self.inner.lock().unwrap();
+        g.store.synced = false;
         let ids: Vec<String> = g.state.papers.keys().cloned().collect();
         let mut n = 0;
         for id in &ids {
@@ -260,6 +265,7 @@ impl Library {
     /// Updates search-index rows whose metadata, notes or full text changed (incremental).
     pub fn reindex(&self) -> Result<u32> {
         let mut g = self.inner.lock().unwrap();
+        g.store.synced = false;
         let ids: Vec<String> = g.state.papers.keys().cloned().collect();
         let mut n = 0;
         for id in &ids {
@@ -1831,14 +1837,14 @@ fn has_key_details(m: &PaperMeta) -> bool {
     !m.authors.is_empty() && !m.year().trim().is_empty()
 }
 
-/// Brings the in-memory state up to date after a local write. Replaying every log keeps a single
-/// code path for local and synced changes (and picks up anything synced meanwhile); it is fast
-/// for libraries of thousands of papers. Switch to incremental apply if that ever changes.
+/// Brings the in-memory state up to date after a local write: the same code path as for synced
+/// changes (`Store::catch_up`), which reads only what was written since (this op, and anything
+/// synced meanwhile) and applies it, or replays every log when it must.
 fn apply_local(g: &mut Inner, _op: &store::Op) {
-    // the write itself is done; a failed replay leaves the state as it was until the next refresh
-    match g.store.replay() {
-        Ok(st) => g.state = st,
-        Err(e) => eprintln!("lunta: reading the library's logs again after a change failed: {e}"),
+    // the write itself is done; if reading it in fails, the next refresh reads it
+    let Inner { store, state, .. } = g;
+    if let Err(e) = store.catch_up(state) {
+        eprintln!("lunta: reading the library's logs again after a change failed: {e}");
     }
 }
 
@@ -2258,3 +2264,5 @@ mod tests;
 mod protected_tests;
 #[cfg(test)]
 mod speed_tests;
+#[cfg(test)]
+mod catch_up_tests;

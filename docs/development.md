@@ -64,6 +64,43 @@ notes) is an entry in the writing device's own log, so devices never write the s
 never sees a conflict. Each device replays all logs (newest change wins) and keeps its own search
 index in its cache folder.
 
+### Keeping the state up to date (incremental apply)
+
+The state is what a full replay gives (`Store::replay`: every log read, the ops sorted by time, then
+device, then log and line, applied in that order, then `State::finish`: Recently Deleted moved aside,
+memberships of deleted folders dropped, citation keys worked out). Doing that for every change is
+slow at 10,000 papers (a 150 MB log takes ~0.9 s), so after the first replay the store keeps the
+state as it was before `finish` and how far it read each log (length, number of lines, its first
+and last 256 bytes), and `Store::catch_up` brings the state up to date instead. A change made on
+this device and a refresh both go through it (`apply_local`, `Library::refresh`): it reads only the
+bytes appended to each log since, applies those ops to the kept state, finishes again only the
+papers they touched (`State::sync_from`), and works out citation keys again only after an op that
+can change them (add, edit, delete, Recently Deleted, a key of its own).
+
+The result must be exactly a full replay's, so `catch_up` replays every log instead when it can't be
+sure of that:
+
+- the state it is given is not the one it made last (`State::generation`; e.g. code that replayed
+  in between), or the agent's view was turned on or off;
+- a log is gone, shorter than what was read, or no longer begins or ends with the bytes read
+  (replaced by another file);
+- a log's last line was, or now is, without its line break (being written or synced): a full
+  replay applies such a line if it reads whole, so it can't be read in part;
+- a new op belongs before ops already applied (another device's change older than one made
+  since) and one of those touches what it touches. Each op has slots (`store::slots`): the paper
+  it names (everything of that paper), a folder (its name and BibTeX entries), a folder's members
+  (`Member` ops share it, deleting the folder takes it whole), a highlight's review, a link, or a
+  library setting. Ops with no slot in common give the same state in either order, so an older op
+  whose slots no newer op used is applied now, as if in its place; otherwise the order matters
+  and every log is replayed.
+
+The agent's view (`hide_from_ai`) applies new ops the same way but finishes the whole state anew
+from the kept one each time (hiding papers kept from AI touches links, reviews and keys
+everywhere). Keeping the state before `finish` costs about as much memory again as the state.
+`catch_up_tests` checks all of this against fresh replays (random libraries, thousands of steps,
+both views); `speed_tests::speed_10k` (ignored; `cargo test --release --lib speed_tests --
+--ignored --nocapture`) times a synthetic library of 10,000 papers and 300,000 ops.
+
 ### Recently Deleted
 
 Deleting a paper (`Library::delete_paper`) moves it to **Recently Deleted** on every device: one `SetTrashed` op,
