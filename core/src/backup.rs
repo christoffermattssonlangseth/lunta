@@ -486,6 +486,20 @@ fn make_plan(g: &Inner, src_root: &Path, src: &State) -> Plan {
             }
             continue;
         }
+        // or in Recently Deleted (a restored copy of an undone restore): put that one back
+        let title = norm_title(&sp.meta.title);
+        let trashed_twin = cur.trashed.iter().find(|(_, t)| {
+            let other = crate::metadata::normalize_doi(&t.paper.meta.doi);
+            t.paper.protection() == prot
+                && ((!doi.is_empty() && other == doi) || (title.chars().count() >= 12 && norm_title(&t.paper.meta.title) == title && (doi.is_empty() || other.is_empty())))
+        });
+        if let Some((twin, _)) = trashed_twin {
+            if !plan.put_back.contains(twin) {
+                plan.put_back.push(twin.clone());
+                plan.preview.papers.push(RestorePaperInfo { title: sp.meta.title.clone(), reason: RestoreReason::RecentlyDeleted, highlights: anns.len() as u32 });
+            }
+            continue;
+        }
         let id = if deleted { uuid::Uuid::new_v4().to_string() } else { sid.clone() };
         for name in paper_folder_files(src_root, sid) {
             if deleted || file_missing_here(&id, &name) {
@@ -932,6 +946,14 @@ mod tests {
         assert!(l.annotations(b.id.clone()).is_empty());
         assert!(!pd.join("ink-page-2.drawing").exists());
         assert!(l.trashed_papers().iter().any(|t| t.paper.meta.title == "Iron rims in chronic lesions"), "undone copies wait in Recently Deleted");
+        // restoring again after an undo puts those copies back rather than making more
+        let before = l.trashed_papers().len();
+        l.restore_from(snap.path.clone()).unwrap();
+        let titles: Vec<String> = l.papers(PaperFilter::default(), SortKey::Added).into_iter().map(|p| p.meta.title).collect();
+        assert_eq!(titles.iter().filter(|t| *t == "Iron rims in chronic lesions").count(), 1);
+        assert_eq!(titles.iter().filter(|t| *t == "A manuscript under review").count(), 1);
+        assert!(l.trashed_papers().len() < before);
+        assert_eq!(titles.len(), 5, "{titles:?}");
     }
 
     #[test]
