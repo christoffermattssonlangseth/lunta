@@ -2256,3 +2256,5 @@ pub fn resolve_reference(text: String) -> Result<Option<refcite::ReferenceIds>> 
 mod tests;
 #[cfg(test)]
 mod protected_tests;
+#[cfg(test)]
+mod speed_tests;
