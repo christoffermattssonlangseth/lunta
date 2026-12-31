@@ -1,9 +1,38 @@
+import PDFKit
 import XCTest
 @testable import Paper2EpubKit
 
 /// The title page's DOI and a section's heading said again in its first paragraph (a bioRxiv
 /// preprint's PDF: "doi:10.1101/2021.06.04.447052doi:", "Introduction" over "INTRODUCTION Classically, …").
 final class FrontMatterTests: XCTestCase {
+
+    func testArxivStampAndFirstPageLabel() {
+        let id = PDFAnalyzer.arxivOnFirstPage
+        XCTAssertEqual(id("arXiv:1901.12345\nAbstract\nText\narXiv:2101.01234v2  [cs.LG]  5 Jan 2021"), "2101.01234")
+        XCTAssertEqual(id("Abstract\nText\narXiv:hep-th/9901001v12  7 Jan 1999"), "hep-th/9901001")
+        XCTAssertEqual(id("Title\narXiv: 0704.0001v3\nAuthor"), "0704.0001")
+        XCTAssertEqual(id("arXiv:2101.01234"), "2101.01234")
+        XCTAssertEqual(id("arXiv:hep-th/9901001"), "hep-th/9901001")
+        XCTAssertEqual(id("arXiv:math.GT/0309136v2"), "math.GT/0309136")
+        XCTAssertNil(id("Title\nReferences\n[1] Someone. A paper. arXiv:2101.01234v2"))
+        XCTAssertNil(id("References\n[1] Someone. arXiv:hep-th/9901001 7 Jan 1999"))
+        XCTAssertNil(id("Title\nBibliography\narXiv:hep-th/9901001"))
+        XCTAssertNil(id("A comment on arXiv:2101.01234"))
+        XCTAssertNil(id("1\n2\n3\n4\n5\n6\n7\n8\narXiv:2101.01234"))
+        XCTAssertNil(id("arXiv:2101.012345"))
+    }
+
+    func testQuickDOIPrefersJournalToArxivStamp() throws {
+        let stamp = "BT /F1 12 Tf 72 700 Td (arXiv:2101.01234v2 [cs.LG] 5 Jan 2021) Tj ET"
+        let preprint = try XCTUnwrap(PDFDocument(data: WordSpacingTests.pdf(stamp)))
+        XCTAssertEqual(PDFAnalyzer.quickDOI(preprint), "10.48550/arXiv.2101.01234")
+        let meta = PDFAnalyzer(doc: preprint, log: { _ in }).metaGuess([])
+        XCTAssertEqual(meta.arxiv, "2101.01234")
+        XCTAssertEqual(meta.doi, "10.48550/arXiv.2101.01234")
+        let journal = try XCTUnwrap(PDFDocument(data: WordSpacingTests.pdf(stamp + "\nBT /F1 12 Tf 72 600 Td (doi:10.1038/nature12373) Tj ET")))
+        XCTAssertEqual(PDFAnalyzer.quickDOI(journal), "10.1038/nature12373")
+        XCTAssertTrue(PDFAnalyzer(doc: journal, log: { _ in }).metaGuess([]).arxiv.isEmpty)
+    }
 
     func testDOIsAreCleanedNeverDoubled() {
         for s in ["10.1101/2021.06.04.447052", " doi:10.1101/2021.06.04.447052 ", "DOI: 10.1101/2021.06.04.447052",

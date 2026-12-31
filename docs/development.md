@@ -456,8 +456,8 @@ Highlights and notes made in another app (Preview, Acrobat, Mendeley, Zotero's e
 in a paper's PDF become Lunta highlights, so they are listed, searched, outlined, cited and synced. **Import
 Highlights from PDF…** in the reader's More menu (Mac, iPhone, iPad, Android) and the paper's right-click menu
 (Windows, Linux). Adding a PDF that has some says so and offers **Import Highlights…**: the Added card on the
-Mac, an alert on the iPhone and iPad (PDFs added from Files, a drop or the share sheet), a question on Windows
-and Linux (a PDF given to a paper) and on Android (a PDF added or given to a paper). Underlines, strike-throughs
+Mac, an alert on the iPhone and iPad (PDFs added from Files, a drop or the share sheet), a question on Windows,
+Linux and Android (a PDF added or given to a paper). Underlines, strike-throughs
 and squiggles keep their kind at the start of the note ("Underline", "Strikeout: <comment>").
 Never silently: the marks are listed first (page, kind, author, date, words and comment), all chosen, to
 untick (a review manuscript's PDF can carry an editor's comments); the PDF isn't changed. The apps read the
@@ -2779,6 +2779,11 @@ npx tauri build --bundles app           # macOS, for testing
 For scripted UI checks, debug builds run any `*.js` dropped into `$LUNTA_DEV_EVAL_DIR` in the window
 (which then stays hidden unless `LUNTA_DEV_SHOW=1`) and, on macOS, can save a snapshot of it
 (`dev_snapshot`). None of this is in release builds.
+
+Dropping a PDF outside a paper in the library calls `Library::add_from_pdf`, as on Android. The Rust
+converter's `quick_doi_doc` and Apple's `PDFAnalyzer.quickDOI` use the arXiv stamp or a label at the top
+of page one only when no DOI was found. The versionless arXiv DOI routes the PDF through the same
+HTML lookup as an arXiv ID. Dropping a PDF on a paper still attaches it to that paper.
 
 The desktop app can play a narration made on the Mac or Android. Make Natural Narration still needs
 an AAC encoder available on both Windows and Linux.

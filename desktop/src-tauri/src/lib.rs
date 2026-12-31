@@ -732,9 +732,10 @@ struct AddedPdf {
 /// A PDF opened or dropped on the library. As for a PDF from the browser extension,
 /// a paper with the same DOI keeps any PDF it already has.
 #[tauri::command]
-async fn add_pdf(state: State<'_, AppState>, path: String) -> R<AddedPdf> {
+async fn add_pdf(app: AppHandle, state: State<'_, AppState>, path: String) -> R<AddedPdf> {
     let lib = state.lib()?;
-    let added = tauri::async_runtime::spawn_blocking(move || lib.add_from_pdf(path, None)).await.map_err(err)?.map_err(err)?;
+    let progress = Arc::new(add::Progress(logger(&app)));
+    let added = tauri::async_runtime::spawn_blocking(move || lib.add_from_pdf(path, Some(progress))).await.map_err(err)?.map_err(err)?;
     state.books.lock().unwrap().remove(&added.paper.id);
     Ok(AddedPdf { paper: added.paper.into(), note: added.note, kept_other_pdf: added.kept_other_pdf })
 }

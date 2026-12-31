@@ -1206,6 +1206,66 @@ fn numbered_steps_in_the_body_are_no_references() {
     assert!(methods.html.contains("1. The samples were thawed"));
 }
 
+#[test]
+fn arxiv_stamp_can_come_last_and_beats_a_plain_label() {
+    let first = "arXiv:1901.12345\nTitle\nAbstract\nSome text.\narXiv:2101.01234v2  [cs.LG]  5 Jan 2021";
+    let doi = quick_doi_text(first, "", "", b"", || None).unwrap();
+    assert_eq!(doi, "10.48550/arXiv.2101.01234");
+    assert_eq!(super::super::resolver::doi_candidates(&doi)[0].label, "arXiv HTML 2101.01234");
+    assert_eq!(arxiv_on_first_page("Abstract\nText\narXiv:hep-th/9901001v12  7 Jan 1999").as_deref(), Some("hep-th/9901001"));
+    assert_eq!(arxiv_on_first_page("Title\narXiv: 0704.0001v3\nAuthor").as_deref(), Some("0704.0001"));
+    assert_eq!(arxiv_on_first_page("arXiv:2101.01234").as_deref(), Some("2101.01234"));
+    assert_eq!(arxiv_on_first_page("arXiv:hep-th/9901001").as_deref(), Some("hep-th/9901001"));
+    assert_eq!(arxiv_on_first_page("arXiv:math.GT/0309136v2").as_deref(), Some("math.GT/0309136"));
+}
+
+#[test]
+fn a_printed_doi_beats_the_arxiv_stamp() {
+    let stamp = "arXiv:2101.01234v2 [cs.LG] 5 Jan 2021";
+    let journal = "10.1038/nature12373";
+    let first = format!("{stamp}\nTitle\nhttps://doi.org/{journal}");
+    assert_eq!(quick_doi_text(&first, "", "", b"", || None).as_deref(), Some(journal));
+    assert_eq!(quick_doi_text(stamp, journal, "", b"", || None).as_deref(), Some(journal));
+    assert_eq!(quick_doi_text(stamp, "", journal, b"", || None).as_deref(), Some(journal));
+    assert_eq!(quick_doi_text(stamp, "", "", b"", || Some(journal.into())).as_deref(), Some(journal));
+    let xmp = b"<prism:doi>10.1038/nature12373</prism:doi>";
+    assert_eq!(quick_doi_text(stamp, "", "", xmp, || None).as_deref(), Some(journal));
+}
+
+#[test]
+fn a_cited_arxiv_paper_is_not_the_pdf() {
+    for first in [
+        "Title\nReferences\n[1] Someone. A paper. arXiv:2101.01234v2",
+        "References\n[1] Someone. arXiv:hep-th/9901001 7 Jan 1999",
+        "Title\nBibliography\narXiv:hep-th/9901001",
+        "Title\nAbstract\narXiv:2101.01234 extends this work.",
+        "A comment on arXiv:2101.01234",
+        "1\n2\n3\n4\n5\n6\n7\n8\narXiv:2101.01234",
+        "arXiv:2101.012345",
+        "arXiv:hep-th/9901001vX",
+    ] {
+        assert_eq!(quick_doi_text(first, "", "", b"", || None), None, "{first}");
+    }
+    let stamp = "arXiv:2101.01234v2 [cs.LG] 5 Jan 2021";
+    assert_eq!(quick_doi_text("Title", stamp, stamp, b"", || None), None);
+}
+
+#[test]
+fn guessed_metadata_keeps_the_unversioned_arxiv_id() {
+    let mut r = White;
+    let log = |_: &str| {};
+    let mut an = Analyzer::new(sample_pages(), &mut r, &log);
+    let paras = an.analyze();
+    let guess = |first: &str| an.meta_guess(&paras, &DocInfo::default(), || quick_doi_text(first, "", "", b"", || None));
+    let m = guess("arXiv:hep-th/9901001v2");
+    assert_eq!(m.arxiv, "hep-th/9901001");
+    assert_eq!(m.doi, "10.48550/arXiv.hep-th/9901001");
+    assert_eq!(m.url, "https://arxiv.org/abs/hep-th/9901001");
+    let m = guess("arXiv:hep-th/9901001v2\nDOI: 10.1038/nature12373");
+    assert_eq!(m.doi, "10.1038/nature12373");
+    assert!(m.arxiv.is_empty());
+}
+
 // MARK: - PDFium (generated PDF)
 
 /// A small two-page PDF with base-14 fonts: title, authors, abstract, numbered sections, an

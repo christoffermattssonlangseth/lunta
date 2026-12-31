@@ -642,7 +642,7 @@ impl<'a> Analyzer<'a> {
                 return true;
             }
         }
-        if in_margin && re!(r"(?i)^(downloaded from|arxiv:\d{4}\.\d+)").is_match(t) {
+        if in_margin && re!(r"(?i)^(downloaded from|arxiv:\s*(?:\d{4}\.\d+|[a-z.-]+/\d{7}))").is_match(t) {
             return true;
         }
         if t.chars().all(|c| c == '\u{FFFC}' || c.is_whitespace()) {
@@ -2198,7 +2198,11 @@ impl<'a> Analyzer<'a> {
             + " "
             + &info.subject;
         if let Some(d) = super::super::resolver::doi_in(&first_text).or_else(quick_doi) {
-            m.doi = d;
+            if let Some(id) = super::super::resolver::arxiv_id(&d) {
+                m.merge(&super::super::arxiv::preprint(&id));
+            } else {
+                m.doi = d;
+            }
         }
         m
     }

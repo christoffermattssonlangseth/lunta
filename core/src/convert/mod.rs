@@ -46,6 +46,7 @@ pub struct PaperMeta {
     pub authors: Vec<String>,
     pub date: String,
     pub doi: String,
+    pub arxiv: String,
     pub journal: String,
     pub abstract_text: String,
     pub license: String,
@@ -69,6 +70,7 @@ impl PaperMeta {
         }
         f(&mut self.date, &o.date);
         f(&mut self.doi, &o.doi);
+        f(&mut self.arxiv, &o.arxiv);
         f(&mut self.journal, &o.journal);
         f(&mut self.abstract_text, &o.abstract_text);
         f(&mut self.license, &o.license);
@@ -433,7 +435,7 @@ fn build(src: Source, pdf: Option<&[u8]>, opts: &Options, earlier: &[String]) ->
 }
 
 /// The DOI printed in the PDF (PDFium: page text and document info), else one in its metadata.
-fn pdf_doi(data: &[u8]) -> Option<String> {
+pub(crate) fn pdf_doi(data: &[u8]) -> Option<String> {
     #[cfg(feature = "pdf")]
     if let Ok(Some(d)) = pdf::quick_doi(data) {
         return Some(d);

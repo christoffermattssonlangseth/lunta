@@ -164,6 +164,12 @@ On Windows and Linux, drop a single PDF on empty space to add it as a paper. Dro
 details or its reader to attach it to that paper. Lunta asks before replacing an existing PDF.
 For a confidential manuscript, use **Import ▾ › Add PDF Without Online Lookups…** instead.
 
+Lunta looks up the paper's details using its DOI. If there's no DOI, Lunta checks for an arXiv stamp
+or an **arXiv:** ID near the top of the first page. It looks up the preprint by that ID and tries
+arXiv's HTML first, then ar5iv, so equations and tables can be read as text. If neither is available,
+Lunta makes the reading view from the PDF. A journal DOI takes priority over an arXiv stamp.
+On the Mac, Lunta can also look up a paper by title when it finds neither identifier.
+
 ## Using Lunta on several devices
 
 - **Mac, iPhone and iPad:** the library is kept in your iCloud Drive and syncs by itself. Nothing to set

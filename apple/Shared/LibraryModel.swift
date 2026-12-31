@@ -1294,6 +1294,11 @@ final class LibraryModel: ObservableObject {
         var meta = PaperMeta.empty
         if let doi, !privately { meta = (await Task.detached { try? resolveMetadata(input: doi) }.value) ?? meta }
         if meta.title.isEmpty, let conv { meta = Self.meta(from: conv) }
+        // Keep the PDF's ID even if both the lookup and the reading view failed.
+        if meta.doi.isEmpty, let doi, doi.lowercased().hasPrefix("10.48550/arxiv.") {
+            meta.doi = doi
+            meta.arxiv = String(doi.dropFirst("10.48550/arxiv.".count))
+        }
         // no authors from the PDF's layout: let the on-device model read them off the first page
         if meta.authors.isEmpty || meta.title.isEmpty {
             step("reading the title and authors…")
@@ -1357,6 +1362,8 @@ final class LibraryModel: ObservableObject {
         m.date = c.meta.date
         m.journal = c.meta.journal
         m.doi = c.meta.doi
+        m.arxiv = c.meta.arxiv
+        if !m.arxiv.isEmpty { m.url = c.meta.url }
         m.abstractText = c.meta.abstract
         m.license = c.meta.license
         m.keywords = c.meta.keywords

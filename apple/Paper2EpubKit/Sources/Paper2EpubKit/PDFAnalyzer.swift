@@ -1188,7 +1188,7 @@ final class PDFAnalyzer {
                 .map(\.text).joined(separator: " ")
             if row.matches(#"\b(bioRxiv|medRxiv) preprint"#, .caseInsensitive) && row.contains("copyright holder for this") { return true }
         }
-        if inMargin && t.matches(#"^(downloaded from|arxiv:\d{4}\.\d+)"#, .caseInsensitive) { return true }
+        if inMargin && t.matches(#"^(downloaded from|arxiv:\s*(?:\d{4}\.\d+|[a-z.-]+/\d{7}))"#, .caseInsensitive) { return true }
         if t.allSatisfy({ $0 == "\u{FFFC}" || $0.isWhitespace }) { return true }   // logo placeholder
         if t.matches(#"^check for updates$"#, .caseInsensitive) { return true }   // Crossmark badge
         if t.matches(#"^\((figure )?legend (continued )?on (the )?(next|previous|following) page\)$"#, .caseInsensitive) { return true }
@@ -2609,7 +2609,10 @@ final class PDFAnalyzer {
         if paper, let d = printedDate(paras) { m.date = d }
         let firstText = paras.prefix(60).filter { $0.page < 2 }.map(\.text).joined(separator: " ")
             + " " + ((attrs[PDFDocumentAttribute.subjectAttribute] as? String) ?? "")
-        if let d = Resolver.doi(in: firstText) ?? Self.quickDOI(doc) { m.doi = d }
+        if let d = Resolver.doi(in: firstText) ?? Self.quickDOI(doc) {
+            if let id = Resolver.arxivID(in: d) { m.merge(ArxivHTML.preprint(id)) }
+            else { m.doi = d }
+        }
         return m
     }
 
@@ -2747,11 +2750,34 @@ final class PDFAnalyzer {
 
     /// Quick DOI sniff from the first pages, before the full analysis.
     static func quickDOI(_ doc: PDFDocument) -> String? {
-        var text = ((doc.documentAttributes?[PDFDocumentAttribute.subjectAttribute] as? String) ?? "") + " "
-        for i in 0..<min(2, doc.pageCount) { text += (doc.page(at: i)?.string ?? "") + " " }
-        if let d = Resolver.doi(in: text) { return d }
+        guard doc.pageCount > 0 else { return nil }
+        let subject = (doc.documentAttributes?[PDFDocumentAttribute.subjectAttribute] as? String) ?? ""
+        let first = doc.page(at: 0)?.string ?? ""
+        let second = doc.pageCount > 1 ? (doc.page(at: 1)?.string ?? "") : ""
+        if let d = Resolver.doi(in: "\(subject) \(first) \(second)") { return d }
         // the last page's DOI ("Cite this article: …"), not one of a reference list's
-        return doc.pageCount > 2 ? loneDOI(doc.page(at: doc.pageCount - 1)?.string ?? "") : nil
+        if doc.pageCount > 2, let d = loneDOI(doc.page(at: doc.pageCount - 1)?.string ?? "") { return d }
+        return arxivOnFirstPage(first).map { "10.48550/arXiv.\($0)" }
+    }
+
+    /// The rotated stamp can come last in PDFKit's text. An undated label belongs at the top
+    /// of page one, before the abstract, body or references.
+    static func arxivOnFirstPage(_ first: String) -> String? {
+        guard first.range(of: "arxiv:", options: .caseInsensitive) != nil else { return nil }
+        let label = #"arxiv:\s*([0-9]{4}\.[0-9]{4,5}|[a-z]+(?:-[a-z]+)?(?:\.[a-z]{2})?/[0-9]{7})(?:v[0-9]+)?\b"#
+        let date = #"\s*[0-9]{1,2}\s+[a-z]{3}\s+[0-9]{4}\b"#
+        let stamp = #"(?i)\b"# + label + #"\s*\[[a-z.-]+\]"# + date
+        if let id = Resolver.firstMatch(stamp, in: first) { return id }
+        // Older stamps have no subject in brackets. Require those to start a line.
+        if let id = Resolver.firstMatch(#"(?im)^[ \t]*"# + label + date, in: first) { return id }
+        var remaining = 500
+        let lines = first.split(whereSeparator: \.isNewline).lazy.map { $0.trimmingCharacters(in: .whitespaces) }
+        for line in lines.filter({ !$0.isEmpty }).prefix(8) {
+            if remaining <= 0 || line.matches(#"(?i)^(?:\d+\.?\s+)?(?:abstract|introduction|references|bibliography|works cited)\b"#) { break }
+            if let id = Resolver.firstMatch("(?i)^" + label, in: line) { return id }
+            remaining -= line.count
+        }
+        return nil
     }
 
     /// The DOI a text gives when it gives only one (a page of references gives many).
@@ -2876,7 +2902,7 @@ enum PDFBook {
         if isBook, let y = copyrightYear(paras), meta.date.isEmpty || y < (Int(meta.date.prefix(4)) ?? Int.max) { meta.date = String(y) }
         let guessed = meta
         if !extra.title.isEmpty || !extra.authors.isEmpty { meta = extra; meta.merge(guessed) }
-        if !meta.doi.isEmpty, let cr = await crossref(meta.doi) {
+        if !meta.doi.isEmpty, meta.arxiv.isEmpty, let cr = await crossref(meta.doi) {
             log("Found metadata for doi:\(meta.doi)")
             var m = cr; m.merge(meta); meta = m
         }

@@ -25,6 +25,7 @@ fn meta_from(c: &ConversionResult) -> PaperMeta {
         date: c.meta.date.clone(),
         journal: c.meta.journal.clone(),
         doi: c.meta.doi.clone(),
+        arxiv: c.meta.arxiv.clone(),
         abstract_text: c.meta.abstract_text.clone(),
         license: c.meta.license.clone(),
         keywords: c.meta.keywords.clone(),
@@ -169,7 +170,7 @@ pub fn finish(app: tauri::AppHandle, lib: std::sync::Arc<Library>, id: String, i
 }
 
 /// The status bar's lines from the core's progress.
-struct Progress(Logger);
+pub(crate) struct Progress(pub(crate) Logger);
 
 impl lunta_core::ProgressListener for Progress {
     fn on_progress(&self, message: String) {
