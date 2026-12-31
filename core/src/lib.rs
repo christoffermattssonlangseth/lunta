@@ -269,22 +269,9 @@ impl Library {
         let ids: Vec<String> = g.state.papers.keys().cloned().collect();
         let mut n = 0;
         for id in &ids {
-            let meta = g.state.papers[id].meta.clone();
-            let notes = notes_text(&g.state, id);
-            let ft_path = g.store.file_path(id, FileKind::Fulltext);
-            let ft_len = std::fs::metadata(&ft_path).map(|m| m.len()).unwrap_or(0);
-            let sig = index::signature(&meta, &notes, ft_len);
-            if g.index.signature_of(id)?.as_deref() == Some(sig.as_str()) {
-                continue;
+            if g.index_paper(id)? {
+                n += 1;
             }
-            match std::fs::read_to_string(&ft_path) {
-                Ok(fulltext) => g.index.upsert(id, &meta, &notes, &fulltext, &sig)?,
-                // unreadable (not downloaded yet, damaged): metadata and notes only, under the quick
-                // signature, so `index_fulltext` reads the text again later
-                Err(_) if ft_len > 0 => g.index.upsert(id, &meta, &notes, "", &format!("quick-{}", index::signature(&meta, &notes, 0)))?,
-                Err(_) => g.index.upsert(id, &meta, &notes, "", &sig)?,
-            }
-            n += 1;
         }
         let files = ids
             .iter()
@@ -648,9 +635,8 @@ impl Library {
     }
 
     pub fn update_meta(&self, id: String, meta: PaperMeta) -> Result<()> {
-        self.op(OpKind::SetMeta { paper: id, meta })?;
-        self.reindex()?;
-        Ok(())
+        self.op(OpKind::SetMeta { paper: id.clone(), meta })?;
+        self.reindex_paper(&id)
     }
 
     /// Sets when the paper was added (Unix ms), as the library shows and sorts it
@@ -1017,14 +1003,13 @@ impl Library {
         }
         a.modified = now;
         self.op(OpKind::AnnotationUpsert { annotation: a.clone() })?;
-        self.reindex()?;
+        self.reindex_paper(&a.paper_id)?;
         Ok(a)
     }
 
     pub fn delete_annotation(&self, paper: String, id: String) -> Result<()> {
-        self.op(OpKind::AnnotationDelete { paper, id })?;
-        self.reindex()?;
-        Ok(())
+        self.op(OpKind::AnnotationDelete { paper: paper.clone(), id })?;
+        self.reindex_paper(&paper)
     }
 
     /// Highlights and notes across the library, newest first, filtered (see `AnnotationFilter`).
@@ -1670,6 +1655,27 @@ impl Library {
         Some(paper_of(&g, &id))
     }
 
+    /// `reindex` for one paper whose details, highlights or notes this device just changed: its
+    /// row in the search index and whether its files are here, without going through every
+    /// paper of the library (unless other devices' changes were read in meanwhile).
+    fn reindex_paper(&self, id: &str) -> Result<()> {
+        let mut g = self.inner.lock().unwrap();
+        if g.store.synced {
+            // other devices' changes came in with this one: all of them, as before
+            drop(g);
+            return self.reindex().map(|_| ());
+        }
+        if g.state.papers.contains_key(id) {
+            g.index_paper(id)?;
+            let files = (g.store.has_file(id, FileKind::Pdf), g.store.has_file(id, FileKind::Epub), g.store.has_file(id, FileKind::AudioIndex));
+            g.files.insert(id.to_string(), files);
+        } else {
+            g.index.remove(id)?;
+            g.files.remove(id);
+        }
+        Ok(())
+    }
+
     fn op(&self, kind: OpKind) -> Result<()> {
         self.inner.lock().unwrap().write(kind)
     }
@@ -1751,6 +1757,26 @@ impl Library {
 }
 
 impl Inner {
+    /// Brings a paper's search-index row up to date (`Library::reindex`); true if it changed.
+    fn index_paper(&mut self, id: &str) -> Result<bool> {
+        let meta = self.state.papers[id].meta.clone();
+        let notes = notes_text(&self.state, id);
+        let ft_path = self.store.file_path(id, FileKind::Fulltext);
+        let ft_len = std::fs::metadata(&ft_path).map(|m| m.len()).unwrap_or(0);
+        let sig = index::signature(&meta, &notes, ft_len);
+        if self.index.signature_of(id)?.as_deref() == Some(sig.as_str()) {
+            return Ok(false);
+        }
+        match std::fs::read_to_string(&ft_path) {
+            Ok(fulltext) => self.index.upsert(id, &meta, &notes, &fulltext, &sig)?,
+            // unreadable (not downloaded yet, damaged): metadata and notes only, under the quick
+            // signature, so `index_fulltext` reads the text again later
+            Err(_) if ft_len > 0 => self.index.upsert(id, &meta, &notes, "", &format!("quick-{}", index::signature(&meta, &notes, 0)))?,
+            Err(_) => self.index.upsert(id, &meta, &notes, "", &sig)?,
+        }
+        Ok(true)
+    }
+
     /// Appends an op and applies it. A citation key that isn't fixed yet is worked out from the
     /// paper's details and its place among papers with the same base key, so an edit, a deletion
     /// or a changed key could change it: when this op does, the old key is written as the

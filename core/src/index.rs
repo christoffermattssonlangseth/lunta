@@ -66,6 +66,13 @@ impl Index {
         Ok(())
     }
 
+    /// Takes a paper out of the index.
+    pub fn remove(&mut self, id: &str) -> Result<()> {
+        self.db.execute("DELETE FROM docs WHERE paper_id = ?1", [id])?;
+        self.db.execute("DELETE FROM indexed WHERE paper_id = ?1", [id])?;
+        Ok(())
+    }
+
     pub fn remove_missing(&mut self, keep: &std::collections::BTreeSet<String>) -> Result<()> {
         let ids: Vec<String> = {
             let mut st = self.db.prepare("SELECT paper_id FROM indexed")?;
