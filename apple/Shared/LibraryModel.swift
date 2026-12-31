@@ -201,6 +201,7 @@ final class LibraryModel: ObservableObject {
         }
         if inCloud { opsWatcher = CloudOpsWatcher { [weak self] in self?.refreshFromDisk() } }
         NowPlaying.shared.model = self   // Highlight Sentence while listening, the listening queue
+        LibraryBackup.shared.libraryOpened(self)   // today's snapshot, on this device only (Backup.swift)
         // quitting while reading views are being made isn't the app stopping (ConversionGuard)
         #if os(macOS)
         let quit = NSApplication.willTerminateNotification

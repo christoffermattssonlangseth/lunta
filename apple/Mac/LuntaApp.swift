@@ -83,6 +83,10 @@ struct LuntaApp: App {
             if let model = holder.model { LibraryStorageView().environmentObject(model).tint(.luntaTeal) }
         }
             .windowResizability(.contentSize)
+        Window("Back Up & Restore", id: "backup") {
+            if let model = holder.model { BackupView().environmentObject(model).frame(width: 480).frame(minHeight: 460).tint(.luntaTeal) }
+        }
+            .windowResizability(.contentSize)
         Window("Clean Up Library", id: "cleanup") {
             if let model = holder.model { NavigationStack { CleanupView() }.environmentObject(model).tint(.luntaTeal) }
         }
@@ -384,6 +388,7 @@ struct LuntaCommands: Commands {
             Button("Agent Changes…") { openWindow(id: "agent-changes") }
             Button("Citations in Word & Google Docs…") { openWindow(id: "citations") }
             Button("Library Storage…") { openWindow(id: "storage") }
+            Button("Back Up & Restore…") { openWindow(id: "backup") }
             Button("Also Sync with Google Drive…") { openWindow(id: "drive") }
             Button("Clean Up Library…") { openWindow(id: "cleanup") }
         }
@@ -401,6 +406,11 @@ struct LuntaCommands: Commands {
                 .keyboardShortcut("i", modifiers: [.command, .shift])
             Button("Import Folder of PDFs…") { importPDFFolder() }
             Button("Import BibTeX (Keep Citation Keys)…") { importBibKeepingKeys(model: model) }
+            Button("Export Library…") {
+                guard model != nil else { return }
+                openWindow(id: "backup")   // where its progress and Cancel are
+                LibraryBackup.shared.chooseExportFolder()
+            }
             Button("Resolve Citations in a .tex File…") { resolveTexCitations(model: model) }
             Button("Check Citations in a .tex File…") { checkTexCitations(model: model) }
             Divider()
