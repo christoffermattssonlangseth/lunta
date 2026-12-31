@@ -81,7 +81,6 @@ export const api = {
   notesFolder: () => invoke<string | null>('notes_folder'),
   setNotesFolder: (path: string | null) => invoke<void>('set_notes_folder', { path }),
   updateNotesFolder: () => invoke<string>('update_notes_folder'),
-  addPdf: (path: string) => invoke<{ paper: Paper; note: string | null; kept_other_pdf: boolean }>('add_pdf', { path }),
   /** Add PDF Without Online Lookups…: a new paper, kept away from AI, nothing about it looked up online. */
   addProtectedPdf: (path: string) => invoke<{ paper: Paper; note: string | null; existing: boolean; adding: boolean }>('add_protected_pdf', { path }),
   /** In the library at once (`adding`: its details, PDF and reading view come as "adding" events), or the one there (`existing`). */
