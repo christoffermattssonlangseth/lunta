@@ -105,7 +105,7 @@ pub struct CopyResult {
 }
 
 /// The library's files under `src`, library-relative with '/'.
-fn library_files(src: &Path) -> Vec<String> {
+pub(crate) fn library_files(src: &Path) -> Vec<String> {
     let names = |dir: &Path| -> Vec<String> {
         let mut v: Vec<String> = std::fs::read_dir(dir)
             .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())

@@ -23,6 +23,8 @@ pub mod agent_home;
 pub mod agent_tools;
 /// A paper's PDF, reading view and text as one set: adding a paper again fills in only what it lacks.
 pub mod attachments;
+/// Daily snapshots of the library's sync state, kept on this device, and Restore from one.
+pub mod backup;
 pub mod bibimport;
 /// Checks against the published record: reference lists, retractions, published preprints.
 pub mod checks;
@@ -77,6 +79,9 @@ pub mod index;
 pub mod journal;
 /// Copying a library into another folder when it moves (the Apple apps' copy rules).
 pub mod librarycopy;
+/// Export Library…: the whole library as a folder (PDFs by folder, .bib, .ris, Markdown notes, a
+/// lossless copy).
+pub mod library_export;
 pub mod links;
 #[cfg(feature = "llm")]
 pub mod llm;
