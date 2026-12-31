@@ -210,7 +210,7 @@ struct Identifier<'a> {
 impl<'a> Identifier<'a> {
     fn new(lib: &'a Library, skip: &str) -> Self {
         let papers = lib
-            .papers(PaperFilter::default(), SortKey::Added)
+            .full_papers(PaperFilter::default(), SortKey::Added)
             .into_iter()
             .filter(|p| p.id != skip && p.meta.title.split_whitespace().count() >= 2)
             .map(|p| {

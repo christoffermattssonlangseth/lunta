@@ -347,7 +347,7 @@ impl Library {
             return Ok(rep);
         }
         let titles: Vec<(String, String)> = self
-            .papers(PaperFilter::default(), SortKey::Added)
+            .full_papers(PaperFilter::default(), SortKey::Added)
             .into_iter()
             // a protected paper is never given another's files automatically
             .filter(|p| !p.keep_from_ai && !p.no_lookups)
@@ -619,7 +619,7 @@ mod tests {
         assert!(s.text.contains("In the folder “Thesis”") && s.text.contains("1 PDFs named in the export weren't found"), "{}", s.text);
         assert!(!unpacked.exists(), "the unpacked ZIP is removed");
         let col = lib.collections().into_iter().find(|c| c.name == "Thesis").unwrap();
-        let inside = lib.papers(PaperFilter { collection: Some(col.id.clone()), ..Default::default() }, SortKey::Added);
+        let inside = lib.full_papers(PaperFilter { collection: Some(col.id.clone()), ..Default::default() }, SortKey::Added);
         assert_eq!(inside.len(), 4);
         assert_eq!(inside.iter().filter(|p| p.has_pdf).count(), 2);
         let msgs = p.0.lock().unwrap();
@@ -648,7 +648,7 @@ mod tests {
         std::fs::write(pdfs.join("z.pdf"), pdf_with_text("Something else entirely")).unwrap();
         let r = lib.match_pdf_folder(pdfs.to_string_lossy().into(), vec![], None).unwrap();
         assert_eq!((r.by_doi, r.by_title, r.unmatched.clone()), (1, 1, vec!["z.pdf".to_string()]), "{}", r.text);
-        assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).iter().filter(|p| p.has_pdf).count(), 4);
+        assert_eq!(lib.full_papers(PaperFilter::default(), SortKey::Added).iter().filter(|p| p.has_pdf).count(), 4);
     }
 
     /// A one-page PDF showing `text` in Helvetica.

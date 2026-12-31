@@ -751,7 +751,7 @@ final class WatchCenter: ObservableObject {
 
         // 4. ranking on the device
         stage = "Ranking \(candidates.count) papers…"
-        await refreshLibraryVectors(every)
+        await refreshLibraryVectors(every, lib: lib)
         await refreshOwnVectors(me?.papers ?? [])
         // your own papers count like papers in your library
         let libVecs = Array(libraryVectors.values) + Array(ownVectors.values)
@@ -1060,9 +1060,11 @@ final class WatchCenter: ObservableObject {
         }
     }
 
-    private func refreshLibraryVectors(_ every: [Paper]) async {
-        let todo = every.prefix(400).filter { libraryVectors[$0.id] == nil }
-            .map { ($0.id, Self.snip($0.meta.title, $0.meta.abstractText)) }
+    private func refreshLibraryVectors(_ every: [Paper], lib: Library) async {
+        let new = every.prefix(400).filter { libraryVectors[$0.id] == nil }
+        // the list (`every`) leaves abstracts out: theirs, in one call
+        let abstracts = new.isEmpty ? [:] : lib.abstracts(ids: new.map(\.id))
+        let todo = new.map { ($0.id, Self.snip($0.meta.title, abstracts[$0.id] ?? "")) }
         guard !todo.isEmpty else { return }
         let made = await Task.detached(priority: .utility) { () -> [(String, [Double])] in
             guard let e = NLEmbedding.sentenceEmbedding(for: .english) else { return [] }

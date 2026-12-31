@@ -694,7 +694,7 @@ impl Library {
                 .collect();
             (notes, g.state.collections.clone(), kept)
         };
-        let mut papers = self.papers(PaperFilter::default(), SortKey::Added);
+        let mut papers = self.full_papers(PaperFilter::default(), SortKey::Added);
         papers.retain(|p| !p.keep_from_ai);
         papers.truncate(MAX_PAPERS * 2);
         (Space::new(papers, &notes, skip_folder), folders, kept)

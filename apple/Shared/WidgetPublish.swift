@@ -12,8 +12,11 @@ extension LibraryModel {
     func publishWidgetLibrary() {
         let summaries = lib.paperSummaries()
         // papers kept away from AI aren't offered to widgets (nor shown on the Lock Screen)
-        let entries = lib.papers(filter: PaperFilter(collection: nil, tag: nil, starredOnly: false, unreadOnly: false), sort: .added)
+        let listed = lib.papers(filter: PaperFilter(collection: nil, tag: nil, starredOnly: false, unreadOnly: false), sort: .added)
             .filter { !$0.keepFromAi }
+        // the list leaves abstracts out: those of the papers without a summary, in one call
+        let abstracts = lib.abstracts(ids: listed.filter { summaries[$0.id] == nil }.map(\.id))
+        let entries = listed
             .map { p -> WidgetLibrary.Entry in
                 let summary = summaries[p.id]
                 return WidgetLibrary.Entry(
@@ -27,7 +30,7 @@ extension LibraryModel {
                     starred: p.starred,
                     mustRead: p.mustRead,
                     readable: p.hasEpub,
-                    blurb: WidgetLibrary.blurb(summary ?? p.meta.abstractText),
+                    blurb: WidgetLibrary.blurb(summary ?? abstracts[p.id] ?? ""),
                     blurbIsSummary: summary != nil)
             }
         guard entries != Self.lastWidgetLibrary else { return }

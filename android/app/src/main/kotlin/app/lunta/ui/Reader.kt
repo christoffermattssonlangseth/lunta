@@ -145,7 +145,7 @@ private fun EpubReader(model: AppModel, paper: Paper) {
     val lib = model.library!!
     val refsState = remember(id) { ReferencesState(scope, lib, model) }
     // the Summary card and Ask (on-device AI: app/lunta/ai)
-    val summary = remember(id) { app.lunta.ai.OnDeviceAi.init(ctx); app.lunta.ai.SummaryCard(scope, lib, id, paper.meta.title, paper.meta.abstractText) }
+    val summary = remember(id) { app.lunta.ai.OnDeviceAi.init(ctx); app.lunta.ai.SummaryCard(scope, lib, id, paper.meta.title, lib.paper(id)?.meta?.abstractText ?: paper.meta.abstractText) }
     DisposableEffect(id) { onDispose { summary.close() } }
     var showAsk by remember { mutableStateOf(false) }
     // Explain (ExplainUi.kt): who is writing an explanation now; Settings › Explanations; the question before sharing

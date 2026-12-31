@@ -304,12 +304,12 @@ impl Library {
             }
         }
         let filter = PaperFilter { collection: collection.clone(), ..Default::default() };
-        let ids: Vec<String> = self.papers(filter.clone(), SortKey::Added).into_iter().map(|p| p.id).collect();
+        let ids: Vec<String> = self.full_papers(filter.clone(), SortKey::Added).into_iter().map(|p| p.id).collect();
         if ids.is_empty() {
             return report; // an empty library (still opening, or syncing to a new device)
         }
         let _ = self.cite_keys(ids.clone());
-        let papers = self.papers(filter, SortKey::Added);
+        let papers = self.full_papers(filter, SortKey::Added);
         let done = written().lock().unwrap().get(&dir).cloned().unwrap_or_default();
         let mut todo = vec![];
         let mut seen: HashMap<String, (u64, String)> = HashMap::new();

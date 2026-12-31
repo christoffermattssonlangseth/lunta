@@ -116,7 +116,7 @@ pub fn find_paper(lib: &Library, doi: &str, title: &str) -> Option<Paper> {
     }
     let norm = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
     let t = norm(title);
-    lib.papers(PaperFilter::default(), SortKey::Added).into_iter().find(|p| !p.keep_from_ai && !p.no_lookups && norm(&p.meta.title) == t)
+    lib.full_papers(PaperFilter::default(), SortKey::Added).into_iter().find(|p| !p.keep_from_ai && !p.no_lookups && norm(&p.meta.title) == t)
 }
 
 /// DOIs compared as DOIs: case-insensitive, with or without a doi.org / "doi:" prefix.
@@ -410,7 +410,7 @@ mod tests {
         // a dry run changes nothing
         let o = use_page_full_text(&lib, &sub(page("We thank the test suite.")), &backups, true, &opts).unwrap();
         assert_eq!((o.kind, o.dry_run, o.reader.as_str()), (PageOutcomeKind::Added, true, "Cell Press / Lancet"));
-        assert!(lib.papers(PaperFilter::default(), SortKey::Added).is_empty());
+        assert!(lib.full_papers(PaperFilter::default(), SortKey::Added).is_empty());
 
         // not in the library: added with the page's reading view
         let o = use_page_full_text(&lib, &sub(page("We thank the test suite.")), &backups, false, &opts).unwrap();
@@ -468,7 +468,7 @@ mod tests {
         let e = use_page_full_text(&lib, &s, &backups, false, &opts).unwrap_err();
         assert!(e.starts_with("This page is another article (doi:10.1016/j.cell.2026.01.001), not this paper (doi:10.1000/other)."), "{e}");
         assert!(!lib.paper(q.id).unwrap().has_epub);
-        assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).len(), 2);
+        assert_eq!(lib.full_papers(PaperFilter::default(), SortKey::Added).len(), 2);
     }
 
     #[test]

@@ -47,7 +47,7 @@ impl Library {
     pub fn library_activity(&self, since: i64, within: Option<Vec<String>>) -> Result<Activity> {
         let keep = |id: &str| within.as_ref().is_none_or(|w| w.iter().any(|x| x == id));
         let papers: BTreeMap<String, Paper> =
-            self.papers(PaperFilter::default(), SortKey::Added).into_iter().filter(|p| keep(&p.id)).map(|p| (p.id.clone(), p)).collect();
+            self.full_papers(PaperFilter::default(), SortKey::Added).into_iter().filter(|p| keep(&p.id)).map(|p| (p.id.clone(), p)).collect();
         let ops = self.inner.lock().unwrap().store.read_ops(false)?;
         let mut read: BTreeMap<String, (i64, bool)> = BTreeMap::new();
         for op in ops.iter().filter(|o| o.at >= since) {

@@ -36,7 +36,7 @@ fn two_devices_sync_through_shared_folder() {
 
     // the phone opens the same (synced) folder
     let phone = open(&root, "phone");
-    assert_eq!(phone.papers(PaperFilter::default(), SortKey::Added).len(), 1);
+    assert_eq!(phone.full_papers(PaperFilter::default(), SortKey::Added).len(), 1);
     // full text is indexed in the background on the second device
     assert!(phone.search("oligodendrocytes".into(), 10).unwrap().is_empty());
     assert_eq!(phone.index_fulltext(50).unwrap(), 1);
@@ -88,7 +88,7 @@ fn two_devices_sync_through_shared_folder() {
     // delete propagates
     mac.delete_paper(p.id.clone()).unwrap();
     phone.refresh().unwrap();
-    assert!(phone.papers(PaperFilter::default(), SortKey::Added).is_empty());
+    assert!(phone.full_papers(PaperFilter::default(), SortKey::Added).is_empty());
     assert!(phone.search("oligodendrocytes".into(), 10).unwrap().is_empty());
 }
 
@@ -104,7 +104,7 @@ fn duplicate_doi_attaches_instead_of_adding() {
     assert!(b.has_epub);
     assert_eq!(b.meta.pmid, "38513664");
     assert_eq!(b.meta.title, sample().title);
-    assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).len(), 1);
+    assert_eq!(lib.full_papers(PaperFilter::default(), SortKey::Added).len(), 1);
 }
 
 #[test]
@@ -419,7 +419,7 @@ fn import_merges_duplicates_and_copies_pdfs() {
     // importing again changes nothing
     let r2 = lib.import_entries(import::parse_bibtex(BIB)).unwrap();
     assert_eq!((r2.added, r2.merged), (0, 2));
-    assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).len(), 3);
+    assert_eq!(lib.full_papers(PaperFilter::default(), SortKey::Added).len(), 3);
 }
 
 #[test]
@@ -487,7 +487,7 @@ fn import_does_not_merge_papers_whose_identifiers_differ() {
         entry("Spatial transcriptomics of the mouse brain, part 1", PaperMeta { pmid: "111".into(), ..Default::default() }),
     ]).unwrap();
     assert_eq!((r.added, r.merged), (0, 2));
-    assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).len(), 6);
+    assert_eq!(lib.full_papers(PaperFilter::default(), SortKey::Added).len(), 6);
 }
 
 #[test]
@@ -935,7 +935,7 @@ fn must_read_list() {
     let mut m = sample();
     m.doi = "10.1/mr".into();
     let p = lib.add_paper(m, None, None, None).unwrap();
-    let only = |lib: &Library| lib.papers(PaperFilter { must_read_only: true, ..Default::default() }, SortKey::Added).len();
+    let only = |lib: &Library| lib.full_papers(PaperFilter { must_read_only: true, ..Default::default() }, SortKey::Added).len();
     assert_eq!(only(&lib), 0);
     // on the list: also unread
     lib.set_read(p.id.clone(), true).unwrap();
@@ -1322,7 +1322,7 @@ fn sample_doi(doi: &str) -> PaperMeta {
 }
 
 fn keys_of(lib: &Library) -> Vec<(String, String)> {
-    lib.papers(PaperFilter::default(), SortKey::Added).into_iter().map(|p| (p.id, p.cite_key)).collect::<std::collections::BTreeMap<_, _>>().into_iter().collect()
+    lib.full_papers(PaperFilter::default(), SortKey::Added).into_iter().map(|p| (p.id, p.cite_key)).collect::<std::collections::BTreeMap<_, _>>().into_iter().collect()
 }
 
 #[test]
@@ -2128,7 +2128,7 @@ fn a_paper_is_added_at_once_and_its_details_come_after() {
     assert!(again.existing);
     assert_eq!(again.paper.id, s.paper.id);
     assert_eq!(lib.find_by_input("10.1016/j.cell.2024.02.030".into()).unwrap().id, s.paper.id);
-    assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).len(), 1);
+    assert_eq!(lib.full_papers(PaperFilter::default(), SortKey::Added).len(), 1);
     // the details looked up replace the input as its title; what they lack stays
     let id = lib.fill_in(s.paper.id.clone(), sample()).unwrap();
     assert_eq!(id, s.paper.id);
@@ -2175,7 +2175,7 @@ fn a_paper_added_by_another_id_joins_the_one_there() {
     assert_eq!(p.meta.pmid, "38490180");
     assert!(p.must_read);
     assert_eq!(p.tags, vec!["lesions".to_string()]);
-    assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).len(), 1);
+    assert_eq!(lib.full_papers(PaperFilter::default(), SortKey::Added).len(), 1);
 }
 
 #[test]
@@ -2514,7 +2514,7 @@ fn search_among_finds_a_collections_matches_below_the_rest_of_the_library() {
     assert_eq!(hits.iter().map(|h| h.paper.id.clone()).collect::<Vec<_>>(), vec![ours.id.clone()]);
     assert!(hits[0].snippet.contains("[microglia]"), "{}", hits[0].snippet);
     // best first, among the allowed
-    let ids: Vec<String> = mac.papers(PaperFilter::default(), SortKey::Added).into_iter().map(|p| p.id).collect();
+    let ids: Vec<String> = mac.full_papers(PaperFilter::default(), SortKey::Added).into_iter().map(|p| p.id).collect();
     let all = mac.search_among("microglia".into(), 10, ids).unwrap();
     assert_eq!(all.len(), 6);
     assert_eq!(all.last().unwrap().paper.id, ours.id);
@@ -2535,7 +2535,7 @@ fn damaged_log_records_are_reported_and_kept() {
     let damaged = format!("{{\"at\": 12, \"devi\x00ce\n{good}{{\"at\":1");
     std::fs::write(&log, &damaged).unwrap();
     let phone = open(&root, "phone");
-    assert_eq!(phone.papers(PaperFilter::default(), SortKey::Added).len(), 1);
+    assert_eq!(phone.full_papers(PaperFilter::default(), SortKey::Added).len(), 1);
     assert_eq!(phone.log_problems(), vec![LogProblem { log: "mac.jsonl".into(), line: 1 }]);
     // never deleted or rewritten
     assert_eq!(std::fs::read_to_string(&log).unwrap(), damaged);
@@ -2581,7 +2581,7 @@ fn recently_deleted_hides_a_paper_and_restore_brings_it_back() {
     let phone = open(&root, "phone");
     for lib in [&mac, &phone] {
         assert!(lib.paper(p.id.clone()).is_none());
-        assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).iter().map(|x| x.id.clone()).collect::<Vec<_>>(), vec![other.id.clone()]);
+        assert_eq!(lib.full_papers(PaperFilter::default(), SortKey::Added).iter().map(|x| x.id.clone()).collect::<Vec<_>>(), vec![other.id.clone()]);
         assert!(lib.search("oligodendrocytes".into(), 10).unwrap().is_empty());
         assert!(lib.search("Cellular architecture".into(), 10).unwrap().iter().all(|h| h.paper.id != p.id));
         assert!(lib.search("doi:10.1016/j.cell.2024.02.030".into(), 10).unwrap().iter().all(|h| h.paper.id != p.id));
@@ -2674,7 +2674,7 @@ fn recently_deleted_is_emptied_after_thirty_days_and_never_of_a_restored_paper()
     assert!(phone.trashed_papers().is_empty());
     assert!(phone.paper(gone.id.clone()).is_none());
     assert!(phone.purge_trash(far * 2).unwrap().is_empty());
-    assert_eq!(phone.papers(PaperFilter::default(), SortKey::Added).len(), 2);
+    assert_eq!(phone.full_papers(PaperFilter::default(), SortKey::Added).len(), 2);
 
     // a paper deleted again later counts from then
     phone.delete_paper(back.id.clone()).unwrap();
@@ -2752,7 +2752,7 @@ fn a_put_back_wins_over_deleting_for_good_whatever_order_the_logs_have() {
     assert!(lib.log_problems().is_empty(), "{:?}", lib.log_problems());
     // p1 put back: in the library; p2 deleted; p3 deleted by an older version: deleted, as
     // before; p4 in Recently Deleted from the phone's time
-    assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).iter().map(|p| p.id.clone()).collect::<Vec<_>>(), vec!["p1".to_string()]);
+    assert_eq!(lib.full_papers(PaperFilter::default(), SortKey::Added).iter().map(|p| p.id.clone()).collect::<Vec<_>>(), vec!["p1".to_string()]);
     let t = lib.trashed_papers();
     assert_eq!(t.iter().map(|t| (t.paper.id.as_str(), t.trashed_at)).collect::<Vec<_>>(), vec![("p4", 2600)]);
     assert!(lib.restore_paper("p2".into()).is_err() && lib.restore_paper("p3".into()).is_err());
@@ -2793,7 +2793,7 @@ fn logs_with_recently_deleted_and_newer_ops_replay() {
     std::fs::write(root.join("ops/new.jsonl"), new).unwrap();
     let lib = open(&root, "mac");
     assert!(lib.log_problems().is_empty(), "{:?}", lib.log_problems());
-    assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).iter().map(|p| p.id.clone()).collect::<Vec<_>>(), vec!["p2".to_string()]);
+    assert_eq!(lib.full_papers(PaperFilter::default(), SortKey::Added).iter().map(|p| p.id.clone()).collect::<Vec<_>>(), vec!["p2".to_string()]);
     let t = lib.trashed_papers();
     assert_eq!(t.len(), 1);
     assert_eq!((t[0].paper.id.as_str(), t[0].trashed_at), ("p1", 2000));
@@ -2856,7 +2856,7 @@ fn synced_ops_with_unsafe_paper_ids_never_reach_the_filesystem() {
     }
     assert!(mac.refresh().unwrap());
     // the ops are skipped: no paper, nothing in Recently Deleted, and reported like damaged records
-    assert_eq!(mac.papers(PaperFilter::default(), SortKey::Added).len(), 1);
+    assert_eq!(mac.full_papers(PaperFilter::default(), SortKey::Added).len(), 1);
     assert!(mac.trashed_papers().is_empty());
     let problems = mac.log_problems();
     assert_eq!(problems.len(), 2 * bad.len(), "{problems:?}");
@@ -2970,13 +2970,13 @@ fn keep_away_from_ai_syncs_and_hides_the_paper_from_agents() {
     assert!(p.keep_from_ai);
     assert_eq!(phone.kept_from_ai(), vec![secret.id.clone()]);
     assert_eq!(phone.annotations(secret.id.clone()).len(), 1);
-    assert_eq!(phone.papers(PaperFilter::default(), SortKey::Added).len(), 2);
+    assert_eq!(phone.full_papers(PaperFilter::default(), SortKey::Added).len(), 2);
 
     // as an agent sees it: not there at all, the other paper's key unchanged
     let cache = root.parent().unwrap().join(format!("{}-agent", root.file_name().unwrap().to_string_lossy()));
     let agent = Library::open_for_agent(root.to_string_lossy().into(), cache.to_string_lossy().into(), "agent-x".into()).unwrap();
     assert!(agent.paper(secret.id.clone()).is_none());
-    assert_eq!(agent.papers(PaperFilter::default(), SortKey::Added).len(), 1);
+    assert_eq!(agent.full_papers(PaperFilter::default(), SortKey::Added).len(), 1);
     assert!(agent.annotations(secret.id.clone()).is_empty());
     assert!(agent.find_annotations(Default::default()).is_empty());
     assert!(agent.search("rim".into(), 10).unwrap().iter().all(|h| h.paper.id != secret.id));
@@ -3078,12 +3078,12 @@ fn date_added_from_an_export() {
     assert_eq!(r.added, 3);
     let old = lib.find_by_doi("10.1000/old".into()).unwrap();
     assert_eq!(old.added, 1_552_558_893_000);
-    let none = lib.papers(PaperFilter::default(), SortKey::Added).into_iter().find(|p| p.meta.title.starts_with("No date")).unwrap();
+    let none = lib.full_papers(PaperFilter::default(), SortKey::Added).into_iter().find(|p| p.meta.title.starts_with("No date")).unwrap();
     assert!(none.added > 1_700_000_000_000, "the import's time");
     // newest added first
-    let order: Vec<String> = lib.papers(PaperFilter::default(), SortKey::Added).into_iter().map(|p| p.meta.doi).collect();
+    let order: Vec<String> = lib.full_papers(PaperFilter::default(), SortKey::Added).into_iter().map(|p| p.meta.doi).collect();
     assert_eq!(order, vec!["".to_string(), "10.1000/new".into(), "10.1000/old".into()]);
-    keys_before = lib.papers(PaperFilter::default(), SortKey::Title).into_iter().map(|p| p.cite_key).collect();
+    keys_before = lib.full_papers(PaperFilter::default(), SortKey::Title).into_iter().map(|p| p.cite_key).collect();
     // importing again: kept; an export with a later date doesn't move it
     lib.import_entries(import::parse_bibtex(&bib.replace("2019-03-14", "2020-01-01"))).unwrap();
     assert_eq!(lib.paper(old.id.clone()).unwrap().added, 1_552_558_893_000);
@@ -3092,7 +3092,7 @@ fn date_added_from_an_export() {
     let other = open(&root, "iphone");
     assert_eq!(other.paper(none.id.clone()).unwrap().added, 1_500_000_000_000);
     assert!(lib.set_date_added("no-such-paper".into(), 1).is_err());
-    let keys_after: Vec<String> = lib.papers(PaperFilter::default(), SortKey::Title).into_iter().map(|p| p.cite_key).collect();
+    let keys_after: Vec<String> = lib.full_papers(PaperFilter::default(), SortKey::Title).into_iter().map(|p| p.cite_key).collect();
     assert_eq!(keys_before, keys_after, "citation keys go by when the paper came into Lunta");
     // merged: the earliest date added of the two
     let dup = lib.add_paper(PaperMeta { title: "Old paper on rims (copy)".into(), ..Default::default() }, None, None, None).unwrap();
@@ -3157,4 +3157,80 @@ fn search_with_and_or_not_and_brackets() {
     assert_eq!(ids("-human"), set(&[&mouse]));
     assert_eq!(ids("-human year:2020"), set(&[&mouse]));
     assert_eq!(ids("-human year:2021"), Vec::<String>::new());
+}
+
+fn with_abstract() -> PaperMeta {
+    PaperMeta { abstract_text: "Multiple sclerosis lesions change over time.".into(), ..sample() }
+}
+
+#[test]
+fn the_list_leaves_abstracts_out_and_paper_gives_them() {
+    let root = tmp().join("lib");
+    let lib = open(&root, "mac");
+    let p = lib.add_paper(with_abstract(), None, None, None).unwrap();
+    let listed = lib.papers(PaperFilter::default(), SortKey::Added);
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].meta.abstract_text.is_empty() && listed[0].meta.abstract_left_out);
+    assert_eq!(listed[0].meta.title, sample().title, "the rest of the details are there");
+    let whole = lib.paper(p.id.clone()).unwrap();
+    assert_eq!(whole.meta.abstract_text, with_abstract().abstract_text);
+    assert!(!whole.meta.abstract_left_out);
+    assert_eq!(lib.full_papers(PaperFilter::default(), SortKey::Added)[0].meta, whole.meta);
+    // and `abstracts` gives them for many papers at once
+    let a = lib.abstracts(vec![p.id.clone(), "not-a-paper".into()]);
+    assert_eq!(a.len(), 1);
+    assert_eq!(a[&p.id], with_abstract().abstract_text);
+    // search still finds a paper by words in its abstract
+    assert_eq!(lib.search("lesions change".into(), 10).unwrap().len(), 1);
+}
+
+#[test]
+fn a_list_entry_saved_back_keeps_its_abstract() {
+    let root = tmp().join("lib");
+    let mac = open(&root, "mac");
+    let p = mac.add_paper(with_abstract(), None, None, None).unwrap();
+    let listed = mac.papers(PaperFilter::default(), SortKey::Added).remove(0);
+
+    // saved back as it is, or with another detail changed: the abstract stays
+    mac.update_meta(p.id.clone(), listed.meta.clone()).unwrap();
+    let m = PaperMeta { title: "Edited from the list".into(), ..listed.meta.clone() };
+    mac.update_meta(p.id.clone(), m).unwrap();
+    let now = mac.paper(p.id.clone()).unwrap().meta;
+    assert_eq!((now.title.as_str(), now.abstract_text.as_str()), ("Edited from the list", with_abstract().abstract_text.as_str()));
+    assert!(!now.abstract_left_out, "the flag isn't stored");
+    // nor written to the logs, and another device sees the abstract
+    let logs: String = std::fs::read_dir(root.join("ops")).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap_or_default()).collect();
+    assert!(!logs.contains("abstract_left_out"));
+    assert_eq!(open(&root, "phone").paper(p.id.clone()).unwrap().meta.abstract_text, with_abstract().abstract_text);
+
+    // an abstract typed into a list entry's meta is saved
+    let typed = PaperMeta { abstract_text: "A new abstract.".into(), ..listed.meta.clone() };
+    mac.update_meta(p.id.clone(), typed).unwrap();
+    assert_eq!(mac.paper(p.id.clone()).unwrap().meta.abstract_text, "A new abstract.");
+
+    // filling in details from a list entry's meta keeps it too
+    mac.fill_in(p.id.clone(), mac.papers(PaperFilter::default(), SortKey::Added).remove(0).meta).unwrap();
+    assert_eq!(mac.paper(p.id.clone()).unwrap().meta.abstract_text, "A new abstract.");
+}
+
+#[test]
+fn an_abstract_cleared_on_purpose_is_cleared() {
+    let root = tmp().join("lib");
+    let lib = open(&root, "mac");
+    let p = lib.add_paper(with_abstract(), None, None, None).unwrap();
+    let mut m = lib.paper(p.id.clone()).unwrap().meta;
+    m.abstract_text.clear();
+    lib.update_meta(p.id.clone(), m).unwrap();
+    assert!(lib.paper(p.id.clone()).unwrap().meta.abstract_text.is_empty());
+}
+
+#[test]
+fn a_paper_added_from_a_list_entry_has_no_flag() {
+    let root = tmp().join("lib");
+    let lib = open(&root, "mac");
+    lib.add_paper(with_abstract(), None, None, None).unwrap();
+    let listed = lib.papers(PaperFilter::default(), SortKey::Added).remove(0);
+    let copy = lib.add_paper(PaperMeta { doi: String::new(), title: "A copy".into(), ..listed.meta }, None, None, None).unwrap();
+    let m = lib.paper(copy.id).unwrap().meta;
+    assert!(!m.abstract_left_out && m.abstract_text.is_empty());
 }

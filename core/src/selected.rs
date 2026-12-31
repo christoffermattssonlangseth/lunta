@@ -252,7 +252,7 @@ impl Library {
     /// The papers in the library the name is an author of, newest first.
     pub fn papers_by_author(&self, my_name: String) -> Vec<Paper> {
         let mut ps: Vec<Paper> =
-            self.papers(PaperFilter::default(), SortKey::Added).into_iter().filter(|p| author_position(&p.meta, &my_name).is_some()).collect();
+            self.full_papers(PaperFilter::default(), SortKey::Added).into_iter().filter(|p| author_position(&p.meta, &my_name).is_some()).collect();
         ps.sort_by(|a, b| b.meta.date.cmp(&a.meta.date).then(b.added.cmp(&a.added)));
         ps
     }

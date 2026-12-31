@@ -316,7 +316,7 @@ impl Library {
     /// What to give the model for a question about the library: the papers a search for it finds.
     pub fn ask_library_prompt(&self, question: String, history: Vec<ChatTurn>) -> AskPrompt {
         // the papers kept away from AI aren't given to the model, nor counted for it
-        let papers: Vec<_> = self.papers(crate::model::PaperFilter::default(), crate::model::SortKey::Added).into_iter().filter(|p| !p.keep_from_ai).collect();
+        let papers: Vec<_> = self.full_papers(crate::model::PaperFilter::default(), crate::model::SortKey::Added).into_iter().filter(|p| !p.keep_from_ai).collect();
         let facts = LibraryFacts {
             all: papers.len(),
             unread: papers.iter().filter(|p| !p.read).count(),

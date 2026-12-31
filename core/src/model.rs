@@ -36,11 +36,31 @@ pub struct PaperMeta {
     /// empty for papers.
     #[uniffi(default = "")]
     pub accessed: String,
+    /// The abstract was left out of this copy (`abstract_text` is empty because of that, not
+    /// because the paper has none): set on every paper `Library::papers` lists, which leaves
+    /// abstracts out to keep the list small, and never stored. A meta saved back with it set
+    /// and `abstract_text` still empty keeps the abstract the library has (`Library::update_meta`
+    /// and every other write: `Inner::write_as`); one with an abstract typed in gets that. Only a
+    /// meta from `Library::paper` (flag unset) can clear an abstract on purpose.
+    #[uniffi(default = false)]
+    #[serde(skip_serializing_if = "is_false")]
+    pub abstract_left_out: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 impl PaperMeta {
     pub fn year(&self) -> String {
         self.date.chars().take(4).collect()
+    }
+
+    /// This meta as a list entry carries it: the abstract left out (`abstract_left_out`).
+    pub fn without_abstract(mut self) -> Self {
+        self.abstract_text = String::new();
+        self.abstract_left_out = true;
+        self
     }
 }
 

@@ -300,30 +300,16 @@ impl Library {
 
     // ---- papers ----
 
+    /// The papers in a list, without their abstracts: each entry's `meta.abstract_text` is
+    /// empty and `meta.abstract_left_out` set (abstracts are most of a large library's list, so
+    /// leaving them out keeps it small to send to the apps). `paper` gives a paper whole, with
+    /// its abstract: use it to show, export, send to AI or edit one. A list entry's meta saved
+    /// back as it is keeps the abstract (`PaperMeta::abstract_left_out`).
     pub fn papers(&self, filter: PaperFilter, sort: SortKey) -> Vec<Paper> {
-        let g = self.inner.lock().unwrap();
-        let mut v: Vec<Paper> = g
-            .state
-            .papers
-            .keys()
-            .map(|id| paper_of(&g, id))
-            .filter(|p| {
-                filter.collection.as_ref().map_or(true, |c| p.collections.contains(c))
-                    && filter.tag.as_ref().map_or(true, |t| p.tags.contains(t))
-                    && (!filter.starred_only || p.starred)
-                    && (!filter.must_read_only || p.must_read)
-                    && (!filter.unread_only || !p.read)
-            })
-            .collect();
-        match sort {
-            SortKey::Added => v.sort_by(|a, b| b.added.cmp(&a.added)),
-            SortKey::Year => v.sort_by(|a, b| b.meta.date.cmp(&a.meta.date)),
-            SortKey::Title => v.sort_by_key(|p| p.meta.title.to_lowercase()),
-            SortKey::FirstAuthor => v.sort_by_key(|p| {
-                p.meta.authors.first().map(|a| export::split_name(a).0.to_lowercase()).unwrap_or_default()
-            }),
-        }
-        v
+        self.full_papers(filter, sort)
+            .into_iter()
+            .map(|p| Paper { meta: p.meta.without_abstract(), ..p })
+            .collect()
     }
 
     /// A paper by its id; also a software version kept with a paper, by its own id
@@ -1018,6 +1004,19 @@ impl Library {
         v
     }
 
+    /// The abstracts of these papers (id → abstract; papers without one, or not in the library,
+    /// left out), in one call: the list (`papers`) leaves abstracts out, and an app wanting a
+    /// few hundred of them (a widget's blurbs, ranking by similarity) needn't ask paper by paper.
+    pub fn abstracts(&self, ids: Vec<String>) -> std::collections::HashMap<String, String> {
+        let g = self.inner.lock().unwrap();
+        ids.into_iter()
+            .filter_map(|id| {
+                let a = &g.state.papers.get(&id)?.meta.abstract_text;
+                (!a.is_empty()).then(|| (id, a.clone()))
+            })
+            .collect()
+    }
+
     /// The whole-paper summaries in the library: paper id → the newest summary's text, for the
     /// papers that have one. One call, so an app can show them for many papers at once (the
     /// iPhone's Home Screen widget) without asking paper by paper.
@@ -1211,6 +1210,37 @@ impl Library {
     /// after missed a collection's papers when the rest of the library had more, better matches.
     pub fn search_among(&self, query: String, limit: u32, ids: Vec<String>) -> Result<Vec<SearchHit>> {
         self.search_impl(query, limit, Some(ids.into_iter().collect()))
+    }
+}
+
+impl Library {
+    /// `papers` with every paper whole, abstracts included: for the core and the Rust
+    /// programs built on it (the MCP server, the desktop app's commands), which use the
+    /// abstracts in exports, searches and prompts. Not for the apps across the FFI.
+    pub fn full_papers(&self, filter: PaperFilter, sort: SortKey) -> Vec<Paper> {
+        let g = self.inner.lock().unwrap();
+        let mut v: Vec<Paper> = g
+            .state
+            .papers
+            .keys()
+            .map(|id| paper_of(&g, id))
+            .filter(|p| {
+                filter.collection.as_ref().map_or(true, |c| p.collections.contains(c))
+                    && filter.tag.as_ref().map_or(true, |t| p.tags.contains(t))
+                    && (!filter.starred_only || p.starred)
+                    && (!filter.must_read_only || p.must_read)
+                    && (!filter.unread_only || !p.read)
+            })
+            .collect();
+        match sort {
+            SortKey::Added => v.sort_by(|a, b| b.added.cmp(&a.added)),
+            SortKey::Year => v.sort_by(|a, b| b.meta.date.cmp(&a.meta.date)),
+            SortKey::Title => v.sort_by_key(|p| p.meta.title.to_lowercase()),
+            SortKey::FirstAuthor => v.sort_by_key(|p| {
+                p.meta.authors.first().map(|a| export::split_name(a).0.to_lowercase()).unwrap_or_default()
+            }),
+        }
+        v
     }
 }
 
@@ -1840,6 +1870,7 @@ impl Inner {
     /// `write`, the op written as `device`'s (an agent's, for a proposal the user approved:
     /// `Store::append_as`); None: this device's.
     fn write_as(&mut self, kind: OpKind, device: Option<&str>) -> Result<()> {
+        let kind = self.with_abstract_kept(kind);
         let guard = matches!(kind, OpKind::SetMeta { .. } | OpKind::DeletePaper { .. } | OpKind::SetCiteKey { .. } | OpKind::SetTrashed { .. });
         let before: Vec<(String, String)> = if guard {
             let st = &self.state;
@@ -1866,6 +1897,32 @@ impl Inner {
             apply_local(self, &op);
         }
         Ok(())
+    }
+
+    /// A meta written with its abstract left out (`PaperMeta::abstract_left_out`: from a
+    /// `Library::papers` list entry) and no abstract typed in keeps the abstract the paper has,
+    /// so saving a list entry's details back never clears it on every device. The flag is
+    /// never written to the logs.
+    fn with_abstract_kept(&self, kind: OpKind) -> OpKind {
+        let keep = |paper: &str, mut meta: PaperMeta| {
+            if meta.abstract_left_out {
+                if meta.abstract_text.is_empty() {
+                    if let Some(p) = self.state.papers.get(paper) {
+                        meta.abstract_text = p.meta.abstract_text.clone();
+                    }
+                }
+                meta.abstract_left_out = false;
+            }
+            meta
+        };
+        match kind {
+            OpKind::SetMeta { paper, meta } => OpKind::SetMeta { meta: keep(&paper, meta), paper },
+            OpKind::AddPaper { paper, meta } => OpKind::AddPaper { meta: keep(&paper, meta), paper },
+            OpKind::AddProtectedPaper { paper, meta, keep_from_ai, no_lookups } => {
+                OpKind::AddProtectedPaper { meta: keep(&paper, meta), paper, keep_from_ai, no_lookups }
+            }
+            k => k,
+        }
     }
 
     /// Removes a paper's folder (after its `DeletePaper`), and its files from the cloud-only set.

@@ -187,5 +187,5 @@ fn software_versions_in_csl_styles_and_the_add_ins_search() {
     assert_eq!(by_doi, [sw.clone()]);
     assert!(lib.search_citable("  ".into(), 10).is_empty());
     // the library's own lists don't show software versions as papers
-    assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).len(), 1);
+    assert_eq!(lib.full_papers(PaperFilter::default(), SortKey::Added).len(), 1);
 }

@@ -306,7 +306,7 @@ fn dismissed_file(cache: &std::path::Path) -> PathBuf {
 
 impl Library {
     fn all_papers(&self) -> Vec<Paper> {
-        self.papers(PaperFilter::default(), SortKey::Added)
+        self.full_papers(PaperFilter::default(), SortKey::Added)
     }
 
     /// The papers whose details look wrong (`detail_problems`), newest first: (id, problems).
@@ -980,7 +980,7 @@ impl Library {
         }
         let ours: BTreeSet<(&String, &String)> = change.members.iter().map(|m| (&m.collection, &m.paper_id)).collect();
         for f in &change.created_folders {
-            let others = self.papers(PaperFilter { collection: Some(f.clone()), ..Default::default() }, SortKey::Added).into_iter().any(|p| !ours.contains(&(f, &p.id)));
+            let others = self.full_papers(PaperFilter { collection: Some(f.clone()), ..Default::default() }, SortKey::Added).into_iter().any(|p| !ours.contains(&(f, &p.id)));
             if !others {
                 ops.push(OpKind::CollectionDelete { id: f.clone() });
             }

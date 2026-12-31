@@ -664,6 +664,7 @@ fn meta_from(kind: &str, f: &HashMap<String, String>, creators: &[(String, Strin
         work_type: work_type(kind).to_string(),
         series: get(&["series", "seriesTitle"]),
         accessed: if accessed.len() == 10 && accessed.as_bytes()[4] == b'-' { accessed } else { String::new() },
+        abstract_left_out: false,
     }
 }
 
@@ -1629,7 +1630,7 @@ mod tests {
     }
 
     fn by_title(lib: &Library, start: &str) -> Paper {
-        lib.papers(PaperFilter::default(), SortKey::Added).into_iter().find(|p| p.meta.title.starts_with(start)).unwrap()
+        lib.full_papers(PaperFilter::default(), SortKey::Added).into_iter().find(|p| p.meta.title.starts_with(start)).unwrap()
     }
 
     #[test]
@@ -1683,7 +1684,7 @@ mod tests {
         assert_eq!((r.notes, r.highlights, r.page_notes, r.annotations_skipped), (1, 2, 1, 1));
         assert_eq!((r.files_attached, r.files_missing), (1, 1));
         assert!(r.problems.is_empty(), "{:?}", r.problems);
-        assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).len(), 3);
+        assert_eq!(lib.full_papers(PaperFilter::default(), SortKey::Added).len(), 3);
 
         // the duplicate: the paper Lunta had, with its tag
         let dup = lib.paper(had.id.clone()).unwrap();
@@ -1713,7 +1714,7 @@ mod tests {
         let r2 = lib.import_zotero(zdir.to_string_lossy().into(), opts(), None).unwrap();
         assert_eq!((r2.added, r2.matched), (0, 3), "{r2:?}");
         assert_eq!((r2.collections, r2.notes, r2.highlights, r2.page_notes, r2.files_attached), (0, 0, 0, 0, 0));
-        assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).len(), 3);
+        assert_eq!(lib.full_papers(PaperFilter::default(), SortKey::Added).len(), 3);
         assert_eq!(lib.annotations(a.id.clone()).len(), 4);
         assert_eq!(lib.collections().len(), 2);
 
@@ -1736,7 +1737,7 @@ mod tests {
         fs::write(t.path().join("lib").join(format!(".{MAP_FILE}.icloud")), b"").unwrap();
         assert!(lib.import_zotero(zdir.to_string_lossy().into(), opts(), None).is_err());
         assert!(!map.exists());
-        assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).len(), 2);
+        assert_eq!(lib.full_papers(PaperFilter::default(), SortKey::Added).len(), 2);
     }
 
     #[test]

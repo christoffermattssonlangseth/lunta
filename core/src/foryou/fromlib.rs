@@ -211,7 +211,7 @@ pub fn run(lib: &Library, files: &Files, finder: &dyn Finder, now: i64) -> Resul
     };
 
     // your papers with a DOI, the latest added first
-    let every = lib.papers(PaperFilter::default(), SortKey::Added);
+    let every = lib.full_papers(PaperFilter::default(), SortKey::Added);
     let mut by_doi: HashMap<String, (String, String)> = HashMap::new();
     let mut dois: Vec<String> = vec![];
     // (never one added without online lookups: its DOI would be asked about)

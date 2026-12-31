@@ -1024,12 +1024,12 @@ impl Library {
             add(i.clone());
         }
         if let Some(c) = collection {
-            for p in self.papers(PaperFilter { collection: Some(c), ..Default::default() }, SortKey::Added) {
+            for p in self.full_papers(PaperFilter { collection: Some(c), ..Default::default() }, SortKey::Added) {
                 add(p.id);
             }
         }
         if let Some(t) = tag {
-            for p in self.papers(PaperFilter { tag: Some(t), ..Default::default() }, SortKey::Added) {
+            for p in self.full_papers(PaperFilter { tag: Some(t), ..Default::default() }, SortKey::Added) {
                 add(p.id);
             }
         }

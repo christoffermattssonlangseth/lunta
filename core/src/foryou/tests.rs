@@ -909,7 +909,7 @@ fn library_papers_are_not_offered() {
     let spatial = works(OA_SPATIAL);
     lib.add_paper(PaperMeta { title: spatial[0].meta.title.clone(), ..Default::default() }, None, None, None).unwrap();
     lib.add_paper(PaperMeta { title: "Other".into(), doi: spatial[3].meta.doi.to_uppercase(), ..Default::default() }, None, None, None).unwrap();
-    assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).len(), 2);
+    assert_eq!(lib.full_papers(PaperFilter::default(), SortKey::Added).len(), 2);
     files
         .change(|s| {
             s.interests = "spatial transcriptomics segmentation".into();

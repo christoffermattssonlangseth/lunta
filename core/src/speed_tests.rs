@@ -261,9 +261,16 @@ fn speed_10k() {
         assert!(v.len() > 1000);
     });
     println!("list all papers (sorted by title):      {list_title_ms:8.1} ms");
-    // what the apps get over the FFI per listing, and how much of it is abstracts
-    let v = lib.papers(PaperFilter::default(), SortKey::Added);
-    let abstracts: usize = v.iter().map(|p| p.meta.abstract_text.len()).sum();
-    let all: usize = v.iter().map(|p| serde_json::to_string(&p.meta).unwrap().len() + p.tags.iter().chain(&p.collections).map(|s| s.len()).sum::<usize>()).sum();
-    println!("list records: ~{:.1} MB of text, {:.0}% of it abstracts", all as f64 / 1e6, 100.0 * abstracts as f64 / all as f64);
+    // what the apps get over the FFI per listing: before (abstracts in it, as `full_papers`
+    // gives) and now (`papers` leaves them out)
+    let size = |v: &[Paper]| -> (usize, usize) {
+        let abstracts = v.iter().map(|p| p.meta.abstract_text.len()).sum();
+        let all = v.iter().map(|p| serde_json::to_string(&p.meta).unwrap().len() + p.tags.iter().chain(&p.collections).map(|s| s.len()).sum::<usize>()).sum();
+        (all, abstracts)
+    };
+    let (before, abstracts) = size(&lib.full_papers(PaperFilter::default(), SortKey::Added));
+    let (after, left) = size(&lib.papers(PaperFilter::default(), SortKey::Added));
+    println!("list records with abstracts:  ~{:.1} MB of text, {:.0}% of it abstracts", before as f64 / 1e6, 100.0 * abstracts as f64 / before as f64);
+    println!("list records as sent now:     ~{:.1} MB of text ({:.0}% smaller)", after as f64 / 1e6, 100.0 * (1.0 - after as f64 / before as f64));
+    assert_eq!(left, 0, "the list leaves abstracts out");
 }
