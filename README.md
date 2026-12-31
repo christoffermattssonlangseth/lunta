@@ -65,6 +65,9 @@ which setup fits your devices, and how to move your library from Zotero, Mendele
   it as a web page you can cite: its title, authors, date and site read from the page, the address and the
   day you read it, and a clean reading view of the text (code blocks, quotes, images and tables kept;
   menus, comments and share buttons left out). A page that turns out to have a DOI is added as that paper.
+- **Citation Map** — Follow a paper’s references and see which papers cite it. Select a paper to read its
+  abstract before adding it to your library. Switch from **Network** to **Timeline** to see how the work
+  developed over the years. Lunta remembers your view on each device.
 - **New for You:** every morning, new papers picked for your research, with a short summary. Add your ORCID
   iD and it also learns from your own papers and shows new papers citing them.
 - **Listen and ask:** papers read aloud in a natural voice (Kokoro, on every platform: the paragraph being read

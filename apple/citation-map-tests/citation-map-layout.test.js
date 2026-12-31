@@ -26,6 +26,7 @@ test('citation map: layout and what is shown', { skip: !swiftc && 'no Swift comp
   // the positions printed are the same from another run
   const second = spawnSync(bin, [], { encoding: 'utf8' });
   const positions = (s) => s.split('\n').filter((l) => l.startsWith('pos '));
-  assert.ok(positions(first.stdout).length > 40);
+  assert.ok(positions(first.stdout).filter((l) => l.startsWith('pos timeline ')).length > 40);
+  assert.ok(positions(first.stdout).filter((l) => !l.startsWith('pos timeline ')).length > 40);
   assert.deepEqual(positions(second.stdout), positions(first.stdout));
 });

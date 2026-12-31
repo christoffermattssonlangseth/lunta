@@ -1,9 +1,8 @@
 // Citation Map… (issue #3): a paper's references and the works citing it drawn as a map, grown by
-// exploring papers on it (core: citation_map, citation_map_explore in citation_map.rs). The seed is
-// in the middle; an arrow goes from the citing paper to the cited one; papers in the library are
-// filled, the rest outlined. Similar papers (not citations) are shown only when asked for. OpenAlex
-// is asked when the map opens and when a paper is explored, as by Citations & Similar Papers;
-// nothing is saved or synced. The layout is in CitationMapLayout.swift. A Map / List switch lists
+// exploring papers on it (core: citation_map, citation_map_explore in citation_map.rs). In Network the seed is
+// in the middle. An arrow goes from the citing paper to the cited one; papers in the library are
+// filled, the rest outlined. Similar papers (not citations) are shown only when asked for. A missing
+// abstract is looked up only on selection. The layout is in CitationMapLayout.swift. List shows
 // the same connections as text: every action on the map can be done from the list too.
 //
 // This file is what the Mac and the iPhone/iPad share: the map's state and the calls to OpenAlex
@@ -26,6 +25,7 @@ func canMap(_ p: Paper) -> Bool { canConnect(p) && !p.noLookups }
 struct CitationMapDrawn {
     var nodes: [Int] = []
     var points: [CGPoint] = []
+    var ticks: [MapLayout.Tick] = []
     var radii: [CGFloat] = []
     /// (from, to, similar) as positions in `nodes`.
     var edges: [(Int, Int, Bool)] = []
@@ -35,7 +35,7 @@ struct CitationMapDrawn {
 }
 
 enum CitationMapMode: String, CaseIterable, Identifiable {
-    case map = "Map", list = "List"
+    case network = "Network", timeline = "Timeline", list = "List"
     var id: String { rawValue }
 }
 
@@ -52,7 +52,15 @@ final class CitationMapState: ObservableObject {
     @Published var looking = false
     @Published var failed: String?
     @Published var showSimilar = false
-    @Published var mode: CitationMapMode = .map
+    @Published var mode: CitationMapMode = UserDefaults.standard.bool(forKey: "citationMap.timeline") ? .timeline : .network {
+        didSet {
+            if mode != .list {
+                UserDefaults.standard.set(mode == .timeline, forKey: "citationMap.timeline")
+                fitted = false
+            }
+        }
+    }
+    private var lookingForAbstract = Set<String>()
     @Published var selected: String?
     @Published var hovered: String?
     @Published var exploring: String?
@@ -64,6 +72,7 @@ final class CitationMapState: ObservableObject {
     @Published var laidOut = false
     var canvasSize: CGSize = .zero
     var fitted = false
+    var adjusted = false
 
     init(paperID: String) { self.paperID = paperID }
 
@@ -73,6 +82,17 @@ final class CitationMapState: ObservableObject {
     func node(_ key: String?) -> MapNode? {
         guard let key else { return nil }
         return map?.nodes.first { $0.key == key }
+    }
+
+    /// The request belongs to the paper, not the panel (selection can change while it runs).
+    func loadAbstract(_ n: MapNode) async {
+        guard !n.abstractChecked, let lib = library?.lib, lookingForAbstract.insert(n.key).inserted else { return }
+        defer { lookingForAbstract.remove(n.key) }
+        let text = await Task.detached { (try? lib.mapAbstract(meta: n.hit.meta)) ?? "" }.value
+        guard var m = map, let i = m.nodes.firstIndex(where: { $0.key == n.key }), !m.nodes[i].abstractChecked else { return }
+        m.nodes[i].hit.meta.abstractText = text
+        m.nodes[i].abstractChecked = true
+        map = m
     }
 
     // MARK: Words
@@ -157,7 +177,11 @@ final class CitationMapState: ObservableObject {
         CGPoint(x: size.width / 2 + offset.width + p.x * scale, y: size.height / 2 + offset.height + p.y * scale)
     }
 
-    func screenRadius(_ r: CGFloat) -> CGFloat { max(3, r * scale) }
+    func screenRadius(_ r: CGFloat) -> CGFloat {
+        // At Fit even the minimum dot must fit between neighbouring timeline rows.
+        let minimum = drawn.ticks.isEmpty ? 3 : min(3, 32 * scale)
+        return max(minimum, r * scale)
+    }
 
     /// The key of the paper at a point of the map (within `slop` of its circle).
     func node(at loc: CGPoint, size: CGSize, slop: CGFloat = 5) -> String? {
@@ -173,7 +197,8 @@ final class CitationMapState: ObservableObject {
     }
 
     func setScale(_ s: CGFloat, around loc: CGPoint?, size: CGSize) {
-        let new = min(4, max(0.15, s))
+        adjusted = true
+        let new = min(4, max(min(scale, 0.15), s))
         let at = loc ?? CGPoint(x: size.width / 2, y: size.height / 2)
         // keep the point under `at` where it is
         let wx = (at.x - size.width / 2 - offset.width) / scale, wy = (at.y - size.height / 2 - offset.height) / scale
@@ -185,12 +210,16 @@ final class CitationMapState: ObservableObject {
 
     /// Shows the whole map.
     func fit() {
-        guard canvasSize.width > 0, drawn.nodes.count > 0 else { return }
+        guard canvasSize.width > 0, canvasSize.height > 0, drawn.nodes.count > 0 else { return }
         let b = drawn.bounds
-        let s = min(1.4, max(0.15, min(canvasSize.width / max(b.width, 1), canvasSize.height / max(b.height, 1)) * 0.95))
+        let timeline = !drawn.ticks.isEmpty
+        let width = max(1, canvasSize.width - (timeline ? 60 : 0))
+        let height = max(1, canvasSize.height - (timeline ? 40 : 0))
+        let s = min(1.4, max(timeline ? 0.0001 : 0.15, min(width / max(b.width, 1), height / max(b.height, 1)) * 0.95))
         scale = s
         offset = CGSize(width: -b.midX * s, height: -b.midY * s)
         fitted = true
+        adjusted = false
     }
 
     // MARK: Asking OpenAlex
@@ -224,8 +253,13 @@ final class CitationMapState: ObservableObject {
                 var new = try await Task.detached { try lib.citationMapExplore(map: m, key: key, refresh: false) }.value
                 // papers added to the library while it was asked stay marked
                 if let now = map {
-                    for i in new.nodes.indices where new.nodes[i].hit.inLibrary == nil {
-                        if let id = now.nodes.first(where: { $0.key == new.nodes[i].key })?.hit.inLibrary { new.nodes[i].hit.inLibrary = id }
+                    for i in new.nodes.indices {
+                        guard let old = now.nodes.first(where: { $0.key == new.nodes[i].key }) else { continue }
+                        if new.nodes[i].hit.inLibrary == nil { new.nodes[i].hit.inLibrary = old.hit.inLibrary }
+                        if old.abstractChecked && !new.nodes[i].abstractChecked {
+                            new.nodes[i].hit.meta.abstractText = old.hit.meta.abstractText
+                            new.nodes[i].abstractChecked = true
+                        }
                     }
                 }
                 map = new
@@ -256,15 +290,22 @@ final class CitationMapState: ObservableObject {
     /// Lays out the papers shown (off the main thread: up to 300 papers).
     func relayout() async {
         guard let map else { drawn = CitationMapDrawn(); return }
+        if !showSimilar, node(selected)?.onlySimilar == true { selected = nil }
+        guard mode != .list else { return }
         let all = map.nodes.map {
             MapLayoutNode(key: $0.key, seed: $0.seed, explored: $0.explored, year: MapLayout.year($0.hit.meta.date),
                           citedBy: $0.hit.citedBy, onlySimilar: $0.onlySimilar)
         }
         let links = map.edges.map { MapLayoutEdge(from: $0.from, to: $0.to, similar: $0.link == .similar) }
         let (nodes, edges) = MapLayout.visible(all, links, showSimilar: showSimilar)
-        let points = await Task.detached(priority: .userInitiated) { MapLayout.layout(nodes, edges) }.value
+        let timeline = mode == .timeline
+        let (points, ticks) = await Task.detached(priority: .userInitiated) {
+            if timeline { return MapLayout.timeline(nodes) }
+            return (points: MapLayout.layout(nodes, edges), ticks: [MapLayout.Tick]())
+        }.value
         guard !Task.isCancelled else { return }
         var d = CitationMapDrawn()
+        d.ticks = ticks
         var where_: [String: Int] = [:]
         for (i, n) in map.nodes.enumerated() where where_[n.key] == nil { where_[n.key] = i }
         for (i, v) in nodes.enumerated() {
@@ -279,10 +320,11 @@ final class CitationMapState: ObservableObject {
         }
         let box = MapLayout.bounds(points, nodes)
         d.bounds = CGRect(x: box.min.x, y: box.min.y, width: box.max.x - box.min.x, height: box.max.y - box.min.y)
+        let changedLayout = drawn.ticks.isEmpty != d.ticks.isEmpty
         drawn = d
         laidOut = true
         if let k = selected, d.at[k] == nil { selected = nil }   // hidden with the similar papers
-        if !fitted { fit() }
+        if timeline || changedLayout || !fitted { fit() }
     }
 }
 
@@ -334,7 +376,10 @@ struct CitationMapContent: View {
                     .padding(30)
                 }
             } else {
-                CitationMapCanvas(state: state, map: map, open: open)
+                VStack(spacing: 0) {
+                    CitationMapCanvas(state: state, map: map, open: open)
+                    if state.mode == .timeline { CitationYearAxis(state: state) }
+                }
             }
         } else {
             centered {
@@ -365,7 +410,7 @@ struct CitationMapFooter: View {
                     WrapLayout(spacing: 12) { legendItems }
                     #endif
                     Spacer(minLength: 0)
-                    if state.mode == .map {
+                    if state.mode != .list {
                         HStack(spacing: 16) {
                             Button { state.zoom(by: 1 / 1.25, at: nil) } label: { Image(systemName: "minus.magnifyingglass") }
                                 .buttonStyle(.borderless).help("Zoom out (−)").accessibilityLabel("Zoom Out")
@@ -423,6 +468,33 @@ struct CitationMapFooter: View {
 
 // MARK: - The drawing
 
+/// Only x follows the pan and zoom. At a small scale keep tick marks but omit crowded words.
+private struct CitationYearAxis: View {
+    @ObservedObject var state: CitationMapState
+
+    var body: some View {
+        Canvas { ctx, size in
+            var line = Path()
+            line.move(to: .zero)
+            line.addLine(to: CGPoint(x: size.width, y: 0))
+            var next = size.width + 50
+            for tick in state.drawn.ticks.reversed() {
+                let x = size.width / 2 + state.offset.width + CGFloat(tick.x) * state.scale
+                guard x >= 0, x <= size.width else { continue }
+                line.move(to: CGPoint(x: x, y: 0))
+                line.addLine(to: CGPoint(x: x, y: 5))
+                if next - x >= 48 {
+                    ctx.draw(Text(tick.label).font(.caption).foregroundColor(.secondary), at: CGPoint(x: x, y: 7), anchor: .top)
+                    next = x
+                }
+            }
+            ctx.stroke(line, with: .color(.secondary), lineWidth: 1)
+        }
+        .frame(height: 28)
+        .clipped()
+    }
+}
+
 struct CitationMapCanvas: View {
     @ObservedObject var state: CitationMapState
     let map: CitationMap
@@ -442,7 +514,10 @@ struct CitationMapCanvas: View {
                 .accessibilityLabel("Citation map of “\(state.paper?.meta.title ?? "this paper")”")
                 .accessibilityChildren { accessibleNodes(size: size) }
                 .onAppear { state.canvasSize = size; if !state.fitted { state.fit() } }
-                .onChange(of: size) { _, s in state.canvasSize = s }
+                .onChange(of: size) { _, s in
+                    state.canvasSize = s
+                    if !state.adjusted { state.fit() }
+                }
         }
         .clipped()
     }
@@ -455,6 +530,7 @@ struct CitationMapCanvas: View {
             .gesture(
                 DragGesture(minimumDistance: 3)
                     .onChanged { v in
+                        state.adjusted = true
                         if dragStart == nil { dragStart = state.offset }
                         if let s = dragStart { state.offset = CGSize(width: s.width + v.translation.width, height: s.height + v.translation.height) }
                     }
@@ -529,7 +605,7 @@ struct CitationMapCanvas: View {
             }
         }
         // the papers
-        let labels = state.scale >= 0.55
+        let labels = state.scale >= (d.ticks.isEmpty ? 0.55 : 1.1)
         for (i, ni) in d.nodes.enumerated() where ni < map.nodes.count {
             let n = map.nodes[ni]
             let c = state.toScreen(d.points[i], size)
@@ -621,6 +697,7 @@ struct CitationMapCanvas: View {
             let dy = e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 0.01 : 0.1)
             state.setScale(state.scale * exp(dy), around: loc, size: size)
         } else {
+            state.adjusted = true
             state.offset = CGSize(width: state.offset.width + e.scrollingDeltaX, height: state.offset.height + e.scrollingDeltaY)
         }
     }
@@ -754,6 +831,7 @@ struct CitationMapDetails: View {
                     .padding(16)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .id(n.key)
             .accessibilityIdentifier("citationMap.details")
         } else {
             VStack(spacing: 8) {
@@ -807,6 +885,18 @@ struct CitationMapPaperDetails: View {
             if let e = state.exploreFailed[n.key] {
                 Label(e, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            Divider()
+            if !n.abstractChecked {
+                Text("Looking for the abstract…").foregroundStyle(.secondary)
+                    .task(id: n.key) { await state.loadAbstract(n) }
+            } else if !n.hit.meta.abstractText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(verbatim: n.hit.meta.abstractText).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("No abstract available").foregroundStyle(.secondary)
+                if let page = LibraryAccess.target(doi: n.hit.meta.doi, url: n.hit.meta.url), let url = URL(string: page) {
+                    Link("Open Paper Page", destination: url)
+                }
             }
         }
     }

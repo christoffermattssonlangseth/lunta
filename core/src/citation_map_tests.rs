@@ -78,7 +78,8 @@ fn a_map_points_from_the_citing_paper_to_the_cited_one_and_keeps_similar_apart()
     let w = World { t: "m1", ids: vec!["S", "A", "B", "C", "D"], cites: vec![("S", "A"), ("S", "B"), ("C", "S")], similar: vec![("S", "D")], calls: AtomicUsize::new(0) };
     let lib = open();
     let s = lib.add_paper(meta("m1", "S"), None, None, None).unwrap();
-    let have_b = lib.add_paper(meta("m1", "B"), None, None, None).unwrap();
+    let saved = PaperMeta { abstract_text: "Saved abstract".into(), ..meta("m1", "B") };
+    let have_b = lib.add_paper(saved, None, None, None).unwrap();
     let get = |u: &str| w.get(u);
     let m = lib.citation_map_with(&get, &s.id, true, 1_000).unwrap();
 
@@ -97,6 +98,9 @@ fn a_map_points_from_the_citing_paper_to_the_cited_one_and_keeps_similar_apart()
     // the library's paper is marked; the similar one is shown only on asking
     let b = m.nodes.iter().find(|n| n.hit.meta.title == "Paper B").unwrap();
     assert_eq!(b.key, format!("lib:{}", have_b.id));
+    assert!(b.abstract_checked);
+    assert_eq!(b.hit.meta.abstract_text, "Saved abstract");
+    assert!(!seed.abstract_checked);
     let d = m.nodes.iter().find(|n| n.hit.meta.title == "Paper D").unwrap();
     assert!(d.only_similar && d.explorable && !d.explored);
     assert!(m.notes.is_empty() && m.problems.is_empty());
@@ -162,7 +166,7 @@ fn a_paper_kept_from_lookups_is_on_the_map_but_cant_be_explored_and_asks_nothing
     let get = |u: &str| w.get(u);
     let m = lib.citation_map_with(&get, &s.id, true, 1_000).unwrap();
     let node = m.nodes.iter().find(|n| n.key == format!("lib:{}", k.id)).unwrap().clone();
-    assert!(!node.explorable);
+    assert!(!node.explorable && node.abstract_checked);
     let before = w.calls.load(Ordering::SeqCst);
     assert!(lib.citation_map_explore_with(&get, m, &node.key, true, 1_000).is_err());
     assert_eq!(w.calls.load(Ordering::SeqCst), before);
@@ -214,4 +218,82 @@ fn exploring_a_paper_openalex_lacks_says_so() {
     let a = m.nodes.iter().find(|n| n.hit.meta.title == "Paper A").unwrap().key.clone();
     assert!(lib.citation_map_explore_with(&get, m.clone(), &a, true, 2_000).is_err());
     assert!(!m.nodes.iter().find(|n| n.key == a).unwrap().explored);
+}
+
+#[test]
+fn abstracts_stop_at_the_first_answer_and_remember_misses_too() {
+    let sources = ["api.openalex.org", "www.ebi.ac.uk", "api.crossref.org", "api.semanticscholar.org"];
+    let answers = [
+        json!({"abstract_inverted_index": {"answer": [1], "An": [0]}}),
+        json!({"resultList": {"result": [{"abstractText": "<p>An answer</p>"}]}}),
+        json!({"message": {"abstract": "<jats:title>Abstract</jats:title><jats:p>An <jats:italic>answer</jats:italic></jats:p>"}}),
+        json!({"abstract": "An answer"}),
+    ];
+    let lib = open();
+    for winner in 0..=sources.len() {
+        let calls = AtomicUsize::new(0);
+        let m = meta("abstract", &winner.to_string());
+        let get = |url: &str| {
+            let i = calls.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(url.split('/').nth(2), Some(sources[i]));
+            assert!(url.replace("%2F", "/").contains(&m.doi));
+            assert!(!url.contains("mailto") && !url.contains('@'));
+            if i == winner { return Ok(answers[i].clone()); }
+            if i == 0 { return Err(CoreError::Network("timeout".into())); }
+            Ok(json!({}))
+        };
+        let expected = if winner < sources.len() { "An answer" } else { "" };
+        assert_eq!(lib.map_abstract_with(&get, &m), expected);
+        assert_eq!(lib.map_abstract_with(&get, &m), expected);
+        assert_eq!(calls.load(Ordering::SeqCst), (winner + 1).min(sources.len()));
+    }
+}
+
+#[test]
+fn a_pmid_alone_skips_doi_sources() {
+    let m = PaperMeta { pmid: "12345".into(), ..Default::default() };
+    let calls = AtomicUsize::new(0);
+    let get = |url: &str| {
+        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            assert!(url.contains("europepmc") && url.contains("EXT_ID:12345%20AND%20SRC:MED"));
+            Ok(json!({"resultList": {"result": [{"abstractText": "<p> </p>"}]}}))
+        } else {
+            assert!(url.contains("api.semanticscholar.org/graph/v1/paper/PMID:12345?fields=abstract"));
+            Ok(json!({"abstract": "A &amp; B"}))
+        }
+    };
+    assert_eq!(open().map_abstract_with(&get, &m), "A & B");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn saved_and_protected_papers_and_existing_abstracts_need_no_request() {
+    let lib = open();
+    let never = |_: &str| -> Result<Value> { panic!("should not look up an abstract") };
+    let mut m = meta("local", "A");
+    m.abstract_text = "From the map".into();
+    assert_eq!(lib.map_abstract_with(&never, &m), "From the map");
+    let mut saved = m.clone();
+    saved.abstract_text = "From the library".into();
+    lib.add_paper(saved, None, None, None).unwrap();
+    assert_eq!(lib.map_abstract_with(&never, &m), "From the library");
+    let kept = meta("local", "B");
+    lib.add_protected_paper(kept.clone(), None, None, None, true, true).unwrap();
+    assert_eq!(lib.map_abstract_with(&never, &kept), "");
+    assert_eq!(lib.map_abstract_with(&never, &PaperMeta::default()), "");
+}
+
+#[test]
+fn reopening_a_map_reuses_the_answer_without_saving_it_to_the_paper() {
+    let w = World { t: "m10", ids: vec!["S", "A"], cites: vec![("S", "A")], similar: vec![], calls: AtomicUsize::new(0) };
+    let lib = open();
+    let seed = lib.add_paper(meta("m10", "S"), None, None, None).unwrap();
+    let abstract_get = |_: &str| Ok(json!({"abstract_inverted_index": {"Preview": [0]}}));
+    assert_eq!(lib.map_abstract_with(&abstract_get, &seed.meta), "Preview");
+    assert_eq!(lib.map_abstract_with(&|_| Ok(json!({})), &meta("m10", "A")), "");
+    let m = lib.citation_map_with(&|u| w.get(u), &seed.id, true, 1_000).unwrap();
+    assert!(m.nodes.iter().all(|n| n.abstract_checked));
+    assert_eq!(m.nodes[0].hit.meta.abstract_text, "Preview");
+    assert!(m.nodes[1].hit.meta.abstract_text.is_empty());
+    assert!(lib.paper(seed.id).unwrap().meta.abstract_text.is_empty());
 }

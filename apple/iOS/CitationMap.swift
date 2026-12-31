@@ -65,7 +65,12 @@ struct CitationMapSheet: View {
                             .frame(width: 320)
                     }
                 } else {
-                    main.safeAreaInset(edge: .bottom, spacing: 0) { card }
+                    GeometryReader { geo in
+                        VStack(spacing: 0) {
+                            main
+                            card(maxHeight: min(320, geo.size.height * 0.45))
+                        }
+                    }
                 }
             }
             .navigationTitle("Citation Map")
@@ -96,7 +101,7 @@ struct CitationMapSheet: View {
         }
         .accessibilityIdentifier("citation-map-sheet")
         .task { state.library = model; await state.lookUp(refresh: false) }
-        .task(id: "\(state.revision)-\(state.showSimilar)") { await state.relayout() }
+        .task(id: "\(state.revision)-\(state.showSimilar)-\(state.mode.rawValue)") { await state.relayout() }
     }
 
     private var main: some View {
@@ -108,7 +113,7 @@ struct CitationMapSheet: View {
     }
 
     /// The paper selected, in a card over the bottom of the map (a phone, or a narrow iPad window).
-    @ViewBuilder private var card: some View {
+    @ViewBuilder private func card(maxHeight: CGFloat) -> some View {
         if let n = state.node(state.selected) {
             ZStack(alignment: .topTrailing) {
                 ScrollView {
@@ -118,6 +123,7 @@ struct CitationMapSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
                 }
+                .id(n.key)
                 .scrollBounceBehavior(.basedOnSize)
                 Button { state.selected = nil } label: {
                     Image(systemName: "xmark.circle.fill").font(.title2).symbolRenderingMode(.hierarchical).foregroundStyle(.secondary)
@@ -127,7 +133,7 @@ struct CitationMapSheet: View {
                 .accessibilityLabel("Close Details")
             }
             // as tall as the details, up to about half a phone's map; longer ones scroll
-            .frame(height: min(cardHeight, 320))
+            .frame(height: min(cardHeight, maxHeight))
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
             .padding(.horizontal, 10)

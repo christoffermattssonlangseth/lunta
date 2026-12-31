@@ -46,7 +46,8 @@ enum MapLayout {
     /// The year in a date ("2019-04-02" → 2019).
     static func year(_ date: String) -> Int? {
         let y = date.prefix(4)
-        return y.count == 4 ? Int(y) : nil
+        guard y.count == 4, y.allSatisfy(\.isNumber), let value = Int(y), value > 0 else { return nil }
+        return value
     }
 
     /// A paper's label on the map: its first author's family name and its year ("Jäkel 2019"); the
@@ -85,6 +86,43 @@ enum MapLayout {
     /// Where each paper sits (in the order of `nodes`): the first placement, then the force steps.
     static func layout(_ nodes: [MapLayoutNode], _ edges: [MapLayoutEdge], iterations: Int = 120) -> [MapPoint] {
         relax(initial(nodes, edges), nodes, edges, iterations: iterations)
+    }
+
+    struct Tick: Equatable {
+        let x: Double
+        let label: String
+    }
+
+    /// Equal distances for equal spans of time. Stagger the columns a little so links between
+    /// years with just one paper don't all lie on the same line.
+    static func timeline(_ nodes: [MapLayoutNode]) -> (points: [MapPoint], ticks: [Tick]) {
+        let years = nodes.compactMap(\.year)
+        let first = years.min() ?? 0, last = years.max() ?? 0
+        let span = last - first
+        let step = span <= 8 ? 1 : span <= 16 ? 2 : span <= 40 ? 5 : 10
+        let undated = years.isEmpty ? 0 : span + step
+        let columns = Dictionary(grouping: nodes.indices) { i in nodes[i].year.map { $0 - first } ?? undated }
+        // Long spans would otherwise fit into a thin strip across the middle of the view.
+        let tallest = columns.values.map(\.count).max() ?? 1
+        let stretch = max(1, Double(span) / (2 * Double(tallest)))
+        var points = [MapPoint](repeating: MapPoint(), count: nodes.count)
+        for (column, indices) in columns {
+            let sorted = indices.sorted { a, b in
+                nodes[a].citedBy == nodes[b].citedBy ? a < b : nodes[a].citedBy > nodes[b].citedBy
+            }
+            let shift = Double(column * 2 % 5 - 2) * 20
+            for (row, i) in sorted.enumerated() {
+                points[i] = MapPoint(x: Double(column) * 80, y: ((Double(row) - Double(sorted.count - 1) / 2) * 76 + shift) * stretch)
+            }
+        }
+        var ticks: [Tick] = []
+        if !years.isEmpty {
+            for y in stride(from: (first + step - 1) / step * step, through: last, by: step) {
+                ticks.append(Tick(x: Double(y - first) * 80, label: String(y)))
+            }
+        }
+        if years.count < nodes.count { ticks.append(Tick(x: Double(undated) * 80, label: "No date")) }
+        return (points, ticks)
     }
 
     private enum Relation: Int { case cites = 0, citedBy = 1, similar = 2 }

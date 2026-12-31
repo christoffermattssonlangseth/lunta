@@ -157,6 +157,7 @@ pub struct Library {
     inner: Mutex<Inner>,
     /// Papers whose add is going on in this process (`finish_add`): not started twice.
     finishing: Mutex<std::collections::HashSet<String>>,
+    map_abstracts: citation_map::AbstractCache,
 }
 
 #[uniffi::export]
@@ -2090,7 +2091,7 @@ impl Library {
         let index = index::Index::open(&PathBuf::from(&cache_dir).join("index.sqlite"))?;
         // what names and DOIs are on OpenAlex, kept on this device (New for You asks once)
         foryou::gather::use_cache_dir(&PathBuf::from(&cache_dir));
-        let lib = Library { inner: Mutex::new(Inner { store, state, index, cache: PathBuf::from(&cache_dir), files: Default::default(), ft_failed: Default::default() }), finishing: Default::default() };
+        let lib = Library { inner: Mutex::new(Inner { store, state, index, cache: PathBuf::from(&cache_dir), files: Default::default(), ft_failed: Default::default() }), finishing: Default::default(), map_abstracts: Default::default() };
         lib.reindex_quick()?;
         Ok(Arc::new(lib))
     }

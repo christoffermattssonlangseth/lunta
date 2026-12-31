@@ -1,14 +1,17 @@
 //! The citation map (issue #3): a paper's references and the works citing it as a graph, grown by
-//! exploring a paper on it. Built from [`connected`](crate::connected)'s lookups (OpenAlex, only when
+//! exploring a paper on it. Built from [`connected`](crate::connected)'s lookups (OpenAlex, when
 //! the map opens or a paper on it is explored; kept for the session in that cache, nothing written or
 //! synced). A citation is an edge from the citing work to the cited one; Similar papers are a separate,
 //! undirected kind of link and never a citation. The apps draw it (Mac: CitationMap.swift; Windows and
 //! Linux: desktop/src/citationmap.ts) and list the same connections for the keyboard.
 use crate::connected::{self, PaperConnections};
 use crate::foryou::text;
-use crate::metadata::DiscoverHit;
-use crate::model::{CoreError, Result};
+use crate::metadata::{self, DiscoverHit};
+use crate::model::{CoreError, Paper, PaperMeta, Result};
 use crate::Library;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 /// How many of each list a paper adds to the map (the most cited first); the rest are counted in
 /// [`CitationMap::notes`].
@@ -37,6 +40,8 @@ pub struct MapNode {
     /// "lib:<paper id>" for a paper in the library, else "doi:<doi>", "pmid:<id>" or "title:<title>|<year>".
     pub key: String,
     pub hit: DiscoverHit,
+    /// An empty abstract is final too (none found, or online lookups off).
+    pub abstract_checked: bool,
     /// The paper the map started from.
     pub seed: bool,
     /// Its own connections are on the map.
@@ -110,7 +115,7 @@ impl CitationMap {
         if self.nodes.len() >= MAX_NODES {
             return None;
         }
-        self.nodes.push(MapNode { key: key.clone(), hit: h.clone(), seed: false, explored: false, explorable, only_similar: true });
+        self.nodes.push(MapNode { key: key.clone(), hit: h.clone(), abstract_checked: false, seed: false, explored: false, explorable, only_similar: true });
         Some(key)
     }
 
@@ -176,7 +181,103 @@ impl CitationMap {
     }
 }
 
+// One answer per identifier for this open library. Concurrent selections share the request,
+// without holding the library or cache lock over the network. Only public answers go here.
+pub(crate) type AbstractCache = Mutex<HashMap<String, Arc<OnceLock<String>>>>;
+
+fn abstract_key(meta: &PaperMeta) -> Option<String> {
+    let doi = text::doi_key(&meta.doi);
+    if !doi.is_empty() {
+        return Some(format!("DOI:{doi}"));
+    }
+    let pmid = meta.pmid.trim().trim_start_matches("PMID:").trim();
+    (!pmid.is_empty() && pmid.bytes().all(|b| b.is_ascii_digit())).then(|| format!("PMID:{pmid}"))
+}
+
+fn fetch_abstract(get: connected::Get, key: &str) -> String {
+    let doi = key.strip_prefix("DOI:");
+    let query = if let Some(d) = doi {
+        let url = format!("https://api.openalex.org/works/doi:{}?select=abstract_inverted_index", metadata::enc(d));
+        if let Ok(j) = get(&url) {
+            let a = metadata::strip_tags(&metadata::inverted_abstract(&j["abstract_inverted_index"]));
+            if !a.is_empty() { return a; }
+        }
+        format!("DOI:\"{d}\"")
+    } else {
+        format!("EXT_ID:{} AND SRC:MED", key.trim_start_matches("PMID:"))
+    };
+    if let Ok(j) = get(&metadata::europe_pmc_url(&query)) {
+        let a = metadata::strip_tags(j["resultList"]["result"][0]["abstractText"].as_str().unwrap_or(""));
+        if !a.is_empty() { return a; }
+    }
+    if let Some(d) = doi {
+        if let Ok(j) = get(&metadata::crossref_url(d)) {
+            let a = metadata::crossref_item(&j["message"]).abstract_text;
+            if !a.is_empty() { return a; }
+        }
+    }
+    let url = format!("https://api.semanticscholar.org/graph/v1/paper/{}?fields=abstract", metadata::enc(key));
+    get(&url).ok().and_then(|j| j["abstract"].as_str().map(metadata::strip_tags)).unwrap_or_default()
+}
+
 impl Library {
+    fn map_pmid_match(&self, meta: &PaperMeta) -> Option<Paper> {
+        let pmid = meta.pmid.trim().trim_start_matches("PMID:").trim();
+        if pmid.is_empty() || !pmid.bytes().all(|b| b.is_ascii_digit()) { return None; }
+        let g = self.inner.lock().unwrap();
+        let (id, _) = g.state.papers.iter().find(|(_, p)| {
+            p.meta.pmid.trim().trim_start_matches("PMID:").trim() == pmid && !metadata::ids_conflict(&p.meta, meta)
+        })?;
+        Some(crate::paper_of(&g, id))
+    }
+
+    fn map_abstract_with(&self, get: connected::Get, meta: &PaperMeta) -> String {
+        let saved = self.find_by_doi(meta.doi.clone()).or_else(|| self.map_pmid_match(meta)).or_else(|| self.find_by_title(meta));
+        if let Some(p) = saved {
+            if !p.meta.abstract_text.trim().is_empty() { return p.meta.abstract_text; }
+            if p.no_lookups { return String::new(); }
+        }
+        if !meta.abstract_text.trim().is_empty() { return meta.abstract_text.clone(); }
+        let Some(key) = abstract_key(meta) else { return String::new() };
+        let answer = self.map_abstracts.lock().unwrap().entry(key.clone()).or_default().clone();
+        answer.get_or_init(|| fetch_abstract(get, &key)).clone()
+    }
+
+    /// Prefer the library's text, including for a paper added since the map opened. Opening or
+    /// growing a map never starts an abstract request.
+    fn prepare_abstracts(&self, map: &mut CitationMap) {
+        for n in &mut map.nodes {
+            let meta = &mut n.hit.meta;
+            // Some inverted indexes contain literal markup. Leave a saved abstract as written.
+            if !n.abstract_checked && !n.seed && meta.abstract_text.contains(['<', '&']) {
+                meta.abstract_text = metadata::strip_tags(&meta.abstract_text);
+            }
+            let saved = match &n.hit.in_library {
+                Some(id) => self.paper(id.clone()),
+                None => self.map_pmid_match(meta),
+            };
+            if let Some(p) = saved {
+                n.hit.in_library = Some(p.id);
+                n.explorable = !p.no_lookups && connected::lookup_key(&p.meta).is_some();
+                if !p.meta.abstract_text.trim().is_empty() { meta.abstract_text = p.meta.abstract_text }
+                if meta.url.is_empty() { meta.url = p.meta.url }
+                if meta.doi.is_empty() { meta.doi = p.meta.doi }
+                if meta.pmid.is_empty() { meta.pmid = p.meta.pmid }
+                if p.no_lookups { n.abstract_checked = true }
+            }
+            if !meta.abstract_text.trim().is_empty() {
+                n.abstract_checked = true;
+            } else if let Some(key) = abstract_key(meta) {
+                if let Some(a) = self.map_abstracts.lock().unwrap().get(&key).and_then(|v| v.get()) {
+                    meta.abstract_text = a.clone();
+                    n.abstract_checked = true;
+                }
+            } else {
+                n.abstract_checked = true;
+            }
+        }
+    }
+
     fn explorable(&self, h: &DiscoverHit) -> bool {
         match h.in_library.as_deref() {
             Some(id) => self.paper(id.to_string()).is_some_and(|p| !p.no_lookups && connected::lookup_key(&p.meta).is_some()),
@@ -193,8 +294,9 @@ impl Library {
         let seed = DiscoverHit { meta: p.meta.clone(), cited_by: c.cited_by_count, open_access: false, in_library: Some(p.id.clone()) };
         let key = node_key(&seed);
         let mut map = CitationMap::default();
-        map.nodes.push(MapNode { key: key.clone(), hit: seed, seed: true, explored: false, explorable: true, only_similar: false });
+        map.nodes.push(MapNode { key: key.clone(), hit: seed, abstract_checked: false, seed: true, explored: false, explorable: true, only_similar: false });
         map.add(&key, &c, |h| self.explorable(h), PER_LIST);
+        self.prepare_abstracts(&mut map);
         Ok(map)
     }
 
@@ -212,12 +314,18 @@ impl Library {
             return Err(CoreError::Invalid("OpenAlex doesn't have this paper (yet), so its connections can't be shown.".into()));
         }
         map.add(key, &c, |h| self.explorable(h), PER_LIST);
+        self.prepare_abstracts(&mut map);
         Ok(map)
     }
 }
 
 #[uniffi::export]
 impl Library {
+    /// The selected paper's abstract, or an empty string. Blocking, with a short limit per source.
+    pub fn map_abstract(&self, meta: PaperMeta) -> Result<String> {
+        Ok(self.map_abstract_with(&|url| metadata::get_json_within(url, Some(Duration::from_secs(2))), &meta))
+    }
+
     /// A citation map of a library paper (blocking: OpenAlex, as `paper_connections`): the paper, the
     /// most cited of its references and of the works citing it, and similar papers (shown only when
     /// asked for: `only_similar`). An error for a paper kept from online lookups, without an id, or

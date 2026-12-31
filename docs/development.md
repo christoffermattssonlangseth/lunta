@@ -287,12 +287,34 @@ the automatic passes leave it out, and the paper's info and the reader say why, 
 Make Reading View to try by hand (a try that ends normally clears the mark).
 Tests: `node --test apple/conversion-tests/`.
 
-### Citation Map (Mac)
+### Citation Map
 
-A paper's menu, the reader's ⋯ menu and the Citations & Similar Papers card open **Citation Map…**
-(`apple/Mac/CitationMap.swift`, core `citation_map` / `citation_map_explore`). The layout is plain
-functions in `apple/Shared/CitationMapLayout.swift` (first placement, then a fixed number of force
-steps, no randomness: the same map always draws the same way). Tests: `node --test apple/citation-map-tests/`.
+`core/src/citation_map.rs` builds the graph with `Library::citation_map` and grows it with
+`citation_map_explore`. The apps share the same nodes, edges and selection between Network and
+Timeline. They remember the last layout locally. List is also available for keyboard navigation.
+
+The detail panel uses the library abstract first, then the abstract in the OpenAlex hit. For a
+missing abstract, selection calls the blocking UniFFI method
+`Library::map_abstract(meta: PaperMeta) -> Result<String>` off the UI thread (Tauri command
+`map_abstract`). It asks OpenAlex by DOI, Europe PMC by DOI or PubMed ID, Crossref by DOI without
+a contact email, then Semantic Scholar by DOI or PubMed ID. Each source gets two seconds. A missing
+identifier skips that source. Papers kept from online lookups stay local. The core shares in-flight
+requests and caches answers, including the empty string, in memory for the open library. The apps
+update `hit.meta.abstract_text` and `MapNode.abstract_checked` by node key so a late answer survives
+Explore and never replaces another paper’s details. Previewing a paper writes nothing to the library.
+`citation_map_tests.rs` injects fake JSON responses for each source.
+
+The pure layouts live in `apple/Shared/CitationMapLayout.swift`, `desktop/src/citationmap-layout.ts`
+and Android’s `ui/CitationMapLayout.kt`. Network uses deterministic force steps. Timeline uses
+80 units per year, oldest at the left. Within each visible year, papers stack most cited first,
+with map order breaking ties. Staggering the columns keeps links between single papers visible.
+The axis ticks every 1, 2, 5 or 10 years for spans up to 8, 16, 40 or more years respectively.
+An extra column one tick past the last year holds papers with no date. The axis follows horizontal
+pan and zoom, skipping crowded labels. Switching layouts fits the visible graph.
+
+Run `node --test apple/citation-map-tests/` for the Swift layout driver and
+`node --test desktop/tests/citationmap.test.ts` for the TypeScript layout. Android’s corresponding
+unit tests are in `CitationMapLayoutTest.kt`.
 
 ### Scanned PDFs: Recognize Text
 

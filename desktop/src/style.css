@@ -477,14 +477,18 @@ h4 .mini { margin-left: auto; }
 .connected-row > button { flex: none; }
 .connected-foot p { margin: 4px 0 0; }
 /* Citation Map (citationmap.ts): the map as SVG beside a details panel, or the List view */
-.modal.citemap-modal { width: min(1040px, 94vw); }
-.citemap-bar { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.modal.citemap-modal { width: min(1040px, 94vw); overflow-y: auto; }
+.citemap-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
 .citemap-seg { display: flex; }
-.citemap-seg button:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
-.citemap-seg button:last-child { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: none; }
+.citemap-seg button:not(:last-child) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.citemap-seg button:not(:first-child) { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: none; }
 .citemap-similar { display: flex; gap: 4px; align-items: center; }
 .citemap-split { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 10px; }
-.citemap-svg { width: 100%; height: 58vh; display: block; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; cursor: grab; touch-action: none; user-select: none; }
+.citemap-canvas { display: flex; flex-direction: column; min-width: 0; height: 58vh; }
+.citemap-axis { flex: none; fill: var(--dim); font-size: 12px; }
+.citemap-axis line { stroke: var(--dim); }
+.citemap-abstract { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; margin-top: 8px; user-select: text; }
+.citemap-svg { width: 100%; flex: 1; min-height: 0; display: block; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; cursor: grab; touch-action: none; user-select: none; }
 .citemap-svg.panning { cursor: grabbing; }
 .citemap-panel { max-height: 58vh; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
 .citemap-panel p { margin: 4px 0 0; }
@@ -522,4 +526,4 @@ h4 .mini { margin-left: auto; }
 .citemap-line:not(.similar)::after { content: ''; position: absolute; right: -2px; top: -4.5px; border-left: 6px solid var(--dim); border-top: 3.5px solid transparent; border-bottom: 3.5px solid transparent; }
 .citemap-line.similar { border-top-style: dashed; }
 @media (prefers-color-scheme: dark) { .citemap-problem { color: #f2b8b5; } }
-@media (max-width: 760px) { .citemap-split { grid-template-columns: 1fr; } .citemap-svg { height: 44vh; } }
+@media (max-width: 760px) { .citemap-split { grid-template-columns: 1fr; } .citemap-canvas { height: 44vh; } }

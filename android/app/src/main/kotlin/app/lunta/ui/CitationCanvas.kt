@@ -22,6 +22,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -37,7 +38,7 @@ import kotlin.math.*
 /** Positions and radii are in layout units. Gestures and the canvas use screen pixels. */
 private class Viewport(
     points: List<MapPoint>, nodes: List<MapLayoutNode>,
-    val width: Float, val height: Float, val dp: Float,
+    val width: Float, val height: Float, val dp: Float, val timeline: Boolean, covered: Float,
 ) {
     private val centers = points.map { Offset(it.x.toFloat(), it.y.toFloat()) }
     private val radii = nodes.map { it.radius.toFloat() }
@@ -46,16 +47,22 @@ private class Viewport(
     private val top = centers.indices.minOf { centers[it].y - radii[it] }
     private val bottom = centers.indices.maxOf { centers[it].y + radii[it] }
     private val controls = min(44 * dp, height * 0.2f)
-    private val fitScale = minOf(1.5f * dp, width / (right - left + 80), (height - controls) / (bottom - top + 64))
-    private var scale by mutableFloatStateOf(fitScale)
+    private var fitScale = dp
+    private var scale by mutableFloatStateOf(dp)
     private var origin by mutableStateOf(Offset.Zero)
 
-    init { fit() }
+    init { fit(covered) }
 
-    fun fit() {
+    fun fit(covered: Float) {
+        val w = if (timeline) max(dp, width - 60 * dp) else width
+        val h = if (timeline) max(dp, height - covered - controls - 32 * dp) else height - controls
+        fitScale = minOf(1.5f * dp, w / (right - left + 80), h / (bottom - top + 64))
         scale = fitScale
-        origin = Offset(width, height + controls) / 2f - Offset(left + right, top + bottom) * (scale / 2)
+        val available = if (timeline) height - covered else height
+        origin = Offset(width, available + controls) / 2f - Offset(left + right, top + bottom) * (scale / 2)
     }
+
+    fun tickX(x: Double) = origin.x + x.toFloat() * scale
 
     fun transform(zoom: Float, at: Offset = Offset(width / 2, height / 2), pan: Offset = Offset.Zero) {
         val next = (scale * zoom).coerceIn(min(fitScale, 0.15f * dp), 5f * dp)
@@ -64,7 +71,10 @@ private class Viewport(
     }
 
     fun center(i: Int) = origin + centers[i] * scale
-    fun radius(i: Int) = max(3 * dp, radii[i] * scale)
+    fun radius(i: Int): Float {
+        val minimum = if (timeline) min(3 * dp, 32 * scale) else 3 * dp
+        return max(minimum, radii[i] * scale)
+    }
 
     /** Use the nearest circle when the touch targets of small papers overlap. */
     fun pick(tap: Offset): Int? {
@@ -92,7 +102,7 @@ private class Viewport(
 
 @Composable
 internal fun CitationCanvas(
-    graph: CitationMapLayout, points: List<MapPoint>, papers: List<MapNode>,
+    graph: CitationMapLayout, drawing: CitationMapLayout.Drawing, papers: List<MapNode>,
     selectedKey: String?, exploring: String?, cardHeight: Dp, onSelect: (String?) -> Unit,
 ) {
     val displayDensity = LocalDensity.current
@@ -114,11 +124,13 @@ internal fun CitationCanvas(
         val w = constraints.maxWidth
         val h = constraints.maxHeight
         if (w == 0 || h == 0) return@BoxWithConstraints
-        val view = remember(graph, w, h, displayDensity) {
-            Viewport(points, graph.nodes, w.toFloat(), h.toFloat(), displayDensity.density)
+        val timeline = drawing.ticks.isNotEmpty()
+        val axis = if (timeline) with(displayDensity) { 28.dp.toPx() } else 0f
+        val covered = with(displayDensity) { cardHeight.toPx() }
+        val view = remember(graph, drawing, w, h, displayDensity) {
+            Viewport(drawing.points, graph.nodes, w.toFloat(), max(1f, h - axis), displayDensity.density, timeline, covered)
         }
         val selectedIndex = papers.indexOfFirst { it.key == selectedKey }
-        val covered = with(displayDensity) { cardHeight.toPx() }
         var focused by remember(view) { mutableIntStateOf(-1) }
         LaunchedEffect(view, selectedIndex) { if (selectedIndex >= 0) view.reveal(selectedIndex, covered) }
         Canvas(Modifier.fillMaxSize()
@@ -132,7 +144,23 @@ internal fun CitationCanvas(
                 detectTransformGestures { at, pan, zoom, _ -> view.transform(zoom, at, pan) }
             }
         ) {
-            drawGraph(graph, papers, view, colors, selectedIndex, focused, captions, paint)
+            val baseline = if (timeline) size.height - covered - axis else size.height
+            clipRect(bottom = max(0f, baseline)) {
+                drawGraph(graph, papers, view, colors, selectedIndex, focused, captions, paint)
+            }
+            if (timeline) {
+                val line = colors.outline
+                drawLine(line, Offset(0f, baseline), Offset(size.width, baseline), density)
+                var next = size.width + 50 * density
+                for (tick in drawing.ticks.asReversed()) {
+                    val x = view.tickX(tick.x)
+                    if (x !in 0f..size.width) continue
+                    drawLine(line, Offset(x, baseline), Offset(x, baseline + 5 * density), density)
+                    if (next - x < 48 * density) continue
+                    drawContext.canvas.nativeCanvas.drawText(tick.label, x, baseline + 20 * density, paint)
+                    next = x
+                }
+            }
         }
 
         // Separate semantics and keyboard targets leave pointer gestures to the whole canvas.
@@ -170,7 +198,7 @@ internal fun CitationCanvas(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton({ view.transform(0.8f) }) { Icon(Icons.Filled.Remove, "Zoom out") }
                 IconButton({ view.transform(1.25f) }) { Icon(Icons.Filled.Add, "Zoom in") }
-                TextButton({ view.fit() }) { Text("Fit") }
+                TextButton({ view.fit(covered) }) { Text("Fit") }
             }
         }
     }

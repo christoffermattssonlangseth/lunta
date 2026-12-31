@@ -90,7 +90,7 @@ struct CitationMapSheet: View {
         .frame(minWidth: 960, idealWidth: 1120, minHeight: 640, idealHeight: 780)
         .accessibilityIdentifier("citation-map-sheet")
         .task { state.library = model; await state.lookUp(refresh: false) }
-        .task(id: "\(state.revision)-\(state.showSimilar)") { await state.relayout() }
+        .task(id: "\(state.revision)-\(state.showSimilar)-\(state.mode.rawValue)") { await state.relayout() }
     }
 
     private func open(_ id: String) { openWindow(value: id) }

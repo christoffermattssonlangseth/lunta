@@ -60,6 +60,27 @@ class CitationMapLayoutTest {
         assertEquals(listOf(1), on.groups(3)[Relation.Similar])
     }
 
+    @Test fun timelineUsesYearColumnsThenCitationCountAndMapOrder() {
+        val all = papers + listOf(MapLayoutNode("tie", year = 2017, citedBy = 50u), MapLayoutNode("top", year = 2017, citedBy = 99u))
+        val graph = CitationMapLayout(all, edges, false)
+        val drawing = graph.timeline()
+        assertEquals(drawing, graph.timeline())
+        val at = graph.nodes.map { it.key }.zip(drawing.points).toMap()
+        assertFalse(at.containsKey("related"))
+        assertEquals(27 * 80.0, at.getValue("recent").x - at.getValue("early").x, 0.0)
+        assertEquals(at.getValue("recent").x, at.getValue("top").x, 0.0)
+        assertTrue(at.getValue("top").y + 60 < at.getValue("recent").y)
+        assertTrue(at.getValue("recent").y + 60 < at.getValue("tie").y)
+        assertTrue(at.getValue("seed").x > at.getValue("recent").x)
+        assertEquals(listOf("1990", "1995", "2000", "2005", "2010", "2015", "No date"), drawing.ticks.map { it.label })
+        val undated = CitationMapLayout(listOf(papers.first()), emptyList(), false).timeline()
+        assertEquals("No date", undated.ticks.single().label)
+        for ((span, step) in listOf(8 to 1, 9 to 2, 17 to 5, 41 to 10)) {
+            val pair = listOf(MapLayoutNode("a", year = 2000), MapLayoutNode("b", year = 2000 + span))
+            assertEquals((2000 + step).toString(), CitationMapLayout(pair, emptyList(), false).timeline().ticks[1].label)
+        }
+    }
+
     @Test fun labelsAndCircleSizes() {
         val year = mapYear("2019-04-02")
         for (author in listOf("Sarah Jäkel", "Jäkel, Sarah", "Jäkel S")) {

@@ -1188,7 +1188,7 @@ pub(crate) fn strip_tags(x: &str) -> String {
     Regex::new(r" ([.,;:?!)\]])").unwrap().replace_all(&t, "$1").replace("( ", "(").replace("[ ", "[")
 }
 
-fn crossref_url(doi: &str) -> String {
+pub(crate) fn crossref_url(doi: &str) -> String {
     format!("https://api.crossref.org/works/{}", enc(doi))
 }
 
@@ -1293,12 +1293,15 @@ pub fn europe_pmc(query: &str) -> Result<PaperMeta> {
     europe_pmc_within(query, None)
 }
 
-fn europe_pmc_within(query: &str, limit: Option<Duration>) -> Result<PaperMeta> {
-    let url = format!(
+pub(crate) fn europe_pmc_url(query: &str) -> String {
+    format!(
         "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query={}&resultType=core&format=json",
         enc(query).replace('/', "%2F")
-    );
-    let j = get_json_within(&url, limit)?;
+    )
+}
+
+fn europe_pmc_within(query: &str, limit: Option<Duration>) -> Result<PaperMeta> {
+    let j = get_json_within(&europe_pmc_url(query), limit)?;
     let r = &j["resultList"]["result"][0];
     if r.is_null() {
         return Err(CoreError::NotFound(format!("Europe PMC has no record for {query}")));
@@ -2315,6 +2318,7 @@ pub(crate) fn parse_works(j: &Value) -> Vec<DiscoverHit> {
             doi,
             pmid,
             pmcid: if pmcid.to_uppercase().starts_with("PMC") { pmcid.to_uppercase() } else { String::new() },
+            url: s(&w["primary_location"]["landing_page_url"]),
             abstract_text: inverted_abstract(&w["abstract_inverted_index"]),
             ..Default::default()
         };
@@ -2333,7 +2337,7 @@ pub(crate) fn parse_works(j: &Value) -> Vec<DiscoverHit> {
 }
 
 /// OpenAlex stores abstracts as {word: [positions]}.
-fn inverted_abstract(v: &Value) -> String {
+pub(crate) fn inverted_abstract(v: &Value) -> String {
     let Some(map) = v.as_object() else { return String::new() };
     let mut words: Vec<(u64, &str)> = vec![];
     for (w, pos) in map {

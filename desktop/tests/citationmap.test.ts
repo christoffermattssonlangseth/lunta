@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  nodeRadius, visible, nodeLabel, ariaLabel, relation, initialPlacement, layout, listGroups, edgePoint, fitView, COLUMN,
+  nodeRadius, visible, nodeLabel, ariaLabel, relation, initialPlacement, layout, timeline, listGroups, edgePoint, fitView, COLUMN,
   type CitationMap, type MapHit, type MapNode,
 } from '../src/citationmap-layout.ts';
 
@@ -124,4 +124,24 @@ test('edge ends and fitting the view', () => {
   const v = fitView([{ x: -100, y: -50 }, { x: 100, y: 50 }], 600, 400);
   assert.ok(v.k > 0 && v.k <= 1.5);
   assert.ok(Math.abs(v.x - 300) < 1e-9 && Math.abs(v.y - 200) < 1e-9, 'centred');
+});
+
+test('timeline spaces years evenly, stacks by citations then map order and puts undated papers last', () => {
+  const m = sample();
+  m.nodes.push(node('twin', hit('Twin', '', '2019', 999)), node('tie', hit('Tie', '', '2019', 120)), node('unknown', hit('X', '', '')));
+  const t = timeline(visible(m, false).nodes);
+  const at = (key: string) => t.points.get(key)!;
+  assert.ok(!t.points.has('doi:sim'));
+  assert.equal(at('lib:s').x - at('doi:r1').x, 4 * (at('doi:c2').x - at('lib:s').x));
+  assert.equal(at('twin').x, at('lib:s').x);
+  assert.ok(at('twin').y + 60 < at('lib:s').y && at('lib:s').y + 60 < at('tie').y);
+  assert.ok(at('unknown').x > at('lib:c1').x);
+  assert.deepEqual(t.ticks.map((t) => t.label), ['2005', '2010', '2015', '2020', 'No date']);
+  assert.deepEqual(t, timeline(visible(m, false).nodes));
+  assert.deepEqual(timeline([]).ticks, []);
+  assert.deepEqual(timeline([node('a', hit('A', '', 'n.d.'))]).ticks, [{ x: 0, label: 'No date' }]);
+  for (const [span, step] of [[8, 1], [9, 2], [17, 5], [41, 10]]) {
+    const pair = [node('a', hit('A', '', '2000')), node('b', hit('B', '', String(2000 + span)))];
+    assert.equal(timeline(pair).ticks[1].label, String(2000 + step));
+  }
 });

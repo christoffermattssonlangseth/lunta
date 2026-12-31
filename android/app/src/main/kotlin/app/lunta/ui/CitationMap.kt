@@ -1,5 +1,7 @@
 package app.lunta.ui
 
+import android.content.Context
+import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -15,6 +17,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -41,6 +45,22 @@ private class MapSession(val model: AppModel, val scope: CoroutineScope, val dis
     var exploring by mutableStateOf<String?>(null)
     var adding by mutableStateOf<String?>(null)
     val errors = mutableStateMapOf<String, String>()
+
+    private val looking = mutableSetOf<String>()
+
+    fun loadAbstract(node: MapNode) {
+        val lib = model.library ?: return
+        if (node.abstractChecked || !looking.add(node.key)) return
+        scope.launch {
+            val text = withContext(Dispatchers.IO) { runCatching { lib.mapAbstract(node.hit.meta) }.getOrDefault("") }
+            val current = map ?: return@launch
+            map = current.copy(nodes = current.nodes.map {
+                if (it.key != node.key || it.abstractChecked) it
+                else it.copy(abstractChecked = true, hit = it.hit.copy(meta = it.hit.meta.copy(abstractText = text)))
+            })
+            looking.remove(node.key)
+        }
+    }
 
     suspend fun load(id: String, refresh: Boolean) {
         failure = null
@@ -73,15 +93,22 @@ private class MapSession(val model: AppModel, val scope: CoroutineScope, val dis
         errors.remove(key)
         scope.launch {
             withContext(Dispatchers.IO) { runCatching { lib.citationMapExplore(current, key, false) } }
-                .onSuccess { map = it }
+                .onSuccess { next ->
+                    // Keep answers received while Explore was in flight.
+                    val before = map?.nodes.orEmpty().associateBy { it.key }
+                    map = next.copy(nodes = next.nodes.map { n ->
+                        val old = before[n.key]
+                        if (n.abstractChecked || old?.abstractChecked != true) n
+                        else n.copy(abstractChecked = true, hit = n.hit.copy(meta = n.hit.meta.copy(abstractText = old.hit.meta.abstractText)))
+                    })
+                }
                 .onFailure { errors[key] = it.message ?: "Couldn't explore this paper." }
             exploring = null
         }
     }
 
     fun add(node: MapNode) {
-        val current = map ?: return
-        if (busy) return
+        if (busy || map == null) return
         val meta = node.hit.meta
         adding = node.key
         errors.remove(node.key)
@@ -97,6 +124,7 @@ private class MapSession(val model: AppModel, val scope: CoroutineScope, val dis
             if (id == null) {
                 errors[node.key] = "Couldn't add this paper to your library."
             } else {
+                val current = map ?: return@launch
                 // Keep the original key for every edge and for later calls to Explore.
                 map = current.copy(nodes = current.nodes.map {
                     if (it.key == node.key) it.copy(hit = it.hit.copy(inLibrary = id)) else it
@@ -122,6 +150,9 @@ internal fun CitationMapDialog(model: AppModel, paperId: String, onDismiss: () -
         val scope = rememberCoroutineScope()
         val session = remember(paperId) { MapSession(model, scope, onDismiss) }
         var attempt by remember { mutableIntStateOf(0) }
+        val context = LocalContext.current
+        val prefs = remember(context) { context.getSharedPreferences("citationMap", Context.MODE_PRIVATE) }
+        var timeline by remember { mutableStateOf(prefs.getBoolean("timeline", false)) }
         var list by remember { mutableStateOf(false) }
         var similar by remember { mutableStateOf(false) }
         val done = remember { FocusRequester() }
@@ -154,7 +185,13 @@ internal fun CitationMapDialog(model: AppModel, paperId: String, onDismiss: () -
                     return@Column
                 }
                 FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(!list, { list = false }, { Text("Map") })
+                    for (byYear in listOf(false, true)) {
+                        FilterChip(!list && timeline == byYear, {
+                            list = false
+                            timeline = byYear
+                            prefs.edit().putBoolean("timeline", byYear).apply()
+                        }, { Text(if (byYear) "Timeline" else "Network") })
+                    }
                     FilterChip(list, { list = true }, { Text("List") })
                     Row(Modifier.heightIn(min = 48.dp).toggleable(similar, role = Role.Checkbox) { show ->
                         similar = show
@@ -165,7 +202,7 @@ internal fun CitationMapDialog(model: AppModel, paperId: String, onDismiss: () -
                     }
                 }
                 HorizontalDivider()
-                MapContent(map, session, similar, list)
+                MapContent(map, session, similar, list, timeline)
             }
         }
     }
@@ -174,7 +211,7 @@ internal fun CitationMapDialog(model: AppModel, paperId: String, onDismiss: () -
 internal fun MapNode.shortLabel(): String = with(hit.meta) { mapLabel(authors, mapYear(date), title) }
 
 @Composable
-private fun ColumnScope.MapContent(map: CitationMap, session: MapSession, similar: Boolean, list: Boolean) {
+private fun ColumnScope.MapContent(map: CitationMap, session: MapSession, similar: Boolean, list: Boolean, timeline: Boolean) {
     // Membership changes the fill, not the layout. Keep the viewport when adding a paper.
     val nodes = remember(map) {
         map.nodes.map { MapLayoutNode(it.key, it.seed, it.explored, mapYear(it.hit.meta.date), it.hit.citedBy, it.onlySimilar) }
@@ -194,7 +231,7 @@ private fun ColumnScope.MapContent(map: CitationMap, session: MapSession, simila
         when {
             list -> ConnectionList(graph, papers, session, empty)
             empty != null -> Text(empty, Modifier.align(Alignment.Center).padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            else -> MapWithDetails(graph, papers, session)
+            else -> MapWithDetails(graph, papers, session, timeline)
         }
     }
     if (map.problems.isNotEmpty() || map.notes.isNotEmpty()) {
@@ -207,15 +244,19 @@ private fun ColumnScope.MapContent(map: CitationMap, session: MapSession, simila
 }
 
 @Composable
-private fun MapWithDetails(graph: CitationMapLayout, papers: List<MapNode>, session: MapSession) {
+private fun MapWithDetails(graph: CitationMapLayout, papers: List<MapNode>, session: MapSession, timeline: Boolean) {
     val selected = papers.firstOrNull { it.key == session.selected }
-    var points by remember(graph) { mutableStateOf<List<MapPoint>?>(null) }
-    LaunchedEffect(graph) { points = withContext(Dispatchers.Default) { graph.layout() } }
+    var drawing by remember(graph, timeline) { mutableStateOf<CitationMapLayout.Drawing?>(null) }
+    LaunchedEffect(graph, timeline) {
+        drawing = withContext(Dispatchers.Default) {
+            if (timeline) graph.timeline() else CitationMapLayout.Drawing(graph.layout())
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 600.dp
         Row(Modifier.fillMaxSize()) {
             Column(Modifier.weight(1f)) {
-                val positions = points
+                val positions = drawing
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     val cardHeight = if (!wide && selected != null) maxHeight * 0.48f else 0.dp
                     if (positions == null) CircularProgressIndicator()
@@ -248,7 +289,7 @@ private fun Details(node: MapNode, session: MapSession) {
     key(node.key) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp)) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
-                PaperDetails(node, session)
+                PaperDetails(node, session, details = true)
             }
             IconButton({ session.selected = null }) { Icon(Icons.Filled.Close, "Close details") }
         }
@@ -295,7 +336,8 @@ private fun GroupTitle(title: String) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PaperDetails(node: MapNode, session: MapSession) {
+private fun PaperDetails(node: MapNode, session: MapSession, details: Boolean = false) {
+    var expanded by remember(node.key) { mutableStateOf(false) }
     val hit = node.hit
     val meta = hit.meta
     val id = hit.inLibrary
@@ -327,6 +369,30 @@ private fun PaperDetails(node: MapNode, session: MapSession) {
             if (node.explorable && !node.explored) {
                 OutlinedButton({ session.explore(node) }, enabled = !session.busy) {
                     Text(if (session.exploring == node.key) "Exploring…" else "Explore Connections")
+                }
+            }
+            if (!details) {
+                TextButton({ expanded = !expanded }) { Text(if (expanded) "Hide Abstract" else "Show Abstract") }
+            }
+        }
+        if (details || expanded) {
+            HorizontalDivider()
+            when {
+                !node.abstractChecked -> {
+                    Text("Looking for the abstract…", color = secondary)
+                    LaunchedEffect(node.key) { session.loadAbstract(node) }
+                }
+                meta.abstractText.isNotBlank() -> Text(meta.abstractText, style = MaterialTheme.typography.bodyMedium)
+                else -> {
+                    Text("No abstract available", color = secondary)
+                    val page = if (meta.doi.isNotBlank()) "https://doi.org/" + Uri.encode(meta.doi.trim(), "/") else meta.url.trim()
+                    val url = Uri.parse(page)
+                    if (url.scheme?.lowercase() in listOf("https", "http") && !url.host.isNullOrEmpty()) {
+                        val uri = LocalUriHandler.current
+                        TextButton({ runCatching { uri.openUri(page) }.onFailure { session.errors[node.key] = "Couldn't open the paper page." } }) {
+                            Text("Open Paper Page")
+                        }
+                    }
                 }
             }
         }

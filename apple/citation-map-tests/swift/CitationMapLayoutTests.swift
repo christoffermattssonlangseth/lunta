@@ -82,6 +82,32 @@ struct Main {
         let dist = { (p: MapPoint, q: MapPoint) in ((p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y)).squareRoot() }
         check(near.allSatisfy { dist($0, ref3) < dist($0, MapPoint()) }, "an explored paper's connections nearer it than the seed")
 
+        let timeline = MapLayout.timeline(on)
+        let t = timeline.points
+        check(t.count == on.count && t == MapLayout.timeline(on).points, "timeline: deterministic")
+        check(timeline.ticks.map(\.label) == ["1980", "1990", "2000", "2010", "2020", "No date"], "timeline: decades and no date")
+        var chronological = true, stacked = true, apart = true
+        for i in on.indices {
+            for j in on.indices where i < j {
+                let left = on[i].year ?? Int.max, right = on[j].year ?? Int.max
+                if left == right {
+                    if t[i].x != t[j].x || (t[i].y < t[j].y) != (on[i].citedBy >= on[j].citedBy) { stacked = false }
+                } else if left < right ? t[i].x >= t[j].x : t[i].x <= t[j].x { chronological = false }
+                if dist(t[i], t[j]) < 76 { apart = false }
+            }
+        }
+        check(chronological, "timeline: year order")
+        check(stacked, "timeline: most cited first, then map order")
+        check(apart, "timeline: circles apart")
+        for (span, step) in [(8, 1), (9, 2), (17, 5), (41, 10)] {
+            let pair = [MapLayoutNode(key: "a", year: 2000), MapLayoutNode(key: "b", year: 2000 + span)]
+            let axis = MapLayout.timeline(pair).ticks
+            check(axis[1].label == String(2000 + step), "timeline: tick interval")
+        }
+        check(MapLayout.timeline([]).ticks.isEmpty, "timeline: empty")
+        check(MapLayout.timeline([MapLayoutNode(key: "x")]).ticks.map(\.label) == ["No date"], "timeline: all undated")
+        for (v, p) in zip(on, t) { print("pos timeline \(v.key) \(p.x) \(p.y)") }
+
         // circles apart
         var closest = Double.infinity
         for i in 0..<off.count { for j in (i + 1)..<off.count {

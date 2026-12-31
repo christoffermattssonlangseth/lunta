@@ -4,16 +4,51 @@
 // it), how big they are, what shows with Show similar papers off, their labels and the List view's groups.
 // No randomness anywhere: the same map draws the same way.
 
+import type { PaperMeta } from './api';
+
 /** A paper on the map, as src-tauri/src/citationmap.rs sends it (`meta` is sent back for Explore). */
 export type MapHit = {
   title: string; authors: string[]; year: string; journal: string; doi: string; pmid: string;
-  cited_by: number; open_access: boolean; in_library: string | null; meta?: unknown;
+  cited_by: number; open_access: boolean; in_library: string | null; meta?: PaperMeta;
 };
-export type MapNode = { key: string; hit: MapHit; seed: boolean; explored: boolean; explorable: boolean; only_similar: boolean };
+export type MapNode = { key: string; hit: MapHit; abstract_checked?: boolean; seed: boolean; explored: boolean; explorable: boolean; only_similar: boolean };
 /** `cites`: `from` cites `to` (an arrow from→to). `similar`: no direction, and not a citation. */
 export type MapEdge = { from: string; to: string; link: 'cites' | 'similar' };
 export type CitationMap = { nodes: MapNode[]; edges: MapEdge[]; notes: string[]; problems: string[] };
 export type Point = { x: number; y: number };
+
+export type Tick = { x: number; label: string };
+
+/** Visible papers only. Equal time spans have equal widths. Stagger columns so links between
+ *  years with just one paper don't all lie on the same line. */
+export function timeline(nodes: MapNode[]): { points: Map<string, Point>; ticks: Tick[] } {
+  const years = nodes.map((n) => /^\d{4}$/.test(n.hit.year) ? Number(n.hit.year) : 0);
+  const known = years.filter(Boolean);
+  const first = known.length ? Math.min(...known) : 0, last = known.length ? Math.max(...known) : 0;
+  const span = last - first;
+  const step = span <= 8 ? 1 : span <= 16 ? 2 : span <= 40 ? 5 : 10;
+  const undated = known.length ? span + step : 0;
+  const columns = new Map<number, number[]>();
+  years.forEach((y, i) => {
+    const column = y ? y - first : undated;
+    if (!columns.has(column)) columns.set(column, []);
+    columns.get(column)!.push(i);
+  });
+  const tallest = Math.max(1, ...Array.from(columns.values(), (c) => c.length));
+  const stretch = Math.max(1, span / (2 * tallest));
+  const points = new Map<string, Point>();
+  for (const [column, indices] of columns) {
+    indices.sort((a, b) => nodes[b].hit.cited_by - nodes[a].hit.cited_by || a - b);
+    const shift = (column * 2 % 5 - 2) * 20;
+    indices.forEach((i, row) => points.set(nodes[i].key, { x: column * 80, y: ((row - (indices.length - 1) / 2) * 76 + shift) * stretch }));
+  }
+  const ticks: Tick[] = [];
+  if (known.length) for (let y = Math.ceil(first / step) * step; y <= last; y += step) {
+    ticks.push({ x: (y - first) * 80, label: String(y) });
+  }
+  if (known.length < nodes.length) ticks.push({ x: undated * 80, label: 'No date' });
+  return { points, ticks };
+}
 
 /** Distance from the seed to the column of its references (right) and of the works citing it (left). */
 export const COLUMN = 280;

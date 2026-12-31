@@ -17,7 +17,7 @@ internal data class MapLayoutNode(
 internal data class MapLayoutEdge(val from: String, val to: String, val similar: Boolean = false)
 internal data class MapPoint(val x: Double = 0.0, val y: Double = 0.0)
 
-internal fun mapYear(date: String): Int? = date.take(4).takeIf { it.length == 4 }?.toIntOrNull()
+internal fun mapYear(date: String): Int? = date.take(4).takeIf { it.length == 4 && it.all { c -> c in '0'..'9' } }?.toIntOrNull()?.takeIf { it > 0 }
 
 internal fun mapLabel(authors: List<String>, year: Int?, title: String): String {
     val first = authors.firstOrNull().orEmpty().trim()
@@ -66,6 +66,42 @@ internal class CitationMapLayout(all: List<MapLayoutNode>, edges: List<MapLayout
     /** Prefer a direct connection to the starting paper for the spoken description. */
     fun connection(index: Int): Neighbor? =
         neighbors[index].firstOrNull { it.index == seed } ?: neighbors[index].firstOrNull()
+
+    data class Tick(val x: Double, val label: String)
+    data class Drawing(val points: List<MapPoint>, val ticks: List<Tick> = emptyList())
+
+    /** Equal widths per year. Stagger columns so links between single papers don't all coincide. */
+    fun timeline(): Drawing {
+        val years = nodes.mapNotNull { it.year }
+        val first = years.minOrNull() ?: 0
+        val last = years.maxOrNull() ?: 0
+        val span = last - first
+        val interval = when {
+            span <= 8 -> 1
+            span <= 16 -> 2
+            span <= 40 -> 5
+            else -> 10
+        }
+        val undated = if (years.isEmpty()) 0 else span + interval
+        val columns = nodes.indices.groupBy { i -> nodes[i].year?.minus(first) ?: undated }
+        val tallest = columns.values.maxOfOrNull { it.size } ?: 1
+        val stretch = max(1.0, span / (2.0 * tallest))
+        val points = MutableList(nodes.size) { MapPoint() }
+        for ((column, indices) in columns) {
+            val sorted = indices.sortedWith(compareByDescending<Int> { nodes[it].citedBy }.thenBy { it })
+            val shift = (column * 2 % 5 - 2) * 20.0
+            sorted.forEachIndexed { row, i ->
+                points[i] = MapPoint(column * 80.0, ((row - sorted.lastIndex / 2.0) * 76 + shift) * stretch)
+            }
+        }
+        val ticks = mutableListOf<Tick>()
+        if (years.isNotEmpty()) {
+            val start = (first + interval - 1) / interval * interval
+            for (year in start..last step interval) ticks.add(Tick((year - first) * 80.0, year.toString()))
+        }
+        if (years.size < nodes.size) ticks.add(Tick(undated * 80.0, "No date"))
+        return Drawing(points, ticks)
+    }
 
     private fun initial(): List<MapPoint> {
         val positions = arrayOfNulls<MapPoint>(nodes.size)

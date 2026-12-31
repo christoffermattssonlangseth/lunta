@@ -1433,6 +1433,7 @@ pub fn run() {
             connected::collection_missing,
             citationmap::citation_map,
             citationmap::citation_map_explore,
+            citationmap::map_abstract,
             pdfmarks::pdf_marks_to_import,
             pdfmarks::import_pdf_marks,
             pdfmarks::pdf_marks_count,

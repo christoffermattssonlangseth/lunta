@@ -1,6 +1,5 @@
 //! Citation Map (desktop/src/citationmap.ts, issue #3): a paper's references and the works citing it as
-//! a graph (lunta_core::citation_map), grown by exploring a paper on it. OpenAlex is asked only when
-//! the map opens and when a paper on it is explored; nothing is saved or synced.
+//! a graph (lunta_core::citation_map), grown by exploring a paper on it. Missing abstracts are looked up on selection.
 //!
 //! The map goes to the UI as JSON and comes back whole for Explore (as the Mac app passes it back to the
 //! core): no state is kept here, so a closed map leaves nothing behind. Each node carries its full
@@ -20,7 +19,7 @@ fn to_json(m: &CitationMap) -> Value {
         "nodes": m.nodes.iter().map(|n| {
             let mut h = hit(&n.hit);
             h["meta"] = serde_json::to_value(&n.hit.meta).unwrap_or(Value::Null);
-            json!({ "key": n.key, "hit": h, "seed": n.seed, "explored": n.explored, "explorable": n.explorable, "only_similar": n.only_similar })
+            json!({ "key": n.key, "hit": h, "abstract_checked": n.abstract_checked, "seed": n.seed, "explored": n.explored, "explorable": n.explorable, "only_similar": n.only_similar })
         }).collect::<Vec<_>>(),
         "edges": m.edges.iter().map(|e| json!({
             "from": e.from, "to": e.to, "link": match e.link { MapLink::Cites => "cites", MapLink::Similar => "similar" },
@@ -44,6 +43,8 @@ pub struct HitIn {
 pub struct NodeIn {
     key: String,
     hit: HitIn,
+    #[serde(default)]
+    abstract_checked: bool,
     #[serde(default)]
     seed: bool,
     #[serde(default)]
@@ -75,7 +76,7 @@ fn from_json(m: MapIn) -> Result<CitationMap, String> {
     let nodes = m.nodes.into_iter().map(|n| MapNode {
         key: n.key,
         hit: DiscoverHit { meta: n.hit.meta, cited_by: n.hit.cited_by, open_access: n.hit.open_access, in_library: n.hit.in_library.filter(|s| !s.is_empty()) },
-        seed: n.seed, explored: n.explored, explorable: n.explorable, only_similar: n.only_similar,
+        abstract_checked: n.abstract_checked, seed: n.seed, explored: n.explored, explorable: n.explorable, only_similar: n.only_similar,
     }).collect();
     let edges = m.edges.into_iter().map(|e| {
         let link = match e.link.as_str() { "cites" => MapLink::Cites, "similar" => MapLink::Similar, x => return Err(format!("Unknown link on the map: {x}")) };
@@ -97,4 +98,10 @@ pub async fn citation_map_explore(state: State<'_, AppState>, map: MapIn, key: S
     let map = from_json(map)?;
     let m = tauri::async_runtime::spawn_blocking(move || lib.citation_map_explore(map, key, refresh).map_err(err)).await.map_err(err)??;
     Ok(to_json(&m))
+}
+
+#[tauri::command]
+pub async fn map_abstract(state: State<'_, AppState>, meta: PaperMeta) -> R<String> {
+    let lib = state.lib()?;
+    tauri::async_runtime::spawn_blocking(move || lib.map_abstract(meta).map_err(err)).await.map_err(err)?
 }
