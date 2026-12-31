@@ -231,6 +231,26 @@ old copy where it was.
 - **iCloud and Android together:** keep the library in iCloud and let a Mac copy it both ways with Google
   Drive (**Lunta › Also Sync with Google Drive…**), or put every device on Google Drive.
 
+## Back up, restore and export
+
+iCloud and Google Drive sync a deletion to every device, so Lunta keeps its own copy as well. Once a day
+it saves a **snapshot** of your library's changes on this device only (never in the synced folder):
+papers and their details, tags, folders, highlights, notes, reading positions and Pencil drawings, not
+the PDFs. The last 14 days are kept, and a day with no changes makes none.
+
+On Windows, Linux and Android, open **Settings › Back Up & Restore…**. On the Mac, use
+**Lunta › Back Up & Restore…** or Settings. On iPhone and iPad, choose **Back Up & Export…**
+in the library's list.
+
+- **Restore** shows what a snapshot would bring back, then merges it into your
+  library. Papers deleted since come back (a paper deleted for good as a restored copy, with its
+  highlights, notes, tags and folders; Find PDF gets its PDF again), and deleted highlights, folders and
+  tags come back. Nothing in your library is changed or removed, and **Undo Restore** takes it back.
+- **Export Library…** writes one folder wherever you choose. It contains the PDFs in your folders,
+  `library.bib` and `library.ris`, a Markdown file of each paper's highlights and notes, and a complete
+  copy of the library. You can also export from **File** on the Mac or **Import ▾** on Windows and Linux.
+  **Restore from a Folder…** brings such an export back, on this or another device.
+
 ## A free OpenAlex key (recommended at universities)
 
 New for You, Discover and Find PDF look up papers in [OpenAlex](https://openalex.org). Without a key, OpenAlex

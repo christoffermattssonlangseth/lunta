@@ -248,6 +248,7 @@ struct LibraryHome: View {
     @State private var prompt: NameRequest?
     @State private var storage = false
     @State private var notesFolder = false
+    @State private var backingUp = false
     @State private var updateChecks = false
 
     var body: some View {
@@ -263,6 +264,7 @@ struct LibraryHome: View {
         .sheet(isPresented: $managing) { ManageFoldersView().environmentObject(model) }
         .sheet(isPresented: $storage) { LibraryStorageSheet().environmentObject(model) }
         .sheet(isPresented: $notesFolder) { NotesFolderSheet().environmentObject(model) }
+        .sheet(isPresented: $backingUp) { BackupSheet().environmentObject(model) }
         .sheet(isPresented: $updateChecks) { UpdateChecksSheet().environmentObject(model) }
         .sheet(isPresented: $newSmart) { SmartFolderEditor(folder: SmartFolder(), isNew: true).environmentObject(model) }
         .sheet(item: $editingSmart) { f in SmartFolderEditor(folder: f).environmentObject(model) }
@@ -404,6 +406,7 @@ struct LibraryHome: View {
                 ImportMenuItems()
             } label: { Label("Import Library…", systemImage: "square.and.arrow.down.on.square") }
             Button { notesFolder = true } label: { Label("Notes Folder…", systemImage: "note.text") }
+            Button { backingUp = true } label: { Label("Back Up & Export…", systemImage: "clock.arrow.circlepath") }
             Button { updateChecks = true } label: { Label("Retraction Checks…", systemImage: "exclamationmark.shield") }
             AppearancePicker().pickerStyle(.menu)
             // the app's own settings live here, beside Appearance (SpotlightIndex.swift)

@@ -175,6 +175,7 @@ class AppModel(val app: Application) {
     val clientIdMissing: Boolean get() = BuildConfig.GOOGLE_CLIENT_ID.isBlank()
     /** Import Library and Share as BibTeX / RIS (LibraryImport.kt). */
     val imports = LibraryImport(this)
+    val backup = LibraryBackup(this)
     /** Check a Reference List, retractions and published versions (Checks.kt). */
     val checks = ReferenceChecks(this)
     /** Tidy library and Outline from highlights (Tidy.kt). */
@@ -217,6 +218,7 @@ class AppModel(val app: Application) {
         library = lib; librarySync = s; driveAuth = auth
         addsResumed = false
         positions = Positions(root, device, "${Build.MODEL} (Android)")
+        scope.launch { if (library === lib) backup.libraryOpened(lib) }
     }
 
     /** The Google Drive library's sync: papers' files downloaded when opened (lazy), unless "Keep
@@ -311,6 +313,7 @@ class AppModel(val app: Application) {
             SyncWorker.cancel(app)
             ForYouWorker.cancel(app)
             library = null; librarySync = null; driveAuth = null; positions = null
+            backup.libraryOpened(null)
             opened = false
             papers = emptyList(); collections = emptyList(); tags = emptyList()
             settings.mode = LibraryMode.None

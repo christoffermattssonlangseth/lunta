@@ -50,6 +50,7 @@ struct AppSettingsView: View {
     var body: some View {
         Form {
             LibraryStorageSettingRow()
+            BackupSettingRow()   // Backup.swift
             Divider().padding(.vertical, 6)
             AppearancePicker()
             Text("System follows your Mac's light or dark mode. The reader's own themes (Paper, Quiet, Black…) are in the reader toolbar.")

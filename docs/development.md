@@ -123,6 +123,83 @@ the app asked before, and on the Mac, iPhone and iPad Undo Delete puts the paper
 added (a page already in the library, a placeholder for details not found) and the duplicates an add replaces are
 deleted for good, not moved there.
 
+### Snapshots, Restore and Export Library
+
+`core/src/backup.rs` and `core/src/library_export.rs`; the Apple apps' part is `apple/Shared/Backup.swift`.
+
+**Daily snapshots.** `Library::daily_snapshot(dir)` copies the library's sync state into `dir`, a folder on
+this device only: `ops/*.jsonl`, `positions/*.json`, the root `*.json` files and the Pencil drawings
+(`papers/<id>/ink-page-<n>.drawing`, the only paper files changed in place). PDFs, reading views, full
+texts and narrations are written once and removed only with their paper (Delete Now), so they aren't
+copied. A snapshot is made when the newest is 20 hours old (`DAILY_MS`) and the files' names, sizes and
+modification times differ from the newest's (an FNV hash in its manifest); it is skipped for a library
+without logs. Snapshots older than 14 days (`KEEP_DAYS`) are removed, the newest always stays. Each is
+`snapshot-<ms>/` in the library's layout with `.lunta-snapshot.json` (when, papers, highlights, bytes,
+fingerprint, the library's path); it is written as `.partial-…` and renamed when complete. `make_snapshot`
+makes one now (still skipped when nothing changed); `library_snapshots(dir)` lists them, newest first.
+
+| App | Snapshots folder |
+|---|---|
+| Mac | `~/Library/Application Support/Lunta/Snapshots` (`Snapshots-test` for `-testLibrary`) |
+| iPhone, iPad | the app's `Application Support/Lunta/Snapshots` (excluded from device backups, as that folder is) |
+| Windows, Linux | `app_data_dir()/Snapshots` |
+| Android | `filesDir/Snapshots` |
+
+The apps check 45 s after the library opens and then hourly while running. See
+`LibraryBackup.libraryOpened` on Apple platforms and Android, and `startSnapshots` on desktop.
+
+**Restore** (`restore_preview(source)`, `restore_from(source)`, `undo_restore(report)`): `source` is a snapshot,
+a library folder, or an Export Library folder (its `Library/`). Merging the old logs into the library can't
+bring back a deleted paper (a `DeletePaper` wins for its id on every device, whatever comes after), and
+writing into another device's log would break the one-writer-per-log rule. So the source is replayed on its
+own (`Store::open` + `replay`), compared with the library's state, and what is missing is written as new
+ops in this device's log:
+
+- a paper deleted for good: a **restored copy** under a new id (`AddPaper`, or `AddProtectedPaper` with its
+  Keep Away from AI / no lookups; `SetAdded` with its date added; read, starred, Must Read, tags, folders,
+  its highlights and notes under new ids, BibTeX fields, contribution, `SetCiteKey` when its own key is
+  free), with the source's files for it (drawings from a snapshot; everything from an export). If the
+  library has the paper again (same DOI, or the same title, first author's family name and year without
+  a conflicting DOI, and the same protection), only the highlights and notes it lacks (by kind, quote,
+  note and place) go to that paper,
+  which also makes a second restore do nothing;
+- a paper in Recently Deleted: put back (`restore_paper`);
+- a paper no log names any more (a lost or damaged log): `AddPaper` under its own id, so its folder is its
+  own again;
+- papers in both: highlights and notes whose id the library no longer has, and files missing from its
+  folder (missing only; `Store::paper_files`, so Drive-only and iCloud files count as there). Details, flags,
+  tags and folders stay as they are: newer work wins;
+- folders the library no longer has (`CollectionUpsert` with their ids, parents first, and `Member` for
+  the papers they had); tags no paper has any more, on the papers that had them;
+- a root `*.json` that is missing or doesn't parse: copied back, the damaged one renamed
+  `<name>.damaged-<ms>` (not read by the library or copied by moves).
+
+Not restored: positions, reviews, links between highlights, software versions, agent bookkeeping.
+`RestoreReport` lists the papers added and put back, the highlights, folders, tags and files added;
+`undo_restore` moves those papers to Recently Deleted (not Delete Now: a paper added again under its own id
+has its own files) and removes the rest. The apps keep the last report in memory for **Undo Restore**.
+Restore is refused in the agent's view of the library.
+
+**Export Library** (`export_library(into, listener)`): a folder `Lunta Library <date>` (`… 2` if taken) in
+`into`: `library.bib`, `library.ris`, `README.txt`, `PDFs/<folder>/<subfolder>/<key>.pdf` (each folder a
+paper is in; `Not in a Folder` for the rest; hard links to `Library/`'s copy where possible),
+`Notes/<key>.md` (`paper_notes_markdown`, the notes folder's Markdown) and `Library/`, every file
+`librarycopy` would move (lossless; opens as a library; Restore takes it). Files are copied one by one;
+`ExportListener` gets progress and `is_cancelled` is asked before each file; the export is written into
+`.<name>.partial-…` and renamed at the end, so a cancelled or failed one leaves nothing. Files only in the
+cloud (`Store::remote`) are listed in `not_here`. Citation keys are fixed first (as any BibTeX export does).
+
+**Settings › Back Up & Restore…** on Windows and Linux is in `desktop/src/backup.ts`.
+`desktop/src-tauri/src/backup.rs` runs the core calls off the UI thread, keeps the undo report with
+the open library and sends export progress over a Tauri channel. **Import ▾** also has **Export Library…**.
+
+On Android, `LibraryBackup.kt` and `ui/BackupUi.kt` use the generated UniFFI bindings.
+The Files picker grants a document tree. `BackupFolder.kt` copies the selected library's change logs,
+root JSON and paper files into private storage for both preview and restore. For an export, the core
+writes a temporary local copy first, then Android streams it to a new folder in the tree. Progress and
+Cancel cover both steps. The app removes the temporary copy and asks the provider to delete an incomplete
+destination on cancellation or failure. Allow room on the phone for the temporary copy.
+
 ### Reading: one paper, two views
 
 Each paper keeps its **original PDF** and gains a **reflowable reading view** (the converted EPUB,
