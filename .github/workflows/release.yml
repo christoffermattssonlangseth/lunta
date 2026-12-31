@@ -36,12 +36,16 @@ jobs:
             --notes "$(sed "s/VERSION/${GITHUB_REF_NAME#v}/g" .github/release-notes.md)"
           if ls feeds/* >/dev/null 2>&1; then gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --clobber feeds/*; fi
 
-  # the Chrome extension, as a zip to unpack and load (it isn't in the Chrome Web Store)
+  # the browser extension, as a zip to unpack and load (the same zip goes to the stores below)
   extension:
     needs: release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: The extension's version is the tag's
+        run: |
+          v=$(jq -r .version extension/manifest.json)
+          [ "$v" = "${GITHUB_REF_NAME#v}" ] || { echo "::error::extension/manifest.json is $v, the tag is $GITHUB_REF_NAME"; exit 1; }
       - name: Attach the Chrome extension
         env:
           GH_TOKEN: ${{ github.token }}
@@ -49,6 +53,39 @@ jobs:
           name="Lunta-${GITHUB_REF_NAME#v}-Chrome-Extension.zip"
           (cd extension && zip -r "../$name" . -x '.*')
           gh release upload "$GITHUB_REF_NAME" "$name" -R "$GITHUB_REPOSITORY" --clobber
+
+  # the extension to the Chrome Web Store and Firefox Add-ons (docs/chrome-web-store.md › Automatic
+  # uploads). A store whose secrets aren't set is skipped; a store that refuses fails this job only.
+  extension-stores:
+    needs: extension
+    runs-on: ubuntu-latest
+    env:
+      HAS_CHROME: ${{ secrets.CWS_SERVICE_ACCOUNT_JSON != '' && vars.CWS_PUBLISHER_ID != '' }}
+      HAS_FIREFOX: ${{ secrets.AMO_JWT_ISSUER != '' && secrets.AMO_JWT_SECRET != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Chrome Web Store
+        if: env.HAS_CHROME == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CWS_SERVICE_ACCOUNT_JSON: ${{ secrets.CWS_SERVICE_ACCOUNT_JSON }}
+          CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+          CWS_ITEM_ID: hdgaobkaokmnkeckgebkbnflfgighipi
+        run: |
+          name="Lunta-${GITHUB_REF_NAME#v}-Chrome-Extension.zip"
+          gh release download "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" -p "$name"
+          scripts/extension-stores.sh chrome "$name"
+      - name: Firefox Add-ons
+        if: ${{ !cancelled() && env.HAS_FIREFOX == 'true' }}
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: scripts/extension-stores.sh firefox
+      - name: Skipped stores
+        if: env.HAS_CHROME != 'true' || env.HAS_FIREFOX != 'true'
+        run: |
+          [ "$HAS_CHROME" = true ] || echo "::notice::Chrome Web Store skipped: CWS_SERVICE_ACCOUNT_JSON or CWS_PUBLISHER_ID not set"
+          [ "$HAS_FIREFOX" = true ] || echo "::notice::Firefox Add-ons skipped: AMO_JWT_ISSUER or AMO_JWT_SECRET not set"
 
   desktop:
     needs: release

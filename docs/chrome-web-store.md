@@ -15,6 +15,7 @@ Everything the Chrome Web Store Developer Dashboard asks for, ready to paste. Th
 
 **Items › Lunta › Package › Upload new package** with the release's extension zip (its `manifest.json`
 version must be higher than the last one uploaded), then **Submit for review**. Users get it automatically.
+Once the secrets below are set, the release does this by itself ([Automatic uploads](#automatic-uploads)).
 
 ## Store listing
 
@@ -145,3 +146,50 @@ the only way Firefox users can keep it installed.
 
 Review: automatic signing within minutes; a human review can follow later. Each new version: **Upload New
 Version** with the new zip (higher version in the manifest).
+
+## Automatic uploads
+
+A version tag's release (`.github/workflows/release.yml`, job `extension-stores`, which runs
+`scripts/extension-stores.sh`) sends the extension zip to the Chrome Web Store, which submits it for review
+and publishes it when approved, and to Firefox Add-ons as a new listed version. A store whose secrets aren't
+set is skipped with a notice; a store that refuses (a version not higher than the last, a rejected key)
+fails only that job, and the release is unaffected. Before that, the `extension` job checks that
+`extension/manifest.json` has the tag's version, so a version commit must bump it too.
+
+Set up once, by the account owner. The values go straight into GitHub, so nobody else sees them.
+
+**Chrome Web Store** (API v2, with a service account):
+
+1. https://console.cloud.google.com: make a project (e.g. "lunta-release"), then **APIs & Services ›
+   Library** › **Chrome Web Store API** › **Enable**.
+2. **IAM & Admin › Service Accounts › Create service account** (e.g. `cws-upload`; no roles needed).
+   Open it › **Keys › Add key › Create new key › JSON**: a key file downloads.
+3. Chrome Web Store Developer Dashboard › **Account**: add the service account's email (the
+   `…@….iam.gserviceaccount.com` address) as the publisher's service account. One per publisher; the
+   Google account needs 2-step verification.
+4. Dashboard › **Publisher › Settings**: copy the **Publisher ID**.
+5. In a terminal, in the repository:
+
+   ```sh
+   gh secret set CWS_SERVICE_ACCOUNT_JSON < ~/Downloads/<the key file>.json
+   gh variable set CWS_PUBLISHER_ID --body "<publisher id>"
+   rm ~/Downloads/<the key file>.json
+   ```
+
+   The item id (`hdgaobkaokmnkeckgebkbnflfgighipi`) is in the workflow. The publisher id isn't secret,
+   so it's a variable.
+
+**Firefox Add-ons:**
+
+1. https://addons.mozilla.org/developers/addon/api/key/: **Generate new credentials**.
+2. In a terminal, in the repository (each asks for the value; paste it):
+
+   ```sh
+   gh secret set AMO_JWT_ISSUER     # the JWT issuer, like user:12345:67
+   gh secret set AMO_JWT_SECRET     # the JWT secret
+   ```
+
+The next version tag then uploads to both. The job's summary says what each store answered. In Firefox's
+case the version appears in the Developer Hub once Mozilla has signed it (usually minutes). To make a key
+useless, delete it: the service account's key in Google Cloud, or **Revoke** on the AMO API key page.
+
