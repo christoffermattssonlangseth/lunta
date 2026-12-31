@@ -63,6 +63,9 @@ x509-parser = "0.18"
 semver = "1"
 tempfile = "3"
 
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+tauri-plugin-deep-link = "2"
+
 # Word citing on Windows (citesetup.rs): the user's Root certificate store, DPAPI for the
 # authority's key, the registry key Word loads add-ins from
 [target.'cfg(windows)'.dependencies]

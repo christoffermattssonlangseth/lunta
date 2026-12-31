@@ -30,6 +30,7 @@ mod extension;
 mod pairing;
 mod foryou;
 mod importer;
+mod launch;
 mod listen;
 mod positions;
 mod settings;
@@ -721,6 +722,23 @@ struct AddResult {
     adding: bool,
 }
 
+#[derive(Serialize)]
+struct AddedPdf {
+    paper: PaperDto,
+    note: Option<String>,
+    kept_other_pdf: bool,
+}
+
+/// A PDF opened or dropped on the library. As for a PDF from the browser extension,
+/// a paper with the same DOI keeps any PDF it already has.
+#[tauri::command]
+async fn add_pdf(state: State<'_, AppState>, path: String) -> R<AddedPdf> {
+    let lib = state.lib()?;
+    let added = tauri::async_runtime::spawn_blocking(move || lib.add_from_pdf(path, None)).await.map_err(err)?.map_err(err)?;
+    state.books.lock().unwrap().remove(&added.paper.id);
+    Ok(AddedPdf { paper: added.paper.into(), note: added.note, kept_other_pdf: added.kept_other_pdf })
+}
+
 /// Add PDF Without Online Lookups…: a new paper from a PDF, kept away from AI, nothing about it
 /// looked up online, now or later (`Library::add_protected_from_pdf`).
 #[tauri::command]
@@ -1221,17 +1239,13 @@ fn dev_snapshot(app: AppHandle, path: String) -> R<()> {
 }
 
 pub fn run() {
-    tauri::Builder::default()
-        // (first, as the plugin asks): a second Lunta started (from the menu, a file, a second
-        // click) only brings this one's window forward and quits, so two apps never write and
-        // sync the same library at once
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(w) = app.webview_windows().values().next() {
-                let _ = w.unminimize();
-                let _ = w.show();
-                let _ = w.set_focus();
-            }
-        }))
+    // First, before a second copy can start syncing or bind the extension and Word ports.
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(launch::forward))
+        .manage(launch::Pending::new());
+    #[cfg(any(windows, target_os = "linux"))]
+    let builder = builder.plugin(tauri_plugin_deep_link::init());
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
@@ -1246,6 +1260,8 @@ pub fn run() {
             std::thread::spawn(move || responder.respond(serve(&app, &path)));
         })
         .setup(|app| {
+            #[cfg(any(windows, target_os = "linux"))]
+            launch::listen(app.handle());
             // PDFium (the PDF's own text, reading views from PDFs) comes with the Windows and Linux
             // installers, beside the app's resources (tauri.windows/linux.conf.json)
             #[cfg(not(target_os = "macos"))]
@@ -1304,6 +1320,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            launch::take_launches,
             agents::agents_status,
             extension_pairings,
             extension_pair_begin,
@@ -1379,6 +1396,7 @@ pub fn run() {
             resume_adds,
             cite_paper,
             attach_pdf,
+            add_pdf,
             add_protected_pdf,
             pdf_replace_warning,
             make_reading_view,

@@ -8,12 +8,13 @@ import { api, smartApi, type Paper, type Row, type Sidebar, type Source, type Ci
 import { editDetails, editSmart, blankSmart } from './editors';
 import { setupDrag, type Payload } from './drag';
 import { fill, h, $, status, prompt, menu, menuBelow, copy, authorsShort, type MenuItem } from './ui';
-import { openReader, readerPaper, closeReader, showHighlightWhenReady, findInReader, addingNow, paperChanged, paperMoved } from './reader';
+import { openReader, readerPaper, closeReader, addingNow, paperChanged, paperMoved } from './reader';
 import { startUpdateChecks, checkNow, updatesApi } from './updates';
 import { aiSettingsDialog, libraryAskButton, setAskOpener } from './ai';
 import { setOpenPaper, voiceDialog } from './listen';
 import { showForYou, hideForYou, forYouCount, setForYouHooks, startForYou, watchItems } from './foryou';
-import { importLibrary, importPdfFolder, importZotero, makeMissingReadingViews, setImportReload } from './importer';
+import { dropped, launchQueue, type Launch } from './launch';
+import { importFile, importLibrary, importPdfFolder, importZotero, makeMissingReadingViews, setImportReload } from './importer';
 import { resolveTexCitations } from './texresolve';
 import { checkTexCitations } from './claims';
 import { loadUpdates, updatesBadge, updatesBanner, checkMenuItems, paperCheckItems, folderCheckItem, setChecksReload, citeWarning, updateChecksDialog } from './checks';
@@ -78,6 +79,9 @@ async function showLibrary() {
   // changes synced from other devices (their op logs) show up within ten seconds
   setInterval(async () => { if (await api.refresh().catch(() => false)) reload(); }, 10000);
   startUpdateChecks();
+  // Listen before taking the first batch so a launch during startup can't fall between them.
+  await listen('launch', takeLaunches);
+  await takeLaunches();
 }
 
 // ---- loading ----
@@ -677,6 +681,15 @@ listen<{ id: string; stage: string | null; done: boolean; error: string | null; 
   await paperChanged(a.now || a.id);
 });
 
+async function showAdded(id: string) {
+  source = { kind: 'all' };
+  query = '';
+  $<HTMLInputElement>('#search').value = '';
+  selected = id;
+  await reload();
+  select(id);
+}
+
 async function addPaper() {
   const input = await prompt('Add a paper', '', 'DOI, PMCID, PubMed ID, arXiv id, or a link (articles, web pages, blog posts)', 'Add');
   if (!input) return;
@@ -684,12 +697,7 @@ async function addPaper() {
   if (!r) return;
   // in the list at once, its details, PDF and reading view on their way
   if (r.adding && !addingNow.has(r.paper.id)) addingNow.set(r.paper.id, { stage: 'Finding the details…' });
-  source = { kind: 'all' };
-  query = '';
-  $<HTMLInputElement>('#search').value = '';
-  selected = r.paper.id;
-  await reload();
-  select(r.paper.id);
+  await showAdded(r.paper.id);
   if (r.existing) status(`“${r.paper.meta.title}” is in your library`);
   else if (r.adding) status(`Added ${input}: finding its details…`);
   else if (r.note) status(`Added “${r.paper.meta.title}”, without a reading view: ${r.note}`, 'error');
@@ -708,12 +716,7 @@ async function addProtectedPdf() {
   if (!ok) return;
   const r = await work('Adding the PDF without online lookups…', () => api.addProtectedPdf(file));
   if (!r) return;
-  source = { kind: 'all' };
-  query = '';
-  $<HTMLInputElement>('#search').value = '';
-  selected = r.paper.id;
-  await reload();
-  select(r.paper.id);
+  await showAdded(r.paper.id);
   if (r.note) status(`Added “${r.paper.meta.title}” without online lookups, without a reading view: ${r.note}`, 'error');
   else status(`Added “${r.paper.meta.title}” without online lookups`);
 }
@@ -893,9 +896,9 @@ async function emptyTrash() {
   after(Promise.all(all.map((t) => api.deletePaperNow(t.paper.id))));
 }
 
-async function read(p: Paper, mode: 'reading' | 'pdf') {
+async function read(p: Paper, mode: 'reading' | 'pdf', highlight = '', find = '') {
   $('#library').hidden = true;
-  await openReader(p, mode, async () => { $('#library').hidden = false; await reload(); });
+  await openReader(p, mode, async () => { $('#library').hidden = false; await reload(); }, highlight, find);
 }
 
 // Now Playing's title: the paper being read aloud, at the paragraph being read
@@ -912,13 +915,7 @@ listen<string>('status', (e) => { if (busy) status(e.payload, 'busy'); });
 // the browser extension saved a paper, a PDF or a page's full text: show it
 listen<string>('extension', (e) => { if (e.payload) status(e.payload); if (!$('#library').hidden) reload(); });
 // the extension's "Open": the paper's reading view (or its PDF)
-listen<string>('open', async (e) => {
-  const p = e.payload ? await api.paper(e.payload) : null;
-  if (!p) return;
-  if (readerPaper() === p.id) return;
-  if (readerPaper()) await closeReader();
-  read(p, p.has_epub ? 'reading' : 'pdf');
-});
+listen<string>('open', (e) => { if (e.payload) openAtPassage(e.payload); });
 
 $('#add').onclick = addPaper;
 // importing a library or a folder of PDFs (importer.ts), as the Mac's File menu has it
@@ -943,27 +940,21 @@ setImportReload(() => { reload(); });
 setChecksReload(() => { reload(); });
 setTidyReload(() => { reload(); });
 setAgentUndoReload(() => { reload(); });
-// Check Citations' evidence (a .tex file's, or a Word or Google Docs panel's through /cite/open):
-// the paper's reading view, found at the passage's words
-async function openAtPassage(id: string, find: string) {
+// The extension, Check Citations, outlines and lunta://open all lead to the same reader.
+async function openAtPassage(id: string, find = '', highlight = '') {
   const p = await api.paper(id);
-  if (!p) return;
-  if (find && p.has_epub) findInReader(id, find);
-  if (readerPaper() === p.id) return;
+  if (!p) { status('This paper isn’t in this library.', 'error'); return; }
+  if (readerPaper() === id && !highlight && !find) return;
   if (readerPaper()) await closeReader();
-  read(p, p.has_epub ? 'reading' : 'pdf');
+  // A highlight made on the PDF belongs there even when the paper has a reading view.
+  const pdfMark = highlight && p.has_pdf && p.has_epub &&
+    (await api.annotations(id)).some((a) => a.id === highlight && a.location === 'pdf');
+  await read(p, p.has_epub && !pdfMark ? 'reading' : 'pdf', highlight, find);
 }
 listen<string>('open-passage', (e) => {
   try { const j = JSON.parse(e.payload); if (j.id) openAtPassage(String(j.id), String(j.find || '')); } catch { /* not ours */ }
 });
-// an outline's link to a paper opens it in the reader; a summary's citation at the highlight
-setOutlineOpener(async (id, highlight) => {
-  const p = await api.paper(id);
-  if (!p) return;
-  if (readerPaper()) await closeReader();
-  if (highlight && p.has_epub) showHighlightWhenReady(highlight);
-  read(p, p.has_epub ? 'reading' : 'pdf');
-});
+setOutlineOpener((id, highlight) => openAtPassage(id, '', highlight));
 // Ask about the library (ai.ts), next to Settings; a paper it cites opens in the reader
 $('#settings').before(libraryAskButton());
 setAskOpener(async (id) => {
@@ -1086,12 +1077,46 @@ setupDrag({
   },
 });
 
-// Dropping PDFs: onto a paper in the list or onto the details pane gives that paper its PDF; in
-// the reader, onto the paper being read.
-getCurrentWebview().onDragDropEvent(async (ev) => {
+// ---- Open with Lunta, links and drops ----
+
+const enqueue = launchQueue(openRequest, (e) => status(String(e), 'error'));
+
+async function takeLaunches() {
+  await enqueue(await api.takeLaunches());
+}
+
+async function openRequest(request: Launch) {
+  if (request.kind === 'open') return openAtPassage(request.id, request.find, request.highlight);
+  if (request.kind === 'cite') {
+    const r = await work('Finding the cited paper…', () => api.citePaper(request.doi, request.arxiv, request.reference));
+    if (!r) return;
+    if (r.id) await openAtPassage(r.id);
+    status(r.label, r.id ? 'info' : 'error');
+    return;
+  }
+  if (readerPaper()) await closeReader();
+  const { path, attachTo } = request;
+  if (attachTo) {
+    const paper = await api.paper(attachTo);
+    if (paper) await attachPdf(paper, path);
+    return;
+  }
+  if (/\.(bib|ris)$/i.test(path)) return importFile(path);
+  if (!/\.pdf$/i.test(path)) return;
+  const added = await work(`Adding ${path.split(/[\\/]/).pop()}…`, () => api.addPdf(path));
+  if (!added) return;
+  const { paper, note, kept_other_pdf } = added;
+  await showAdded(paper.id);
+  if (kept_other_pdf) { status(`“${paper.meta.title}” already has a different PDF. Use Replace PDF… to change it.`); return; }
+  if (note) status(`Added “${paper.meta.title}”, without a reading view: ${note}`, 'error');
+  else status(`Added “${paper.meta.title}”`);
+  await offerPdfMarks(paper, () => after(Promise.resolve()));
+}
+
+getCurrentWebview().onDragDropEvent((ev) => {
   const t = ev.payload;
   document.querySelectorAll('.drop-target').forEach((x) => x.classList.remove('drop-target'));
-  if (t.type === 'leave') return;
+  if (t.type === 'leave' || !$('#welcome').hidden) return;
   const target = (): { el: HTMLElement | null; id: string | null } => {
     if (!('position' in t)) return { el: null, id: null };
     const x = t.position.x / devicePixelRatio, y = t.position.y / devicePixelRatio;
@@ -1102,13 +1127,9 @@ getCurrentWebview().onDragDropEvent(async (ev) => {
   const { el, id } = target();
   if (t.type === 'over' || t.type === 'enter') { el?.classList.add('drop-target'); return; }
   if (t.type !== 'drop') return;
-  const pdf = t.paths.find((x) => x.toLowerCase().endsWith('.pdf'));
-  if (!pdf) { status('Only PDFs can be dropped here.', 'error'); return; }
-  if (!id) { status('Drop the PDF onto a paper to give it that PDF.', 'error'); return; }
-  const p = await api.paper(id);
-  if (!p) return;
-  if (!$('#reader').hidden) { closeReader(); }
-  await attachPdf(p, pdf);
+  const files = dropped(t.paths, id);
+  if (!files.length) { status('Drop PDF, BibTeX (.bib) or RIS (.ris) files here.', 'error'); return; }
+  enqueue(files);
 });
 
 start();

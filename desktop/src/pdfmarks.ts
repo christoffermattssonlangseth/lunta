@@ -29,7 +29,10 @@ export async function importPdfMarks(p: Paper, done: () => void) {
   const chosen = new Set<string>();
   let found: Found | null = null;
   const importButton = h('button.primary', { type: 'button', text: 'Import', disabled: true }) as HTMLButtonElement;
-  const close = () => back.remove();
+  // A batch of PDFs waits for this choice before offering the next one's highlights.
+  let finish!: () => void;
+  const closed = new Promise<void>((resolve) => { finish = resolve; });
+  const close = () => { back.remove(); finish(); };
   const sync = () => { importButton.disabled = !chosen.size; importButton.textContent = chosen.size ? `Import ${chosen.size}` : 'Import'; };
   importButton.onclick = async () => {
     if (!found) return;
@@ -51,7 +54,7 @@ export async function importPdfMarks(p: Paper, done: () => void) {
     found = await invoke<Found>('pdf_marks_to_import', { id: p.id });
     if (!found.offered.length) {
       list.replaceChildren(h('p.hint', { text: found.marks.length ? 'This PDF’s highlights and notes are in Lunta already.' : 'This PDF has no highlights or notes made in another app.' }));
-      return;
+      return closed;
     }
     const n = found.offered.length;
     head.textContent = n === 1 ? '1 highlight or note made in another app' : `${n} highlights and notes made in another app`;
@@ -69,6 +72,7 @@ export async function importPdfMarks(p: Paper, done: () => void) {
   } catch (e) {
     list.replaceChildren(h('p.hint', { text: String(e) }));
   }
+  return closed;
 }
 
 /** After a PDF is added: when it has highlights or notes from another app not in Lunta yet, says so

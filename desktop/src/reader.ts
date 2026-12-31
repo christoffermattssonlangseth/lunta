@@ -196,8 +196,10 @@ function addingPage(p: Paper): HTMLElement {
 
 // ---- opening and closing ----
 
-export async function openReader(p: Paper, m: 'reading' | 'pdf', closed: () => void) {
+export async function openReader(p: Paper, m: 'reading' | 'pdf', closed: () => void, highlight = '', find = '') {
   paper = p;
+  pendingHighlight = highlight.replace(/[^A-Za-z0-9-]/g, '');
+  pendingFind = find;
   onClose = closed;
   mode = m === 'reading' && !p.has_epub ? 'pdf' : m;
   if (mode === 'pdf' && !p.has_pdf && p.has_epub) mode = 'reading';
@@ -310,9 +312,15 @@ async function show() {
   }
   if (mode === 'pdf') {
     frame = null;
+    const highlight = pendingHighlight, find = pendingFind;
+    pendingHighlight = pendingFind = '';
     try {
       await showPdf(page, p.id, (id) => openRef(id), {
-        ready: () => pdfReady(p.id), changed: (n) => pdfPageChanged(p.id, n),
+        ready: () => {
+          if (highlight || find) pdfSettled = true;
+          else pdfReady(p.id);
+        },
+        changed: (n) => pdfPageChanged(p.id, n),
         // text selected in the PDF: the colour bar over it (window coordinates; the bar's are the page's)
         selection: (r) => {
           const f = $('#page')?.getBoundingClientRect();
@@ -324,7 +332,12 @@ async function show() {
     // its highlights, wherever they were made, drawn on it (without telling the notes folder: nothing changed)
     if (paper?.id === p.id && mode === 'pdf') {
       const list = await api.annotations(p.id).catch(() => [] as Annotation[]);
-      if (paper?.id === p.id && mode === 'pdf') { await pdfSetHighlights(list); renderList(list); }
+      if (paper?.id !== p.id || mode !== 'pdf') return;
+      await pdfSetHighlights(list);
+      if (paper?.id !== p.id || mode !== 'pdf') return;
+      renderList(list);
+      if (highlight && !pdfShowHighlight(highlight)) status('This highlight isn’t found in the PDF’s text.');
+      if (find) startFind(find);
     }
     return;
   }
@@ -348,33 +361,24 @@ async function show() {
   }
 }
 
-/** A highlight to show once the reading view is ready (a summary's Open in Paper), instead of the saved place. */
-let pendingHighlight: string | null = null;
-export function showHighlightWhenReady(id: string) { pendingHighlight = id.replace(/[^A-Za-z0-9-]/g, ''); }
-let pendingFind: string | null = null;
-/** Check Citations' passage: found with the find bar, now if the paper is open, else once its page is ready. */
-export function findInReader(id: string, words: string) {
-  if (paper && paper.id === id && frame) { startFind(words); return; }
-  pendingFind = words;
-}
+// A link's destination takes the place of the saved reading position.
+let pendingHighlight = '', pendingFind = '';
 
 /** The page loaded: draw the highlights, then go to where the reader stopped (on any device). */
 async function pageReady() {
+  const page = frame;
   run(hlModeJS());
   if (paper) attachReader(paper.id, pageLink);
   if (showingRefs) loadRefs();
   await refreshHighlights();
-  if (pendingHighlight) {
-    const id = pendingHighlight;
-    pendingHighlight = null;
+  if (page !== frame) return;
+  if (pendingHighlight || pendingFind) {
+    const highlight = pendingHighlight, find = pendingFind;
+    pendingHighlight = pendingFind = '';
     restored = true;
-    setTimeout(() => run(`luntaShowAnnotation('${id}')`), 300);
-  }
-  if (pendingFind) {
-    const q = pendingFind;
-    pendingFind = null;
-    restored = true;
-    setTimeout(() => startFind(q), 400);
+    if (highlight) setTimeout(() => { if (frame === page) run(`luntaShowAnnotation(${JSON.stringify(highlight)})`); }, 300);
+    if (find) setTimeout(() => { if (frame === page) startFind(find); }, 400);
+    saver = window.setInterval(savePosition, 6000);
   }
   if (paper) summaryPageReady(paper.id, paper.meta.title, paper.meta.abstract_text, run);
   if (restored || !paper) return;
@@ -383,6 +387,7 @@ async function pageReady() {
   const spot = await api.positionLatest(id).catch(() => null);
   if (spot && spot.offset > 300) {
     await new Promise((r) => setTimeout(r, 350));     // let figures and tables settle first
+    if (page !== frame) return;
     await run(`luntaScrollToOffset(${Math.floor(spot.offset)})`);
     // (spot.from: "your Mac", "your other Linux PC", "one of your iPhones"; null if this device's)
     resumeNote(spot.from ? `Continuing where you left off on ${spot.from}` : 'Continuing where you left off');

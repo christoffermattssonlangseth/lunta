@@ -1815,7 +1815,7 @@ with that note. If combining gives nothing usable, the parts' sentences are show
 order first cited; Markdown (and HTML for rich text): the summary, "*Written by the on-device model from your
 highlights. Check it against the quotes below.*", **Highlights cited** footnote style (`[2] “quote” — [Kukanja et al.
 2024](lunta://open?id=…&highlight=…)`) and the Sources. `lunta://open?id=<paper>&highlight=<annotation>` opens the paper
-at the highlight on the Mac. `Library::summary_with_model` (feature `llm`) runs it all with `AiEngine`. MCP has no model:
+at the highlight on Mac, Windows and Linux. `Library::summary_with_model` (feature `llm`) runs it all with `AiEngine`. MCP has no model:
 no summary there (an agent can summarize `outline_from_highlights` itself, quoting it).
 
 UI: Mac: Clean Up Library window (Lunta menu) with the suggestions under the duplicates; Outline from Highlights… in a
@@ -2678,6 +2678,23 @@ UniFFI) and a web frontend in plain TypeScript with Vite (no UI framework: the a
 and a details pane, and the reader is plain DOM anyway, so a framework would mostly add weight). It also
 runs on macOS, for testing.
 
+- **One instance** (`src-tauri/src/launch.rs`, `src/launch.ts`). The single-instance plugin runs first so
+  only one copy syncs the library and listens on ports 47480 and 47481. A second launch passes its
+  arguments and working directory to the first, brings its window forward and exits. On Linux this
+  needs the session bus. Rust queues requests until the library opens, including during first setup.
+  The window listens for `launch` before calling `take_launches`, then handles one request at a time.
+- **Paper links**. The Windows installers and Linux desktop entry register `lunta` through
+  `tauri-plugin-deep-link`. An AppImage also calls `register_all` when run, so links follow it after a
+  move. The Mac test bundle leaves links and files to Lunta for Mac. Initial and forwarded arguments
+  use the same parser as the plugin's URL events. Keep single-instance's optional `deep-link` feature
+  off or it will also emit an event for the link it forwards. `lunta://open?id=…` opens the reader,
+  `&highlight=…` jumps to a mark and `&find=…` searches for a passage (up to 200 characters).
+  `lunta://cite` with `doi`, `arxiv` or `ref` uses the citation card's lookup and add. The reader's
+  internal `lunta://localhost` URLs stay inside the webview.
+- **Open with Lunta**. The file associations in `tauri.conf.json` and drops on the window use
+  `Library::add_from_pdf` for PDFs and the Import Library dialog for BibTeX and RIS. A single PDF
+  dropped on a paper still goes through Attach or Replace PDF. Test the parser with `cargo test launch`
+  in `desktop/src-tauri` and drops and queueing with `node --test tests/launch.test.ts` in `desktop`.
 - **Library Storage:** the first run asks **Where should your library live?** — **Google Drive** (Sign In
   with Google…) or **A folder on this computer** (a local folder, or one that Google Drive for desktop,
   Dropbox or OneDrive syncs). Settings: `storage` (`"drive"` | `"folder"`; unset = folder, so existing
@@ -2740,9 +2757,8 @@ runs on macOS, for testing.
   (plain `cargo build` loads the Vite dev server, which has no CSP).
 - **Citing in Word** (Windows; Word on the web on Linux too): **Settings ▾ › Citations in Word & Google Docs…**,
   served on https://localhost:47481 as on the Mac; see [Word on Windows and Linux](#word-on-windows-and-linux).
-- **Adding papers** uses the core's metadata lookup and the Rust converter (`core/src/convert`). It
-  can't analyse PDFs yet, so a paper whose only full text is a PDF gets no reading view (the converter's
-  reason is shown); its PDF still opens.
+- **Adding papers** uses the core's metadata lookup and the Rust converter (`core/src/convert`). If
+  conversion fails the PDF still opens and the status bar gives the reason.
 
 Build and run (needs Rust and Node 20+; on Linux also `libwebkit2gtk-4.1-dev libgtk-3-dev
 libayatana-appindicator3-dev librsvg2-dev patchelf`; on Windows the WebView2 runtime, already on
@@ -2764,11 +2780,8 @@ For scripted UI checks, debug builds run any `*.js` dropped into `$LUNTA_DEV_EVA
 (which then stays hidden unless `LUNTA_DEV_SHOW=1`) and, on macOS, can save a snapshot of it
 (`dev_snapshot`). None of this is in release builds.
 
-Not in the desktop app yet (the Mac app has them): highlighting in the PDF (PDF highlights made on the
-Mac or iPhone are listed, not drawn), reading views from PDFs, adding a paper from a PDF alone,
-import (Papers, BibTeX, RIS), Discover,
-Clean Up, Ask's proposals (tag, add…) and the MCP server; Make Natural Narration (no AAC encoder
-everywhere: a narration made on the Mac or Android plays).
+The desktop app can play a narration made on the Mac or Android. Make Natural Narration still needs
+an AAC encoder available on both Windows and Linux.
 
 ## Listen: Highlight Sentence, Up Next, sleep timer
 

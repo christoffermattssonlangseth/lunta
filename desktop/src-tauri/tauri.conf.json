@@ -44,6 +44,11 @@
     "active": true,
     "targets": "all",
     "category": "Education",
+    "fileAssociations": [
+      { "ext": ["pdf"], "name": "PDF", "mimeType": "application/pdf" },
+      { "ext": ["bib"], "name": "BibTeX", "mimeType": "text/x-bibtex" },
+      { "ext": ["ris"], "name": "RIS", "mimeType": "application/x-research-info-systems" }
+    ],
     "shortDescription": "Reference manager: collect, read, highlight and cite papers",
     "longDescription": "Lunta is a reference manager. Collect papers by DOI, PMCID, arXiv id or link, read them in a reflowable reading view or as PDF, highlight and annotate, search everything and copy citations. The library lives in a folder you choose (Google Drive, Dropbox, OneDrive or local) and syncs with the Mac and iPhone apps.",
     "copyright": "MIT License",
@@ -65,6 +70,7 @@
     "createUpdaterArtifacts": true
   },
   "plugins": {
+    "deep-link": { "desktop": { "schemes": ["lunta"] } },
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEU3MUNEQTJDMzE0NjlDMzgKUldRNG5FWXhMTm9jNXhqaS8waFJQVEFTcGsxaGZOUGVUZW5MMit5QjF3ODlVdEZHY3h1dzZsL1IK",
       "endpoints": ["https://github.com/christoffermattssonlangseth/lunta/releases/latest/download/latest.json"],
