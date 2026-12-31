@@ -69,15 +69,26 @@ class TokenVault(private val file: File, private val key: () -> SecretKey) : Sec
 
         /** The app's vault: noBackupFilesDir/google-tokens.enc, with its key in the Android Keystore. */
         fun forApp(context: Context): TokenVault =
-            TokenVault(File(context.noBackupFilesDir, "google-tokens.enc")) { keystoreKey() }
+            TokenVault(File(context.noBackupFilesDir, "google-tokens.enc")) { keystoreKey(ALIAS) }
+
+        /** An API key for Explain (Explanations.kt), one per service: noBackupFilesDir/explain-keys/, named
+         *  by a hash of the service, with its own key in the Android Keystore. */
+        fun forExplanation(context: Context, service: String): TokenVault {
+            val name = java.security.MessageDigest.getInstance("SHA-256").digest(service.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }.take(32)
+            val dir = File(context.noBackupFilesDir, "explain-keys").apply { mkdirs() }
+            return TokenVault(File(dir, "$name.enc")) { keystoreKey(EXPLAIN_ALIAS) }
+        }
+
+        private const val EXPLAIN_ALIAS = "lunta-explain-keys"
 
         @Synchronized
-        private fun keystoreKey(): SecretKey {
+        private fun keystoreKey(alias: String): SecretKey {
             val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-            (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+            (ks.getKey(alias, null) as? SecretKey)?.let { return it }
             val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
             gen.init(
-                KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                     .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                     .setKeySize(256)

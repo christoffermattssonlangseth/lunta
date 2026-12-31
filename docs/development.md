@@ -2895,6 +2895,13 @@ bindings. It follows the iPhone app's Mail-style layout.
   turning (swipe or tap the edges), highlights in four colours with notes, a highlights list, contents,
   and the reading position, synced through `positions/` like the other apps. The PDF opens in a
   PdfRenderer view (no PDF highlights yet; ones made elsewhere are listed).
+- **Explain** (`ui/ExplainUi.kt`, `data/Explanations.kt`, `explainSelection` in `ui/Reader.kt`): an Explain button
+  above the selection bar in the reading view (not for papers kept away from AI) reads `luntaSelection()` and
+  `luntaEquationTeX()`. With the on-device model (the default) the app asks it with `Library::explanation_prompt`
+  and saves the `Explanation` itself; with Claude, ChatGPT or another service it asks once per paper and service
+  (another service by its origin) and calls the blocking `Library::explain_passage` off the main thread.
+  Settings › Explanations keeps the choices in SharedPreferences; each service's key is encrypted with an
+  Android Keystore key (`TokenVault.forExplanation`, in the no-backup folder), never in preferences or logs.
 - **New for You** (`app/lunta/foryou/`, on the core's `NewForYou`; see [New for You](#new-for-you-on-windows-linux-and-android)):
   the place in the library with the count of new papers; the feed (status and refresh, "In short" with links to its
   papers, cards with Add (long-press: Add as Must Read), More Like This, Not for Me, share, Earlier), a paper's page

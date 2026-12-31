@@ -49,6 +49,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import app.lunta.*
+import app.lunta.ai.OnDeviceAi
 import app.lunta.listen.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
@@ -147,6 +148,12 @@ private fun EpubReader(model: AppModel, paper: Paper) {
     val summary = remember(id) { app.lunta.ai.OnDeviceAi.init(ctx); app.lunta.ai.SummaryCard(scope, lib, id, paper.meta.title, paper.meta.abstractText) }
     DisposableEffect(id) { onDispose { summary.close() } }
     var showAsk by remember { mutableStateOf(false) }
+    // Explain (ExplainUi.kt): who is writing an explanation now; Settings › Explanations; the question before sharing
+    val explanations = remember { app.lunta.data.Explanations(ctx) }
+    var explaining by remember { mutableStateOf<String?>(null) }
+    var explainSetup by remember { mutableStateOf(false) }
+    var consentAsk by remember { mutableStateOf<ExplainConsentAsk?>(null) }
+    fun keptFromAi() = (model.paper(id) ?: paper).keepFromAi
 
     LaunchedEffect(id) {
         try {
@@ -266,6 +273,60 @@ private fun EpubReader(model: AppModel, paper: Paper) {
         model.reload()
         refreshHighlights()
         if (thenEdit) editing = saved
+    }
+
+    /** Explain (Explain.swift, desktop reader.ts): the selection and an equation's LaTeX, read before a
+     *  dialog can take the selection away; then the model on this phone, or the service in Settings
+     *  once the reader has said yes for this paper; the explanation shown when it is in. */
+    suspend fun explainSelection() {
+        if (explaining != null || keptFromAi()) return
+        val o = jsString("luntaSelection()")()?.let { runCatching { JSONObject(it) }.getOrNull() }?.takeIf { it.optString("quote").isNotBlank() }
+            ?: run { model.info = "Lunta couldn't find the selected passage in the paper's text. Try selecting a bit less, or one sentence."; return }
+        val tex = jsString("window.luntaEquationTeX ? luntaEquationTeX() : ''")() ?: ""
+        val ex = explanations
+        val phone = ex.provider == "phone"
+        val service = ex.service
+        // null: the model on this phone
+        val cloud: CloudModel? = if (phone) {
+            if (!OnDeviceAi.usable) { explainSetup = true; return }
+            null
+        } else {
+            if (service == null) { explainSetup = true; return }
+            val key = withContext(Dispatchers.IO) { ex.key(service) }
+                ?: run { model.info = "Lunta couldn't read the API key from this phone's key store. Save it again in Settings › Explanations."; return }
+            if (explainSetupProblem(ex, key) != null) { explainSetup = true; return }
+            when (ex.consent(service, id)) {
+                false -> { model.info = "You chose Not for This Paper with ${ex.name}. You can reset this choice in Settings › Explanations."; return }
+                null -> {
+                    val reply = CompletableDeferred<Boolean?>()
+                    consentAsk = ExplainConsentAsk(ex.name, ex.recipient, reply)
+                    val ok = reply.await() ?: return   // dismissed: the paper stays undecided
+                    // (the service may have changed while asking: the answer is for the one asked about)
+                    if (ex.service != service) return
+                    ex.setConsent(service, id, ok)
+                    if (!ok || keptFromAi()) return
+                }
+                true -> Unit
+            }
+            ex.model(key)
+        }
+        val who = if (cloud == null) phoneModelLabel else ex.name
+        val quote = o.optString("quote")
+        val start = o.optInt("start").coerceAtLeast(0)
+        js("window.getSelection().removeAllRanges()")
+        hasSelection = false
+        explaining = who
+        js("window.luntaExplaining && luntaExplaining($start, ${quote.length}, ${JSONObject.quote(who)})")
+        val r = runCatching {
+            if (cloud == null) explainOnPhone(lib, id, quote, start, o.optString("prefix"), o.optString("suffix"), ex.aboutMe, tex)
+            else withContext(Dispatchers.IO) {
+                lib.explainPassage(id, quote, start.toULong(), o.optString("prefix"), o.optString("suffix"), ex.aboutMe, tex, cloud)
+            }
+        }
+        explaining = null
+        model.reload()
+        refreshHighlights()   // the explanation marked, or the ✦… taken away
+        r.onSuccess { editing = it }.onFailure { model.info = explainFailure(it) }
     }
 
     // Highlight mode: the page coloured a finished selection (it stopped changing for a moment) and
@@ -592,9 +653,23 @@ private fun EpubReader(model: AppModel, paper: Paper) {
             }
         }
 
-        SelectionBar(hasSelection, { color, edit -> scope.launch { addHighlight(color, edit) } },
-            { scope.launch { copySelectionWithCitation() } })
+        SelectionBar(hasSelection && explaining == null, { color, edit -> scope.launch { addHighlight(color, edit) } },
+            { scope.launch { copySelectionWithCitation() } },
+            onExplain = if (keptFromAi()) null else ({ scope.launch { explainSelection() } }))
+
+        // Explain: the model writing (the passage is marked ✦… in the page meanwhile)
+        explaining?.let { who ->
+            Surface(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(24.dp), shape = MaterialTheme.shapes.large, tonalElevation = 6.dp, shadowElevation = 3.dp) {
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Explaining with $who…", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
     }
+    if (explainSetup) ExplanationSettingsSheet { explainSetup = false }
+    consentAsk?.let { ask -> ExplainConsentDialog(ask) { consentAsk = null } }
 
     // contents
     if (showToc) ModalBottomSheet({ showToc = false }) {
@@ -898,15 +973,24 @@ internal suspend fun saveReaderSelection(lib: Library, id: String, location: Str
 }
 
 @Composable
-internal fun BoxScope.SelectionBar(hasSelection: Boolean, onHighlight: (String, Boolean) -> Unit, onCopyCited: () -> Unit) {
+internal fun BoxScope.SelectionBar(hasSelection: Boolean, onHighlight: (String, Boolean) -> Unit, onCopyCited: () -> Unit, onExplain: (() -> Unit)? = null) {
     AnimatedVisibility(hasSelection, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp), enter = fadeIn(), exit = fadeOut()) {
-        Surface(shape = CircleShape, tonalElevation = 8.dp, shadowElevation = 6.dp) {
-            Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                for (c in COLORS) {
-                    Box(Modifier.size(34.dp).clip(CircleShape).background(HighlightColors.getValue(c)).clickable { onHighlight(c, false) }.semantics { contentDescription = "Highlight $c" })
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            // Explain, above the bar (the bar is as wide as a phone already): the reading view only, and
+            // not for a paper kept away from AI (Explain.swift)
+            if (onExplain != null) {
+                Surface(Modifier.padding(bottom = 8.dp), shape = CircleShape, tonalElevation = 8.dp, shadowElevation = 6.dp) {
+                    TextButton(onExplain, Modifier.padding(horizontal = 6.dp)) { Icon(Icons.Outlined.AutoAwesome, null); Spacer(Modifier.width(6.dp)); Text("Explain") }
                 }
-                TextButton({ onHighlight("yellow", true) }) { Icon(Icons.Outlined.EditNote, null); Spacer(Modifier.width(4.dp)); Text("Note") }
-                IconButton({ onCopyCited() }) { Icon(Icons.Filled.FormatQuote, "Copy with citation") }
+            }
+            Surface(shape = CircleShape, tonalElevation = 8.dp, shadowElevation = 6.dp) {
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    for (c in COLORS) {
+                        Box(Modifier.size(34.dp).clip(CircleShape).background(HighlightColors.getValue(c)).clickable { onHighlight(c, false) }.semantics { contentDescription = "Highlight $c" })
+                    }
+                    TextButton({ onHighlight("yellow", true) }) { Icon(Icons.Outlined.EditNote, null); Spacer(Modifier.width(4.dp)); Text("Note") }
+                    IconButton({ onCopyCited() }) { Icon(Icons.Filled.FormatQuote, "Copy with citation") }
+                }
             }
         }
     }

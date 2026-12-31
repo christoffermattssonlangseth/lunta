@@ -331,6 +331,7 @@ private fun SettingsSheet(model: AppModel, onChooseDevices: () -> Unit, onDismis
             OutlinedButton({ onDismiss(); model.imports.ask() }, enabled = !model.imports.running) { Text("Import library…") }
             UpdateChecksSettings(model) { onDismiss(); model.checks.checkLibrary() }
             OnDeviceAiSettings()
+            ExplanationSettings()
             UpdateSettings(model.updater)
             Spacer(Modifier.height(20.dp))
             app.lunta.listen.NaturalVoiceSettings()
