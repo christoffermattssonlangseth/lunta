@@ -9,7 +9,7 @@ use std::time::Duration;
 
 const UA: &str = "Lunta/0.1 (reference manager)";
 
-fn agent() -> &'static ureq::Agent {
+pub(crate) fn agent() -> &'static ureq::Agent {
     static A: OnceLock<ureq::Agent> = OnceLock::new();
     A.get_or_init(|| {
         ureq::Agent::config_builder()

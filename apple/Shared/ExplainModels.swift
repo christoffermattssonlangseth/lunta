@@ -146,7 +146,7 @@ enum ExplainProvider: String, CaseIterable, Identifiable {
     var model: String {
         switch self {
         case .lunta: return ""
-        case .claude: return "claude-opus-5-5"
+        case .claude: return "claude-opus-5-6"
         case .chatgpt:
             let m = UserDefaults.standard.string(forKey: Self.openAIModelKey)?.trimmingCharacters(in: .whitespaces) ?? ""
             return m.isEmpty ? Self.openAIModelDefault : m
@@ -160,7 +160,7 @@ enum ExplainProvider: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .lunta: ""
-        case .claude: "Claude Opus 5.5"
+        case .claude: "Claude Opus 5.6"
         case .chatgpt: "ChatGPT · \(model)"
         case .custom: "\(name) · \(model)"
         }

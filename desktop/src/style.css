@@ -21,7 +21,7 @@ button.primary:hover:not(:disabled) { background: #9c4520; }
 button.danger, .menu button.danger { color: #c4302b; }
 button.icon { border-color: transparent; background: transparent; padding: 4px 7px; min-width: 28px; }
 button.icon.on { background: var(--sel); }
-input[type=text], input[type=search], select, textarea {
+input[type=text], input[type=search], input[type=password], select, textarea {
   border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; background: var(--bg); outline: none; }
 input:focus, textarea:focus, select:focus { border-color: var(--accent); }
 h4 { margin: 14px 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--dim); display: flex; align-items: center; gap: 6px; }
@@ -226,7 +226,15 @@ label.check { display: flex; gap: 6px; align-items: center; }
 .ref-failed { color: #c96a00; }
 .ref-row button { font-size: 12px; padding: 1px 8px; }
 .ref-in { color: #2e8b57; }
-/* an explanation (Explain on the Mac and iPhone): the reading view's purple, its model named */
+/* Explain: the reading view's purple, its model named */
+.modal.editor.ex-settings { width: min(500px, 94vw); }
+.ex-custom { display: flex; flex-direction: column; gap: 10px; }
+.ex-key { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.ex-error { color: #c4302b; }
+.ex-error:empty { display: none; }
+#ex-banner { top: 56px; bottom: auto; max-height: 45vh; overflow-y: auto; overflow-wrap: anywhere; }
+.modal.explanation, .modal.ex-consent { max-height: 90vh; overflow-y: auto; overflow-wrap: anywhere; }
+.modal.explanation .ex-text { overflow-y: auto; }
 .c-explanation { background: rgba(130,110,230,.7); }
 .hl-item .ex-by { color: rgb(115,95,215); font-size: 12px; font-weight: 600; margin-top: 3px; }
 .modal.explanation .ex-text p { margin: 8px 0; line-height: 1.45; }

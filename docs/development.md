@@ -2742,6 +2742,19 @@ runs on macOS, for testing.
   stale). `desktop/src/reader/bridge.js` stands in for WKWebView's `window.webkit.messageHandlers`
   (posting to the app window) and for `evaluateJavaScript`. Highlights and notes go through the core's
   op log, positions into `positions/`, so both sync with the Mac and iPhone.
+- **Explain** (`src/reader.ts`, `src/explain.ts`, `src-tauri/src/explain.rs`). The reading view supplies
+  the quote, its UTF-16 start, prefix and suffix with `luntaSelection()` and any equation's LaTeX with
+  `luntaEquationTeX()`. The desktop backend checks consent and calls the blocking
+  `Library::explain_passage` on a worker thread. In `core/src/cloud_model.rs` it calls
+  `Library::explanation_prompt` (which refuses papers kept away from AI), sends the prompt through
+  Anthropic Messages, OpenAI Responses or a compatible Messages or Chat Completions service, and
+  saves an `Explanation` annotation with the model's label in `color`. The UniFFI API also exposes
+  `CloudModel`, `cloud_model_label` and `cloud_model_problem`. Callers handle consent and key storage.
+  Desktop keeps the provider, model settings, About me and both consent answers in this computer's
+  `settings.json`. Keys go through `src-tauri/src/tokenvault.rs` to Windows Credential Manager or the
+  Linux Secret Service, with no file fallback. The webview can check whether a key is saved. Each
+  provider has its own key and per-paper choices. A custom service is identified by its origin
+  (scheme, host and port), so changing the destination asks again and never forwards the previous key.
 - **Organising:** select several papers in the list (⌘/Ctrl-click, Shift-click, ⌘/Ctrl-A). Drag papers
   (the whole selection if you drag one of them) onto a folder in the sidebar to add them to it
   (membership, not a move), or onto a tag to tag them; drag a folder onto another folder to nest it,

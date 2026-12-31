@@ -44,6 +44,11 @@ which setup fits your devices, and how to move your library from Zotero, Mendele
 - **Highlight and note:** four colours, a highlight mode for marking quickly, Apple Pencil on iPad. Highlights
   sync everywhere and are searchable. With pages turned on an iPhone or iPad, a highlight can run on past the
   page's end: drag the selection to the edge (or choose **Highlight to…**), turn, and tap where it should end.
+- **Explain** (Mac, iPhone, iPad, Windows and Linux) — Select a passage or equation in the reading view
+  and choose **Explain**. Click the ✦ to read the answer again on any device. On Windows and Linux,
+  choose Claude, ChatGPT or a compatible service in **Settings › Explanations** and enter your own API
+  key. Lunta asks before sending the passage, nearby text, title, abstract and optional **About me** to
+  that service. It remembers your choice for each paper. **Keep Away from AI** turns Explain off for a paper.
 - **Books and theses:** a whole book PDF becomes a reading view too. Lunta tells a book from a paper (its
   length, the PDF's own table of contents, an ISBN, contents and index pages) and then takes the chapters from
   the book's table of contents and leaves out running heads and the printed contents. Big reading views open

@@ -11,6 +11,7 @@ import { fill, h, $, status, prompt, menu, menuBelow, copy, authorsShort, type M
 import { openReader, readerPaper, closeReader, addingNow, paperChanged, paperMoved } from './reader';
 import { startUpdateChecks, checkNow, updatesApi } from './updates';
 import { aiSettingsDialog, libraryAskButton, setAskOpener } from './ai';
+import { explanationSettings } from './explain';
 import { setOpenPaper, voiceDialog } from './listen';
 import { showForYou, hideForYou, forYouCount, setForYouHooks, startForYou, watchItems } from './foryou';
 import { dropped, launchQueue, type Launch } from './launch';
@@ -75,9 +76,14 @@ async function showLibrary() {
     await reload(); select(id);
   }, follow: (doi) => { watchItems({ meta: { doi, title: '', authors: [] } })[0]?.action(); } });
   // a library in Google Drive: synced through the API in the background; reload when it brought changes
-  startDrive(() => { reload(); });
+  const synced = () => {
+    const id = readerPaper();
+    if (id) void paperChanged(id);   // Keep Away from AI may have changed on another device
+    reload();
+  };
+  startDrive(synced);
   // changes synced from other devices (their op logs) show up within ten seconds
-  setInterval(async () => { if (await api.refresh().catch(() => false)) reload(); }, 10000);
+  setInterval(async () => { if (await api.refresh().catch(() => false)) synced(); }, 10000);
   startUpdateChecks();
   // Listen before taking the first batch so a launch during startup can't fall between them.
   await listen('launch', takeLaunches);
@@ -993,6 +999,7 @@ $('#settings').onclick = async () => {
     { label: 'Browser Extension…', action: browserExtensionDialog },
     '-',
     { label: 'On-Device AI…', action: aiSettingsDialog },
+    { label: 'Explanations…', action: explanationSettings },
     { label: 'Connect AI Agents…', action: agentsDialog },
     { label: 'Agent Changes…', action: agentChangesDialog },
     { label: 'Check for Updates…', action: checkNow },

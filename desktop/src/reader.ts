@@ -17,6 +17,7 @@ import { closeFigureOverlay, figMarks, figureList, figureOpen, refreshFigureMark
 import { cropStyle, fileName, hashBytes, markTitle, placeMarks, regionOf, type FigureRegion, type Mark } from './figure-marks';
 import { openFind, closeFind, findOpen, findStep, findUpdate, type FindResult, type FindTarget } from './find';
 import { summaryPageReady, summaryAction, summaryClosed, openAsk, askPaperClosed } from './ai';
+import { explanationConsent, explanationSettings, explanationStatus, explainPassage } from './explain';
 import { exportComments } from './comments';
 import { titlePageJS } from './titlepage';
 import { startNarration, attachReader, detachReader, narrationPaper, playFromId, playerBar, type NarrationItem, type ReaderLink } from './listen';
@@ -150,6 +151,8 @@ export async function paperChanged(id: string) {
   paper = p;
   const t = document.querySelector<HTMLElement>('#reader .toolbar .title');
   if (t) t.textContent = p.meta.title;
+  const explain = $('#selbar .explain');
+  if (explain) explain.hidden = p.keep_from_ai;
   const segs = document.querySelectorAll<HTMLButtonElement>('#reader .segmented button');
   if (segs.length === 2) { segs[0].disabled = !p.has_epub; segs[1].disabled = !p.has_pdf; }
   const showing = mode === 'pdf' ? was.has_pdf : was.has_epub;
@@ -270,8 +273,11 @@ function render() {
       reading ? h('aside#refs-list', { hidden: !showingRefs }) : null),
     playerBar(),
     h('div#resume', { hidden: true }),
+    h('div#ex-banner.status', { role: 'status', hidden: true }),
     h('div#selbar', { hidden: true }, COLORS.map((c) => h(`button.swatch.c-${c}`, { title: `Highlight ${c}`, onmousedown: (e: Event) => { e.preventDefault(); highlight(c); } })),
       h('button', { text: 'Note…', onmousedown: (e: Event) => { e.preventDefault(); noteOnSelection(); } }),
+      reading ? h('button.explain', { text: 'Explain', hidden: p.keep_from_ai, onmousedown: (e: Event) => e.preventDefault(),
+        onclick: (e: Event) => explainSelection(e.currentTarget as HTMLButtonElement) }) : null,
       h('button', { text: 'Copy with Citation', title: 'The passage in quotes, cited, with the paper’s link', onmousedown: (e: Event) => { e.preventDefault(); copySelectionWithCitation(); } })),
   );
   modeButton();
@@ -751,11 +757,52 @@ async function noteOnSelection() {
   } catch (e) { status(String(e), 'error'); }
 }
 
+/** Capture the passage and its MathML before a consent or Settings dialog moves focus. */
+async function explainSelection(button: HTMLButtonElement) {
+  if (!paper || paper.keep_from_ai || !frame || mode !== 'reading' || button.disabled) return;
+  const id = paper.id, page = frame, banner = $('#ex-banner');
+  const here = () => frame === page && paper?.id === id && button.isConnected;
+  let pendingMark = false;
+  button.disabled = true;
+  banner.hidden = true;
+  try {
+    const picked = await run<[string, string]>('[luntaSelection(), window.luntaEquationTeX ? luntaEquationTeX() : ""]');
+    if (!here()) return;
+    const sel: PageSelection | null = picked?.[0] ? JSON.parse(picked[0]) : null;
+    if (!sel?.quote.trim()) throw "Lunta couldn't find the selected passage in the paper's text. Try selecting a bit less, or one sentence.";
+    selectionBar(null);
+    const s = await explanationStatus(id);
+    if (!here() || paper.keep_from_ai) return;
+    if (s.problem) { await explanationSettings(); return; }
+    if (s.consent === false) throw `You chose Not for This Paper with ${s.name}. You can reset this choice in Settings › Explanations.`;
+    if (!await explanationConsent(id, s) || !here() || paper.keep_from_ai) return;
+    clearPageSelection();
+    banner.className = 'status busy';
+    banner.textContent = `Explaining with ${s.name}…`;
+    banner.hidden = false;
+    pendingMark = true;
+    void run(`luntaExplaining(${Number(sel.start)}, ${sel.quote.length}, ${JSON.stringify(s.name)})`);
+    const saved = await explainPassage(id, sel, picked?.[1] || '', s.service);
+    pendingMark = false;
+    banner.hidden = true;
+    if (paper?.id === id) await refreshHighlights();
+    if (here()) openExplanation(saved);
+  } catch (e) {
+    if (!here()) return;
+    banner.className = 'status error';
+    fill(banner, String(e), h('button.icon', { text: '×', title: 'Dismiss', onclick: () => { banner.hidden = true; } }));
+    banner.hidden = false;
+    if (pendingMark) await refreshHighlights();   // take the temporary ✦… away
+  } finally { button.disabled = false; }
+}
+
 /** Draws the paper's highlights into the page (ReaderController.showAnnotations). */
 async function refreshHighlights() {
   if (!paper) return;
+  const id = paper.id, page = frame;
   window.dispatchEvent(new Event('lunta-annotations'));   // the notes folder follows (main.ts)
-  const list = await api.annotations(paper.id).catch(() => [] as Annotation[]);
+  const list = await api.annotations(id).catch(() => [] as Annotation[]);
+  if (paper?.id !== id || frame !== page) return;
   if (mode === 'reading' && frame) {
     const items = list.filter((a) => a.location === 'epub').map((a) => ({
       id: a.id, quote: a.quote, prefix: a.prefix, suffix: a.suffix, color: a.color, note: a.note, start: parseInt(a.position, 10) || 0,
@@ -765,6 +812,7 @@ async function refreshHighlights() {
     // the title page with the library's details as they are now (titlepage.ts): drawn, not written,
     // so the highlights below are found in the same text
     if (paper) await run(titlePageJS(paper.meta));
+    if (frame !== page) return;
     await run(`luntaApplyAnnotations(${JSON.stringify(JSON.stringify(items))})`);
     // regions marked on figures: a badge on each figure's card (FigureMarks.swift)
     placed = await placedMarks(list);
@@ -866,7 +914,7 @@ async function editAnnotation(id: string) {
   if (a) openEditor(a);
 }
 
-/** An explanation (written on the Mac or iPhone by Explain): read-only here, as in ExplanationSheet
+/** An explanation: read-only here, as in ExplanationSheet
  *  (Explain.swift): the passage, the text, who wrote it, and Remove. Never the highlight editor, whose
  *  colours would overwrite the model that wrote it. */
 function openExplanation(a: Annotation) {

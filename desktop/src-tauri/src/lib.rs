@@ -24,6 +24,7 @@ mod connected;
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod devsnap;
 mod drivesync;
+mod explain;
 mod tokenvault;
 mod pdfcite;
 mod extension;
@@ -1468,6 +1469,11 @@ pub fn run() {
             tidy::summary_make,
             open_book,
             annotations,
+            explain::explanation_settings,
+            explain::save_explanation_settings,
+            explain::explanation_status,
+            explain::set_explanation_consent,
+            explain::explain_passage,
             add_highlight,
             save_annotation,
             delete_annotation,

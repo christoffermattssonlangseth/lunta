@@ -2296,6 +2296,41 @@ fn a_page_s_details_are_cleaned_when_saved_from_it() {
 }
 
 #[test]
+fn explain_sends_only_after_the_paper_check_and_saves_the_selection() {
+    let lib = open(&tmp().join("lib"), "pc");
+    let p = lib.add_paper(sample(), None, Some(tiny_epub()), None).unwrap();
+    let a = lib.anchor_highlight(p.id.clone(), "Before imaging, the cells were washed twice.".into(), None).unwrap();
+    let model = cloud_model::CloudModel { provider: "claude".into(), api_key: "test-key".into(), ..Default::default() };
+    let explain = |send: fn(ureq::http::Request<String>) -> Result<(u16, String)>| {
+        lib.explain_passage_with(p.id.clone(), a.quote.clone(), a.position.parse().unwrap(), a.prefix.clone(), a.suffix.clone(),
+            "clinician".into(), "x^2".into(), model.clone(), send)
+    };
+    lib.set_keep_from_ai(p.id.clone(), true).unwrap();
+    assert_eq!(explain(|_| panic!("sent a kept-away paper")).unwrap_err().to_string(), kept_from_ai_message());
+    lib.set_keep_from_ai(p.id.clone(), false).unwrap();
+    assert!(explain(|_| Ok((200, "{}".into()))).is_err());
+    assert!(lib.annotations(p.id.clone()).is_empty());
+    let saved = explain(|r| {
+        let body: serde_json::Value = serde_json::from_str(r.body()).unwrap();
+        assert!(body["system"].as_str().unwrap().contains("clinician"));
+        let prompt = body["messages"][0]["content"].as_str().unwrap();
+        assert!(prompt.contains("[[Before imaging, the cells were washed twice.]] Results are"));
+        assert!(prompt.contains("x^2"));
+        Ok((200, r#"{"content":[{"type":"text","text":" The answer. "}]}"#.into()))
+    }).unwrap();
+    assert_eq!(saved.kind, AnnotationKind::Explanation);
+    assert_eq!(saved.color, "Claude Opus 5.6");
+    assert_eq!(saved.location, "epub");
+    assert_eq!(saved.paper_id, p.id);
+    assert_eq!(saved.position, a.position);
+    assert_eq!(saved.quote, a.quote);
+    assert_eq!(saved.prefix, a.prefix);
+    assert_eq!(saved.suffix, a.suffix);
+    assert_eq!(saved.note, "The answer.");
+    assert_eq!(lib.annotation(saved.id.clone()).unwrap(), saved);
+}
+
+#[test]
 fn an_explanation_stays_one_and_is_exported_marked_as_a_models() {
     let root = tmp().join("lib");
     let lib = open(&root, "mac");

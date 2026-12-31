@@ -18,6 +18,12 @@ pub struct Settings {
     /// The notes folder kept up to date (one Markdown file per paper, core notesfolder.rs); unset: off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes_folder: Option<String>,
+    /// Settings › Explanations. Keys live only in the system's secret store.
+    #[serde(default)]
+    pub explanations: crate::explain::Preferences,
+    /// Service (including the origin for custom services) → paper id → the reader's answer.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub explain_consent: std::collections::BTreeMap<String, std::collections::BTreeMap<String, bool>>,
     /// "Check for Updates Automatically" (updates.rs); unset means on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_update: Option<bool>,

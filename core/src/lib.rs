@@ -35,6 +35,7 @@ pub mod citeimport;
 pub mod comments;
 /// Connected papers: cited by, references and similar papers (OpenAlex), and what a collection is missing.
 pub mod citation_map;
+pub mod cloud_model;
 pub mod connected;
 pub mod csl;
 pub mod docsource;
