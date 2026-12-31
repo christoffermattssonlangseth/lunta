@@ -30,7 +30,7 @@
 //!   date added, read/starred/Must Read, tags, folders, highlights and notes, BibTeX fields,
 //!   contribution, its citation key if it is free, Keep Away from AI and no online lookups as it
 //!   had them, and whatever files the source has for it: Pencil drawings from a snapshot,
-//!   everything from an export); if the library has the same paper again (same DOI or title),
+//!   everything from an export); if the library has the same paper again (same DOI, or same title, first author and year),
 //!   only its highlights and notes that paper lacks are added to it;
 //! - a paper in Recently Deleted is put back; a paper the logs no longer have at all (a damaged
 //!   or lost log) is added again under its own id, so its folder's files are its own again;
@@ -357,6 +357,24 @@ fn norm_title(t: &str) -> String {
     t.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect()
 }
 
+/// What a paper without a matching DOI is recognised by: its title (at least 12 letters or digits)
+/// with its first author's family name and its year, so two papers that only share a title
+/// ("Editorial", "Correction to …", a conference and a journal version) are not taken for one.
+fn title_key(m: &PaperMeta) -> Option<String> {
+    let title = norm_title(&m.title);
+    if title.chars().count() < 12 {
+        return None;
+    }
+    // "Smith, Anna" or "Anna Smith"
+    let family = match m.authors.first() {
+        Some(a) if a.contains(',') => norm_title(a.split(',').next().unwrap_or("")),
+        Some(a) => norm_title(a.split_whitespace().last().unwrap_or("")),
+        None => String::new(),
+    };
+    let year: String = m.date.chars().take(4).filter(|c| c.is_ascii_digit()).collect();
+    Some(format!("{title}|{family}|{year}"))
+}
+
 /// The plain files in a paper's folder in `root` (one level, nothing hidden).
 fn paper_folder_files(root: &Path, id: &str) -> Vec<String> {
     if !store::is_paper_id(id) {
@@ -428,7 +446,7 @@ fn make_plan(g: &Inner, src_root: &Path, src: &State) -> Plan {
         .filter(|((_, d), _)| !d.is_empty())
         .collect();
     let by_title: BTreeMap<((bool, bool), String), &String> =
-        cur.papers.iter().map(|(id, p)| ((p.protection(), norm_title(&p.meta.title)), id)).filter(|((_, t), _)| t.chars().count() >= 12).collect();
+        cur.papers.iter().filter_map(|(id, p)| Some(((p.protection(), title_key(&p.meta)?), id))).collect();
 
     let file_missing_here = |id: &str, name: &str| !g.store.paper_files(id).contains_key(name);
     let same_annotation = |a: &Annotation, b: &Annotation| a.kind == b.kind && a.quote == b.quote && a.note == b.note && a.location == b.location;
@@ -469,7 +487,7 @@ fn make_plan(g: &Inner, src_root: &Path, src: &State) -> Plan {
         let doi = crate::metadata::normalize_doi(&sp.meta.doi);
         let prot = sp.protection();
         let again = by_doi.get(&(prot, doi.clone())).filter(|_| !doi.is_empty()).or_else(|| {
-            by_title.get(&(prot, norm_title(&sp.meta.title))).filter(|id| {
+            title_key(&sp.meta).and_then(|k| by_title.get(&(prot, k))).filter(|id| {
                 let other = crate::metadata::normalize_doi(&cur.papers[**id].meta.doi);
                 doi.is_empty() || other.is_empty() || other == doi
             })
@@ -487,11 +505,11 @@ fn make_plan(g: &Inner, src_root: &Path, src: &State) -> Plan {
             continue;
         }
         // or in Recently Deleted (a restored copy of an undone restore): put that one back
-        let title = norm_title(&sp.meta.title);
+        let key = title_key(&sp.meta);
         let trashed_twin = cur.trashed.iter().find(|(_, t)| {
             let other = crate::metadata::normalize_doi(&t.paper.meta.doi);
             t.paper.protection() == prot
-                && ((!doi.is_empty() && other == doi) || (title.chars().count() >= 12 && norm_title(&t.paper.meta.title) == title && (doi.is_empty() || other.is_empty())))
+                && ((!doi.is_empty() && other == doi) || (key.is_some() && title_key(&t.paper.meta) == key && (doi.is_empty() || other.is_empty())))
         });
         if let Some((twin, _)) = trashed_twin {
             if !plan.put_back.contains(twin) {
@@ -986,6 +1004,33 @@ mod tests {
         assert_eq!(l.papers(PaperFilter::default(), SortKey::Added).len(), 2, "no duplicate of q");
         assert_eq!(l.annotations(q2.id.clone())[0].note, "note");
         assert!(!d.path().join("lib/ops/phone.jsonl").exists(), "only this device's log is written");
+    }
+
+    #[test]
+    fn a_paper_with_only_the_same_title_is_not_taken_for_the_deleted_one() {
+        let d = tempfile::tempdir().unwrap();
+        let snaps = d.path().join("Snapshots");
+        let l = lib(d.path(), "mac");
+        // no DOIs: recognised by title, first author and year
+        let a = l.add_paper(meta("Editorial: the year in glia research", ""), None, None, None).unwrap();
+        l.save_annotation(highlight(&a.id, "glia", "mine")).unwrap();
+        let b = l.add_paper(meta("Oligodendrocytes in ageing white matter", ""), None, None, None).unwrap();
+        l.save_annotation(highlight(&b.id, "white matter", "")).unwrap();
+        let snap = l.snapshot_at(&snaps, now_ms(), false).unwrap().made.unwrap();
+        l.delete_paper_now(a.id.clone()).unwrap();
+        l.delete_paper_now(b.id.clone()).unwrap();
+        // a different editorial with the same title (another author), and b added again as it was
+        let other = PaperMeta { authors: vec!["Jones, Ben".into()], ..meta("Editorial: the year in glia research", "") };
+        let a2 = l.add_paper(other, None, None, None).unwrap();
+        let b2 = l.add_paper(PaperMeta { authors: vec!["Smith, Anna".into()], ..meta("Oligodendrocytes in ageing white matter", "") }, None, None, None).unwrap();
+
+        let pv = l.restore_preview(snap.path.clone()).unwrap();
+        assert_eq!(pv.papers.len(), 1, "{:?}", pv.papers);
+        assert_eq!(pv.papers[0].reason, RestoreReason::DeletedForGood, "the editorial comes back as its own copy");
+        l.restore_from(snap.path.clone()).unwrap();
+        assert!(l.annotations(a2.id.clone()).is_empty(), "the other editorial gets no highlight");
+        assert_eq!(l.annotations(b2.id.clone()).len(), 1, "b added again (\"Smith, Anna\" is Anna Smith) gets its highlight");
+        assert_eq!(l.papers(PaperFilter::default(), SortKey::Added).len(), 3);
     }
 
     #[test]
