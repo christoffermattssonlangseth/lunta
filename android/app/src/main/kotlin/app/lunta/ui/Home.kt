@@ -320,6 +320,8 @@ private fun SettingsSheet(model: AppModel, onChooseDevices: () -> Unit, onDismis
             Spacer(Modifier.height(8.dp))
             OutlinedButton(onChooseDevices) { Text(Onboarding.HELPER_BUTTON) }
             Spacer(Modifier.height(20.dp))
+            BackupSetting(model.backup, onDismiss)
+            Spacer(Modifier.height(20.dp))
             Text("Import", style = MaterialTheme.typography.titleMedium)
             Text(
                 "Bring your papers and their PDFs from Zotero, Mendeley, ReadCube Papers or EndNote: a BibTeX or RIS export, the folder Zotero’s “Export Files” makes, or a ZIP of it.",

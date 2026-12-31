@@ -105,10 +105,11 @@ makes one now (still skipped when nothing changed); `library_snapshots(dir)` lis
 |---|---|
 | Mac | `~/Library/Application Support/Lunta/Snapshots` (`Snapshots-test` for `-testLibrary`) |
 | iPhone, iPad | the app's `Application Support/Lunta/Snapshots` (excluded from device backups, as that folder is) |
-| Windows, Linux (to do) | the app data folder's `Snapshots` |
-| Android (to do) | `filesDir/Snapshots` |
+| Windows, Linux | `app_data_dir()/Snapshots` |
+| Android | `filesDir/Snapshots` |
 
-The Apple apps call it 45 s after the library opens and then every hour (`LibraryBackup.libraryOpened`).
+The apps check 45 s after the library opens and then hourly while running. See
+`LibraryBackup.libraryOpened` on Apple platforms and Android, and `startSnapshots` on desktop.
 
 **Restore** (`restore_preview(source)`, `restore_from(source)`, `undo_restore(report)`): `source` is a snapshot,
 a library folder, or an Export Library folder (its `Library/`). Merging the old logs into the library can't
@@ -121,8 +122,9 @@ ops in this device's log:
   Keep Away from AI / no lookups; `SetAdded` with its date added; read, starred, Must Read, tags, folders,
   its highlights and notes under new ids, BibTeX fields, contribution, `SetCiteKey` when its own key is
   free), with the source's files for it (drawings from a snapshot; everything from an export). If the
-  library has the paper again (same DOI, or the same title without a conflicting DOI, and the same
-  protection), only the highlights and notes it lacks (by kind, quote, note and place) go to that paper,
+  library has the paper again (same DOI, or the same title, first author's family name and year without
+  a conflicting DOI, and the same protection), only the highlights and notes it lacks (by kind, quote,
+  note and place) go to that paper,
   which also makes a second restore do nothing;
 - a paper in Recently Deleted: put back (`restore_paper`);
 - a paper no log names any more (a lost or damaged log): `AddPaper` under its own id, so its folder is its
@@ -150,9 +152,16 @@ paper is in; `Not in a Folder` for the rest; hard links to `Library/`'s copy whe
 `.<name>.partial-…` and renamed at the end, so a cancelled or failed one leaves nothing. Files only in the
 cloud (`Store::remote`) are listed in `not_here`. Citation keys are fixed first (as any BibTeX export does).
 
-Desktop and Android still need: a call to `daily_snapshot` at start-up (and hourly), the list with Restore
-and its confirmation (the preview), Undo Restore, Export Library with a progress bar and Cancel, and
-Restore from a Folder.
+**Settings › Back Up & Restore…** on Windows and Linux is in `desktop/src/backup.ts`.
+`desktop/src-tauri/src/backup.rs` runs the core calls off the UI thread, keeps the undo report with
+the open library and sends export progress over a Tauri channel. **Import ▾** also has **Export Library…**.
+
+On Android, `LibraryBackup.kt` and `ui/BackupUi.kt` use the generated UniFFI bindings.
+The Files picker grants a document tree. `BackupFolder.kt` copies the selected library's change logs,
+root JSON and paper files into private storage for both preview and restore. For an export, the core
+writes a temporary local copy first, then Android streams it to a new folder in the tree. Progress and
+Cancel cover both steps. The app removes the temporary copy and asks the provider to delete an incomplete
+destination on cancellation or failure. Allow room on the phone for the temporary copy.
 
 ### Reading: one paper, two views
 

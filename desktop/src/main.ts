@@ -26,6 +26,7 @@ import { checkStatistics } from './statcheck';
 import { openConnected, openMissing, setConnectedHooks, canConnect } from './connected';
 import { openCitationMap, canMap } from './citationmap';
 import { importPdfMarks, offerPdfMarks } from './pdfmarks';
+import { backupDialog, startSnapshots } from './backup';
 import { startDrive, syncLine, cloudMark, paperDriveItems, storageDialog } from './drive';
 import { showWelcome, checklistAfterStart } from './welcome';
 
@@ -56,6 +57,7 @@ async function start() {
 }
 
 async function showLibrary() {
+  startSnapshots();
   $('#library').hidden = false;
   $<HTMLSelectElement>('#sort').value = sort;
   await resumeAdds();
@@ -277,7 +279,10 @@ function renderSidebar() {
     ]);
   fill($('#sidebar'),
     h('h4', { text: 'Library' }),
-    place(bibLabel('All Papers', '*'), { kind: 'all' }, s.all, '📚', { onmenu: (e) => menu(e.clientX, e.clientY, [...bibItems('*', 'All Papers'), ...notesItems(), folderCheckItem(null, 'All Papers'), outlineItem({ kind: 'all' }, 'all papers')]) }),
+    place(bibLabel('All Papers', '*'), { kind: 'all' }, s.all, '📚', { onmenu: (e) => menu(e.clientX, e.clientY, [
+      ...bibItems('*', 'All Papers'), ...notesItems(), folderCheckItem(null, 'All Papers'), outlineItem({ kind: 'all' }, 'all papers'),
+      { label: 'Back Up & Restore…', action: () => backupDialog(reload) },
+    ]) }),
     place('Starred', { kind: 'starred' }, s.starred, '★'),
     place('Must Read', { kind: 'must_read' }, s.must_read, '🔖'),
     place('Unread', { kind: 'unread' }, s.unread, '●'),
@@ -921,6 +926,7 @@ const importItems = (): MenuItem[] => [
   { label: 'Import from Zotero…', action: importZotero },
   { label: 'Import Library (Mendeley, ReadCube, EndNote… BibTeX / RIS)…', action: importLibrary },
   { label: 'Import Folder of PDFs…', action: importPdfFolder },
+  { label: 'Export Library…', action: () => backupDialog(reload, true) },
   { label: 'Add PDF Without Online Lookups…', action: addProtectedPdf },
   '-',
   { label: 'Resolve Citations in a .tex File…', action: () => resolveTex(null) },
@@ -980,6 +986,7 @@ $('#settings').onclick = async () => {
     { label: `This device: ${info.device_id}`, action: () => {}, disabled: true },
     '-',
     { label: 'Library Storage…', action: storageDialog },
+    { label: 'Back Up & Restore…', action: () => backupDialog(reload) },
     { label: 'Use Another Library Folder…', action: async () => {
       const dir = await openDialog({ directory: true, title: 'Library folder' });
       if (typeof dir !== 'string') return;

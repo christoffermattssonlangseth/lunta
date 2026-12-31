@@ -84,6 +84,10 @@ p.onb-foot { font-size: 12px; margin: 14px 0 0; }
 .log-problems-list { margin: 4px 0 0; padding-left: 14px; font-family: ui-monospace, Menlo, Consolas, monospace; user-select: text; }
 .storage-body { display: flex; flex-direction: column; gap: 8px; max-height: 70vh; overflow-y: auto; }
 .storage-body p { margin: 0; }
+.modal.backup { max-height: 92vh; overflow-wrap: anywhere; }
+.backup-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.backup progress { width: 100%; accent-color: var(--accent); }
+.backup [role=status]:empty { display: none; }
 .storage-choice { display: flex; gap: 8px; align-items: flex-start; margin-top: 6px; }
 .storage-choice .storage-dot { color: var(--dim); }
 .storage-choice.on .storage-dot { color: var(--accent); }

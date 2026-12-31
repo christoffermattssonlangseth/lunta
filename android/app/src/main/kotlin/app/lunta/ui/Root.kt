@@ -25,6 +25,7 @@ fun LuntaRoot(model: AppModel) {
                 else -> AppNav(model)
             }
             if (model.opened && model.mode != LibraryMode.None) ImportDialogs(model)
+            if (model.opened && model.mode != LibraryMode.None) BackupDialog(model.backup)
             if (model.opened && model.mode != LibraryMode.None) ChecksDialogs(model)
             if (model.opened && model.mode != LibraryMode.None) { TidyDialog(model); OutlineDialog(model) }
             if (model.opened && model.mode == LibraryMode.Drive && model.checklistDevices.isNotEmpty()) OtherDevicesChecklistDialog(model)

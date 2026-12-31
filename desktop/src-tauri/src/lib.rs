@@ -10,6 +10,7 @@
 mod add;
 mod agents;
 mod ai;
+mod backup;
 mod bibfiles;
 mod checks;
 mod citeapi;
@@ -49,6 +50,7 @@ use tauri::http::{header, Response, StatusCode};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 struct OpenLibrary {
+    last_restore: Option<(String, lunta_core::backup::RestoreReport)>,
     lib: Arc<Library>,
     root: PathBuf,
 }
@@ -89,7 +91,7 @@ impl AppState {
         // full texts into the search index, in the background (files may still be syncing)
         let bg = lib.clone();
         std::thread::spawn(move || while matches!(bg.index_fulltext(20), Ok(n) if n > 0) {});
-        *self.open.lock().unwrap() = Some(OpenLibrary { lib, root: root.to_path_buf() });
+        *self.open.lock().unwrap() = Some(OpenLibrary { lib, root: root.to_path_buf(), last_restore: None });
         // tells lunta-mcp (the AI agent server shipped with the app) which library is open; on a Mac
         // the Mac app does this, and this app is only a development build there
         #[cfg(not(target_os = "macos"))]
@@ -1321,6 +1323,14 @@ pub fn run() {
             update_notes_folder,
             app_info,
             choose_library,
+            backup::library_snapshots,
+            backup::make_snapshot,
+            backup::restore_preview,
+            backup::restore_from,
+            backup::last_restore,
+            backup::undo_restore,
+            backup::export_library,
+            backup::cancel_export,
             drivesync::drive_status,
             drivesync::drive_sign_in,
             drivesync::drive_cancel_sign_in,

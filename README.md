@@ -238,17 +238,18 @@ it saves a **snapshot** of your library's changes on this device only (never in 
 papers and their details, tags, folders, highlights, notes, reading positions and Pencil drawings, not
 the PDFs. The last 14 days are kept, and a day with no changes makes none.
 
-- **Restore** (Mac: **Lunta › Back Up & Restore…**, also in Settings; iPhone and iPad: **Back Up &
-  Export…** in the library's list) shows what a snapshot would bring back, then merges it into your
-  library: papers deleted since come back (a paper deleted for good as a restored copy, with its
+On Windows, Linux and Android, open **Settings › Back Up & Restore…**. On the Mac, use
+**Lunta › Back Up & Restore…** or Settings. On iPhone and iPad, choose **Back Up & Export…**
+in the library's list.
+
+- **Restore** shows what a snapshot would bring back, then merges it into your
+  library. Papers deleted since come back (a paper deleted for good as a restored copy, with its
   highlights, notes, tags and folders; Find PDF gets its PDF again), and deleted highlights, folders and
   tags come back. Nothing in your library is changed or removed, and **Undo Restore** takes it back.
-- **Export Library…** (Mac: also **File › Export Library…**) writes one folder wherever you choose: the
-  PDFs in your folders, `library.bib` and `library.ris`, a Markdown file of each paper's highlights and
-  notes, and a complete copy of the library. **Restore from a Folder…** brings such an export back, on
-  this or another device.
-
-Not yet on Windows, Linux and Android.
+- **Export Library…** writes one folder wherever you choose. It contains the PDFs in your folders,
+  `library.bib` and `library.ris`, a Markdown file of each paper's highlights and notes, and a complete
+  copy of the library. You can also export from **File** on the Mac or **Import ▾** on Windows and Linux.
+  **Restore from a Folder…** brings such an export back, on this or another device.
 
 ## A free OpenAlex key (recommended at universities)
 
