@@ -1,5 +1,10 @@
 {
   "bundle": {
+    "linux": {
+      "deb": {
+        "files": { "/usr/share/mime/packages/lunta-ris.xml": "lunta-ris.xml" }
+      }
+    },
     "resources": {
       "pdfium/lib/libpdfium.so": "libpdfium.so",
       "pdfium/LICENSE": "PDFium-LICENSE.txt"

@@ -11,7 +11,14 @@ interface Summary { added: number; merged: number; pdfs: number; paper_ids: stri
 interface Progress { message: string; done: number; total: number; }
 interface ViewsEvent { message: string; done: number; total: number; finished: boolean; }
 
-let importing = false;
+// An export sent by the file manager can arrive during an import started from the menu.
+let importing: Promise<void> | null = null;
+function beginImport() {
+  let finish!: () => void;
+  importing = new Promise<void>((resolve) => { finish = resolve; });
+  return () => { importing = null; finish(); };
+}
+
 /** The Zotero dialog's progress line, while it is open (the status bar has it otherwise). */
 let zoteroLine: HTMLElement | null = null;
 let onChange: () => void = () => {};
@@ -58,20 +65,27 @@ export async function importLibrary() {
   const picked = how === 'folder'
     ? await openDialog({ directory: true, title: 'The exported library’s folder' })
     : await openDialog({ title: 'The exported library', filters: [{ name: 'BibTeX, RIS or ZIP', extensions: ['bib', 'bibtex', 'ris', 'txt', 'zip'] }] });
-  if (typeof picked !== 'string') return;
-  importing = true;
+  if (typeof picked === 'string') await importFile(picked);
+}
+
+export async function importFile(picked: string) {
+  while (importing) await importing;
+  const finish = beginImport();
+  try { await importExport(picked); } finally { finish(); }
+}
+
+async function importExport(picked: string) {
   status(`Opening ${picked.split(/[\\/]/).pop()}…`, 'busy');
   let source: Source;
   try { source = await invoke<Source>('import_open', { path: picked }); }
-  catch (e) { importing = false; status(''); await message(String(e), { title: 'Import Library', kind: 'error' }); return; }
+  catch (e) { status(''); await message(String(e), { title: 'Import Library', kind: 'error' }); return; }
   status('');
   const folder = await askFolder(source.suggested_folder);
-  if (folder === null) { importing = false; invoke('import_discard', { source }).catch(() => {}); return; }
+  if (folder === null) { invoke('import_discard', { source }).catch(() => {}); return; }
   status(`Importing ${source.export.split(/[\\/]/).pop()}…`, 'busy');
   let summary: Summary;
   try { summary = await invoke<Summary>('import_library', { source, folder: folder || null }); }
-  catch (e) { importing = false; status(`Import failed: ${e}`, 'error'); onChange(); return; }
-  importing = false;
+  catch (e) { status(`Import failed: ${e}`, 'error'); onChange(); return; }
   status(summary.text, 'info', true);
   onChange();
   const views = summary.paper_ids.length > 0;
@@ -104,15 +118,15 @@ export async function importPdfFolder() {
   if (importing) { status('An import is already running.', 'error'); return; }
   const dir = await openDialog({ directory: true, title: 'A folder of PDFs to match to your papers' });
   if (typeof dir !== 'string') return;
-  importing = true;
+  const finish = beginImport();
   status('Matching PDFs…', 'busy');
   try {
     const text = await invoke<string>('import_pdf_folder', { folder: dir });
-    importing = false;
+    finish();
     status(text, 'info', true);
     onChange();
     invoke('make_reading_views', { ids: null }).catch(() => {});
-  } catch (e) { importing = false; status(`Couldn't match the PDFs: ${e}`, 'error'); }
+  } catch (e) { finish(); status(`Couldn't match the PDFs: ${e}`, 'error'); }
 }
 
 /** Make Missing Reading Views: every paper without one, in the background. */
@@ -183,7 +197,7 @@ export async function importZotero() {
 
   async function run() {
     if (!dataDir || importing) return;
-    importing = true;
+    const finish = beginImport();
     zoteroLine = h('p', { text: 'Reading Zotero’s database…' });
     // the import goes on with the dialog hidden; its progress is then in the status bar
     fill(body, h('div.zotero-progress', {}, h('div.spinner'), zoteroLine),
@@ -193,7 +207,7 @@ export async function importZotero() {
     try {
       r = await invoke<ZoteroSummary>('import_zotero', { dataDir, includeGroups: groups.checked, automaticTags: autoTags.checked });
     } catch (e) {
-      importing = false;
+      finish();
       zoteroLine = null;
       onChange();
       if (back.isConnected) {
@@ -202,7 +216,7 @@ export async function importZotero() {
       } else status(`Couldn’t import from Zotero: ${e}`, 'error');
       return;
     }
-    importing = false;
+    finish();
     zoteroLine = null;
     status(`Imported from Zotero: ${r.added} papers added, ${r.matched} already in your library.`, 'info', true);
     onChange();

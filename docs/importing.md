@@ -30,6 +30,12 @@ already in Lunta, 280 PDFs."). Reading views are made afterwards in the backgrou
 (the status bar counts them). **Import ▾ › Import Folder of PDFs…** matches a folder of PDFs to the papers
 already in Lunta, and **Make Missing Reading Views** makes the ones still missing.
 
+You can also choose **Open with › Lunta** in Windows Explorer or your Linux file manager, or drop
+several PDFs, `.bib` and `.ris` files together on the library window. Each export gets its own folder
+question and import report. Cancelling one skips just that file. If Lunta is already running, the files
+go to its open window. With the Linux AppImage, run it once from its permanent location for paper links,
+and integrate it with your desktop if it doesn't appear in **Open with**.
+
 **On Android**, put the export's folder on the phone (Downloads) or in Google Drive, or zip it, then tap
 **+ › Import library (Zotero, Mendeley…)** (also in Settings) and **Choose folder** or **Choose file** (the
 ZIP, or the .bib or .ris file alone, which brings no PDFs). Lunta copies what it needs into its cache,
@@ -150,9 +156,13 @@ followed and the PDFs copied in.
 
 ## Just a folder of PDFs
 
-**File › Import Folder of PDFs…** matches PDFs to papers already in Lunta. To add new papers from PDFs,
-drop them on the paper list (or **File › Add PDF…**): Lunta reads each PDF's DOI or title and fills in the
-details.
+**Import Folder of PDFs…** (in **File** on the Mac, **Import ▾** on Windows and Linux) matches PDFs to
+papers already in Lunta. To add new papers, drop the PDFs together on the library window. On the Mac
+you can also use **File › Add PDF…**.
+
+On Windows and Linux, drop a single PDF on empty space to add it as a paper. Drop it on a paper, its
+details or its reader to attach it to that paper. Lunta asks before replacing an existing PDF.
+For a confidential manuscript, use **Import ▾ › Add PDF Without Online Lookups…** instead.
 
 ## Using Lunta on several devices
 

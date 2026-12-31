@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Some file managers otherwise see a RIS export only as plain text. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-research-info-systems">
+    <comment>RIS bibliography</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.ris"/>
+  </mime-type>
+</mime-info>

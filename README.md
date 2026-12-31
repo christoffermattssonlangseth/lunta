@@ -52,6 +52,10 @@ which setup fits your devices, and how to move your library from Zotero, Mendele
   [Lunta extension](#browser-extension-and-add-ins) (Chrome, Edge, Firefox, Safari). Lunta finds legal
   open-access PDFs (also from PubMed pages), and never swaps a published paper for its preprint. Folders, tags, Smart Folders,
   stars and a Must Read list, with full-text search.
+- **Open in Lunta (Windows and Linux)** — Choose **Open with › Lunta** for a PDF, BibTeX (`.bib`) or RIS
+  (`.ris`) file, or [drop several files on the library](docs/importing.md). To link to a paper from your
+  notes, right-click the paper and choose **Copy Link**. The `lunta://open` link opens it in the reader
+  on a computer with the same library. Links from summaries can take you straight to a highlight.
 - **Web pages and blog posts:** paste any link (a blog post, documentation, a news story) and Lunta saves
   it as a web page you can cite: its title, authors, date and site read from the page, the address and the
   day you read it, and a clean reading view of the text (code blocks, quotes, images and tables kept;

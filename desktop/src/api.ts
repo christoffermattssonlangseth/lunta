@@ -1,5 +1,6 @@
 // Typed calls into the Rust backend (src-tauri/src/lib.rs), which calls the core directly.
 import { invoke } from '@tauri-apps/api/core';
+import type { Launch } from './launch';
 
 export interface PaperMeta {
   title: string; authors: string[]; date: string; journal: string; volume: string; issue: string;
@@ -41,6 +42,8 @@ export interface PageSelection { quote: string; prefix: string; suffix: string; 
 export type CiteStyle = 'apa' | 'harvard' | 'chicago' | 'cell' | 'mla' | 'vancouver' | 'ieee' | 'ama' | 'nature' | 'science' | 'pnas' | 'acs' | 'bibtex' | 'latex' | 'ris';
 
 export const api = {
+  takeLaunches: () => invoke<Launch[]>('take_launches'),
+  addPdf: (path: string) => invoke<{ paper: Paper; note: string | null; kept_other_pdf: boolean }>('add_pdf', { path }),
   info: () => invoke<Info>('app_info'),
   chooseLibrary: (path: string) => invoke<void>('choose_library', { path }),
   refresh: () => invoke<boolean>('refresh'),
