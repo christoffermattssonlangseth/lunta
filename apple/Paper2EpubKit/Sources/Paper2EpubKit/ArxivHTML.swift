@@ -13,7 +13,7 @@ enum ArxivHTML {
             ("arXiv PDF \(id)", {
                 log("Downloading the arXiv PDF")
                 let data = try await Net.get(URL(string: "https://arxiv.org/pdf/\(id)")!, accept: "application/pdf")
-                let meta = (try? await metadata(id)) ?? PaperMeta()
+                let meta = (try? await metadata(id)) ?? preprint(id)
                 return .pdf(data, meta: meta, label: "arXiv PDF")
             }),
         ]
@@ -27,7 +27,7 @@ enum ArxivHTML {
         }
         guard html.contains("ltx_document") else { throw fail("no \(label) version of this paper") }
         let root = try parse(html)
-        var meta = (try? await metadata(id)) ?? PaperMeta()
+        var meta = (try? await metadata(id)) ?? preprint(id)
         if meta.title.isEmpty, let h = root.descendants("h1").first(where: { $0.hasClass("ltx_title_document") }) { meta.title = h.plain }
         return .html(root, base: base, meta: meta, label: label)
     }
@@ -51,20 +51,26 @@ enum ArxivHTML {
         return try XML.parse(Data(s.utf8))
     }
 
-    /// Title, authors, date, abstract and DOI from the arXiv API (Atom).
+    /// Atom may be unavailable or give the DOI of a later journal article.
+    static func preprint(_ id: String) -> PaperMeta {
+        var m = PaperMeta()
+        m.arxiv = id.replacingOccurrences(of: #"(?i)v\d+$"#, with: "", options: .regularExpression)
+        m.doi = "10.48550/arXiv.\(m.arxiv)"
+        m.journal = "arXiv"
+        m.url = "https://arxiv.org/abs/\(m.arxiv)"
+        return m
+    }
+
+    /// Title, authors, date and abstract from the arXiv API (Atom).
     static func metadata(_ id: String) async throws -> PaperMeta {
         let url = URL(string: "https://export.arxiv.org/api/query?id_list=\(id)")!
         let root = try XML.parse(try await Net.get(url, timeout: 20))
-        guard let e = root.child("entry") else { return PaperMeta() }
-        var m = PaperMeta()
+        var m = preprint(id)
+        guard let e = root.child("entry") else { return m }
         m.title = e.child("title")?.plain ?? ""
         m.authors = e.children("author").compactMap { $0.child("name")?.plain }
         m.date = String((e.child("published")?.plain ?? "").prefix(10))
         m.abstract = e.child("summary")?.plain ?? ""
-        let bare = id.replacingOccurrences(of: #"v\d+$"#, with: "", options: .regularExpression)
-        m.doi = e.child("doi")?.plain ?? "10.48550/arXiv.\(bare)"
-        m.journal = e.child("journal_ref")?.plain ?? "arXiv"
-        m.url = "https://arxiv.org/abs/\(bare)"
         m.license = "arXiv"
         return m
     }

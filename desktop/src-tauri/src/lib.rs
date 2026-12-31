@@ -719,6 +719,26 @@ struct AddResult {
     adding: bool,
 }
 
+#[derive(Serialize)]
+struct DroppedPdf {
+    paper: PaperDto,
+    note: Option<String>,
+    kept_other_pdf: bool,
+}
+
+/// A drop outside a paper adds the PDF through the same importer as the browser extension.
+#[tauri::command]
+async fn add_pdf(app: AppHandle, state: State<'_, AppState>, path: String) -> R<DroppedPdf> {
+    let lib = state.lib()?;
+    let progress = Arc::new(add::Progress(logger(&app)));
+    tauri::async_runtime::spawn_blocking(move || {
+        let a = lib.add_from_pdf(path, Some(progress)).map_err(err)?;
+        Ok(DroppedPdf { paper: a.paper.into(), note: a.note, kept_other_pdf: a.kept_other_pdf })
+    })
+    .await
+    .map_err(err)?
+}
+
 /// Add PDF Without Online Lookups…: a new paper from a PDF, kept away from AI, nothing about it
 /// looked up online, now or later (`Library::add_protected_from_pdf`).
 #[tauri::command]
@@ -1369,6 +1389,7 @@ pub fn run() {
             resume_adds,
             cite_paper,
             attach_pdf,
+            add_pdf,
             add_protected_pdf,
             pdf_replace_warning,
             make_reading_view,

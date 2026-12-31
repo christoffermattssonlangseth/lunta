@@ -672,6 +672,15 @@ listen<{ id: string; stage: string | null; done: boolean; error: string | null; 
   await paperChanged(a.now || a.id);
 });
 
+async function showAddedPaper(id: string) {
+  source = { kind: 'all' };
+  query = '';
+  $<HTMLInputElement>('#search').value = '';
+  selected = id;
+  await reload();
+  select(id);
+}
+
 async function addPaper() {
   const input = await prompt('Add a paper', '', 'DOI, PMCID, PubMed ID, arXiv id, or a link (articles, web pages, blog posts)', 'Add');
   if (!input) return;
@@ -679,12 +688,7 @@ async function addPaper() {
   if (!r) return;
   // in the list at once, its details, PDF and reading view on their way
   if (r.adding && !addingNow.has(r.paper.id)) addingNow.set(r.paper.id, { stage: 'Finding the details…' });
-  source = { kind: 'all' };
-  query = '';
-  $<HTMLInputElement>('#search').value = '';
-  selected = r.paper.id;
-  await reload();
-  select(r.paper.id);
+  await showAddedPaper(r.paper.id);
   if (r.existing) status(`“${r.paper.meta.title}” is in your library`);
   else if (r.adding) status(`Added ${input}: finding its details…`);
   else if (r.note) status(`Added “${r.paper.meta.title}”, without a reading view: ${r.note}`, 'error');
@@ -703,12 +707,7 @@ async function addProtectedPdf() {
   if (!ok) return;
   const r = await work('Adding the PDF without online lookups…', () => api.addProtectedPdf(file));
   if (!r) return;
-  source = { kind: 'all' };
-  query = '';
-  $<HTMLInputElement>('#search').value = '';
-  selected = r.paper.id;
-  await reload();
-  select(r.paper.id);
+  await showAddedPaper(r.paper.id);
   if (r.note) status(`Added “${r.paper.meta.title}” without online lookups, without a reading view: ${r.note}`, 'error');
   else status(`Added “${r.paper.meta.title}” without online lookups`);
 }
@@ -1080,7 +1079,7 @@ setupDrag({
 });
 
 // Dropping PDFs: onto a paper in the list or onto the details pane gives that paper its PDF; in
-// the reader, onto the paper being read.
+// the reader, onto the paper being read. Elsewhere in the library, add it as a paper.
 getCurrentWebview().onDragDropEvent(async (ev) => {
   const t = ev.payload;
   document.querySelectorAll('.drop-target').forEach((x) => x.classList.remove('drop-target'));
@@ -1097,7 +1096,20 @@ getCurrentWebview().onDragDropEvent(async (ev) => {
   if (t.type !== 'drop') return;
   const pdf = t.paths.find((x) => x.toLowerCase().endsWith('.pdf'));
   if (!pdf) { status('Only PDFs can be dropped here.', 'error'); return; }
-  if (!id) { status('Drop the PDF onto a paper to give it that PDF.', 'error'); return; }
+  if (!id) {
+    if ($('#library').hidden) return;
+    const r = await work('Reading the PDF…', () => api.addPdf(pdf));
+    if (!r) return;
+    await showAddedPaper(r.paper.id);
+    if (r.kept_other_pdf) {
+      status(`“${r.paper.meta.title}” already has a different PDF. The original was kept.`);
+      return;
+    }
+    if (r.note) status(`Added “${r.paper.meta.title}” without a reading view: ${r.note}`, 'error');
+    else status(`Added “${r.paper.meta.title}”`);
+    await offerPdfMarks(r.paper, () => after(Promise.resolve()));
+    return;
+  }
   const p = await api.paper(id);
   if (!p) return;
   if (!$('#reader').hidden) { closeReader(); }

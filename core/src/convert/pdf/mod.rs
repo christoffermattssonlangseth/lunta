@@ -93,22 +93,53 @@ fn open<'a>(p: &'a Pdfium, data: &'a [u8]) -> Result<PdfDocument<'a>> {
     }
 }
 
-/// Quick DOI sniff from the first pages, the last page and the document info.
-fn quick_doi_doc(doc: &PdfDocument) -> Option<String> {
+/// Read a DOI from the first pages, last page or document info, then try page one's arXiv ID.
+fn quick_doi_doc(doc: &PdfDocument, data: &[u8]) -> Option<String> {
     let n = doc.pages().len() as usize;
     if n == 0 {
         return None;
     }
-    let mut text = extract::doc_info(doc).subject + " ";
-    for i in 0..n.min(2) {
-        text += &extract::page_text(doc, i);
-        text.push(' ');
-    }
-    if let Some(d) = super::resolver::doi_in(&text) {
+    let first = extract::page_text(doc, 0);
+    let second = if n > 1 { extract::page_text(doc, 1) } else { String::new() };
+    quick_doi_text(&first, &second, &extract::doc_info(doc).subject, data, || {
+        // the last page's DOI ("Cite this article: …"), not one of a reference list's
+        if n > 2 { lone_doi(&extract::page_text(doc, n - 1)) } else { None }
+    })
+}
+
+fn quick_doi_text(first: &str, second: &str, subject: &str, data: &[u8], last_doi: impl FnOnce() -> Option<String>) -> Option<String> {
+    if let Some(d) = super::resolver::doi_in(&format!("{subject} {first} {second}")).or_else(last_doi) {
         return Some(d);
     }
-    // the last page's DOI ("Cite this article: …"), not one of a reference list's
-    if n > 2 { lone_doi(&extract::page_text(doc, n - 1)) } else { None }
+    let id = arxiv_on_first_page(first)?;
+    // Keep the converter's XMP / Info DOI fallback ahead of a DOI inferred from a stamp.
+    Some(super::resolver::doi_in_pdf_metadata(data).unwrap_or_else(|| format!("10.48550/arXiv.{id}")))
+}
+
+/// A rotated stamp may come out last in the text. Without its date, only trust a label
+/// at the top of page one, before the abstract, body or references.
+fn arxiv_on_first_page(first: &str) -> Option<String> {
+    const LABEL: &str = r"arxiv:\s*([0-9]{4}\.[0-9]{4,5}|[a-z]+(?:-[a-z]+)?(?:\.[a-z]{2})?/[0-9]{7})(?:v[0-9]+)?\b";
+    const DATE: &str = r"\s*[0-9]{1,2}\s+[a-z]{3}\s+[0-9]{4}\b";
+    // Older stamps have no subject in brackets. Require those to start a line.
+    let stamp = re!(&format!(r"(?i)\b{LABEL}\s*\[[a-z.-]+\]{DATE}"));
+    if let Some(c) = stamp.captures(first) {
+        return crate::metadata::arxiv_in(&c[1]);
+    }
+    if let Some(c) = re!(&format!(r"(?im)^[ \t]*{LABEL}{DATE}")).captures(first) {
+        return crate::metadata::arxiv_in(&c[1]);
+    }
+    let mut remaining = 500usize;
+    for line in first.lines().map(str::trim).filter(|s| !s.is_empty()).take(8) {
+        if remaining == 0 || re!(r"(?i)^(?:\d+\.?\s+)?(?:abstract|introduction|references|bibliography|works cited)\b").is_match(line) {
+            break;
+        }
+        if let Some(c) = re!(&format!("(?i)^{LABEL}")).captures(line) {
+            return crate::metadata::arxiv_in(&c[1]);
+        }
+        remaining = remaining.saturating_sub(line.chars().count());
+    }
+    None
 }
 
 /// The DOI a text gives when it gives only one (a page of references gives many).
@@ -124,11 +155,11 @@ pub fn lone_doi(text: &str) -> Option<String> {
     if found.len() == 1 { found.pop() } else { None }
 }
 
-/// The DOI printed in a PDF (first pages, last page, document info), if any.
+/// The PDF's DOI, including one inferred from the first page's arXiv ID.
 pub fn doi_in_pdf(data: &[u8]) -> Option<String> {
     let p = pdfium().ok()?;
     let doc = p.load_pdf_from_byte_slice(data, None).ok()?;
-    quick_doi_doc(&doc)
+    quick_doi_doc(&doc, data)
 }
 
 /// Every page's lines with where they are (top-left page coordinates), for finding the reference
@@ -220,7 +251,7 @@ pub fn crossref(doi: &str) -> Option<PaperMeta> {
 pub(crate) fn quick_doi(data: &[u8]) -> Result<Option<String>> {
     let p = pdfium()?;
     let doc = open(p, data)?;
-    Ok(quick_doi_doc(&doc))
+    Ok(quick_doi_doc(&doc, data))
 }
 
 /// Analyses the PDF and assembles the book (Swift's `PDFBook.build`).
@@ -264,7 +295,7 @@ pub fn build(data: &[u8], extra: &PaperMeta, opts: &Options) -> Result<Book> {
     an.book.outline = outline;
     an.work_type = opts.work_type.clone().unwrap_or_default();
     let paras = an.analyze();
-    let guessed = an.meta_guess(&paras, &info, || quick_doi_doc(&doc));
+    let guessed = an.meta_guess(&paras, &info, || quick_doi_doc(&doc, data));
     let body_size = an.body_size;
     let book = std::mem::take(&mut an.book);
     drop(an);
@@ -591,8 +622,7 @@ pub fn assemble_book(
         meta = extra.clone();
         meta.merge(&guessed);
     }
-    // Swift asks Crossref even when offline; here offline means no network at all.
-    if !meta.doi.is_empty() && !opts.offline {
+    if !meta.doi.is_empty() && meta.arxiv.is_empty() && !opts.offline {
         if let Some(mut cr) = crossref(&meta.doi) {
             opts.log(&format!("Found metadata for doi:{}", meta.doi));
             cr.merge(&meta);

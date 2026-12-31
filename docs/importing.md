@@ -150,9 +150,15 @@ followed and the PDFs copied in.
 
 ## Just a folder of PDFs
 
-**File › Import Folder of PDFs…** matches PDFs to papers already in Lunta. To add new papers from PDFs,
-drop them on the paper list (or **File › Add PDF…**): Lunta reads each PDF's DOI or title and fills in the
-details.
+**File › Import Folder of PDFs…** matches PDFs to papers already in Lunta. To add new papers on the Mac,
+drop PDFs on the paper list or choose **File › Add PDF…**. On Windows and Linux, drop a PDF on an empty
+part of the library to add it. Dropping it on a paper attaches it to that paper.
+
+Lunta looks up the paper's details using its DOI. If there's no DOI, Lunta checks for an arXiv stamp
+or an **arXiv:** ID near the top of the first page. It looks up the preprint by that ID and tries
+arXiv's HTML first, then ar5iv, so equations and tables can be read as text. If neither is available,
+Lunta makes the reading view from the PDF. A journal DOI takes priority over an arXiv stamp.
+On the Mac, Lunta can also look up a paper by title when it finds neither identifier.
 
 ## Using Lunta on several devices
 

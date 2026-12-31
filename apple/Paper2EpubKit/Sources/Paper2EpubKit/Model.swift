@@ -5,6 +5,7 @@ public struct PaperMeta: Sendable {
     public var authors: [String] = []
     public var date = ""
     public var doi = ""
+    public var arxiv = ""
     public var journal = ""
     public var abstract = ""
     public var license = ""
@@ -24,6 +25,7 @@ public struct PaperMeta: Sendable {
         if authors.isEmpty { authors = other.authors }
         if date.isEmpty { date = other.date }
         if doi.isEmpty { doi = other.doi }
+        if arxiv.isEmpty { arxiv = other.arxiv }
         if journal.isEmpty { journal = other.journal }
         if abstract.isEmpty { abstract = other.abstract }
         if license.isEmpty { license = other.license }

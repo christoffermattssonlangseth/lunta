@@ -30,7 +30,7 @@ pub fn candidates(id: &str) -> Vec<Candidate> {
         cand(format!("arXiv PDF {id}"), move |o| {
             o.log("Downloading the arXiv PDF");
             let data = net::get(&format!("https://arxiv.org/pdf/{c}"), Some("application/pdf"), 60.0)?;
-            let meta = metadata(&c).unwrap_or_default();
+            let meta = metadata(&c).unwrap_or_else(|_| preprint(&c));
             Ok(Source::Pdf { data, meta, label: "arXiv PDF".into() })
         }),
     ]
@@ -47,7 +47,7 @@ pub fn source(id: &str, page: &str, base: &str, label: &str, o: &super::Options)
         return Err(fail(format!("no {label} version of this paper")));
     }
     let doc = parse(&html)?;
-    let mut meta = metadata(id).unwrap_or_default();
+    let mut meta = metadata(id).unwrap_or_else(|_| preprint(id));
     if meta.title.is_empty() {
         if let Some(h) = doc.root().descendants("h1").into_iter().find(|h| h.has_class("ltx_title_document")) {
             meta.title = h.plain();
@@ -114,22 +114,30 @@ fn escape_stray_amps(s: &str) -> String {
     out
 }
 
-/// Title, authors, date, abstract and DOI from the arXiv API (Atom).
+/// Keep the preprint's identity even if Atom is unavailable or lists a published version's DOI.
+pub(super) fn preprint(id: &str) -> PaperMeta {
+    let bare = crate::metadata::arxiv_in(id).unwrap_or_else(|| id.to_string());
+    PaperMeta {
+        doi: format!("10.48550/arXiv.{bare}"),
+        journal: "arXiv".into(),
+        url: format!("https://arxiv.org/abs/{bare}"),
+        arxiv: bare,
+        ..Default::default()
+    }
+}
+
+/// Title, authors, date and abstract from the arXiv API (Atom).
 pub fn metadata(id: &str) -> Result<PaperMeta> {
     let url = format!("https://export.arxiv.org/api/query?id_list={id}");
     let doc = xml::parse(&net::get(&url, None, 20.0)?)?;
-    let Some(e) = doc.root().child("entry") else { return Ok(PaperMeta::default()) };
-    let bare = Regex::new(r"v\d+$").unwrap().replace(id, "").into_owned();
+    let Some(e) = doc.root().child("entry") else { return Ok(preprint(id)) };
     Ok(PaperMeta {
         title: e.child("title").map(|t| t.plain()).unwrap_or_default(),
         authors: e.children_named("author").filter_map(|a| a.child("name").map(|n| n.plain())).collect(),
         date: e.child("published").map(|t| t.plain()).unwrap_or_default().chars().take(10).collect(),
         abstract_text: e.child("summary").map(|t| t.plain()).unwrap_or_default(),
-        doi: e.child("doi").map(|t| t.plain()).unwrap_or_else(|| format!("10.48550/arXiv.{bare}")),
-        journal: e.child("journal_ref").map(|t| t.plain()).unwrap_or_else(|| "arXiv".into()),
-        url: format!("https://arxiv.org/abs/{bare}"),
         license: "arXiv".into(),
-        ..Default::default()
+        ..preprint(id)
     })
 }
 

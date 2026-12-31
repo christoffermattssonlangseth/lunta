@@ -188,6 +188,7 @@ fn meta_from(c: &ConversionResult) -> PaperMeta {
         date: c.meta.date.clone(),
         journal: c.meta.journal.clone(),
         doi: c.meta.doi.clone(),
+        arxiv: c.meta.arxiv.clone(),
         abstract_text: c.meta.abstract_text.clone(),
         license: c.meta.license.clone(),
         keywords: c.meta.keywords.clone(),
@@ -519,7 +520,11 @@ impl Library {
         let conv = run(Conv::File(PathBuf::from(&path)), &say);
         let mut m = match &conv {
             Ok((_, _, r)) => meta_from(r),
-            Err(_) => PaperMeta::default(),
+            // A failed reading view needn't cost the PDF its identity or its metadata lookup.
+            Err(_) => {
+                let doi = convert::pdf_doi(&data).unwrap_or_default();
+                PaperMeta { arxiv: crate::metadata::arxiv_in(&doi).unwrap_or_default(), doi, ..Default::default() }
+            }
         };
         if !m.doi.is_empty() {
             if let Ok(full) = crate::resolve_metadata(m.doi.clone()) {
