@@ -637,7 +637,17 @@ class AppModel(val app: Application) {
         scope.launch { reload() }
     }
 
+    /** The paper as the list has it: without its abstract (`Library::papers` leaves abstracts out). */
     fun paper(id: String): Paper? = papers.firstOrNull { it.id == id }
+
+    /**
+     * The paper whole, abstract and all, from the core: for showing its abstract, summarizing it
+     * and editing its details (a list entry's meta has no abstract). Null once it has left the list.
+     */
+    fun fullPaper(id: String): Paper? {
+        val listed = paper(id) ?: return null
+        return library?.paper(id) ?: listed
+    }
 
     fun placeTitle(p: Place): String = when (p) {
         Place.All -> "All Papers"
@@ -744,7 +754,7 @@ class AppModel(val app: Application) {
      * lookups, is edited the same way.
      */
     fun updateDetails(id: String, meta: PaperMeta) {
-        val before = paper(id)?.meta ?: return
+        val before = fullPaper(id)?.meta ?: return
         if (meta.title.isBlank()) { error = DetailsEdit.NEEDS_TITLE; return }
         if (meta == before) return
         launchLib("Couldn't save the details") {

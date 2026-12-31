@@ -166,11 +166,11 @@ impl Library {
             let g = self.inner.lock().unwrap();
             (g.store.root.clone(), g.store.remote.clone())
         };
-        let mut papers = self.papers(PaperFilter::default(), SortKey::Title);
+        let mut papers = self.full_papers(PaperFilter::default(), SortKey::Title);
         let ids: Vec<String> = papers.iter().map(|p| p.id.clone()).collect();
         // citation keys fixed first, so file names, .bib and notes agree
         let _ = self.cite_keys(ids.clone());
-        papers = self.papers(PaperFilter::default(), SortKey::Title);
+        papers = self.full_papers(PaperFilter::default(), SortKey::Title);
         report.papers = papers.len() as u32;
         let lib_files = librarycopy::library_files(&root);
         let with_pdf: Vec<&Paper> = papers.iter().filter(|p| p.has_pdf).collect();
@@ -343,7 +343,7 @@ mod tests {
         // the library, lossless: it opens as one, with everything
         assert!(f.join("Library/ops/mac.jsonl").exists());
         let o = Library::open(f.join("Library").to_string_lossy().into(), d.path().join("cache-o").to_string_lossy().into(), "reader".into()).unwrap();
-        assert_eq!(o.papers(PaperFilter::default(), SortKey::Added).len(), 3);
+        assert_eq!(o.full_papers(PaperFilter::default(), SortKey::Added).len(), 3);
         assert_eq!(o.collections().len(), 2);
         // a second export the same day gets its own folder
         let r2 = l.export_library(d.path().join("out").to_string_lossy().into(), None).unwrap();

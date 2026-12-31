@@ -581,7 +581,7 @@ fn fit(cite: &PlaceholderCite, m: &PaperMeta, cite_key: &str) -> Option<(f64, bo
 /// The library's candidates for a cite, best first; each exact when it is the only full fit.
 fn library_candidates(lib: &Library, cite: &PlaceholderCite) -> Vec<CitationCandidate> {
     let mut scored: Vec<(f64, bool, Paper)> = lib
-        .papers(PaperFilter::default(), SortKey::Added)
+        .full_papers(PaperFilter::default(), SortKey::Added)
         .into_iter()
         .filter_map(|p| fit(cite, &p.meta, &p.cite_key).map(|(s, full)| (s, full, p)))
         .filter(|(s, _, _)| *s >= MIN_FIT)

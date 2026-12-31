@@ -72,7 +72,7 @@ impl Library {
             }
         }
         let filter = PaperFilter { collection: collection.clone(), ..Default::default() };
-        let papers = self.papers(filter, SortKey::Added);
+        let papers = self.full_papers(filter, SortKey::Added);
         if papers.is_empty() && collection.is_none() {
             return None;
         }

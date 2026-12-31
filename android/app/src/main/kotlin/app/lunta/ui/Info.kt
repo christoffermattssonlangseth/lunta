@@ -197,10 +197,12 @@ fun InfoScreen(model: AppModel, id: String) {
                 }
             }
 
-            if (p.meta.abstractText.isNotBlank()) {
+            // the list's copy has no abstract: the paper's own, again when its details change
+            val abstractText = remember(p) { model.fullPaper(id)?.meta?.abstractText.orEmpty() }
+            if (abstractText.isNotBlank()) {
                 Spacer(Modifier.height(20.dp))
                 SectionTitle("Abstract")
-                Text(p.meta.abstractText, style = MaterialTheme.typography.bodyMedium)
+                Text(abstractText, style = MaterialTheme.typography.bodyMedium)
             }
 
             Spacer(Modifier.height(20.dp))

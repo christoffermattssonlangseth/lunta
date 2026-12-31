@@ -86,7 +86,7 @@ fn every_truncated_prefix_gives_no_paper_or_a_protected_one() {
     let log = root.join("ops").join("mac.jsonl");
     let head = before.join("\n") + "\n";
     let shown = |l: &Library| {
-        let ids: Vec<String> = l.papers(PaperFilter::default(), SortKey::Added).into_iter().map(|x| x.id).collect();
+        let ids: Vec<String> = l.full_papers(PaperFilter::default(), SortKey::Added).into_iter().map(|x| x.id).collect();
         let notes = l.find_annotations(Default::default());
         (ids, notes)
     };
@@ -353,7 +353,7 @@ fn a_protected_paper_added_again_is_skipped_and_said() {
     let root = tmp().join("lib");
     let mac = open(&root, "mac");
     let kept = mac.add_protected_paper(manuscript(), None, None, Some("The text.\n".into()), true, true).unwrap();
-    let n = mac.papers(PaperFilter::default(), SortKey::Added).len();
+    let n = mac.full_papers(PaperFilter::default(), SortKey::Added).len();
 
     // by its DOI, and by its title alone
     let e = mac.add_paper(PaperMeta { title: "Anything".into(), doi: "https://doi.org/10.5555/UNDER.REVIEW.1".into(), ..Default::default() }, None, None, None).unwrap_err();
@@ -367,7 +367,7 @@ fn a_protected_paper_added_again_is_skipped_and_said() {
     let entry = |meta: PaperMeta| import::ImportEntry { meta, ..Default::default() };
     let r = mac.import_entries(vec![entry(manuscript()), entry(by_title), entry(ordinary())]).unwrap();
     assert_eq!((r.added, r.merged, r.kept_protected), (1, 0, 2));
-    assert_eq!(mac.papers(PaperFilter::default(), SortKey::Added).len(), n + 1);
+    assert_eq!(mac.full_papers(PaperFilter::default(), SortKey::Added).len(), n + 1);
     // the protected paper is as it was
     let k = mac.paper(kept.id.clone()).unwrap();
     assert!(k.keep_from_ai && k.no_lookups);

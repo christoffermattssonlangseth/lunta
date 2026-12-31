@@ -419,7 +419,7 @@ impl Library {
 
     /// `collection_missing` with `get` doing the fetching (a test's network).
     pub(crate) fn collection_missing_with(&self, get: Get, collection: &str) -> Result<CollectionMissing> {
-        let mut papers = self.papers(PaperFilter { collection: Some(collection.to_string()), ..Default::default() }, SortKey::Added);
+        let mut papers = self.full_papers(PaperFilter { collection: Some(collection.to_string()), ..Default::default() }, SortKey::Added);
         // nothing is asked about a paper added without online lookups
         papers.retain(|p| !p.no_lookups);
         let mut m = missing_for(get, &papers)?;

@@ -417,7 +417,7 @@ fn existing_tags_for_untagged_papers() {
     assert!(because.contains("spatial transcriptomics") && because.contains("4 papers tagged Lab methods"), "{because}");
     // tagged papers get nothing; unrelated papers get nothing
     assert!(tags_for(&spatial[0]).is_empty() && tags_for(&ms[0]).is_empty());
-    let all = l.papers(PaperFilter::default(), SortKey::Added);
+    let all = l.full_papers(PaperFilter::default(), SortKey::Added);
     let unrelated = all.iter().find(|p| p.meta.title.starts_with("A history")).unwrap();
     assert!(tags_for(&unrelated.id).is_empty(), "{s:#?}");
 

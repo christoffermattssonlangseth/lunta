@@ -933,7 +933,7 @@ mod tests {
 
         let r = l.restore_from(snap.path.clone()).unwrap();
         assert!(r.failed.is_empty(), "{r:?}");
-        let all = l.papers(PaperFilter::default(), SortKey::Added);
+        let all = l.full_papers(PaperFilter::default(), SortKey::Added);
         let a2 = all.iter().find(|p| p.meta.title == "Iron rims in chronic lesions").expect("a is back");
         assert_ne!(a2.id, a.id, "a restored copy: a deleted id stays deleted");
         assert!(a2.starred && a2.tags == vec!["rims".to_string()]);
@@ -958,7 +958,7 @@ mod tests {
 
         // undo
         l.undo_restore(r).unwrap();
-        let titles: Vec<String> = l.papers(PaperFilter::default(), SortKey::Added).into_iter().map(|p| p.meta.title).collect();
+        let titles: Vec<String> = l.full_papers(PaperFilter::default(), SortKey::Added).into_iter().map(|p| p.meta.title).collect();
         assert!(!titles.contains(&"Iron rims in chronic lesions".to_string()) && !titles.contains(&"Slowly expanding lesions".to_string()));
         assert!(l.collections().is_empty());
         assert!(l.annotations(b.id.clone()).is_empty());
@@ -967,7 +967,7 @@ mod tests {
         // restoring again after an undo puts those copies back rather than making more
         let before = l.trashed_papers().len();
         l.restore_from(snap.path.clone()).unwrap();
-        let titles: Vec<String> = l.papers(PaperFilter::default(), SortKey::Added).into_iter().map(|p| p.meta.title).collect();
+        let titles: Vec<String> = l.full_papers(PaperFilter::default(), SortKey::Added).into_iter().map(|p| p.meta.title).collect();
         assert_eq!(titles.iter().filter(|t| *t == "Iron rims in chronic lesions").count(), 1);
         assert_eq!(titles.iter().filter(|t| *t == "A manuscript under review").count(), 1);
         assert!(l.trashed_papers().len() < before);
@@ -1001,7 +1001,7 @@ mod tests {
         l.restore_from(snap.path.clone()).unwrap();
         assert!(l.paper(p.id.clone()).is_some(), "the lost log's paper, under its own id");
         assert_eq!(l.annotations(p.id.clone()).len(), 1);
-        assert_eq!(l.papers(PaperFilter::default(), SortKey::Added).len(), 2, "no duplicate of q");
+        assert_eq!(l.full_papers(PaperFilter::default(), SortKey::Added).len(), 2, "no duplicate of q");
         assert_eq!(l.annotations(q2.id.clone())[0].note, "note");
         assert!(!d.path().join("lib/ops/phone.jsonl").exists(), "only this device's log is written");
     }
@@ -1030,7 +1030,7 @@ mod tests {
         l.restore_from(snap.path.clone()).unwrap();
         assert!(l.annotations(a2.id.clone()).is_empty(), "the other editorial gets no highlight");
         assert_eq!(l.annotations(b2.id.clone()).len(), 1, "b added again (\"Smith, Anna\" is Anna Smith) gets its highlight");
-        assert_eq!(l.papers(PaperFilter::default(), SortKey::Added).len(), 3);
+        assert_eq!(l.full_papers(PaperFilter::default(), SortKey::Added).len(), 3);
     }
 
     #[test]

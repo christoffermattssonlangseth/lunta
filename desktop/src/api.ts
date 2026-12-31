@@ -10,6 +10,9 @@ export interface PaperMeta {
   work_type?: string;
   /** The book series of a chapter or proceedings paper ("Lecture Notes in Computer Science"). */
   series?: string;
+  /** Set on the list's papers (`list`): their abstract is left out, `abstract_text` is empty for
+   *  that. `paper` gives the paper whole: show, summarize or edit that one. */
+  abstract_left_out?: boolean;
 }
 export interface Paper {
   id: string; meta: PaperMeta; year: string; added: number; has_pdf: boolean; has_epub: boolean;

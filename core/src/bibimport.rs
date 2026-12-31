@@ -347,7 +347,7 @@ impl Library {
             return None;
         }
         let filter = PaperFilter { collection: collection.clone(), ..Default::default() };
-        let mut papers = self.papers(filter, SortKey::Added);
+        let mut papers = self.full_papers(filter, SortKey::Added);
         if papers.is_empty() && collection.is_none() {
             return None;
         }
@@ -772,7 +772,7 @@ mod tests {
         let jats = l.paper(by_key("jats").paper_id).unwrap();
         assert_eq!((jats.cite_key.as_str(), jats.meta.work_type.as_str(), jats.meta.publisher.as_str()), ("jats", "report", "NISO"));
         // all the papers are in the folder
-        assert_eq!(l.papers(PaperFilter { collection: Some(c.id.clone()), ..Default::default() }, SortKey::Added).len(), 7);
+        assert_eq!(l.full_papers(PaperFilter { collection: Some(c.id.clone()), ..Default::default() }, SortKey::Added).len(), 7);
 
         // the folder's .bib: papers by key with the fixed exporter, then the extra entry as written
         let bib = l.kept_bibtex(Some(c.id.clone())).unwrap();
@@ -801,7 +801,7 @@ mod tests {
         // importing again: same papers, same keys, extras not doubled
         let again = l.import_bib_with(BIB, &c.id, &fake).unwrap();
         assert_eq!(again.keys_kept, 7, "{}", again.text);
-        assert_eq!(l.papers(PaperFilter::default(), SortKey::Added).len(), 7);
+        assert_eq!(l.full_papers(PaperFilter::default(), SortKey::Added).len(), 7);
         assert_eq!(parse_bibtex_raw(&l.collection_bib(c.id.clone())).len(), 1);
     }
 

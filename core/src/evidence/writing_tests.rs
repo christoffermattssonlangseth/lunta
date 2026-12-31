@@ -242,7 +242,7 @@ fn import_plan_looks_in_the_library_first() {
     let p = plan_import(&l, pasted, 0, 2, &lookup);
     assert_eq!((p.next_offset, p.already_in_library.len() + p.would_add.len() + p.not_found.len()), (Some(2), 2));
     // nothing was added
-    assert_eq!(l.papers(PaperFilter::default(), SortKey::Added).len(), 1);
+    assert_eq!(l.full_papers(PaperFilter::default(), SortKey::Added).len(), 1);
 }
 
 #[test]

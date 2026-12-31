@@ -548,7 +548,7 @@ pub fn run(lib: &Library, files: &Files, finder: &dyn Finder, now: i64, tz_min: 
 
     // closest to you first (the feed's ranking: your paragraph, library and feedback)
     let fy = files.state();
-    let every = lib.papers(PaperFilter::default(), SortKey::Added);
+    let every = lib.full_papers(PaperFilter::default(), SortKey::Added);
     let mut library: Vec<String> = every.iter().take(400).map(|p| text::snip(&p.meta.title, &p.meta.abstract_text)).collect();
     if let Some(me) = &fy.orcid {
         library.extend(me.papers.iter().map(|p| text::snip(&p.title, &p.r#abstract)));

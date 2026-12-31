@@ -163,7 +163,7 @@ impl Library {
     /// A reading list against the library or the collection `collection` (an id); see the
     /// module's notes.
     pub fn reconcile_reading_list(&self, items: &[ListItem], collection: Option<&PaperCollection>) -> ReadingListCheck {
-        let papers = self.papers(PaperFilter::default(), SortKey::Added);
+        let papers = self.full_papers(PaperFilter::default(), SortKey::Added);
         let matcher = ReferenceMatcher::new(self);
         let updates = self.all_paper_updates();
         let in_coll = |p: &Paper| collection.map(|c| p.collections.contains(&c.id));

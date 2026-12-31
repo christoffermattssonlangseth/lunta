@@ -622,7 +622,7 @@ impl Library {
     /// Checks the references of a folder's papers (`None`: the whole library) against the
     /// published record: their details as the library has them. Blocking.
     pub fn check_folder_references(&self, collection: Option<String>, progress: Option<Arc<dyn ProgressListener>>) -> refcheck::RefCheckReport {
-        let papers = self.papers(PaperFilter { collection, ..Default::default() }, SortKey::FirstAuthor);
+        let papers = self.full_papers(PaperFilter { collection, ..Default::default() }, SortKey::FirstAuthor);
         let refs: Vec<refcheck::RefInput> = papers
             .iter()
             .map(|p| refcheck::RefInput { key: p.cite_key.clone(), text: refcheck::one_line(&p.meta), meta: Some(p.meta.clone()), ..Default::default() })

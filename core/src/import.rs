@@ -661,6 +661,7 @@ pub(crate) fn entry_from_bib(kind: &str, f: &[(String, String)]) -> ImportEntry 
         work_type,
         series: get("series"),
         accessed,
+        abstract_left_out: false,
     };
     let mut files = vec![];
     for (n, v) in f {

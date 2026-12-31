@@ -152,7 +152,7 @@ impl Library {
     /// For each work a document cites (its details as another reference manager kept them), the
     /// library's paper, if it has it. Nothing is added.
     pub fn match_cited_papers(&self, metas: Vec<PaperMeta>) -> Vec<CitedMatch> {
-        let papers = self.papers(PaperFilter::default(), SortKey::Added);
+        let papers = self.full_papers(PaperFilter::default(), SortKey::Added);
         metas.iter().map(|m| match_in(&papers, m)).collect()
     }
 

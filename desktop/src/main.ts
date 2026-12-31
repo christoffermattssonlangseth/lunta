@@ -574,6 +574,16 @@ function renderDetail() {
     return;
   }
   const m = p.meta;
+  // the abstract: the list's copy leaves it out, so it comes from the paper whole
+  const abstractBox = h('div.abstract-box');
+  const showAbstract = (text: string) => abstractBox.replaceChildren(...(text ? [h('h4', { text: 'Abstract' }), h('p.abstract', { text })] : []));
+  if (m.abstract_left_out) {
+    api.paper(p.id).then((whole) => {
+      if (whole && box.querySelector(`.detail[data-id="${CSS.escape(p.id)}"]`)) showAbstract(whole.meta.abstract_text);
+    }).catch(() => {});
+  } else {
+    showAbstract(m.abstract_text);
+  }
   const ids = [m.doi && `DOI ${m.doi}`, m.pmid && `PMID ${m.pmid}`, m.pmcid, m.arxiv && `arXiv ${m.arxiv}`].filter(Boolean) as string[];
   const link = m.doi ? `https://doi.org/${m.doi}` : m.url || (m.arxiv ? `https://arxiv.org/abs/${m.arxiv}` : '');
   const folders = side?.folders || [];
@@ -620,8 +630,7 @@ function renderDetail() {
       : h('p.hint', {}, 'No folders yet. ', h('a', { href: '#', text: 'New folder…', onclick: (e: Event) => { e.preventDefault(); newFolder(null); } })),
     h('h4', { text: 'Tags' }),
     h('div.tags', {}, p.tags.map((t) => h('span.tag', {}, `#${t}`, h('button', { text: '×', title: 'Remove tag', onclick: () => after(api.setTag(p.id, t, false)) }))), tagInput),
-    m.abstract_text ? h('h4', { text: 'Abstract' }) : null,
-    m.abstract_text ? h('p.abstract', { text: m.abstract_text }) : null,
+    abstractBox,
     h('p.hint.drop', { text: p.has_pdf ? 'Drop a PDF here to replace this paper’s PDF.' : 'Drop the PDF onto this paper to add it.' }),
     h('button.danger.delete', { text: 'Delete Paper…', onclick: () => deletePaper(p) }),
   ));
@@ -784,7 +793,9 @@ async function makeReadingView(p: Paper) {
 }
 
 async function editPaper(p: Paper) {
-  if (await editDetails(p)) { status('Saved the details'); await reload(); }
+  // the paper whole: the list's copy has no abstract (saving it would leave it out of the editor)
+  const whole = (await api.paper(p.id).catch(() => null)) ?? p;
+  if (await editDetails(whole)) { status('Saved the details'); await reload(); }
 }
 
 async function deletePapers(ps: Paper[]) {
@@ -904,7 +915,9 @@ async function emptyTrash() {
 
 async function read(p: Paper, mode: 'reading' | 'pdf', highlight = '', find = '') {
   $('#library').hidden = true;
-  await openReader(p, mode, async () => { $('#library').hidden = false; await reload(); }, highlight, find);
+  // the paper whole: its summary is made from the abstract too, which the list's copy leaves out
+  const whole = (await api.paper(p.id).catch(() => null)) ?? p;
+  await openReader(whole, mode, async () => { $('#library').hidden = false; await reload(); }, highlight, find);
 }
 
 // Now Playing's title: the paper being read aloud, at the paragraph being read

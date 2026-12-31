@@ -110,7 +110,7 @@ impl Library {
         let family = cited.meta.authors.first().map(|a| crate::export::split_name(a).0).unwrap_or_default();
         let ids: Vec<String> = match within {
             Some(v) => v,
-            None => self.papers(PaperFilter::default(), SortKey::Added).into_iter().map(|p| p.id).collect(),
+            None => self.full_papers(PaperFilter::default(), SortKey::Added).into_iter().map(|p| p.id).collect(),
         };
         let mut rep = CitingReport::default();
         let mut total = 0usize;

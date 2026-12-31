@@ -129,7 +129,7 @@ fn scope(lib: &Library, a: &Value) -> Result<Vec<String>, String> {
         }
     }
     if whole {
-        ids.extend(lib.papers(PaperFilter::default(), SortKey::Added).into_iter().map(|p| p.id));
+        ids.extend(lib.full_papers(PaperFilter::default(), SortKey::Added).into_iter().map(|p| p.id));
     }
     Ok(lib.passage_scope(&ids, cid, tag))
 }

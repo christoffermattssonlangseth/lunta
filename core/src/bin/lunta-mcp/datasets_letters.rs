@@ -94,7 +94,7 @@ fn scope(lib: &Library, a: &Value) -> Result<Vec<String>, String> {
         }
     }
     let f = PaperFilter { collection, tag, ..Default::default() };
-    let mut all: Vec<String> = lib.papers(f, SortKey::Added).into_iter().map(|p| p.id).collect();
+    let mut all: Vec<String> = lib.full_papers(f, SortKey::Added).into_iter().map(|p| p.id).collect();
     if !ids.is_empty() {
         all.retain(|id| ids.contains(id));
     }

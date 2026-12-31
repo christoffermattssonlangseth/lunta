@@ -550,7 +550,7 @@ pub struct ReferenceMatcher<'a> {
 impl<'a> ReferenceMatcher<'a> {
     pub fn new(lib: &'a Library) -> Self {
         let papers = lib
-            .papers(PaperFilter::default(), SortKey::Added)
+            .full_papers(PaperFilter::default(), SortKey::Added)
             .into_iter()
             .filter(|p| p.meta.title.split_whitespace().count() >= 2)
             .map(|p| {

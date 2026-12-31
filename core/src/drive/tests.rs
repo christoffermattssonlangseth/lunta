@@ -79,7 +79,7 @@ impl Dev {
         r
     }
     fn titles(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.lib.papers(PaperFilter::default(), SortKey::Title).into_iter().map(|p| p.meta.title).collect();
+        let mut v: Vec<String> = self.lib.full_papers(PaperFilter::default(), SortKey::Title).into_iter().map(|p| p.meta.title).collect();
         v.sort();
         v
     }
@@ -155,7 +155,7 @@ fn never_touches_another_devices_log() {
     fs::write(ph.root.join("ops/other.jsonl"), b"{}\n").unwrap();
     fs::create_dir_all(ph.root.join("positions")).unwrap();
     fs::write(ph.root.join("positions/other.json"), b"{}").unwrap();
-    ph.lib.set_read(ph.lib.papers(PaperFilter::default(), SortKey::Added)[0].id.clone(), true).unwrap();
+    ph.lib.set_read(ph.lib.full_papers(PaperFilter::default(), SortKey::Added)[0].id.clone(), true).unwrap();
     ph.sync();
     assert_eq!(read(&mac_log), before, "mac's log changed on the remote");
     assert!(!w.remote.join("ops/other.jsonl").exists());
@@ -178,7 +178,7 @@ fn publishes_the_logs_it_is_told_are_its_own() {
     let mac = Dev { lib, syncer: Some(Syncer::new(&root, "macapi", Box::new(LocalDirRemote::new(&w.remote)), opts).unwrap()), root };
     mac.lib.add_paper(meta("Alpha", ""), None, None, None).unwrap();
     let agent = Library::open(mac.root.to_string_lossy().into(), w.tmp.path().join("cache-agent").to_string_lossy().into(), "agent-x".into()).unwrap();
-    let id = agent.papers(PaperFilter::default(), SortKey::Added)[0].id.clone();
+    let id = agent.full_papers(PaperFilter::default(), SortKey::Added)[0].id.clone();
     agent.set_starred(id.clone(), true).unwrap();
     fs::write(mac.root.join("ops/stray.jsonl"), b"{}\n").unwrap();
     mac.sync();
@@ -1445,7 +1445,7 @@ fn lazy_first_sync_gets_no_paper_files_and_keep_all_downloads_them() {
     assert!(r.errors.is_empty(), "{:?}", r.errors);
     assert_eq!(r.skipped_lazy, 6);
     lib.refresh().unwrap();
-    let mut titles: Vec<String> = lib.papers(PaperFilter::default(), SortKey::Title).into_iter().map(|p| p.meta.title).collect();
+    let mut titles: Vec<String> = lib.full_papers(PaperFilter::default(), SortKey::Title).into_iter().map(|p| p.meta.title).collect();
     titles.sort();
     assert_eq!(titles, ["Alpha", "Beta", "Gamma"]);
     for id in &ids {
@@ -1503,7 +1503,7 @@ fn moving_into_drive_uploads_ours_and_leaves_theirs_in_drive() {
     assert!(!ph.root.join(format!("papers/{}/paper.pdf", theirs.id)).exists());
     assert_eq!(ph.titles(), vec!["Ours", "Theirs"]);
     mac.refresh();
-    let mut t: Vec<String> = mac.lib.papers(PaperFilter::default(), SortKey::Title).into_iter().map(|p| p.meta.title).collect();
+    let mut t: Vec<String> = mac.lib.full_papers(PaperFilter::default(), SortKey::Title).into_iter().map(|p| p.meta.title).collect();
     t.sort();
     assert_eq!(t, ["Ours", "Theirs"]);
 

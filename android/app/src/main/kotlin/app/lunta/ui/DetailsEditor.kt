@@ -35,7 +35,9 @@ import uniffi.lunta_core.resolveMetadata
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DetailsEditor(model: AppModel, id: String, onDone: () -> Unit) {
-    val p = model.paper(id) ?: run { LaunchedEffect(Unit) { onDone() }; return }
+    val listed = model.paper(id) ?: run { LaunchedEffect(Unit) { onDone() }; return }
+    // whole, with its abstract (the list's copy has none: saving that would clear it)
+    val p = remember(id) { model.fullPaper(id) ?: listed }
     val scope = rememberCoroutineScope()
     var base by remember { mutableStateOf(p.meta) }   // what isn't edited here (work type, series…) comes from it
     var title by remember { mutableStateOf(p.meta.title) }

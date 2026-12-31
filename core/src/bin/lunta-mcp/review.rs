@@ -72,11 +72,11 @@ fn corpus_papers(lib: &Library, a: &Value) -> Result<(Vec<Paper>, Value), String
     if let Some(c) = arg_str(a, "collection") {
         let id = collection_id(lib, &c, false)?;
         let name = lib.collections().into_iter().find(|x| x.id == id).map(|x| x.name).unwrap_or(c);
-        let papers = lib.papers(PaperFilter { collection: Some(id), ..Default::default() }, SortKey::Title);
+        let papers = lib.full_papers(PaperFilter { collection: Some(id), ..Default::default() }, SortKey::Title);
         return Ok((papers, json!({"collection": name})));
     }
     if let Some(t) = arg_str(a, "tag") {
-        let papers = lib.papers(PaperFilter { tag: Some(t.clone()), ..Default::default() }, SortKey::Title);
+        let papers = lib.full_papers(PaperFilter { tag: Some(t.clone()), ..Default::default() }, SortKey::Title);
         if papers.is_empty() {
             return Err(format!("no papers tagged {t}"));
         }
@@ -350,7 +350,7 @@ fn library_activity(lib: &Library, a: &Value) -> Result<Value, String> {
     let within = match arg_str(a, "collection") {
         Some(c) => {
             let id = collection_id(lib, &c, false)?;
-            Some(lib.papers(PaperFilter { collection: Some(id), ..Default::default() }, SortKey::Added).into_iter().map(|p| p.id).collect())
+            Some(lib.full_papers(PaperFilter { collection: Some(id), ..Default::default() }, SortKey::Added).into_iter().map(|p| p.id).collect())
         }
         None => None,
     };

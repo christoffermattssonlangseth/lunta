@@ -1674,7 +1674,7 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
                 Some("author") => SortKey::FirstAuthor,
                 _ => SortKey::Added,
             };
-            let all = lib.papers(f, sort);
+            let all = lib.full_papers(f, sort);
             let off = arg_u(a, "offset", 0) as usize;
             let lim = arg_u(a, "limit", 25).min(200) as usize;
             Ok(json!({"total": all.len(), "papers": all.iter().skip(off).take(lim).map(summary).collect::<Vec<_>>()}))
@@ -1769,7 +1769,7 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
             Ok(json!({"paper_id": id, "request_id": request, "pending": true}))
         }
         "library_overview" => {
-            let all = lib.papers(PaperFilter::default(), SortKey::Added);
+            let all = lib.full_papers(PaperFilter::default(), SortKey::Added);
             let collections = lib.collections();
             let paths = folder_paths(&collections);
             let folders: Vec<Value> = collections.iter().map(|c| json!({"id": c.id, "name": c.name, "parent": c.parent, "path": paths.get(&c.id), "papers": c.paper_count})).collect();
@@ -2208,7 +2208,7 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
                 if collection.is_none() && tag.is_none() {
                     return Err("give ids, a collection or a tag".into());
                 }
-                ids = lib.papers(PaperFilter { collection, tag, ..Default::default() }, SortKey::FirstAuthor).into_iter().map(|p| p.id).collect();
+                ids = lib.full_papers(PaperFilter { collection, tag, ..Default::default() }, SortKey::FirstAuthor).into_iter().map(|p| p.id).collect();
             }
             let o = lib.outline_from_highlights(ids, arg_str(a, "topic").unwrap_or_default(), None, None);
             Ok(json!({"markdown": o.markdown, "highlights": o.items, "papers": o.papers, "note": o.note}))
@@ -2218,7 +2218,7 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
             let ids = match arg_str(a, "collection") {
                 Some(c) => {
                     let cid = collection_id(lib, &c, false)?;
-                    Some(lib.papers(PaperFilter { collection: Some(cid), ..Default::default() }, SortKey::Added).into_iter().map(|p| p.id).collect())
+                    Some(lib.full_papers(PaperFilter { collection: Some(cid), ..Default::default() }, SortKey::Added).into_iter().map(|p| p.id).collect())
                 }
                 None => None,
             };
@@ -2349,7 +2349,7 @@ fn call(lib: &Library, name: &str, a: &Value) -> Result<Value, String> {
             let mut within = arg_ids(a);
             if let Some(c) = arg_str(a, "collection") {
                 let c = collection_id(lib, &c, false)?;
-                within.extend(lib.papers(PaperFilter { collection: Some(c), ..Default::default() }, SortKey::Added).into_iter().map(|p| p.id));
+                within.extend(lib.full_papers(PaperFilter { collection: Some(c), ..Default::default() }, SortKey::Added).into_iter().map(|p| p.id));
             }
             let limit = arg_u(a, "limit", 50).clamp(1, 500) as usize;
             let scoped = a.get("ids").is_some_and(|v| !v.is_null()) || arg_str(a, "collection").is_some();
@@ -2687,7 +2687,7 @@ fn update_paper(lib: &Library, a: &Value) -> Result<Value, String> {
     let mut warnings: Vec<Value> = vec![];
     let doi = lunta_core::metadata::normalize_doi(&m.doi);
     if !doi.is_empty() && doi != lunta_core::metadata::normalize_doi(&old.doi) {
-        for p in lib.papers(PaperFilter::default(), SortKey::Added).into_iter().filter(|p| p.id != id && lunta_core::metadata::normalize_doi(&p.meta.doi) == doi) {
+        for p in lib.full_papers(PaperFilter::default(), SortKey::Added).into_iter().filter(|p| p.id != id && lunta_core::metadata::normalize_doi(&p.meta.doi) == doi) {
             warnings.push(json!({"duplicate_doi": {"id": p.id, "title": p.meta.title},
                 "note": "Another paper in the library has this DOI: they are likely the same paper. Tell the user; merge_duplicates merges them when the user asks."}));
         }
@@ -3021,7 +3021,7 @@ fn new_for_you(lib: &Library, a: &Value) -> Result<Value, String> {
         out["refreshed"] = json!({"sites": r.ran, "new_posts": r.found, "problem": r.problem});
     }
     let visible: std::collections::HashSet<String> = lib
-        .papers(PaperFilter::default(), SortKey::Added)
+        .full_papers(PaperFilter::default(), SortKey::Added)
         .iter()
         .map(|p| p.meta.title.trim().trim_end_matches('.').split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase())
         .collect();
@@ -3723,7 +3723,7 @@ mod tests {
             .collect();
         std::fs::write(lib_dir.join("ops/evil.jsonl"), ops.join("\n") + "\n").unwrap();
         let lib = Library::open(lib_dir.display().to_string(), dir.join("cache").display().to_string(), "t".into()).unwrap();
-        assert!(lib.papers(PaperFilter::default(), SortKey::Added).is_empty());
+        assert!(lib.full_papers(PaperFilter::default(), SortKey::Added).is_empty());
         for id in ["../../outside", abs.as_str()] {
             assert!(call(&lib, "read_paper", &json!({"id": id})).is_err(), "{id}");
             assert!(call(&lib, "check_statistics", &json!({"id": id})).is_err(), "{id}");
@@ -4623,7 +4623,7 @@ mod tests {
         let r = call(&lib, "import_references", &json!({"bibtex": bib, "collection": "Review"})).unwrap();
         assert_eq!((r["dry_run"].as_bool(), r["would_add"].as_array().map(|v| v.len()), r["already_in_library"][0]["paper"]["id"].as_str()), (Some(true), Some(1), Some(a.id.as_str())), "{r}");
         assert_eq!(r["collection"]["exists"], json!(false));
-        assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).len(), 1);
+        assert_eq!(lib.full_papers(PaperFilter::default(), SortKey::Added).len(), 1);
         assert!(lib.collections().is_empty());
         let r = call(&lib, "import_references", &json!({"bibtex": bib, "collection": "Review", "dry_run": false})).unwrap();
         assert_eq!((r["added"].as_u64(), r["filed_in_collection"].as_u64()), (Some(1), Some(2)), "{r}");

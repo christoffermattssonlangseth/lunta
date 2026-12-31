@@ -403,7 +403,7 @@ pub fn run(lib: &Library, files: &Files, finder: &dyn Finder, now: i64, tz_min: 
     report.candidates = pool.len() as u32;
 
     // your own topics stay out (they are the feed's); the rest by impact
-    let every = lib.papers(PaperFilter::default(), SortKey::Added);
+    let every = lib.full_papers(PaperFilter::default(), SortKey::Added);
     let mut library: Vec<String> = every.iter().take(400).map(|p| text::snip(&p.meta.title, &p.meta.abstract_text)).collect();
     if let Some(me) = &fy.orcid {
         library.extend(me.papers.iter().map(|p| text::snip(&p.title, &p.r#abstract)));
