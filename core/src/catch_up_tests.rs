@@ -384,6 +384,33 @@ fn library_changes_and_refreshes_match_a_full_replay() {
         };
         let g = lib.inner.lock().unwrap();
         check_same(&root, false, &g.store, &g.state, &format!("library step {step}"));
+        check_indexed(&g, &ids, &format!("library step {step}"));
+    }
+}
+
+/// The search index and file flags are what indexing every paper gives (`reindex_quick` after a
+/// sync indexes only the papers the synced ops touched): a row for each paper, current for its
+/// details and notes, and none for papers that are gone.
+fn check_indexed(g: &Inner, ids: &[String], what: &str) {
+    // this device's papers, and every paper id other devices' ops can name (`pid`)
+    let mut all: BTreeSet<String> = ids.iter().cloned().collect();
+    all.extend(g.state.papers.keys().cloned());
+    all.extend((0..PAPERS).map(|i| format!("p{i:02}")));
+    for id in &all {
+        let have = g.index.signature_of(id).unwrap();
+        match g.state.papers.get(id) {
+            Some(p) => {
+                let base = crate::index::signature(&p.meta, &notes_text(&g.state, id), 0);
+                let prefix = base.split('-').next().unwrap();
+                let ok = have.as_deref().is_some_and(|h| h == format!("quick-{base}") || h.starts_with(prefix));
+                assert!(ok, "{what}: index row of {id} out of date ({have:?}, want {base})");
+                assert!(g.files.contains_key(id), "{what}: no file flags for {id}");
+            }
+            None => {
+                assert!(have.is_none(), "{what}: index still has {id}, which is gone");
+                assert!(!g.files.contains_key(id), "{what}: file flags kept for {id}, which is gone");
+            }
+        }
     }
 }
 

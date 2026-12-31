@@ -199,29 +199,17 @@ impl Library {
     pub fn reindex_quick(&self) -> Result<u32> {
         let mut g = self.inner.lock().unwrap();
         g.store.synced = false;
-        let ids: Vec<String> = g.state.papers.keys().cloned().collect();
-        let mut n = 0;
-        for id in &ids {
-            let meta = g.state.papers[id].meta.clone();
-            let notes = notes_text(&g.state, id);
-            let quick = format!("quick-{}", index::signature(&meta, &notes, 0));
-            let have = g.index.signature_of(id)?;
-            // keep rows that already have full text for the same metadata
-            let full_prefix = index::signature(&meta, &notes, 0).split('-').next().unwrap_or("").to_string();
-            if have.as_deref() == Some(quick.as_str()) || have.as_deref().map_or(false, |h| h.starts_with(&full_prefix)) {
-                continue;
-            }
-            g.index.upsert(id, &meta, &notes, "", &quick)?;
-            n += 1;
+        // only the papers ops changed since the index was last brought up to date (or that were
+        // removed); all of them after a replay. Failing midway, the next call does them all.
+        let changed = g.store.unindexed.take();
+        let done = match changed {
+            Some(changed) => g.quick_index_some(&changed),
+            None => g.quick_index_all(),
+        };
+        if done.is_ok() {
+            g.store.unindexed = Some(BTreeSet::new());
         }
-        let files = ids
-            .iter()
-            .map(|id| (id.clone(), (g.store.has_file(id, FileKind::Pdf), g.store.has_file(id, FileKind::Epub), g.store.has_file(id, FileKind::AudioIndex))))
-            .collect();
-        g.files = files;
-        let keep: BTreeSet<String> = ids.into_iter().collect();
-        g.index.remove_missing(&keep)?;
-        Ok(n)
+        done
     }
 
     /// Adds full texts to the search index, at most `max` papers per call (reading a file may wait
@@ -281,6 +269,7 @@ impl Library {
     pub fn reindex(&self) -> Result<u32> {
         let mut g = self.inner.lock().unwrap();
         g.store.synced = false;
+        g.store.unindexed = None;
         let ids: Vec<String> = g.state.papers.keys().cloned().collect();
         let mut n = 0;
         for id in &ids {
@@ -295,6 +284,7 @@ impl Library {
         g.files = files;
         let keep: BTreeSet<String> = ids.into_iter().collect();
         g.index.remove_missing(&keep)?;
+        g.store.unindexed = Some(BTreeSet::new());
         Ok(n)
     }
 
@@ -1808,6 +1798,61 @@ impl Library {
 }
 
 impl Inner {
+    /// `Library::reindex_quick` for these papers: their rows and file flags, or their removal.
+    fn quick_index_some(&mut self, ids: &BTreeSet<String>) -> Result<u32> {
+        let mut n = 0;
+        for id in ids {
+            if self.state.papers.contains_key(id) {
+                if self.quick_index_paper(id)? {
+                    n += 1;
+                }
+                let files = (self.store.has_file(id, FileKind::Pdf), self.store.has_file(id, FileKind::Epub), self.store.has_file(id, FileKind::AudioIndex));
+                self.files.insert(id.clone(), files);
+            } else {
+                self.index.remove(id)?;
+                self.files.remove(id);
+            }
+        }
+        Ok(n)
+    }
+
+    /// `Library::reindex_quick` for every paper.
+    fn quick_index_all(&mut self) -> Result<u32> {
+        let ids: Vec<String> = self.state.papers.keys().cloned().collect();
+        let mut n = 0;
+        for id in &ids {
+            if self.quick_index_paper(id)? {
+                n += 1;
+            }
+        }
+        let files = ids
+            .iter()
+            .map(|id| (id.clone(), (self.store.has_file(id, FileKind::Pdf), self.store.has_file(id, FileKind::Epub), self.store.has_file(id, FileKind::AudioIndex))))
+            .collect();
+        self.files = files;
+        let keep: BTreeSet<String> = ids.into_iter().collect();
+        self.index.remove_missing(&keep)?;
+        Ok(n)
+    }
+
+    /// `index_paper` without reading the full text (`Library::reindex_quick`): metadata and notes
+    /// under the quick signature, a row that has the full text for the same metadata kept. True
+    /// if it changed.
+    fn quick_index_paper(&mut self, id: &str) -> Result<bool> {
+        let meta = self.state.papers[id].meta.clone();
+        let notes = notes_text(&self.state, id);
+        let base = index::signature(&meta, &notes, 0);
+        let quick = format!("quick-{base}");
+        let have = self.index.signature_of(id)?;
+        // keep rows that already have full text for the same metadata
+        let full_prefix = base.split('-').next().unwrap_or("");
+        if have.as_deref() == Some(quick.as_str()) || have.as_deref().map_or(false, |h| h.starts_with(full_prefix)) {
+            return Ok(false);
+        }
+        self.index.upsert(id, &meta, &notes, "", &quick)?;
+        Ok(true)
+    }
+
     /// Brings a paper's search-index row up to date (`Library::reindex`); true if it changed.
     fn index_paper(&mut self, id: &str) -> Result<bool> {
         let meta = self.state.papers[id].meta.clone();

@@ -1027,6 +1027,10 @@ pub struct Store {
     /// Ops not written by this device were read in (`replay`, `catch_up`) since the library's
     /// search index was last brought up to date (`Library::reindex_quick`, which clears it).
     pub(crate) synced: bool,
+    /// Papers whose search-index rows and file flags may be out of date since the index was last
+    /// brought up to date (`Library::reindex_quick`, `Library::reindex`): the papers of every op
+    /// applied since. None: any paper's may be (nothing indexed yet, or the state was replayed).
+    pub(crate) unindexed: Option<BTreeSet<String>>,
     /// Full replays so far, and why `catch_up` last replayed (for tests).
     pub(crate) replays: u64,
     pub(crate) replayed_because: &'static str,
@@ -1039,7 +1043,7 @@ impl Store {
         }
         fs::create_dir_all(root.join("papers"))?;
         fs::create_dir_all(root.join("ops"))?;
-        Ok(Store { root: root.to_path_buf(), device: device.to_string(), seen: HashMap::new(), remote: BTreeSet::new(), problems: Vec::new(), hide_from_ai: false, protection_damage: Vec::new(), protection_unreadable: false, applied: None, generation: 0, synced: false, replays: 0, replayed_because: "" })
+        Ok(Store { root: root.to_path_buf(), device: device.to_string(), seen: HashMap::new(), remote: BTreeSet::new(), problems: Vec::new(), hide_from_ai: false, protection_damage: Vec::new(), protection_unreadable: false, applied: None, generation: 0, synced: false, unindexed: None, replays: 0, replayed_because: "" })
     }
 
     /// The paper's folder, papers/<id>. For an id that isn't one (`is_paper_id`) or a folder that
@@ -1215,6 +1219,7 @@ impl Store {
         self.applied = None;
         self.replays += 1;
         self.synced = true;
+        self.unindexed = None;
         let (logs, _) = self.logs()?;
         self.seen.clear();
         self.problems.clear();
@@ -1311,6 +1316,9 @@ impl Store {
             note_use(&mut a.last, &op.kind, place);
             a.raw.apply(op);
             touched.add(&op.kind);
+            if let Some(u) = &mut self.unindexed {
+                u.extend(op.kind.paper_ids().into_iter().map(str::to_string));
+            }
         }
         for (p, c) in new.cursors {
             a.cursors.insert(p, c);
@@ -1332,6 +1340,8 @@ impl Store {
         let changed = !new.ops.is_empty() || problems;
         if self.hide_from_ai {
             if !new.ops.is_empty() || damaged {
+                // papers can come into or go out of the agent's view: index them all
+                self.unindexed = None;
                 *st = self.finished(&a.raw);
             }
         } else if !new.ops.is_empty() {
