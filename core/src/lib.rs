@@ -151,6 +151,14 @@ pub trait ProgressListener: Send + Sync {
     fn on_progress(&self, message: String);
 }
 
+/// What a search result or reference gives the browser extension for a local library check.
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct BrowserPaperQuery {
+    pub doi: String,
+    pub pmid: String,
+    pub title: String,
+}
+
 /// A paper library rooted at a folder (local or in iCloud Drive).
 #[derive(uniffi::Object)]
 pub struct Library {
@@ -414,6 +422,42 @@ impl Library {
     pub fn find_by_input(&self, input: String) -> Option<Paper> {
         let m = metadata::placeholder(&input)?;
         self.doi_match(&m.doi, true).or_else(|| self.find_by_other_id(&m, None).and_then(|id| self.paper(id)))
+    }
+
+    /// The extension's /lookup. Scan the library once for the whole page, without cloning
+    /// every paper and sending it across UniFFI for each title. As for /status, prefer an
+    /// identifier, then an exact normalised title (newest first), never a protected paper.
+    pub fn lookup_browser_papers(&self, items: Vec<BrowserPaperQuery>) -> Vec<Option<Paper>> {
+        use std::collections::HashMap;
+        let norm = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+        let mut dois = HashMap::new();
+        let mut pmids = HashMap::new();
+        let mut titles = HashMap::new();
+        let by_doi = items.iter().any(|q| !q.doi.is_empty());
+        let by_title = items.iter().any(|q| q.title.chars().count() > 12);
+        let g = self.inner.lock().unwrap();
+        for (id, p) in &g.state.papers {
+            if p.protected() { continue; }
+            if by_doi && !p.meta.doi.is_empty() {
+                let key = metadata::normalize_doi(&p.meta.doi);
+                if !key.is_empty() { dois.entry(key).or_insert(id); }
+            }
+            if !p.meta.pmid.trim().is_empty() {
+                pmids.entry(p.meta.pmid.trim()).or_insert(id);
+            }
+            if by_title {
+                let key = norm(&p.meta.title);
+                if !key.is_empty() {
+                    let entry = titles.entry(key).or_insert((p.date_added(), id));
+                    if p.date_added() > entry.0 { *entry = (p.date_added(), id); }
+                }
+            }
+        }
+        items.iter().map(|q| {
+            let id = dois.get(&metadata::normalize_doi(&q.doi)).or_else(|| pmids.get(q.pmid.trim())).copied()
+                .or_else(|| if q.title.chars().count() > 12 { titles.get(&norm(&q.title)).map(|(_, id)| *id) } else { None });
+            id.map(|id| paper_of(&g, id))
+        }).collect()
     }
 
     /// Adding a paper without waiting for the network: it is in the library at once with what is

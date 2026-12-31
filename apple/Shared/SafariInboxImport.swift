@@ -59,10 +59,11 @@ extension LibraryModel {
     /// The background step for one paper from Safari.
     struct SafariFollowUp {
         var id: String
-        /// the page's details were used: look the paper up by its DOI and take Crossref's
-        var doi = ""
+        /// The page's details were used: look them up by DOI or PubMed ID.
+        var input = ""
         /// no PDF link on the page: look for a free one
         var findPdf = false
+        var batch = false
     }
 
     private func runSafariFollowUp(_ items: [SafariFollowUp]) async {
@@ -70,8 +71,9 @@ extension LibraryModel {
         var seen: [String: SafariFollowUp] = [:], order: [String] = []
         for f in items {
             if var x = seen[f.id] {
-                if x.doi.isEmpty { x.doi = f.doi }
+                if x.input.isEmpty { x.input = f.input }
                 x.findPdf = x.findPdf || f.findPdf
+                x.batch = x.batch || f.batch
                 seen[f.id] = x
             } else { seen[f.id] = f; order.append(f.id) }
         }
@@ -79,12 +81,13 @@ extension LibraryModel {
         for id in order {
             guard let f = seen[id] else { continue }
             defer { preparing[id] = nil }
-            if !f.doi.isEmpty {
+            if f.batch { try? await Task.sleep(nanoseconds: 350_000_000) }
+            if !f.input.isEmpty {
                 preparing[id] = "Finding the details…"
-                let doi = f.doi
-                if var m = await Task.detached(priority: .userInitiated, operation: { try? resolveMetadata(input: doi) }).value,
+                let input = f.input
+                if var m = await Task.detached(priority: .userInitiated, operation: { try? resolveMetadata(input: input) }).value,
                    !m.title.isEmpty, let now = lib.paper(id: id) {
-                    // Crossref's details, with what the page said for what Crossref lacks
+                    // Keep what the page said for details missing from the lookup.
                     Self.fill(&m, from: now.meta)
                     try? await Task.detached { try lib.updateMeta(id: id, meta: m) }.value
                     reload()
@@ -122,11 +125,12 @@ extension LibraryModel {
     /// its page said (no network; its details are looked up in the background step). nil when
     /// the page gave no title: then it is added by its DOI (looked up now), as before.
     private func safariPaper(_ meta: [String: Any], doi: String, title: String, followUp: inout [SafariFollowUp]) async -> (Paper, new: Bool)? {
-        if let p = findPaper(doi: doi, title: title) { return (p, false) }
+        if let p = findPaper(doi: doi, title: title, pmid: meta["pmid"] as? String ?? "") { return (p, false) }
         if let m = Self.pageMeta(meta.isEmpty ? ["doi": doi, "title": title] : meta) {
             let lib = self.lib
             guard let p = try? await Task.detached(operation: { try lib.addPaper(meta: m, pdf: nil, epub: nil, fulltext: nil) }).value else { return nil }
-            followUp.append(SafariFollowUp(id: p.id, doi: m.doi))
+            let input = m.doi.isEmpty && !m.pmid.isEmpty ? "PMID: " + m.pmid : m.doi
+            followUp.append(SafariFollowUp(id: p.id, input: input))
             return (p, true)
         }
         guard let p = await saveFromPage(meta.isEmpty ? ["doi": doi, "title": title] : meta) else { return nil }
@@ -138,11 +142,22 @@ extension LibraryModel {
         let meta = req["meta"] as? [String: Any] ?? [:]
         switch req["kind"] as? String {
         case "save":
+            let batch = req["batch"] as? Bool == true
+            // DOI links without a title have to be looked up here, before the background step.
+            if batch && title.isEmpty { try? await Task.sleep(nanoseconds: 350_000_000) }
             guard let (p, new) = await safariPaper(meta, doi: doi, title: title, followUp: &followUp) else {
                 return ("Couldn't add “\(title.isEmpty ? doi : title)” from Safari.", true)
             }
-            if !p.hasPdf, meta["findPdf"] as? Bool == true { followUp.append(SafariFollowUp(id: p.id, findPdf: true)) }
-            else if new { followUp.append(SafariFollowUp(id: p.id)) }   // (the reading view)
+            if !p.hasPdf, meta["findPdf"] as? Bool == true { followUp.append(SafariFollowUp(id: p.id, findPdf: true, batch: batch)) }
+            else if new { followUp.append(SafariFollowUp(id: p.id, batch: batch)) }   // (the reading view)
+            // Save and PDF arrive separately. Only the save carries the note, also on a repeat save.
+            var options = meta
+            let folder = meta["folder"] as? String ?? ""
+            let missing = !folder.isEmpty && !collections.contains { $0.id == folder }
+            if missing { options["folder"] = nil }
+            do { try fileFromBrowser(p.id, options: options) }
+            catch { return ("Saved “\(p.meta.title)”, but couldn't file it: \(error.readable)", true) }
+            if missing { return ("Saved “\(p.meta.title)” in the library. The folder is gone.", true) }
             return (new ? "Added “\(p.meta.title)”." : "“\(p.meta.title)” is already in your library.", false)
 
         case "findpdf":
@@ -219,13 +234,27 @@ extension LibraryModel {
     func publishSafariIndex() {
         guard let root = Self.safariRoot else { return }
         let entries = lib.papers(filter: PaperFilter(collection: nil, tag: nil, starredOnly: false, unreadOnly: false), sort: .added)
-            .map { SafariInbox.Entry(id: $0.id, doi: $0.meta.doi, title: $0.meta.title, pdf: $0.hasPdf, epub: $0.hasEpub) }
+            .filter { !$0.keepFromAi && !$0.noLookups }
+            .map { SafariInbox.Entry(id: $0.id, doi: $0.meta.doi, title: $0.meta.title, pdf: $0.hasPdf, epub: $0.hasEpub, pmid: $0.meta.pmid) }
+        // Folder and tag changes needn't change any entry in the paper index.
+        let folders = extensionFolders
+        if folders != Self.lastSafariFolders || tags != Self.lastSafariTags {
+            do {
+                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                let data = try JSONSerialization.data(withJSONObject: ["folders": folders, "tags": tags] as [String: Any])
+                try data.write(to: root.appendingPathComponent("options.json"), options: .atomic)
+                Self.lastSafariFolders = folders
+                Self.lastSafariTags = tags
+            } catch { NSLog("Lunta: couldn't publish Safari folders and tags: %@", error.readable) }
+        }
         guard entries != Self.lastSafariIndex else { return }
         Self.lastSafariIndex = entries
         Task.detached(priority: .utility) { try? SafariInbox.writeIndex(entries, root: root) }
     }
 
-    private static var lastSafariIndex: [SafariInbox.Entry] = []
+    private static var lastSafariFolders: [[String: String]]?
+    private static var lastSafariTags: [String]?
+    private static var lastSafariIndex: [SafariInbox.Entry]?
 
     #if DEBUG && os(macOS)
     /// Test hook (scratch library only): `-testLibrary <dir> -testSafariInbox <script.jsonl>` plays

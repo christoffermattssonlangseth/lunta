@@ -414,15 +414,15 @@ don't read books chapter by chapter yet.
 
 ### Several search results at once (browser extension)
 
-On a PubMed search page (not an article's own page, whose Similar Articles look the same) and on Google
-Scholar's results, the extension shows a bar instead of the article panel: **Save Selected to Lunta**
-(PubMed's own checkboxes; on Scholar, a box Lunta puts beside each title) and **Save All on This Page**.
-`luntaResults` in `extension/content.js` reads each result (PubMed: PMID, title, authors, journal, date and
-DOI from the citation line; Scholar: title, the authors and venue Scholar didn't cut off with "…", the
-year, a DOI in the link), asks `/status` for each (marked "✓ In Lunta", a few at a time, once per result,
-nothing leaves the computer) and saves the others one by one through `/save` (with `findPdf`, as the article
-panel does), then says "Saved 7, 3 already in your library". Results PubMed adds later (Show More) are
-picked up. Tests: `apple/citations-tests/extension-results.test.js` with saved pages in `results-pages/`.
+**Save N papers…** opens a checklist on PubMed searches and Google Scholar results. It also
+appears on pages linking to three or more distinct DOIs, inside the ordinary save panel if the
+page itself is an article. `luntaResults` in `extension/content.js` recognises PubMed results
+(including Show More, excluding an article's Similar Articles), Scholar titles and bylines, and
+DOIs in links. PubMed supplies the PMID and title for saving. The app looks up the details.
+A DOI link's caption is for display only. PubMed's own ticks and the boxes beside Scholar
+titles can narrow the selection. The panel marks library matches and leaves them unticked.
+**All new** selects just the other papers. The list shows progress and keeps failed items ticked.
+Tests use saved pages in `apple/citations-tests/results-pages/` (`extension-results.test.js`).
 
 ### Web pages and blog posts
 
@@ -2131,6 +2131,28 @@ reading views in the app's data folder, `backups/`). A debug desktop build takes
 `LUNTA_EXTENSION_PORT`; on macOS, where the port is Lunta for Mac's, the desktop app opens the
 endpoint only then.
 
+**Saving and filing papers.** The paired routes below use JSON. A status is
+`{inLibrary:false}` or `{inLibrary:true,id,title,hasPdf,hasReadingView}`. Folder and paper ids,
+DOIs and PMIDs are strings. The panel keeps the last folder id in `chrome.storage.local`
+(`luntaLastFolder`) and falls back to **Library** if that folder is gone.
+
+| Request | Response |
+| --- | --- |
+| `GET /folders` | `[{id,name,path}]`, with paths such as `Thesis › Methods` |
+| `GET /tags` | An array of tag names |
+| `POST /save` with the page's metadata and optional `folder` (id), `tags` (array of names), `note` (text) | The paper's status, or HTTP 422 with `{error}` |
+| `POST /lookup` with `{items:[{doi?,pmid?,title?}]}` | `{results:[status]}` in request order, with no network lookups |
+| `POST /save-many` with `{items:[meta],folder?,tags?}` | `{results:[status or {error}]}` in request order, continuing after a failure |
+
+Metadata can include `doi`, `pmid`, `pmcid`, `arxiv`, `title`, `authors`, `journal`, `date`, `url`,
+`abstract` and `findPdf`. A save adds folder membership and tags, including on an existing paper.
+An omitted or empty folder leaves memberships alone. Each nonblank note creates a paper-level
+note annotation. `GET /status` also accepts `pmid`. The core's `lookup_browser_papers` matches a
+list in one pass, preferring DOI, then PMID, then a normalised title over 12 characters. Protected
+papers are excluded. Both servers reject more than 50 saves with HTTP 400 before saving any,
+process items sequentially and wait 350 ms before each. The panel checks up to 50 at once and
+saves in groups of three to update progress between requests.
+
 **Pairing (1.4.4).** The endpoint answers only the paired extension. Each browser pairs once: the
 extension's **Pair with Lunta** (in its panels, and the page `extension/pair.html` that opens after an
 update when the app asks for pairing) has the app show a 6-digit code (`POST /pair/begin`; the app
@@ -2172,7 +2194,11 @@ iPhone and iPad (allow it on all websites).
   request goes into the App Group, `SafariInbox/.staging/<token>/` in pieces of ≤ 512 K characters,
   then is moved to `SafariInbox/<ms>-<token>/` (`request.json` + the page, its figures, the PDF) in
   one step; "status" is answered from `SafariInbox/index.json`, which the app writes whenever the
-  library changes, plus the requests still waiting ("✓ Sent · Open Lunta" in the panel). The app
+  library changes, plus the requests still waiting ("✓ Sent · Open Lunta" in the panel).
+  The native `lookup` operation reads that index once per list. The `options` operation reads
+  `SafariInbox/options.json` (folder paths and tags, refreshed independently of paper changes).
+  Each selected paper is queued as its own `save` with the filing choices in `meta`. Only a
+  single save carries a note, applied once even when a separate PDF request follows. The app
   does them when it becomes active, is opened with `lunta://safari`, or (while it runs) hears the
   Darwin notification `com.cmlangseth.margins.inbox-arrived` the handler and the share extension
   post. In two steps: first what needs no network (the paper added with the page's details, the

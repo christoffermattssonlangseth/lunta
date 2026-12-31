@@ -3,7 +3,10 @@
 //! Windows and Linux.
 //!
 //!   GET  /status?doi=…&title=…   → {"inLibrary":bool,"id":…,"hasPdf":bool,"hasReadingView":bool,"title":…}
-//!   POST /save   {doi,title,authors,journal,date,url,abstract}  → status JSON of the saved paper
+//!   GET /folders, /tags → [{id, name, path}], [name]
+//!   POST /save   {doi,pmid,title,authors,journal,date,url,abstract,folder?,tags?,note?} → status
+//!   POST /lookup {items:[{doi?,pmid?,title?}]} → {results:[status]}
+//!   POST /save-many {items:[meta],folder?,tags?} → {results:[status or {error}]} (up to 50)
 //!   POST /pdf?id=…   (body: PDF bytes)                          → status JSON
 //!   POST /pdf?name=… (no id: add / match a standalone PDF)        → status JSON
 //!   POST /fulltext[?dryRun=1]  {url, html, liveHtml?, doi?, title?, images:[{urls:[…], base64}],
@@ -24,9 +27,9 @@
 
 use crate::{add, AppState};
 use lunta_core::convert::{Options, PageImage};
-use lunta_core::model::{Paper, PaperMeta};
+use lunta_core::model::{Annotation, AnnotationKind, Paper, PaperMeta};
 use lunta_core::pagetext::{self, PageSubmission};
-use lunta_core::Library;
+use lunta_core::{BrowserPaperQuery, Library};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
@@ -323,7 +326,7 @@ fn route(cx: &Ctx, r: &Request) -> (u16, Value) {
     match (r.method.as_str(), r.path.as_str()) {
         ("GET", "/status") => {
             // (never a protected paper: kept away from AI or added without lookups, as find_paper)
-            let p = pagetext::find_paper(&lib, &q("doi"), &q("title")).or_else(|| {
+            let p = find_page_paper(&lib, &q("doi"), &q("pmid"), &q("title")).or_else(|| {
                 if q("url").is_empty() { None } else { lib.find_by_url(q("url")).filter(|p| !p.keep_from_ai && !p.no_lookups) }
             });
             (200, status(p.as_ref()))
@@ -351,22 +354,41 @@ fn route(cx: &Ctx, r: &Request) -> (u16, Value) {
                 }
             }
         }
+        ("GET", "/folders") => (200, folders(&lib)),
+        ("GET", "/tags") => (200, json!(lib.tags())),
+        ("POST", "/lookup" | "/save-many") => {
+            let Ok(Value::Object(j)) = serde_json::from_slice::<Value>(&r.body) else {
+                return (400, json!({"error": "bad JSON"}));
+            };
+            let Some(items) = j.get("items").and_then(Value::as_array).filter(|a| a.iter().all(Value::is_object)) else {
+                return (400, json!({"error": "Expected a list of papers."}));
+            };
+            if r.path == "/lookup" {
+                let queries = items.iter().map(|item| {
+                    let s = |k: &str| item.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
+                    BrowserPaperQuery { doi: s("doi"), pmid: s("pmid"), title: s("title") }
+                }).collect();
+                let results: Vec<_> = lib.lookup_browser_papers(queries).iter().map(|p| status(p.as_ref())).collect();
+                return (200, json!({"results": results}));
+            }
+            if items.len() > 50 {
+                return (400, json!({"error": "Save up to 50 papers at a time."}));
+            }
+            let mut results = Vec::new();
+            for item in items {
+                // Space out online lookups, including across successive requests from the panel.
+                if !cx.offline {
+                    std::thread::sleep(Duration::from_millis(350));
+                }
+                results.push(save_one(cx, &lib, item.as_object().unwrap(), &j, false).1);
+            }
+            (200, json!({"results": results}))
+        }
         ("POST", "/save") => {
             let Ok(Value::Object(j)) = serde_json::from_slice::<Value>(&r.body) else {
                 return (400, json!({"error": "bad JSON"}));
             };
-            let saved = save(cx, &lib, &j);
-            let mut p = match saved {
-                Ok(p) => p,
-                // why, for the panel (not "Lunta answered 500")
-                Err(why) => return (422, json!({"error": why})),
-            };
-            // no PDF link on the page (PubMed): look for a free copy while saving
-            if !p.has_pdf && j.get("findPdf").and_then(Value::as_bool) == Some(true) {
-                p = find_pdf(cx, &lib, &p.id).unwrap_or(p);
-            }
-            changed(cx, "Saved from the browser.");
-            (200, status(Some(&p)))
+            save_one(cx, &lib, &j, &j, true)
         }
         // the extension's "Open" (no lunta:// link, which browsers ask about on every site)
         ("POST", "/open") => {
@@ -446,10 +468,76 @@ fn logger(cx: &Ctx) -> add::Logger {
     add::Logger(Arc::new(move |m: &str| n("status", m)))
 }
 
+fn folders(lib: &Library) -> Value {
+    let list = lib.collections();
+    let by_id: HashMap<_, _> = list.iter().map(|f| (f.id.as_str(), f)).collect();
+    let mut rows = Vec::new();
+    for folder in &list {
+        let mut names = Vec::new();
+        let mut seen = HashSet::new();
+        let mut next = Some(folder);
+        while let Some(f) = next {
+            if !seen.insert(&f.id) { break; }
+            names.push(f.name.as_str());
+            next = f.parent.as_deref().and_then(|id| by_id.get(id).copied());
+        }
+        names.reverse();
+        rows.push(json!({"id": folder.id, "name": folder.name, "path": names.join(" › ")}));
+    }
+    rows.sort_by_cached_key(|f| f["path"].as_str().unwrap_or("").to_lowercase());
+    Value::Array(rows)
+}
+
+// As /status, with the PMID before the title. Both identifier lookups exclude protected papers.
+fn find_page_paper(lib: &Library, doi: &str, pmid: &str, title: &str) -> Option<Paper> {
+    pagetext::find_paper(lib, doi, "")
+        .or_else(|| if pmid.is_empty() { None } else { lib.find_by_input(format!("PMID: {pmid}")) })
+        .or_else(|| pagetext::find_paper(lib, "", title))
+}
+
+fn save_one(cx: &Ctx, lib: &Library, meta: &Map<String, Value>, options: &Map<String, Value>, single: bool) -> (u16, Value) {
+    let folder = options.get("folder").and_then(Value::as_str).unwrap_or("");
+    if !folder.is_empty() && !lib.collections().iter().any(|f| f.id == folder) {
+        return (422, json!({"error": "That folder is gone. Choose another folder."}));
+    }
+    let mut p = match save(cx, lib, meta) {
+        Ok(p) => p,
+        Err(why) => return (422, json!({"error": why})),
+    };
+    let organize = || -> lunta_core::model::Result<()> {
+        if !folder.is_empty() {
+            lib.set_membership(folder.into(), p.id.clone(), true)?;
+        }
+        if let Some(tags) = options.get("tags").and_then(Value::as_array) {
+            for tag in tags.iter().filter_map(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+                lib.set_tag(p.id.clone(), tag.into(), true)?;
+            }
+        }
+        let note = options.get("note").and_then(Value::as_str).unwrap_or("").trim();
+        if single && !note.is_empty() {
+            lib.save_annotation(Annotation {
+                id: String::new(), paper_id: p.id.clone(), kind: AnnotationKind::Note, color: "yellow".into(),
+                location: "paper".into(), position: String::new(), quote: String::new(), prefix: String::new(),
+                suffix: String::new(), note: note.into(), created: 0, modified: 0, spans: String::new(),
+            })?;
+        }
+        Ok(())
+    };
+    if let Err(e) = organize() {
+        changed(cx, "Saved from the browser.");
+        return (422, json!({"error": format!("The paper was saved, but Lunta couldn't file it: {e}")}));
+    }
+    if !p.has_pdf && meta.get("findPdf").and_then(Value::as_bool) == Some(true) {
+        p = find_pdf(cx, lib, &p.id).unwrap_or(p);
+    }
+    changed(cx, "Saved from the browser.");
+    (200, status(Some(&p)))
+}
+
 fn save(cx: &Ctx, lib: &Library, j: &Map<String, Value>) -> Result<Paper, String> {
     let s = |k: &str| j.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
     let (doi, title) = (s("doi"), s("title"));
-    if let Some(p) = pagetext::find_paper(lib, &doi, &title) {
+    if let Some(p) = find_page_paper(lib, &doi, &s("pmid"), &title) {
         return Ok(p);
     }
     // why the lookups failed, for when the page doesn't say enough either
@@ -469,7 +557,8 @@ fn save(cx: &Ctx, lib: &Library, j: &Map<String, Value>) -> Result<Paper, String
     let (pmid, pmcid, arxiv) = (s("pmid"), s("pmcid"), s("arxiv"));
     let arxiv_input = if arxiv.is_empty() { String::new() } else { format!("arXiv:{arxiv}") };
     if !cx.offline {
-        for input in [&pmcid, &pmid, &arxiv_input] {
+        let pmid_input = if pmid.is_empty() { String::new() } else { format!("PMID: {pmid}") };
+        for input in [&pmcid, &pmid_input, &arxiv_input] {
             if !input.is_empty() {
                 match add::add(lib, input, &logger(cx)) {
                     Ok(a) => return Ok(a.paper),
@@ -841,6 +930,67 @@ mod tests {
         let d = std::env::temp_dir().join(format!("lunta-ext-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn files_browser_saves_and_looks_up_lists_offline() {
+        let dir = tempfile_dir();
+        let lib = Library::open(dir.join("lib").to_string_lossy().into(), dir.join("cache").to_string_lossy().into(), "test".into()).unwrap();
+        let (pair, key) = paired();
+        let cx = Ctx {
+            lib: Some(lib.clone()), backups: dir.join("backups"), csl_cache: dir.join("csl"),
+            notify: Arc::new(|_, _| {}), forget_book: Arc::new(|_| {}), offline: true,
+            port: PORT, pairing: Arc::new(pair),
+        };
+        let call = |route_name: &str, body: Value| {
+            let mut r = req(&format!("{route_name} HTTP/1.1\r\nHost: localhost:47480\r\nOrigin: chrome-extension://abc"));
+            r.body = serde_json::to_vec(&body).unwrap();
+            assert_eq!(route(&cx, &r).0, 401);
+            r.headers.insert("x-lunta-key".into(), key.clone());
+            route(&cx, &r)
+        };
+        let parent = lib.create_collection("Thesis".into(), None).unwrap();
+        let child = lib.create_collection("Methods".into(), Some(parent.id.clone())).unwrap();
+        let (_, folders) = call("GET /folders", Value::Null);
+        assert_eq!(folders[1], json!({"id": child.id, "name": "Methods", "path": "Thesis › Methods"}));
+        let (code, first) = call("POST /save", json!({"title": "The original paper", "pmid": "12345678", "doi": "10.1000/a",
+            "folder": parent.id, "tags": ["read"], "note": "First note"}));
+        assert_eq!(code, 200);
+        let id = first["id"].as_str().unwrap().to_string();
+        let (_, again) = call("POST /save", json!({"pmid": "12345678", "folder": child.id, "tags": [" next ", "read", ""], "note": "Second note"}));
+        assert_eq!(again["id"], id);
+        let p = lib.paper(id.clone()).unwrap();
+        assert!(p.collections.contains(&parent.id) && p.collections.contains(&child.id));
+        assert_eq!(call("GET /tags", Value::Null).1, json!(["next", "read"]));
+        let notes = lib.annotations(id.clone());
+        assert_eq!(notes.len(), 2);
+        assert!(notes.iter().any(|a| a.kind == AnnotationKind::Note && a.note == "Second note"));
+        let items = json!([{"pmid":"12345678"}, {"doi":"10.1000/A"}, {"title":"The original paper."}, {"title":"Missing"}]);
+        let (_, found) = call("POST /lookup", json!({"items":items}));
+        for i in 0..3 { assert_eq!(found["results"][i]["id"], id); }
+        assert_eq!(found["results"][3], json!({"inLibrary":false}));
+        let (_, batch) = call("POST /save-many", json!({"items":[{"doi":"10.1000/a"}, {}, {"title":"Another paper from PubMed","pmid":"87654321"}],
+            "folder": child.id, "tags":["batch"]}));
+        let results = &batch["results"];
+        assert_eq!(results[0]["id"], id);
+        assert!(results[1]["error"].is_string());
+        assert!(lib.paper(id.clone()).unwrap().tags.contains(&"batch".to_string()));
+        let other = lib.paper(results[2]["id"].as_str().unwrap().to_string()).unwrap();
+        assert_eq!(other.collections, vec![child.id]);
+        assert_eq!(other.tags, vec!["batch"]);
+        lib.set_keep_from_ai(id, true).unwrap();
+        let (_, hidden) = call("POST /lookup", json!({"items":items}));
+        assert!(hidden["results"].as_array().unwrap().iter().all(|p| p["inLibrary"] == false));
+        assert_eq!(call("POST /save", json!({"title":"Other","folder":"gone"})).0, 422);
+        assert_eq!(call("POST /lookup", json!({"items":[1]})).0, 400);
+        let fifty = vec![json!({"pmid":"87654321"}); 50];
+        let (code, full) = call("POST /save-many", json!({"items":fifty}));
+        assert_eq!(code, 200);
+        assert_eq!(full["results"].as_array().unwrap().len(), 50);
+        let too_many = vec![json!({"title":"Skipped","doi":"10.1000/skip"}); 51];
+        assert_eq!(call("POST /save-many", json!({"items":too_many})).0, 400);
+        assert!(lib.find_by_doi("10.1000/skip".into()).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
