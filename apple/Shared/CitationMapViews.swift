@@ -865,22 +865,22 @@ struct CitationMapPaperDetails: View {
                 .fixedSize(horizontal: false, vertical: true)
             if !n.hit.meta.authors.isEmpty {
                 Text(n.hit.meta.authors.prefix(12).joined(separator: ", ") + (n.hit.meta.authors.count > 12 ? " et al." : ""))
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             let place = [n.hit.meta.journal, n.hit.meta.year].filter { !$0.isEmpty }.joined(separator: " · ")
-            if !place.isEmpty { Text(place).font(.caption).foregroundStyle(.secondary) }
-            Text(n.hit.citedBy == 1 ? "Cited 1 time" : "Cited \(n.hit.citedBy) times").font(.caption).foregroundStyle(.secondary)
+            if !place.isEmpty { Text(place).font(.caption).foregroundStyle(Color.secondary) }
+            Text(n.hit.citedBy == 1 ? "Cited 1 time" : "Cited \(n.hit.citedBy) times").font(.caption).foregroundStyle(Color.secondary)
             if !n.seed, let rel = state.relation(n) {
-                Text(rel.prefix(1).uppercased() + rel.dropFirst()).font(.caption).foregroundStyle(.secondary)
+                Text(rel.prefix(1).uppercased() + rel.dropFirst()).font(.caption).foregroundStyle(Color.secondary)
             }
             CitationMapActions(state: state, node: n, compact: false, open: open).padding(.top, 4)
             if n.explored {
                 Text(n.seed ? "Its references and the works citing it are on the map." : "Its connections are on the map.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(Color.secondary)
             } else if !n.explorable {
                 Text("Its connections can't be looked up: it has no DOI, PubMed ID or arXiv id, or it is kept from online lookups.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.caption).foregroundStyle(Color.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if let e = state.exploreFailed[n.key] {
                 Label(e, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
@@ -888,12 +888,12 @@ struct CitationMapPaperDetails: View {
             }
             Divider()
             if !n.abstractChecked {
-                Text("Looking for the abstract…").foregroundStyle(.secondary)
+                Text("Looking for the abstract…").foregroundStyle(Color.secondary)
                     .task(id: n.key) { await state.loadAbstract(n) }
             } else if !n.hit.meta.abstractText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text(verbatim: n.hit.meta.abstractText).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("No abstract available").foregroundStyle(.secondary)
+                Text("No abstract available").foregroundStyle(Color.secondary)
                 if let page = LibraryAccess.target(doi: n.hit.meta.doi, url: n.hit.meta.url), let url = URL(string: page) {
                     Link("Open Paper Page", destination: url)
                 }

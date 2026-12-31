@@ -68,7 +68,7 @@ struct CitationMapSheet: View {
                     GeometryReader { geo in
                         VStack(spacing: 0) {
                             main
-                            card(maxHeight: min(320, geo.size.height * 0.45))
+                            card(maxHeight: min(300, geo.size.height * 0.4))
                         }
                     }
                 }
@@ -124,6 +124,7 @@ struct CitationMapSheet: View {
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
                 }
                 .id(n.key)
+                .defaultScrollAnchor(.top)
                 .scrollBounceBehavior(.basedOnSize)
                 Button { state.selected = nil } label: {
                     Image(systemName: "xmark.circle.fill").font(.title2).symbolRenderingMode(.hierarchical).foregroundStyle(.secondary)
@@ -134,7 +135,9 @@ struct CitationMapSheet: View {
             }
             // as tall as the details, up to about half a phone's map; longer ones scroll
             .frame(height: min(cardHeight, maxHeight))
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            // solid, not a material: dimmed (secondary) text on a material inside a scroll view
+            // could draw as nothing
+            .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
             .padding(.horizontal, 10)
             .padding(.bottom, 6)
