@@ -38,7 +38,8 @@ function notPaired() {
 
 // An answer without Lunta's reason (an older Lunta): what was being done, in words.
 function failed(path, status) {
-  const what = { "/save": "save this paper", "/webpage": "save this page", "/pdf": "save the PDF", "/findpdf": "find a PDF",
+  const what = { "/folders": "list your folders", "/tags": "list your tags", "/lookup": "check these papers", "/save-many": "save these papers",
+                 "/save": "save this paper", "/webpage": "save this page", "/pdf": "save the PDF", "/findpdf": "find a PDF",
                  "/fulltext": "use this page's full text", "/open": "open the paper", "/status": "check this page" }[path.split("?")[0]] || "do that";
   return status === 404 && /^\/(open|findpdf|pdf)$/.test(path.split("?")[0]) ? `Lunta couldn't ${what}: the paper isn't in the library any more.`
     : `Lunta couldn't ${what} (it answered ${status}). Try again, or add the paper in Lunta by its DOI or link.`;
@@ -238,11 +239,20 @@ async function handle(msg, sender) {
   if (msg.type !== "fullText" && (await useNative())) return handleNative(msg);
   switch (msg.type) {
     case "status": {
-      const q = new URLSearchParams({ doi: msg.doi || "", title: msg.title || "", url: msg.url || "" });
+      const q = new URLSearchParams({ doi: msg.doi || "", pmid: msg.pmid || "", title: msg.title || "", url: msg.url || "" });
       return api("/status?" + q);
     }
-    case "save":
-      return api("/save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(msg.meta) });
+    case "saveOptions": {
+      const [folders, tags] = await Promise.all([api("/folders"), api("/tags")]);
+      return { folders, tags };
+    }
+    case "lookup":
+    case "saveMany":
+    case "save": {
+      const path = { lookup: "/lookup", saveMany: "/save-many", save: "/save" }[msg.type];
+      const body = msg.type === "save" ? msg.meta : { items: msg.items, folder: msg.folder, tags: msg.tags };
+      return api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    }
     case "saveWebPage":
       // a web page or blog post: Lunta reads its details and main text from the page as shown
       return api("/webpage", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -268,7 +278,21 @@ async function handle(msg, sender) {
 async function handleNative(msg) {
   switch (msg.type) {
     case "status":
-      return native({ op: "status", doi: msg.doi || "", title: msg.title || "" });
+      return native({ op: "status", doi: msg.doi || "", pmid: msg.pmid || "", title: msg.title || "" });
+    case "saveOptions":
+      return native({ op: "options" });
+    case "lookup":
+      return native({ op: "lookup", items: msg.items });
+    case "saveMany": {
+      if (msg.items.length > 50) throw new Error("Save up to 50 papers at a time.");
+      const results = [];
+      for (const meta of msg.items) {
+        try {
+          results.push(await nativeSubmit({ kind: "save", batch: true, meta: { ...meta, folder: msg.folder, tags: msg.tags } }));
+        } catch (e) { results.push({ error: e.message }); }
+      }
+      return { results };
+    }
     case "save":
       return nativeSubmit({ kind: "save", meta: msg.meta || {} });
     case "saveWebPage":

@@ -52,7 +52,8 @@ var luntaResults = (() => {
   const DOI = /\b(10\.\d{4,9}\/[^\s"<>?#&]+)/i;
   // (bioRxiv's and medRxiv's links add the version, "…000001v1", and ".full" or ".full.pdf")
   const cleanDoi = (d) => {
-    d = d.replace(/[.,;)\]]+$/, "").replace(/\/(full|abstract|pdf|epdf|meta)$/i, "");
+    d = d.replace(/[.,;\]]+$/, "").replace(/\/$/, "").replace(/\/(full|fulltext|abstract|pdf|epdf|pdfdirect|html|meta)$/i, "");
+    while (d.endsWith(")") && d.split(")").length > d.split("(").length) d = d.slice(0, -1);
     return /^10\.1101\//.test(d) ? d.replace(/(\.full)?(\.pdf)?$/i, "").replace(/v\d+$/i, "") : d;
   };
 
@@ -151,37 +152,73 @@ var luntaResults = (() => {
 
   function results(kind, doc, base) { return kind === "pubmed" ? pubmed(doc, base) : kind === "scholar" ? scholar(doc, base) : []; }
 
-  /**
-   * Saves the papers of `items` not in the library yet, one by one: `send` is the content script's
-   * message to the background ({type: "status"} then {type: "save"}), `progress(done, total)` after
-   * each. Returns {saved, already, queued, failed, error (the first), stopped (Lunta not reachable)}.
-   */
-  async function saveMany(items, send, progress) {
-    const out = { saved: 0, already: 0, queued: 0, failed: 0, error: "", stopped: false, ids: {} };
-    for (let i = 0; i < items.length; i++) {
-      const m = items[i].meta;
-      const st = await send({ type: "status", doi: m.doi || "", title: m.title || "" });
-      if (st && st.error) { out.error = st.error; out.stopped = true; break; }
-      if (st && st.inLibrary) { out.already++; out.ids[items[i].key] = st.id; }
-      else {
-        // as the article page's Save: no PDF link here, so Lunta looks for a free copy as it saves
-        const r = await send({ type: "save", meta: { ...m, findPdf: true } });
-        if (!r || r.error) { out.failed++; if (!out.error) out.error = (r && r.error) || "No answer."; }
-        else if (r.queued) out.queued++;
-        else { out.saved++; out.ids[items[i].key] = r.id; }
+  // A journal issue, references, etc. Take identifiers from links, never from arbitrary page
+  // text. The link can say just "Crossref" or "PDF": use it for display only, not as metadata.
+  function doiLinks(doc, base) {
+    const found = new Map();
+    for (const a of doc.querySelectorAll("a[href]")) {
+      const raw = a.getAttribute("href");
+      if (!/10(?:\.|%2e)\d{4,9}/i.test(raw)) continue;
+      let path;
+      try {
+        const u = new URL(raw, base);
+        if (!/^https?:$/.test(u.protocol)) continue;
+        path = decodeURIComponent(u.pathname);
+        // Some journals (including PLOS) put the DOI in the query.
+        if (!DOI.test(path)) path = u.searchParams.get("doi") || u.searchParams.get("id") || "";
+      } catch (_) { continue; }
+      const m = path.match(DOI);
+      if (!m) continue;
+      const doi = cleanDoi(m[1]).replace(/\.pdf$/i, ""), key = "doi:" + doi.toLowerCase();
+      if (doi.endsWith("/")) continue;
+      const label = text(a);
+      const title = label.length >= 16 && !DOI.test(label) ? label : "";
+      if (!found.has(key) || (!found.get(key).title && title)) found.set(key, { key, title, meta: { doi } });
+    }
+    return [...found.values()];
+  }
+
+  // Small requests so the line advances even when a lookup or a free PDF takes a while.
+  // Never replay a request whose answer was lost. Keep the results of earlier requests.
+  const saveGroup = 3;
+  async function saveMany(items, send, progress, options = {}) {
+    const out = { saved: 0, queued: 0, failed: 0, error: "", stopped: false, ids: {}, errors: {} };
+    for (let i = 0; i < items.length; i += saveGroup) {
+      const group = items.slice(i, i + saveGroup);
+      const meta = group.map((it) => {
+        // A deliberately re-ticked match needs the same identifiers used to find it.
+        if (it.existing) return { doi: it.meta.doi, pmid: it.meta.pmid, title: it.meta.title };
+        if (it.meta.pmid) return { pmid: it.meta.pmid, title: it.meta.title, findPdf: true };
+        return { ...it.meta, findPdf: !!it.meta.title };
+      });
+      if (progress) progress(i, items.length, group.length);
+      const r = await send({ type: "saveMany", items: meta, ...options });
+      if (r.error || !Array.isArray(r.results) || r.results.length !== group.length) {
+        out.error = r.error || "No answer."; out.pair = r.pair; out.stopped = true; break;
       }
-      if (progress) progress(i + 1, items.length, out);
+      group.forEach((it, k) => {
+        const result = r.results[k];
+        if (result.queued) out.queued++;
+        else if (result.inLibrary) out.saved++;
+        else {
+          out.failed++;
+          out.errors[it.key] = result.error || "No answer.";
+          if (!out.error) out.error = out.errors[it.key];
+          return;
+        }
+        out.ids[it.key] = result.id || null;
+      });
+      if (progress && i + group.length === items.length) progress(items.length, items.length, 0);
     }
     return out;
   }
 
-  /** "Saved 7, 3 already in your library" (and what failed). */
+  /** The line after saving, including partial failures. */
   function summary(r) {
-    if (r.stopped && !r.saved && !r.queued && !r.already) return r.error;
+    if (r.stopped && !r.saved && !r.queued) return r.error;
     const parts = [];
-    if (r.saved || (!r.queued && !r.already && !r.failed && !r.stopped)) parts.push(`Saved ${r.saved}`);
+    if (r.saved || (!r.queued && !r.failed && !r.stopped)) parts.push(`Saved ${r.saved}`);
     if (r.queued) parts.push(`Sent ${r.queued} to Lunta (open Lunta to add ${r.queued === 1 ? "it" : "them"})`);
-    if (r.already) parts.push(!parts.length ? `${r.already === 1 ? "It is" : `All ${r.already} are`} already in your library` : `${r.already} already in your library`);
     let s = parts.join(", ");
     const sep = s ? ". " : "";
     if (r.failed) s += `${sep}${r.failed} couldn't be saved: ${r.error}`;
@@ -189,7 +226,7 @@ var luntaResults = (() => {
     return s;
   }
 
-  return { pageKind, pubmedAuthors, pubmedCitation, pubmed, scholarByline, scholar, results, saveMany, summary };
+  return { pageKind, pubmedAuthors, pubmedCitation, pubmed, scholarByline, scholar, results, doiLinks, saveMany, summary };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = { ...luntaPageMeta, ...luntaResults };
 
@@ -237,28 +274,135 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...lunta
     return b;
   }
 
+  // When the extension is updated or restarted (e.g. Lunta for Mac was updated), the Lunta box already on
+  // an open page is cut off from it: messages fail or never get an answer, and its icon no longer
+  // loads. Say so instead of "Checking…" for ever.
+  const STALE = "Lunta was updated or restarted since this page was opened. Reload the page.";
+  const send = (msg) =>
+    new Promise((resolve) => {
+      let done = false;
+      const finish = (r) => { if (!done) { done = true; resolve(r); } };
+      // Local checks are quick. Saving and the full text can take minutes.
+      if (["status", "lookup", "saveOptions"].includes(msg.type)) setTimeout(() => finish({ error: STALE, stale: true }), 15000);
+      try {
+        if (!chrome.runtime || !chrome.runtime.id) return finish({ error: STALE, stale: true });
+        chrome.runtime.sendMessage(msg, (r) => finish(r || { error: chrome.runtime.lastError?.message || STALE }));
+      } catch (e) {
+        finish({ error: STALE, stale: true });
+      }
+    });
+
+  // The article and list panels share the browser's last folder. Keep all library data inside
+  // the closed shadow root, and load the choices only when the panel opens.
+  const fieldStyle = `
+    .fields { border: 0; padding: 0; margin: 8px 0; min-width: 0; }
+    .fields select, .fields input, .fields textarea { font: inherit; color: inherit; background: transparent; padding: 5px 7px;
+      border: 1px solid #9997; border-radius: 7px; display: block; box-sizing: border-box; width: 100%; margin-top: 5px; }
+    .fields textarea { resize: vertical; }
+    .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+    .chip { font: inherit; font-size: 12px; color: inherit; background: #6699aa33; border: 0; border-radius: 12px;
+      margin-top: 4px; cursor: pointer; padding: 3px 8px; overflow-wrap: anywhere; }
+    .options .hint { margin-top: 5px; font-size: 12px; }
+    @media (prefers-color-scheme: dark) { .fields { color-scheme: dark; } }
+  `;
+
+  function saveFields(el, send, single) {
+    el.innerHTML = `<style>${fieldStyle}</style>
+      <fieldset class="fields" disabled>
+        <select aria-label="Folder"><option value="">Library</option></select>
+        <div class="chips"></div>
+        <input aria-label="Tags" placeholder="Tags · Enter or comma to add" list="tag-names" autocomplete="off">
+        <datalist id="tag-names"></datalist>
+        ${single ? '<textarea rows="2" placeholder="Add a note…" aria-label="Note"></textarea>' : ""}
+      </fieldset><div class="hint"></div>`;
+    const $ = (q) => el.querySelector(q);
+    const select = $("select"), input = $("input"), chips = $(".chips"), note = $("textarea");
+    const tags = new Set();
+    function addTags() {
+      for (const part of (input.value || "").split(",")) {
+        const tag = part.trim().replace(/^#+/, "").trim();
+        if (!tag || tags.has(tag)) continue;
+        tags.add(tag);
+        const b = document.createElement("button");
+        b.className = "chip"; b.type = "button"; b.textContent = tag + " ×";
+        b.setAttribute("aria-label", "Remove " + tag);
+        b.onclick = () => { tags.delete(tag); b.remove(); };
+        chips.appendChild(b);
+      }
+      input.value = "";
+    }
+    input.onkeydown = (e) => {
+      if (!e.isComposing && (e.key === "Enter" || e.key === ",")) { e.preventDefault(); addTags(); }
+    };
+    input.onchange = addTags;
+    select.onchange = async () => {
+      try { await chrome.storage.local.set({ luntaLastFolder: select.value }); } catch (_) { /* storage unavailable */ }
+    };
+    let loading, ready = false;
+    async function load() {
+      $(".fields").disabled = true;
+      const r = await send({ type: "saveOptions" });
+      if (!Array.isArray(r.folders) || !Array.isArray(r.tags)) {
+        ready = false;
+        $(".fields").hidden = true;
+        $(".hint").textContent = r.pair ? "" : "Open or update Lunta to choose a folder and tags.";
+        return;
+      }
+      let last = "";
+      try { last = (await chrome.storage.local.get("luntaLastFolder")).luntaLastFolder; } catch (_) { /* Library */ }
+      select.innerHTML = '<option value="">Library</option>';
+      for (const f of r.folders) {
+        const option = document.createElement("option");
+        option.value = f.id; option.textContent = f.path;
+        select.appendChild(option);
+      }
+      select.value = r.folders.some((f) => f.id === last) ? last : "";
+      $("datalist").innerHTML = "";
+      for (const tag of r.tags) {
+        const option = document.createElement("option");
+        option.value = tag;
+        $("datalist").appendChild(option);
+      }
+      $(".hint").textContent = "";
+      $(".fields").hidden = false;
+      $(".fields").disabled = false;
+      ready = true;
+    }
+    return {
+      load() {
+        if (!loading) loading = load().finally(() => { loading = null; });
+        return loading;
+      },
+      async values() {
+        if (loading) await loading;
+        if (!ready) return {};
+        addTags();
+        const out = {};
+        if (select.value) out.folder = select.value;
+        if (tags.size) out.tags = [...tags];
+        if (note && note.value && note.value.trim()) out.note = note.value.trim();
+        return out;
+      },
+      disable(on) { $(".fields").disabled = on || !ready; },
+      clear() { if (note) note.value = ""; tags.clear(); chips.innerHTML = ""; },
+    };
+  }
+
   // A web page or blog post (no DOI, no citation details): a small panel, opened from the
   // toolbar button, that saves the page as a web page. Lunta reads its title, authors, date and
   // site from the page as shown (also what scripts put in it) and makes the reading view from it.
-  function webPagePanel() {
+  function webPagePanel(launcher) {
     let shown = null;
     const pageTitle = meta("og:title", "twitter:title") || document.title || location.href;
-    // (the article panel's send() below is never reached on these pages)
-    const send = (msg) => new Promise((resolve) => {
-      const stale = { error: "Lunta was updated or restarted since this page was opened. Reload the page.", stale: true };
-      try {
-        if (!chrome.runtime || !chrome.runtime.id) return resolve(stale);
-        chrome.runtime.sendMessage(msg, (r) => resolve(r || { error: (chrome.runtime.lastError && chrome.runtime.lastError.message) || stale.error }));
-      } catch (_) { resolve(stale); }
-    });
-    chrome.runtime.onMessage.addListener((m) => {
-      if (m.type !== "togglePanel") return;
+    function togglePage() {
       if (shown) { shown.classList.toggle("open"); return; }
       shown = build();
-    });
+    }
+    if (launcher) launcher.onclick = togglePage;
+    else chrome.runtime.onMessage.addListener((m) => { if (m.type === "togglePanel") togglePage(); });
     function build() {
       const host = document.createElement("div");
-      host.id = "lunta-ext-root";
+      host.id = launcher ? "lunta-ext-webpage" : "lunta-ext-root";
       const root = host.attachShadow({ mode: "closed" });
       root.innerHTML = `
         <style>
@@ -322,103 +466,154 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...lunta
     }
   }
 
-  // A search result page (PubMed, Google Scholar): a small bar to save several results at once,
-  // those ticked (PubMed's own checkboxes; on Scholar, Lunta's beside each title) or all on the
-  // page; papers already in the library are marked and skipped. Results loaded later (PubMed's Show
-  // More) are picked up as they appear.
-  function resultsPanel(kind) {
-    const STALE = "Lunta was updated or restarted since this page was opened. Reload the page.";
-    const send = (msg) => new Promise((resolve) => {
-      let done = false;
-      const finish = (r) => { if (!done) { done = true; resolve(r); } };
-      if (msg.type === "status") setTimeout(() => finish({ error: STALE, stale: true }), 15000);
-      try {
-        if (!chrome.runtime || !chrome.runtime.id) return finish({ error: STALE, stale: true });
-        chrome.runtime.sendMessage(msg, (r) => finish(r || { error: (chrome.runtime.lastError && chrome.runtime.lastError.message) || STALE }));
-      } catch (_) { finish({ error: STALE, stale: true }); }
-    });
-    const known = new Map();   // result key → paper id (in the library), or null (not)
-    let items = [], busy = false, unreachable = false;
-
+  // PubMed and Scholar keep their on-page ticks and Open links. On article pages with a
+  // reference list the button lives in the article panel, so saving the article still works.
+  function resultsPanel(kind, links, trigger) {
+    const known = new Map(), picks = new Map(), errors = new Map();
+    let items = [], busy = false, checking = false, unreachable = false;
     const host = document.createElement("div");
-    host.id = "lunta-ext-root";
+    host.id = trigger ? "lunta-ext-references" : "lunta-ext-root";
     const root = host.attachShadow({ mode: "closed" });
     root.innerHTML = `
       <style>
         :host { all: initial; }
-        .bar { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; width: 280px; background: #fff; color: #1d1d1f;
+        .bar { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; width: min(320px, 100vw - 60px);
+               max-height: calc(100vh - 60px); overflow: auto; background: #fff; color: #1d1d1f;
                border-radius: 14px; box-shadow: 0 10px 34px rgba(16,40,50,.25); padding: 12px 14px;
                font: 13px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+        :host([hidden]) { display: none; }
+        .bar.closed { width: auto; }
         .bar.closed .body { display: none; }
-        .brand { display: flex; align-items: center; gap: 8px; font-weight: 650; color: #173e4c; cursor: pointer; user-select: none; }
+        .brand { display: flex; align-items: center; gap: 8px; font-weight: 650; color: #173e4c; }
         .brand .logo, .brand .logo svg { display: block; width: 20px; height: 20px; }
-        .brand .count { flex: 1; font-weight: 400; color: #6e6e73; font-size: 12px; }
-        .x { all: unset; cursor: pointer; color: #8e8e93; padding: 0 2px; }
-        .buttons { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
-        button.btn { all: unset; cursor: pointer; padding: 6px 11px; border-radius: 8px; font-weight: 600; background: #2a6478; color: #fff; text-align: center; }
-        button.btn.alt { background: #f2ece4; color: #8a4b22; }
-        button.btn[disabled] { opacity: .5; cursor: default; }
-        .msg { font-size: 12px; margin-top: 8px; color: #3a3a3c; } .msg:empty { display: none; } .msg.err { color: #b3261e; }
-        .hint { font-size: 11.5px; color: #6e6e73; margin-top: 6px; }
+        .count, .msg { font-size: 12px; margin-top: 8px; } .msg:empty { display: none; }
+        .count { color: #6e6e73; } .msg.err, .problem { color: #b3261e; }
+        button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+        .x { margin-left: auto; color: #8e8e93; }
+        .start { font-weight: 600; }
+        .buttons { display: flex; align-items: center; gap: 4px; }
+        button.btn { padding: 6px 11px; border-radius: 8px; font-weight: 600; background: #2a6478; color: #fff; }
+        .sel { flex: 1; }
+        button[disabled] { opacity: .5; cursor: default; }
+        .list { margin: 6px 0; max-height: 36vh; overflow-y: auto; }
+        .paper { display: flex; gap: 7px; padding: 6px 0; border-top: 1px solid #9994; cursor: pointer; overflow-wrap: anywhere; }
+        .paper input { flex: none; align-self: flex-start; margin: 3px 0; accent-color: #2a6478; }
+        .paper small { display: block; font-size: 12px; }
+        .in { color: #2f885e; font-weight: 600; }
         @media (prefers-color-scheme: dark) {
-          .bar { background: #2a2a2c; color: #eee; } .brand { color: #9ec9d8; } .msg { color: #c7c7cc; } .hint, .brand .count { color: #a1a1a6; }
-          button.btn.alt { background: #3d3127; color: #f2b45a; }
+          .bar { background: #2a2a2c; color: #eee; } .brand { color: #9ec9d8; } .count { color: #a1a1a6; }
+          .in { color: #7fd3a8; } .msg.err, .problem { color: #ff998f; }
         }
       </style>
       <div class="bar closed">
-        <div class="brand" title="Lunta: save these results"><span class="logo"></span>Lunta<span class="count"></span><button class="x" title="Close">✕</button></div>
+        <div class="brand"><span class="logo"></span>Lunta<button class="start"></button><button class="x" title="Close">✕</button></div>
         <div class="body">
-          <div class="buttons">
-            <button class="btn sel" disabled>Save Selected to Lunta</button>
-            <button class="btn alt all">Save All on This Page</button>
-          </div>
-          <div class="hint"></div>
-          <div class="msg"></div>
+          <div class="count"></div>
+          <div class="list"></div>
+          <div class="options"></div>
+          <div class="buttons"><button class="all">All new</button><button class="none">None</button><button class="btn sel" disabled>Save to Lunta</button></div>
+          <div class="msg" role="status"></div>
+          ${links && !trigger ? '<button class="web">Save as web page…</button>' : ""}
         </div>
       </div>`;
-    root.querySelectorAll(".logo").forEach((l) => (l.innerHTML = LOGO));
     const $ = (q) => root.querySelector(q);
-    $(".hint").textContent = kind === "pubmed"
-      ? "Tick results with PubMed’s checkboxes. Papers already in your library are skipped."
-      : "Tick results with the boxes beside their titles. Papers already in your library are skipped.";
+    $(".logo").innerHTML = LOGO;
+    const fields = saveFields($(".options"), send, false);
+    if ($(".web")) webPagePanel($(".web"));
     const say = (t, err) => { $(".msg").textContent = t || ""; $(".msg").className = "msg" + (err ? " err" : ""); };
-    $(".brand").addEventListener("click", (e) => { if (e.target !== $(".x")) $(".bar").classList.toggle("closed"); });
-    $(".x").onclick = () => { host.hidden = true; };
     document.documentElement.appendChild(host);
-
-    // the page's results; a box beside each Scholar title (or a PubMed result without PubMed's)
-    function scan() {
-      items = luntaResults.results(kind, document, location.href);
-      items.forEach((it) => {
-        if (it.checkbox) return;
-        let box = it.el.querySelector(".lunta-pick");
-        if (!box) {
-          box = document.createElement("input");
-          box.type = "checkbox";
-          box.className = "lunta-pick";
-          box.title = "Select for Lunta";
-          box.setAttribute("aria-label", "Select for Lunta");
-          box.style.cssText = "margin:0 6px 0 0;vertical-align:middle;accent-color:#2a6478;cursor:pointer";
-          box.addEventListener("change", count);
-          it.titleEl.insertBefore(box, it.titleEl.firstChild);
-        }
-        it.checkbox = box;
-      });
-      count();
+    const open = () => !host.hidden && !$(".bar").classList.contains("closed");
+    function toggle() {
+      if (open()) {
+        $(".bar").classList.add("closed");
+        if (trigger) host.hidden = true;
+        return;
+      }
+      host.hidden = false;
+      $(".bar").classList.remove("closed");
+      if (busy) return;
+      fields.load();
+      if (unreachable) { unreachable = false; say(""); }
+      draw();
       check();
     }
-    const selected = () => items.filter((it) => it.checkbox && it.checkbox.checked);
+    $(".start").onclick = toggle;
+    $(".x").onclick = () => { host.hidden = true; };
+    if (trigger) {
+      host.hidden = true;
+      trigger.onclick = () => { trigger.closest(".card").classList.remove("open"); toggle(); };
+    } else {
+      chrome.runtime.onMessage.addListener((m) => { if (m.type === "togglePanel") toggle(); });
+    }
+
+    function scan() {
+      items = links || luntaResults.results(kind, document, location.href);
+      if (!links) for (const it of items) {
+        if (!it.checkbox) {
+          let box = it.el.querySelector(".lunta-pick");
+          if (!box) {
+            box = document.createElement("input");
+            box.type = "checkbox"; box.className = "lunta-pick";
+            box.title = "Select for Lunta"; box.setAttribute("aria-label", box.title);
+            box.style.cssText = "margin:0 6px 0 0;vertical-align:middle;accent-color:#2a6478;cursor:pointer";
+            it.titleEl.insertBefore(box, it.titleEl.firstChild);
+          }
+          it.checkbox = box;
+        }
+        mark(it);
+      }
+      const label = `Save ${items.length} paper${items.length === 1 ? "" : "s"}…`;
+      $(".start").textContent = label;
+      if (trigger) trigger.textContent = label;
+      if (open()) draw();
+      if (!links || open()) check();
+    }
+    // A tick on the page narrows the initial selection. Keep the reader's edits to the
+    // panel itself separate from the page (including PubMed's own selection for export).
+    function fromPage() {
+      picks.clear();
+      if (items.some((it) => it.checkbox?.checked)) {
+        for (const it of items) picks.set(it.key, !!it.checkbox?.checked && known.get(it.key) === false);
+      }
+    }
+    const selected = () => items.filter((it) => picks.get(it.key));
     function count() {
       const n = selected().length, inLib = items.filter((it) => known.get(it.key)).length;
       $(".count").textContent = `${items.length} result${items.length === 1 ? "" : "s"}` + (inLib ? ` · ${inLib} in your library` : "");
-      $(".sel").textContent = n ? `Save Selected to Lunta (${n})` : "Save Selected to Lunta";
-      $(".sel").disabled = busy || !n;
-      $(".all").disabled = busy || !items.length;
+      $(".sel").textContent = n ? `Save to Lunta (${n})` : "Save to Lunta";
+      $(".sel").disabled = busy || checking || unreachable || !n;
+      $(".all").disabled = $(".none").disabled = busy || checking || unreachable;
+    }
+    function draw() {
+      const list = $(".list");
+      const top = list.scrollTop;
+      list.innerHTML = "";
+      for (const it of items) {
+        const label = document.createElement("label"), box = document.createElement("input");
+        label.className = "paper";
+        box.type = "checkbox"; box.checked = !!picks.get(it.key);
+        box.disabled = busy || !known.has(it.key) || known.get(it.key) === null;
+        box.onchange = () => { picks.set(it.key, box.checked); count(); };
+        label.appendChild(box);
+        const title = document.createElement("span");
+        title.textContent = it.title || it.meta.title || it.meta.doi || it.meta.pmid;
+        if (it.title) title.title = it.meta.doi;
+        if (known.get(it.key) || known.get(it.key) === null || errors.has(it.key)) {
+          const note = document.createElement("small");
+          note.className = errors.has(it.key) ? "problem" : "in";
+          note.textContent = errors.get(it.key) || (known.get(it.key) ? "✓ In Lunta" : "✓ Sent to Lunta");
+          title.appendChild(note);
+        }
+        label.appendChild(title);
+        list.appendChild(label);
+      }
+      list.scrollTop = top;
+      count();
     }
     // the mark beside a result in the library: in a closed shadow root, without the paper's id
     function mark(it) {
       const id = known.get(it.key);
-      if (!id || it.el.querySelector(".lunta-in")) return;
+      if (!id || !it.el || it.el.querySelector(".lunta-in")) return;
       const holder = document.createElement("span");
       holder.className = "lunta-in";
       const b = document.createElement("a");
@@ -435,61 +630,74 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...lunta
       if (kind === "scholar") it.titleEl.appendChild(holder);
       else it.titleEl.parentNode.insertBefore(holder, it.titleEl.nextSibling);
     }
-    // which results are in the library already (a few at a time; asked once each)
-    let checking = false;
+    // Missing key: unchecked by the server. false: new. id: in Lunta. null: queued on iOS.
     async function check() {
-      if (checking || unreachable) return;
+      if (checking || unreachable || busy) return;
       checking = true;
-      const todo = items.filter((it) => !known.has(it.key));
-      const next = async () => {
-        for (let it = todo.shift(); it; it = todo.shift()) {
-          const r = await send({ type: "status", doi: it.meta.doi || "", title: it.meta.title || "" });
-          if (r && r.error) {
-            unreachable = true; todo.length = 0;
-            say(r.stale || r.pair ? r.error : "Lunta isn't running. Open it to save these results.", true);
-            if (r.pair) $(".msg").append(" ", pairButton("btn"));
-            return;
-          }
-          known.set(it.key, r && r.inLibrary ? r.id : null);
-          mark(it);
+      count();
+      for (;;) {
+        const group = items.filter((it) => !known.has(it.key)).slice(0, 50);
+        if (!group.length) break;
+        say("Checking your library…");
+        const r = await send({ type: "lookup", items: group.map(({ meta: { doi, pmid, title } }) => ({ doi, pmid, title })) });
+        if (r.error || !Array.isArray(r.results) || r.results.length !== group.length) {
+          unreachable = true;
+          say(r.error || "Update Lunta to check these papers.", true);
+          if (r.pair) $(".msg").appendChild(pairButton());
+          break;
         }
-      };
-      await Promise.all([next(), next(), next(), next()]);
+        const pageTicks = items.some((it) => it.checkbox?.checked);
+        group.forEach((it, i) => {
+          const p = r.results[i];
+          known.set(it.key, p.inLibrary ? p.id : p.pendingSave ? null : false);
+          picks.set(it.key, known.get(it.key) === false && (!pageTicks || !!it.checkbox?.checked));
+          mark(it);
+        });
+        say("");
+        if (open()) draw();
+      }
       checking = false;
       count();
     }
-    async function saveList(list) {
-      if (busy || !list.length) return;
-      busy = true; count();
-      if (unreachable) { unreachable = false; say(""); }
-      say(`Saving 1 of ${list.length}…`);
-      const r = await luntaResults.saveMany(list, send, (done, total) => { if (done < total) say(`Saving ${done + 1} of ${total}…`); });
-      Object.keys(r.ids).forEach((k) => known.set(k, r.ids[k]));
+    $(".sel").onclick = async () => {
+      const list = selected().map((it) => ({ ...it, existing: !!known.get(it.key) }));
+      if (busy || checking || unreachable || !list.length) return;
+      busy = true;
+      errors.clear(); draw();
+      const options = await fields.values();
+      fields.disable(true);
+      const progress = (done, total, n) => {
+        if (n) say(`Saving ${done + 1}${n === 1 ? "" : "–" + (done + n)} of ${total}…`);
+      };
+      const r = await luntaResults.saveMany(list, send, progress, options);
+      for (const [key, id] of Object.entries(r.ids)) { known.set(key, id); picks.set(key, false); }
+      for (const [key, why] of Object.entries(r.errors)) errors.set(key, why);
       items.forEach(mark);
-      busy = false; count();
+      busy = false; fields.disable(false); draw();
       say(luntaResults.summary(r), !!(r.failed || r.stopped));
+      if (r.pair) { unreachable = true; $(".msg").appendChild(pairButton()); }
+      if (items.some((it) => !known.has(it.key))) check();
+    };
+    $(".all").onclick = () => { for (const it of items) picks.set(it.key, known.get(it.key) === false); draw(); };
+    $(".none").onclick = () => { picks.clear(); draw(); };
+    if (!links) {
+      document.addEventListener("change", (e) => {
+        if (!busy && e.target?.type === "checkbox") { fromPage(); if (open()) draw(); }
+      }, true);
+      // PubMed's Show More and the next page loaded in place.
+      let timer;
+      new MutationObserver(() => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          const next = luntaResults.results(kind, document, location.href);
+          if (next.length !== items.length || next.some((it, i) => it.key !== items[i].key || it.el !== items[i].el)) scan();
+        }, 600);
+      }).observe(document.body, { childList: true, subtree: true });
     }
-    $(".sel").onclick = () => saveList(selected());
-    $(".all").onclick = () => saveList(items);
-    // PubMed's own checkboxes (and its Select All)
-    document.addEventListener("change", (e) => { if (e.target && e.target.type === "checkbox") count(); }, true);
-    chrome.runtime.onMessage.addListener((m) => {
-      if (m.type !== "togglePanel") return;
-      host.hidden = false;
-      $(".bar").classList.toggle("closed");
-      if (unreachable) { unreachable = false; say(""); check(); }
-    });
-    // results added later (PubMed's Show More, the next page loaded in place)
-    let t = null;
-    new MutationObserver((list) => {
-      if (list.every((m) => host.contains(m.target) || (m.target.closest && m.target.closest(".lunta-in")))) return;
-      clearTimeout(t);
-      t = setTimeout(() => { if (luntaResults.results(kind, document, location.href).length !== items.length) scan(); }, 600);
-    }).observe(document.body, { childList: true, subtree: true });
     scan();
   }
 
-  function findDoi() {
+  function findDoi(scanText) {
     for (const v of [meta("citation_doi"), meta("dc.identifier", "DC.Identifier"), meta("prism.doi"), meta("bepress_citation_doi")]) {
       const m = v && v.match(DOI_RE);
       if (m) return clean(m[0]);
@@ -499,6 +707,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...lunta
     try { href = decodeURIComponent(href); } catch (_) { /* as it is */ }
     const inUrl = href.match(DOI_RE);
     if (inUrl) return clean(inUrl[0]);
+    if (!scanText) return "";
     // a DOI printed in the article header (e.g. "DOI: 10.1519/…"); only the top of the page, not the references
     const head = (document.querySelector("article, main, #content") || document.body).innerText.slice(0, 4000);
     const m = head.match(/doi:?\s*(10\.\d{4,9}\/[^\s"<>]+)/i);
@@ -553,7 +762,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...lunta
   const resultsKind = luntaResults.pageKind(location, document);
   if (resultsKind) { resultsPanel(resultsKind); return; }
 
-  const doi = findDoi();
+  const links = location.hostname === "docs.google.com" ? [] : luntaResults.doiLinks(document, location.href);
+  const multiple = links.length >= 3;
+  const doi = findDoi(!multiple || knownArticle || !!meta("citation_title"));
+  if (multiple && !doi && !meta("citation_title") && !knownArticle) { resultsPanel("doi", links); return; }
   const title = meta("citation_title", "dc.title", "og:title") || "";
   // not an article page: a web page or blog post, saved as one when the toolbar button is clicked
   if (!doi && !meta("citation_title") && !knownArticle) { if (/^https?:$/.test(location.protocol) && location.hostname !== "docs.google.com") webPagePanel(); return; }
@@ -610,7 +822,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...lunta
       .tab .logo, .tab .logo svg { display: block; width: 30px; height: 30px; }
       .dot { position: absolute; right: -3px; top: -3px; width: 12px; height: 12px; border-radius: 50%; border: 2px solid #fff; background: #b7c2c6; }
       .dot.in { background: #2f9e6b; }
-      .card { position: absolute; right: 54px; top: -10px; width: 248px; background: #fff; color: #1d1d1f; border-radius: 14px;
+      .card { position: absolute; right: 54px; top: max(-34vh, -140px); width: min(260px, 100vw - 106px);
+              max-height: calc(60vh + min(34vh, 140px) - 36px); overflow: auto; background: #fff; color: #1d1d1f; border-radius: 14px;
               box-shadow: 0 10px 34px rgba(16,40,50,.25); padding: 14px; display: none; }
       .card.open { display: block; }
       .brand { display: flex; align-items: center; gap: 8px; font-weight: 650; color: #173e4c; margin-bottom: 8px; }
@@ -641,10 +854,14 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...lunta
         <div class="brand"><span class="logo"></span>Lunta</div>
         <div class="t"></div>
         <div class="sub"></div>
+        <div class="options"></div>
         <div class="row"><span>Library</span><span class="lib muted">Checking…</span></div>
+        <div class="filing"></div>
+        <div class="saved ok" role="status"></div>
         <div class="row"><span>PDF</span><span class="pdf muted">–</span></div>
         <div class="row"><span class="ft"></span></div>
         <div class="ftmsg"></div>
+        ${multiple ? '<div class="row"><button class="btn alt wide references"></button></div>' : ""}
         <div class="err"></div>
       </div>
     </div>`;
@@ -653,36 +870,26 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...lunta
   const $ = (s) => root.querySelector(s);
   $(".t").textContent = title || doi;
   $(".sub").textContent = [info.journal, doi && "doi:" + doi].filter(Boolean).join(" · ");
-  // opened after Lunta was started (it wasn't running when the page loaded): asked again
-  $(".tab").addEventListener("click", () => { if ($(".card").classList.toggle("open") && unreachable) refresh(); });
+  const fields = saveFields($(".options"), send, true);
+  if (multiple) resultsPanel("doi", links, $(".references"));
+  function toggle() {
+    $(".card").classList.toggle("open");
+    if (!$(".card").classList.contains("open")) return;
+    if (unreachable) refresh();
+    if (!saving) fields.load();
+  }
+  $(".tab").addEventListener("click", toggle);
   document.documentElement.appendChild(host);
 
   let state = { inLibrary: false };
   let unreachable = false;
-  let ftBusy = false;
-
-  // When the extension is updated or restarted (e.g. Lunta for Mac was updated), the Lunta box already on
-  // an open page is cut off from it: messages fail or never get an answer, and its icon no longer
-  // loads. Say so instead of "Checking…" for ever.
-  const STALE = "Lunta was updated or restarted since this page was opened. Reload the page.";
-  const send = (msg) =>
-    new Promise((resolve) => {
-      let done = false;
-      const finish = (r) => { if (!done) { done = true; resolve(r); } };
-      // status is quick; the rest (saving, the full text) can take minutes
-      if (msg.type === "status") setTimeout(() => finish({ error: STALE, stale: true }), 15000);
-      try {
-        if (!chrome.runtime || !chrome.runtime.id) return finish({ error: STALE, stale: true });
-        chrome.runtime.sendMessage(msg, (r) => finish(r || { error: chrome.runtime.lastError?.message || STALE }));
-      } catch (e) {
-        finish({ error: STALE, stale: true });
-      }
-    });
+  let ftBusy = false, saving = false;
 
   function render() {
     $(".dot").classList.toggle("in", !!state.inLibrary);
     const lib = $(".lib");
     lib.innerHTML = "";
+    $(".filing").innerHTML = "";
     if (state.inLibrary) {
       const a = document.createElement("a");
       a.className = "open";
@@ -698,6 +905,11 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...lunta
       });
       lib.className = "lib";
       lib.appendChild(a);
+      const file = document.createElement("button");
+      file.className = "btn wide";
+      file.textContent = "Save folder, tags and note";
+      file.onclick = save;
+      $(".filing").appendChild(file);
     } else if (state.pendingSave || state.pendingFullText) {
       // Safari on iPhone and iPad: sent, and the Lunta app adds it when it's opened
       lib.className = "lib";
@@ -754,6 +966,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...lunta
     b.disabled = ftBusy;
     b.onclick = useFullText;
     ft.appendChild(b);
+    if (saving) root.querySelectorAll("button.btn").forEach((btn) => { if (!btn.classList.contains("references")) btn.disabled = true; });
   }
 
   // Safari on iPhone and iPad: the work is done in the Lunta app, which this opens
@@ -777,10 +990,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...lunta
   }
 
   // Paired in another tab (or Unpaired in Lunta): asked again when the reader comes back
-  addEventListener("focus", () => { if (unreachable && $(".card").classList.contains("open")) refresh(); });
+  addEventListener("focus", () => { if (unreachable && $(".card").classList.contains("open")) { refresh(); fields.load(); } });
 
   async function refresh() {
-    const r = await send({ type: "status", doi, title });
+    const r = await send({ type: "status", doi, pmid, title });
     unreachable = !!r.error && !r.stale;
     if (r.pair) { $(".lib").replaceChildren(pairButton()); showError(r.error); return; }
     if (r.error) { $(".lib").textContent = r.stale ? "Reload the page" : "App not running"; showError(r.error); return; }
@@ -789,23 +1002,38 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...lunta
     render();
   }
 
-  async function save() {
-    const b = $(".lib button");
-    if (b) { b.disabled = true; b.textContent = "Saving…"; }
-    // without a PDF link on the page, Lunta looks for a free copy as it saves
-    const r = await send({ type: "save", meta: pdfUrl ? info : { ...info, findPdf: true } });
-    if (r.error) { failed(r); return; }
-    state = { ...r, pdfSearched: !pdfUrl && !r.hasPdf && !r.queued };
+  // Save PDF and Find PDF can also be the first save. Send the filing choices once,
+  // never again with the separate PDF request or when retrying that download.
+  async function savePaper(findPdf) {
+    if (saving) return false;
+    saving = true;
+    $(".saved").textContent = "Saving…";
     render();
-    if (!state.hasPdf && pdfUrl) savePdf(); // grab the PDF too while we have access
+    const options = await fields.values();
+    fields.disable(true);
+    const r = await send({ type: "save", meta: { ...info, ...options, findPdf } });
+    saving = false;
+    fields.disable(false);
+    $(".saved").textContent = "";
+    if (r.error) { failed(r); return false; }
+    fields.clear();
+    showError("");
+    if (state.inLibrary) $(".saved").textContent = r.queued ? "✓ Sent to Lunta" : "✓ Saved";
+    state = { ...r, pdfSearched: findPdf && !r.hasPdf && !r.queued };
+    render();
+    return true;
+  }
+
+  async function save() {
+    const existing = state.inLibrary;
+    if (await savePaper(!existing && !pdfUrl) && !existing && !state.hasPdf && pdfUrl) savePdf();
   }
 
   async function findPdf() {
+    if (!state.inLibrary || !state.id) { await savePaper(true); return; }
     const b = $(".pdf button");
     if (b) { b.disabled = true; b.textContent = "Looking…"; }
-    const r = state.inLibrary && state.id
-      ? await send({ type: "findPdf", id: state.id, meta: info })
-      : await send({ type: "save", meta: { ...info, findPdf: true } });
+    const r = await send({ type: "findPdf", id: state.id, meta: info });
     if (r.error) { failed(r); return; }
     state = { ...r, pdfSearched: !r.hasPdf && !r.queued };
     showError("");
@@ -822,11 +1050,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...lunta
   async function savePdf() {
     const b = $(".pdf button");
     if (b) { b.disabled = true; b.textContent = "Downloading…"; }
-    if (!state.inLibrary && !state.pendingSave) {
-      const s = await send({ type: "save", meta: info });
-      if (s.error) { failed(s); return; }
-      state = s;
-    }
+    if (!state.inLibrary && !state.pendingSave && !(await savePaper(false))) return;
     let msg = { type: "savePdf", id: state.id, pdfUrl, pdfUrls, name: (title || "paper").slice(0, 80) + ".pdf", meta: info };
     // fetch from the page first: same-origin requests carry the site's login cookies; each link in turn
     const tried = [];   // what each link gave, for the error message
@@ -989,7 +1213,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...lunta
   }
 
   chrome.runtime.onMessage.addListener((m, _sender, sendResponse) => {
-    if (m.type === "togglePanel" && $(".card").classList.toggle("open") && unreachable) refresh();
+    if (m.type === "togglePanel") toggle();
     if (m.type === "fullTextProgress") ftMessage(m.text);
     if (m.type === "fetchImage") {
       // a figure the extension couldn't fetch itself: from the page (same-origin cookies)

@@ -6,7 +6,10 @@ import Paper2EpubKit
 /// Local endpoint for the Lunta browser extension, on 127.0.0.1:47480 only.
 ///
 ///   GET  /status?doi=…&title=…   → {"inLibrary":bool,"id":…,"hasPdf":bool,"hasReadingView":bool,"title":…}
-///   POST /save   {doi,pmid,pmcid,title,authors,journal,date,url,abstract,findPdf?}  → status JSON of the saved paper
+///   GET /folders, /tags → [{id, name, path}], [name]
+///   POST /save   {doi,pmid,pmcid,title,authors,journal,date,url,abstract,findPdf?,folder?,tags?,note?} → status
+///   POST /lookup {items:[{doi?,pmid?,title?}]} → {results:[status]}
+///   POST /save-many {items:[meta],folder?,tags?} → {results:[status or {error}]} (up to 50)
 ///   POST /findpdf?id=…  → looks for a free, legal PDF of the paper; status JSON
 ///   POST /pdf?id=…   (body: PDF bytes)                          → status JSON
 ///   POST /pdf?name=… (no id: add / match a standalone PDF)        → status JSON
@@ -187,7 +190,7 @@ final class ExtensionServer {
         switch (r.method, r.path) {
         case ("GET", "/status"):
             let url = r.query["url"] ?? ""
-            return (200, status(of: model.findPaper(doi: r.query["doi"] ?? "", title: r.query["title"] ?? "")
+            return (200, status(of: model.findPaper(doi: r.query["doi"] ?? "", title: r.query["title"] ?? "", pmid: r.query["pmid"] ?? "")
                                  ?? (url.isEmpty ? nil : model.lib.findByUrl(url: url).flatMap { $0.keepFromAi || $0.noLookups ? nil : $0 })))
         case ("POST", "/webpage"):
             // a web page or blog post (no paper on it): saved with the page as the browser has it
@@ -201,17 +204,36 @@ final class ExtensionServer {
             case .failure(let e):
                 return (422, ["error": e.readable])
             }
+        case ("GET", "/folders"):
+            return (200, model.extensionFolders)
+        case ("GET", "/tags"):
+            return (200, model.tags)
+        case ("POST", "/lookup"), ("POST", "/save-many"):
+            guard let j = try? JSONSerialization.jsonObject(with: r.body) as? [String: Any],
+                  let items = j["items"] as? [[String: Any]] else { return (400, ["error": "Expected a list of papers."]) }
+            if r.path == "/lookup" {
+                let queries = items.map { item in
+                    let str = { (k: String) in (item[k] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+                    return BrowserPaperQuery(doi: str("doi"), pmid: str("pmid"), title: str("title"))
+                }
+                let lib = model.lib
+                let matches = await Task.detached { lib.lookupBrowserPapers(items: queries) }.value
+                let results = matches.map { status(of: $0) }
+                return (200, ["results": results])
+            }
+            guard items.count <= 50 else { return (400, ["error": "Save up to 50 papers at a time."]) }
+            let options = j.filter { $0.key == "folder" || $0.key == "tags" }
+            var results: [[String: Any]] = []
+            for item in items {
+                // Space out online lookups, including across successive requests from the panel.
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                let (_, result) = await saveOne(model, item, options: options)
+                results.append(result)
+            }
+            return (200, ["results": results])
         case ("POST", "/save"):
             guard let j = try? JSONSerialization.jsonObject(with: r.body) as? [String: Any] else { return (400, ["error": "bad JSON"]) }
-            let p: Paper
-            switch await model.saveFromPageExplained(j) {
-            case .success(let saved): p = saved
-            // why, for the panel (not "Lunta answered 500")
-            case .failure(let why): return (422, ["error": why.message])
-            }
-            // no PDF link on the page (PubMed): look for a free copy while saving
-            if !p.hasPdf, j["findPdf"] as? Bool == true { _ = await model.findPDF(p.id); return (200, status(of: model.paper(p.id))) }
-            return (200, status(of: p))
+            return await saveOne(model, j, options: j)
         case ("POST", "/open"):
             // the panel's Open: no lunta:// link, which Safari asks about on every site
             guard let id = r.query["id"], model.paper(id) != nil else { return (404, ["error": "unknown paper"]) }
@@ -259,6 +281,24 @@ final class ExtensionServer {
         default:
             return (404, ["error": "not found"])
         }
+    }
+
+    private func saveOne(_ model: LibraryModel, _ meta: [String: Any], options: [String: Any]) async -> (Int, [String: Any]) {
+        if let folder = options["folder"] as? String, !folder.isEmpty, !model.collections.contains(where: { $0.id == folder }) {
+            return (422, ["error": "That folder is gone. Choose another folder."])
+        }
+        let p: Paper
+        switch await model.saveFromPageExplained(meta) {
+        case .success(let saved): p = saved
+        case .failure(let why): return (422, ["error": why.message])
+        }
+        if options["folder"] != nil || options["tags"] != nil || options["note"] != nil {
+            defer { model.reload() }
+            do { try model.fileFromBrowser(p.id, options: options) }
+            catch { return (422, ["error": "The paper was saved, but Lunta couldn't file it: \(error.readable)"]) }
+        }
+        if !p.hasPdf, meta["findPdf"] as? Bool == true { _ = await model.findPDF(p.id) }
+        return (200, status(of: model.paper(p.id)))
     }
 
     /// Citing in Google Docs: /cite/… answered by the citation API as /api/… (off the main thread:

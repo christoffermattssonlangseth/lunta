@@ -169,3 +169,53 @@ test('browser names and the files Safari copies', () => {
   assert.equal(m.background.scripts[0], 'pairing.js');
   assert.match(fs.readFileSync(path.join(EXT, 'background.js'), 'utf8'), /importScripts\("pairing\.js"/);
 });
+
+test('folders, tags and list operations go to the paired app with the same key as a single save', async () => {
+  const app = fakeApp(), calls = [];
+  const original = app.fetch;
+  app.fetch = async (url, init) => {
+    const path = new URL(url).pathname;
+    if (path.startsWith('/pair')) return original(url, init);
+    calls.push({ path, key: init.headers['X-Lunta-Key'], body: init.body && JSON.parse(init.body) });
+    if (path === '/folders') return json(200, [{ id: 'f', name: 'Methods', path: 'Thesis › Methods' }]);
+    if (path === '/tags') return json(200, ['read']);
+    if (path === '/lookup') return json(200, { results: [{ inLibrary: false }] });
+    return json(200, { results: [{ inLibrary: true, id: 'p' }] });
+  };
+  const bg = loadBackground(app);
+  await bg.send({ type: 'pairBegin' });
+  await bg.send({ type: 'pairFinish', code: '482913' });
+  const choices = await bg.send({ type: 'saveOptions' });
+  assert.equal(choices.folders[0].path, 'Thesis › Methods');
+  assert.deepEqual(choices.tags, ['read']);
+  const items = [{ pmid: '39000001', title: 'The result' }];
+  await bg.send({ type: 'lookup', items });
+  const batch = { items, folder: 'f', tags: ['read'] };
+  await bg.send({ type: 'saveMany', ...batch });
+  assert.deepEqual(calls.map((c) => c.path), ['/folders', '/tags', '/lookup', '/save-many']);
+  assert.ok(calls.every((c) => c.key === 'k'.repeat(64)));
+  assert.deepEqual(calls[2].body, { items });
+  assert.deepEqual(calls[3].body, batch);
+});
+
+test('iOS Safari gets the choices and list from the inbox and queues each save with its filing choices', async () => {
+  const app = fakeApp(), bg = loadBackground(app), commits = [];
+  bg.ctx.browser = { runtime: { sendNativeMessage: async (_, m) => {
+    if (m.op === 'ping') return { platform: 'ios' };
+    if (m.op === 'options') return { folders: [], tags: ['read'] };
+    if (m.op === 'lookup') return { results: m.items.map(() => ({ inLibrary: false })) };
+    if (m.op === 'begin') return { token: 't' };
+    if (m.op === 'commit') { commits.push(JSON.parse(JSON.stringify(m.request))); return { queued: true }; }
+    throw new Error(m.op);
+  } } };
+  const meta = { doi: '10.1000/a', folder: 'f', tags: ['read'], note: 'First note' };
+  assert.deepEqual(await bg.send({ type: 'saveOptions' }), { folders: [], tags: ['read'] });
+  await bg.send({ type: 'save', meta });
+  const items = [{ pmid: '12345', title: 'Paper' }, { doi: '10.1000/b' }];
+  assert.equal((await bg.send({ type: 'lookup', items })).results.length, 2);
+  const batch = await bg.send({ type: 'saveMany', items, tags: ['review'], folder: 'f' });
+  assert.deepEqual(batch.results, [{ queued: true }, { queued: true }]);
+  assert.deepEqual(commits[0], { kind: 'save', meta });
+  assert.deepEqual(commits.slice(1).map((c) => c.meta), items.map((item) => ({ ...item, tags: ['review'], folder: 'f' })));
+  assert.equal(app.seen.length, 0);
+});

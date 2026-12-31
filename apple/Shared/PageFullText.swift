@@ -82,14 +82,14 @@ extension LibraryModel {
     func saveFromPageExplained(_ j: [String: Any]) async -> Result<Paper, SaveProblem> {
         let str = { (k: String) in ((j[k] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
         let doi = str("doi"), title = str("title")
-        if let existing = findPaper(doi: doi, title: title) { return .success(existing) }
+        if let existing = findPaper(doi: doi, title: title, pmid: str("pmid")) { return .success(existing) }
         // no DOI: the PubMed or PMC id (PubMed's pages), so the paper gets its details and can find a PDF
         // (arXiv's pages: the arXiv id, so it gets arXiv's details, its PDF and its source)
         let pmid = str("pmid"), pmcid = str("pmcid"), arxiv = str("arxiv")
         // the first paper put in whose details couldn't be looked up: the page's go on it
         var placeholder: String?
         var why: [String] = []
-        for input in [doi, pmcid, pmid, arxiv.isEmpty ? "" : "arXiv:" + arxiv] where !input.isEmpty {
+        for input in [doi, pmcid, pmid.isEmpty ? "" : "PMID: " + pmid, arxiv.isEmpty ? "" : "arXiv:" + arxiv] where !input.isEmpty {
             // (its PDF comes from the page, or is looked for by the caller when asked)
             guard let id = await add(input, findPDF: false), let p = paper(id) else { continue }
             guard let problem = addProblems[id] else { return .success(p) }
@@ -138,16 +138,38 @@ extension LibraryModel {
     /// Why a page's paper couldn't be saved, in words for the extension's panel.
     struct SaveProblem: Error { let message: String; init(_ m: String) { message = m } }
 
-    /// Finds a paper by DOI, else by exact (normalised) title: never a protected paper (kept away
+    /// Finds a paper by DOI or PMID, else by exact (normalised) title: never a protected paper (kept away
     /// from AI, or added without online lookups), as the core's `pagetext::find_paper`, so a page
     /// can't learn of it, attach to it or get its id.
-    func findPaper(doi: String, title: String) -> Paper? {
+    func findPaper(doi: String, title: String, pmid: String = "") -> Paper? {
         if !doi.isEmpty, let p = lib.findByDoiToAdd(doi: doi) { return p }
+        if !pmid.isEmpty, let p = lib.findByInput(input: "PMID: " + pmid) { return p }
         guard title.count > 12 else { return nil }
         func norm(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
         let t = norm(title)
         return lib.papers(filter: PaperFilter(collection: nil, tag: nil, starredOnly: false, unreadOnly: false), sort: .added)
             .first { !$0.keepFromAi && !$0.noLookups && norm($0.meta.title) == t }
+    }
+
+    /// The same picker on the Mac and in Safari's App Group snapshot.
+    var extensionFolders: [[String: String]] {
+        collections.map { ["id": $0.id, "name": $0.name, "path": folderPath($0.id)] }
+            .sorted { ($0["path"] ?? "").lowercased() < ($1["path"] ?? "").lowercased() }
+    }
+
+    /// Filing a paper never replaces its other folders, tags or notes. The caller reloads afterwards.
+    func fileFromBrowser(_ id: String, options: [String: Any]) throws {
+        if let folder = options["folder"] as? String, !folder.isEmpty {
+            guard collections.contains(where: { $0.id == folder }) else { throw SaveProblem("That folder is gone. Choose another folder.") }
+            try lib.setMembership(collection: folder, paper: id, present: true)
+        }
+        for tag in options["tags"] as? [String] ?? [] where !tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            try lib.setTag(id: id, tag: tag, present: true)
+        }
+        if let note = (options["note"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+            _ = try lib.saveAnnotation(a: Annotation(id: "", paperId: id, kind: .note, color: "yellow", location: "paper",
+                position: "", quote: "", prefix: "", suffix: "", note: note, created: 0, modified: 0))
+        }
     }
 
     /// Converts the page and attaches it as described above. `dryRun`: converts and checks, but

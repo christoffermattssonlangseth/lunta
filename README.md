@@ -93,6 +93,15 @@ the page you're reading into the paper's reading view. On PubMed, **Find PDF** g
 On any other page (a blog post, documentation), click the toolbar button and **Save as web page**.
 It works in Chrome, Edge, Brave and other Chromium browsers, and in Firefox.
 
+In the Lunta panel, choose a folder, type tags (press Enter or comma after each one) and add a note.
+Each browser remembers its last folder. Choose **Library** to save without adding a folder. If the
+paper is already in Lunta, you can still add a folder, tags or a new note. Earlier notes stay in place.
+
+On PubMed or Google Scholar results, or a page with at least three different DOI links, choose
+**Save N papers…**. On an article page, look for this button in the Lunta panel. Check the list,
+choose a folder and tags for the whole selection, then click **Save to Lunta**. Papers marked
+**In Lunta** start unticked. You can also tick results on the page before opening the list.
+
 **Firefox:** install it from [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/lunta/) (one click; updates come by themselves).
 
 **Chrome Web Store:** submitted, in review. Once it's approved, installing is one click and the link will be
@@ -117,7 +126,8 @@ The extension comes with the Lunta app, so there's nothing to download:
 - **iPhone and iPad:** in the **Settings** app, **Apps › Safari › Extensions › Lunta**: turn it on and
   allow it on all websites. On an article page, open Safari's extensions menu (the puzzle piece, or **aA**)
   and choose **Lunta**. What you save goes straight to Lunta on the same device; open Lunta to finish
-  (the panel has an **Open Lunta** link).
+  (the panel has an **Open Lunta** link). The folder and tag suggestions reflect the last time
+  you opened Lunta. Single papers and selections go through the same inbox.
 
 **Android:** there are no extensions in Chrome for Android. Instead, open a paper's **Journal page** in Lunta,
 sign in there if needed, and tap **Use this page's full text**.

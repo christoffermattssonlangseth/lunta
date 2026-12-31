@@ -9,6 +9,7 @@ import Foundation
 ///
 ///   <group>/SafariInbox/index.json              the library as the extension needs it for "status"
 ///                                               (written by the app when the library changes)
+///   <group>/SafariInbox/options.json            folder paths and tags for the save panel
 ///   <group>/SafariInbox/.staging/<token>/       a request being sent, in pieces
 ///   <group>/SafariInbox/<ms>-<token>/           a request ready for the app:
 ///       request.json   {kind: save|pdf|fulltext, meta?, paperId?, name?, url?, doi?, title?,
@@ -17,7 +18,9 @@ import Foundation
 ///
 /// Messages (background.js → handler), all answered with a JSON object ({error} on failure):
 ///   {op: "ping"}                                  → {platform: "ios"}
-///   {op: "status", doi, title}                    → {inLibrary, id?, title?, hasPdf, hasReadingView,
+///   {op: "options"}                               → {folders, tags}
+///   {op: "lookup", items}                         → {results: [status]}
+///   {op: "status", doi, title, pmid?}             → {inLibrary, id?, title?, hasPdf, hasReadingView,
 ///                                                     pending, pendingSave, pendingPdf, pendingFullText}
 ///   {op: "begin"}                                 → {token}
 ///   {op: "append", token, file, base64 | text}    → {ok}   (pieces of ≤ ~1 MB, appended in order)
@@ -45,8 +48,17 @@ enum SafariInbox {
             switch m["op"] as? String ?? "" {
             case "ping":
                 return ["platform": "ios"]
+            case "options":
+                if let data = try? Data(contentsOf: root.appendingPathComponent("options.json")),
+                   let options = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { return options }
+                return ["folders": [], "tags": []]
+            case "lookup":
+                let entries = index(root), waiting = pending(root: root)
+                let items = m["items"] as? [[String: Any]] ?? []
+                return ["results": items.map { status(doi: $0["doi"] as? String ?? "", title: $0["title"] as? String ?? "",
+                                                      pmid: $0["pmid"] as? String ?? "", entries: entries, waiting: waiting) }]
             case "status":
-                return status(doi: m["doi"] as? String ?? "", title: m["title"] as? String ?? "", root: root)
+                return status(doi: m["doi"] as? String ?? "", title: m["title"] as? String ?? "", pmid: m["pmid"] as? String ?? "", root: root)
             case "begin":
                 cleanStaging(root: root, olderThan: 6 * 3600)
                 let token = UUID().uuidString
@@ -90,7 +102,7 @@ enum SafariInbox {
                 // repeated here: this file is compiled into the extension without ShareInbox)
                 CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                                      CFNotificationName(arrivedNotification as CFString), nil, nil, true)
-                var out = status(doi: doi, title: title, root: root)
+                var out = status(doi: doi, title: title, pmid: (req["meta"] as? [String: Any])?["pmid"] as? String ?? "", root: root)
                 out["queued"] = true
                 out["outcome"] = "queued"
                 out["message"] = queuedMessage(kind, req)
@@ -128,25 +140,37 @@ enum SafariInbox {
         var title: String
         var pdf: Bool
         var epub: Bool
+        var pmid: String?
     }
 
     static func norm(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
 
-    static func status(doi: String, title: String, root: URL) -> [String: Any] {
+    private static func index(_ root: URL) -> [Entry] {
+        guard let data = try? Data(contentsOf: root.appendingPathComponent("index.json")) else { return [] }
+        return (try? JSONDecoder().decode([Entry].self, from: data)) ?? []
+    }
+
+    private static func match(doi: String, title: String, pmid: String, entries: [Entry]) -> [String: Any] {
         let d = doi.lowercased(), t = norm(title)
-        var out: [String: Any] = ["inLibrary": false]
-        if let data = try? Data(contentsOf: root.appendingPathComponent("index.json")),
-           let entries = try? JSONDecoder().decode([Entry].self, from: data) {
-            let hit = (d.isEmpty ? nil : entries.first { $0.doi.lowercased() == d })
-                ?? (t.count > 12 ? entries.first { norm($0.title) == t } : nil)
-            if let p = hit {
-                out = ["inLibrary": true, "id": p.id, "title": p.title, "hasPdf": p.pdf, "hasReadingView": p.epub]
-            }
-        }
+        var hit = d.isEmpty ? nil : entries.first { $0.doi.lowercased() == d }
+        if hit == nil, !pmid.isEmpty { hit = entries.first { $0.pmid == pmid } }
+        if hit == nil, t.count > 12 { hit = entries.first { norm($0.title) == t } }
+        guard let p = hit else { return ["inLibrary": false] }
+        return ["inLibrary": true, "id": p.id, "title": p.title, "hasPdf": p.pdf, "hasReadingView": p.epub]
+    }
+
+    static func status(doi: String, title: String, pmid: String = "", root: URL) -> [String: Any] {
+        status(doi: doi, title: title, pmid: pmid, entries: index(root), waiting: pending(root: root))
+    }
+
+    private static func status(doi: String, title: String, pmid: String, entries: [Entry], waiting: [(URL, [String: Any])]) -> [String: Any] {
+        let d = doi.lowercased(), t = norm(title)
+        var out = match(doi: doi, title: title, pmid: pmid, entries: entries)
         var save = false, pdf = false, page = false
-        for (_, req) in pending(root: root) {
+        for (_, req) in waiting {
             let (rd, rt) = identity(req)
-            guard (!d.isEmpty && rd.lowercased() == d) || (t.count > 12 && norm(rt) == t) else { continue }
+            let rp = (req["meta"] as? [String: Any])?["pmid"] as? String
+            guard (!pmid.isEmpty && rp == pmid) || (!d.isEmpty && rd.lowercased() == d) || (t.count > 12 && norm(rt) == t) else { continue }
             switch req["kind"] as? String {
             case "save", "webpage": save = true
             case "pdf", "findpdf": pdf = true
