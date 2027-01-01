@@ -145,6 +145,16 @@ struct Inner {
     /// The search index is being brought up to date in the background (`Library::open`, a library
     /// that is new here or was replaced): searches meanwhile find only the papers done so far.
     index_behind: bool,
+    /// While `index_behind`: papers indexed so far in this pass, of how many (`search_progress`).
+    index_done: u32,
+    index_total: u32,
+}
+
+/// How far the search index is in being brought up to date after opening (`Library::search_progress`).
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct SearchProgress {
+    pub done: u32,
+    pub total: u32,
 }
 
 /// Makes the search rows `open_index` left, a chunk per lock of the library, until every
@@ -169,7 +179,11 @@ fn catch_up_index(lib: std::sync::Weak<Library>) {
                     g.index_behind = false;
                     return;
                 }
-                Ok(t) => t,
+                Ok(t) => {
+                    // a later pass (changes made meanwhile) counts on from the first
+                    g.index_total = g.index_done + t.len() as u32;
+                    t
+                }
                 Err(e) => return stop(&mut g, e),
             }
         };
@@ -189,6 +203,7 @@ fn catch_up_index(lib: std::sync::Weak<Library>) {
             if let Err(e) = done.and(ended) {
                 return stop(&mut g, e);
             }
+            g.index_done += chunk.len() as u32;
             drop(g);
             drop(lib);
             std::thread::yield_now();
@@ -262,7 +277,7 @@ impl Library {
             // replayed while the index is caught up in the background: that finishes it (it
             // looks again at every paper before it stops); the file flags now
             let ids: Vec<String> = g.state.papers.keys().cloned().collect();
-            g.files = ids.iter().map(|id| (id.clone(), (g.store.has_file(id, FileKind::Pdf), g.store.has_file(id, FileKind::Epub), g.store.has_file(id, FileKind::AudioIndex)))).collect();
+            g.files = ids.iter().map(|id| (id.clone(), g.store.files_of(id))).collect();
             g.store.unindexed = Some(BTreeSet::new());
             return Ok(0);
         }
@@ -286,6 +301,14 @@ impl Library {
         self.inner.lock().unwrap().index_behind
     }
 
+    /// While the search index is being brought up to date after opening (`search_catching_up`):
+    /// how many papers are done, of how many, for "Preparing search… 1,200 of 4,641". None
+    /// when search has every paper.
+    pub fn search_progress(&self) -> Option<SearchProgress> {
+        let g = self.inner.lock().unwrap();
+        g.index_behind.then(|| SearchProgress { done: g.index_done.min(g.index_total), total: g.index_total })
+    }
+
     /// `reindex_quick` at opening: the file flags of every paper, and the search rows if only a
     /// few are missing or out of date. True if more are: `catch_up_index` makes them in the
     /// background, so the library opens at once (issue #7: thousands of papers took minutes).
@@ -299,10 +322,12 @@ impl Library {
         }
         g.store.synced = false;
         let ids: Vec<String> = g.state.papers.keys().cloned().collect();
-        g.files = ids.iter().map(|id| (id.clone(), (g.store.has_file(id, FileKind::Pdf), g.store.has_file(id, FileKind::Epub), g.store.has_file(id, FileKind::AudioIndex)))).collect();
+        g.files = ids.iter().map(|id| (id.clone(), g.store.files_of(id))).collect();
         // changes from here on are noted as usual (`reindex_quick` does them); the rest is ours
         g.store.unindexed = Some(BTreeSet::new());
         g.index_behind = true;
+        g.index_done = 0;
+        g.index_total = todo.len() as u32;
         Ok(true)
     }
 
@@ -373,7 +398,7 @@ impl Library {
         }
         let files = ids
             .iter()
-            .map(|id| (id.clone(), (g.store.has_file(id, FileKind::Pdf), g.store.has_file(id, FileKind::Epub), g.store.has_file(id, FileKind::AudioIndex))))
+            .map(|id| (id.clone(), g.store.files_of(id)))
             .collect();
         g.files = files;
         let keep: BTreeSet<String> = ids.into_iter().collect();
@@ -724,7 +749,7 @@ impl Library {
         let ids: Vec<String> = g.state.papers.keys().cloned().collect();
         let files: std::collections::HashMap<String, (bool, bool, bool)> = ids
             .iter()
-            .map(|id| (id.clone(), (g.store.has_file(id, FileKind::Pdf), g.store.has_file(id, FileKind::Epub), g.store.has_file(id, FileKind::AudioIndex))))
+            .map(|id| (id.clone(), g.store.files_of(id)))
             .collect();
         let changed = files != g.files;
         g.files = files;
@@ -876,7 +901,7 @@ impl Library {
             .trashed
             .iter()
             .map(|(id, t)| {
-                let files = (g.store.has_file(id, FileKind::Pdf), g.store.has_file(id, FileKind::Epub), g.store.has_file(id, FileKind::AudioIndex));
+                let files = g.store.files_of(id);
                 TrashedPaper {
                     paper: paper_from(&g, id, &t.paper, files, t.annotations.len() as u32),
                     trashed_at: t.at,
@@ -1832,7 +1857,7 @@ impl Library {
         }
         if g.state.papers.contains_key(id) {
             g.index_paper(id)?;
-            let files = (g.store.has_file(id, FileKind::Pdf), g.store.has_file(id, FileKind::Epub), g.store.has_file(id, FileKind::AudioIndex));
+            let files = g.store.files_of(id);
             g.files.insert(id.to_string(), files);
         } else {
             g.index.remove(id)?;
@@ -1930,7 +1955,7 @@ impl Inner {
                 if self.quick_index_paper(id)? {
                     n += 1;
                 }
-                let files = (self.store.has_file(id, FileKind::Pdf), self.store.has_file(id, FileKind::Epub), self.store.has_file(id, FileKind::AudioIndex));
+                let files = self.store.files_of(id);
                 self.files.insert(id.clone(), files);
             } else {
                 self.index.remove(id)?;
@@ -1971,7 +1996,7 @@ impl Inner {
         done?;
         let files = ids
             .iter()
-            .map(|id| (id.clone(), (self.store.has_file(id, FileKind::Pdf), self.store.has_file(id, FileKind::Epub), self.store.has_file(id, FileKind::AudioIndex))))
+            .map(|id| (id.clone(), self.store.files_of(id)))
             .collect();
         self.files = files;
         let keep: BTreeSet<String> = ids.into_iter().collect();
@@ -2351,7 +2376,7 @@ impl Library {
         let index = index::Index::open(&PathBuf::from(&cache_dir).join("index.sqlite"))?;
         // what names and DOIs are on OpenAlex, kept on this device (New for You asks once)
         foryou::gather::use_cache_dir(&PathBuf::from(&cache_dir));
-        let lib = Library { inner: Mutex::new(Inner { store, state, index, cache: PathBuf::from(&cache_dir), files: Default::default(), ft_failed: Default::default(), index_behind: false }), finishing: Default::default(), map_abstracts: Default::default() };
+        let lib = Library { inner: Mutex::new(Inner { store, state, index, cache: PathBuf::from(&cache_dir), files: Default::default(), ft_failed: Default::default(), index_behind: false, index_done: 0, index_total: 0 }), finishing: Default::default(), map_abstracts: Default::default() };
         let behind = lib.open_index()?;
         let lib = Arc::new(lib);
         if behind {

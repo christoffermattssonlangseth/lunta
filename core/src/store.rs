@@ -1077,6 +1077,34 @@ impl Store {
 
     /// True if the file exists on this device, as an iCloud placeholder (".name.icloud"), or in
     /// the Google Drive folder of a library synced on demand (`remote`).
+    /// (has PDF, has reading view, has narration) as `has_file` says for each, from one listing
+    /// of the paper's folder instead of up to nine checks (opening a library of thousands of
+    /// papers does this for every one of them, issue #7).
+    pub fn files_of(&self, id: &str) -> (bool, bool, bool) {
+        let Ok(dir) = self.checked_dir(id) else { return (false, false, false) };
+        let kinds = [FileKind::Pdf, FileKind::Epub, FileKind::AudioIndex];
+        let mut have = [false; 3];
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for e in entries.flatten() {
+                let name = e.file_name();
+                let Some(name) = name.to_str() else { continue };
+                for (i, k) in kinds.iter().enumerate() {
+                    let f = k.file_name();
+                    // the file, or iCloud's placeholder for it (".paper.pdf.icloud")
+                    if name == f || name.strip_prefix('.').and_then(|n| n.strip_suffix(".icloud")) == Some(f) {
+                        have[i] = true;
+                    }
+                }
+            }
+        }
+        if !self.remote.is_empty() {
+            for (i, k) in kinds.iter().enumerate() {
+                have[i] |= self.remote.contains(&format!("papers/{id}/{}", k.file_name()));
+            }
+        }
+        (have[0], have[1], have[2])
+    }
+
     pub fn has_file(&self, id: &str, kind: FileKind) -> bool {
         let Ok(dir) = self.checked_dir(id) else { return false };
         dir.join(kind.file_name()).exists()

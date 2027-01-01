@@ -91,14 +91,21 @@ fn a_large_library_opens_before_its_search_is_ready() {
     assert_eq!(lib.papers(PaperFilter::default(), SortKey::Added).len(), n, "the list is there at once");
     lib.update_meta(ids[7].clone(), PaperMeta { title: "Renamed while indexing zqrenamed".into(), ..meta(7) }).unwrap();
     let t = Instant::now();
+    let mut seen_progress = false;
     while lib.search_catching_up() {
         assert!(t.elapsed() < Duration::from_secs(60), "the search index never caught up");
+        if let Some(p) = lib.search_progress() {
+            assert!(p.total > 0 && p.done <= p.total, "progress {p:?}");
+            seen_progress = true;
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
     for i in [0, OPEN_INDEX_NOW, n - 1] {
         assert_eq!(lib.search(format!("zq{i}"), 5).unwrap().len(), 1, "paper {i} is found");
     }
     assert_eq!(lib.search("zqrenamed".into(), 5).unwrap().len(), 1);
+    assert!(lib.search_progress().is_none(), "no progress once search has every paper");
+    let _ = seen_progress; // the background may finish before the first look
     assert_eq!(lib.search("zq99999".into(), 5).unwrap().len(), 0, "another library's paper is gone");
     let path = cache.join("index.sqlite");
     drop(lib);
@@ -130,5 +137,42 @@ fn replacing_a_library_in_the_index() {
     let t = Instant::now();
     idx.remove_missing(&keep).unwrap();
     println!("add 4,641 papers: {:.1} s; remove 3,132 with full texts: {:.1} s", added.as_secs_f64(), t.elapsed().as_secs_f64());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `Store::files_of` (one listing of the paper's folder) says what `has_file` says for each of
+/// the PDF, the reading view and the narration: files, iCloud placeholders, files only in the
+/// cloud folder, none, and other files beside them.
+#[test]
+fn files_of_a_paper_from_one_listing_match_the_checks_one_by_one() {
+    let dir = tmp();
+    let root = dir.join("lib");
+    let lib = Library::open(root.to_string_lossy().into(), dir.join("cache").to_string_lossy().into(), "mac".into()).unwrap();
+    let names = [FileKind::Pdf.file_name(), FileKind::Epub.file_name(), FileKind::AudioIndex.file_name()];
+    let mut ids = vec![];
+    for case in 0..27u32 {
+        let id = lib.add_paper(meta(case as usize), None, None, None).unwrap().id;
+        let folder = root.join("papers").join(&id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("notes.txt"), "other").unwrap();
+        for (i, name) in names.iter().enumerate() {
+            match (case / 3u32.pow(i as u32)) % 3 {
+                1 => std::fs::write(folder.join(name), "x").unwrap(),
+                2 => std::fs::write(folder.join(format!(".{name}.icloud")), "x").unwrap(),
+                _ => {}
+            }
+        }
+        ids.push(id);
+    }
+    let mut g = lib.inner.lock().unwrap();
+    // a Google Drive library's files that aren't on this device yet
+    g.store.remote.insert(format!("papers/{}/{}", ids[0], names[1]));
+    for id in &ids {
+        let one_by_one = (g.store.has_file(id, FileKind::Pdf), g.store.has_file(id, FileKind::Epub), g.store.has_file(id, FileKind::AudioIndex));
+        assert_eq!(g.store.files_of(id), one_by_one, "paper {id}");
+    }
+    assert_eq!(g.store.files_of(&ids[0]), (false, true, false));
+    assert_eq!(g.store.files_of("not-a-paper-id"), (false, false, false));
+    drop(g);
     let _ = std::fs::remove_dir_all(dir);
 }
