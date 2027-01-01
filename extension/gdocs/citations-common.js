@@ -887,15 +887,21 @@ var LuntaCite = (function () {
 
   var LIMIT_UNITS = ['characters', 'words'];
 
+  // Accept a whole number, optionally grouped in thousands. Don't turn "2.5" into 25 or "4k" into 4.
+  function limitNumber(v) {
+    if (typeof v === 'string') {
+      v = v.trim();
+      if (!/^(?:\d+|\d{1,3}([,\s.’'])\d{3}(?:\1\d{3})*)$/.test(v)) return null;
+      v = Number(v.replace(/\D/g, ''));
+    }
+    return Number.isInteger(v) && v > 0 && v <= 100000000 ? v : null;
+  }
+
   /** {references, length (or null), unit: "characters" | "words", spaces (count them), excludeBibliography}, or null: no limits. */
   function cleanLimits(l) {
-    if (!l || typeof l !== 'object') return null;
-    var num = function (v) {
-      var n = parseInt(String(v == null ? '' : v).replace(/[\s,.’']/g, ''), 10);
-      return isFinite(n) && n > 0 ? Math.min(n, 100000000) : null;
-    };
+    if (!l || typeof l !== 'object' || Array.isArray(l)) return null;
     var out = {
-      references: num(l.references), length: num(l.length),
+      references: limitNumber(l.references), length: limitNumber(l.length),
       unit: LIMIT_UNITS.indexOf(l.unit) >= 0 ? l.unit : 'characters',
       spaces: l.spaces !== false, excludeBibliography: l.excludeBibliography !== false
     };
@@ -904,10 +910,12 @@ var LuntaCite = (function () {
 
   /** What one text counts: {characters, noSpaces, words}. Zero-width characters and paragraph marks don't count. */
   function countText(text) {
-    var t = String(text || '').replace(/[\u200B-\u200D\u2060\uFEFF\r\n\u000B\u000C\u2028\u2029]/g, '');
+    var t = String(text || '').replace(/[\u200B-\u200D\u2060\uFEFF]/g, '');
     var chars = 0, noSpaces = 0;
     for (var i = 0; i < t.length; i++) {
       var c = t.charCodeAt(i);
+      // A manual line break separates words but contributes no characters.
+      if (/[\r\n\u000B\u000C\u2028\u2029]/.test(t.charAt(i))) continue;
       if (c >= 0xDC00 && c <= 0xDFFF && i > 0) { var p = t.charCodeAt(i - 1); if (p >= 0xD800 && p <= 0xDBFF) continue; }   // a pair: one character
       chars++;
       if (!/\s/.test(t.charAt(i))) noSpaces++;
@@ -966,21 +974,30 @@ var LuntaCite = (function () {
       (limits.excludeBibliography ? ', the reference list left out' : ', the reference list counted');
   }
 
-  /** The limits line in `el` (emptied and hidden without limits); what is over the limit has the class "over". */
+  /** Keep the Count now button in place while the numbers change. */
   function showLimits(doc, el, limits, m) {
     if (!el) return;
+    limits = cleanLimits(limits);
     var r = limitsReport(limits, m);
-    el.innerHTML = '';
-    el.hidden = !r;
-    if (!r) return;
+    var counts = el.querySelector('.counts'), how = el.querySelector('.how');
+    counts.innerHTML = '';
+    how.textContent = '';
+    el.hidden = !limits;
+    el.title = limitsHow(limits);
+    if (!limits) return;
+    if (!r) { counts.textContent = 'Count unavailable.'; return; }
     r.parts.forEach(function (p, i) {
-      if (i) { var dot = doc.createElement('span'); dot.textContent = ' · '; el.appendChild(dot); }
+      if (i) { var dot = doc.createElement('span'); dot.textContent = ' · '; counts.appendChild(dot); }
       var s = doc.createElement('span');
       if (p.over) s.className = 'over';
       s.textContent = p.text;
-      el.appendChild(s);
+      counts.appendChild(s);
     });
-    el.title = limitsHow(limits);
+    if (limits.length) {
+      counts.appendChild(doc.createElement('br'));
+      how.textContent = (limits.unit === 'words' ? '' : limits.spaces ? 'With spaces · ' : 'Without spaces · ') +
+        (limits.excludeBibliography ? 'Reference list excluded' : 'Reference list included');
+    }
   }
 
   /**
@@ -1024,6 +1041,9 @@ var LuntaCite = (function () {
     row().appendChild(bib.label);
     var sync = function () { spaces.label.hidden = unit.value === 'words'; };
     unit.onchange = sync; sync();
+    var error = el('div', 'rs-state err', { role: 'alert' });
+    error.hidden = true;
+    box.appendChild(error);
     var r5 = row();
     var ok = el('button', 'lsave primary btn'), clear = el('button', 'lclear btn'), no = el('button', 'lcancel btn');
     ok.textContent = 'Save'; clear.textContent = 'Remove Limits'; no.textContent = 'Cancel';
@@ -1031,11 +1051,20 @@ var LuntaCite = (function () {
     var value = function () {
       return cleanLimits({ references: refs.value, length: len.value, unit: unit.value, spaces: spaces.input.checked, excludeBibliography: bib.input.checked });
     };
-    ok.onclick = function () { save(value()); };
+    ok.onclick = function () {
+      var invalid = [refs, len].find(function (input) { return String(input.value).trim() && !limitNumber(input.value); });
+      if (invalid) {
+        error.textContent = 'Enter a whole number from 1 to 100,000,000 or leave the box empty.';
+        error.hidden = false;
+        invalid.focus();
+        return;
+      }
+      save(value());
+    };
     clear.onclick = function () { save(null); };
     no.onclick = function () { if (cancel) cancel(); };
     if (box.addEventListener) box.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') { e.preventDefault(); save(value()); }
+      if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') { e.preventDefault(); ok.onclick(); }
       else if (e.key === 'Escape') { e.preventDefault(); if (cancel) cancel(); }
     });
     box.focusFirst = function () { try { refs.focus(); } catch (e) {} };

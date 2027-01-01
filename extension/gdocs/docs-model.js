@@ -310,17 +310,35 @@ var LuntaDocs = (function () {
    * The text the limits count (common.js measure): {paragraphs: the text of every paragraph of every
    * tab's body (tables included; footnotes, headers and footers not), bibliography: the paragraphs
    * among them that are the bibliography (linked to it at their start or end, as read() finds it)}.
+   * After a successful update, count the replacements in the revision we just wrote. Citation
+   * boundaries are text-run boundaries, even when one link spans several runs.
    */
-  function textParagraphs(doc) {
+  function textParagraphs(doc, parsed, texts, newBibliography) {
     var paragraphs = [], bibliography = [];
+    var edits = {}, oldBib = {};
+    function key(tabId, start) { return (tabId || '') + ':' + start; }
+    if (texts) {
+      parsed.items.forEach(function (it, i) {
+        if (!it.segmentId && texts[i]) edits[key(it.tabId, it.start)] = { end: it.end, text: texts[i] };
+      });
+      parsed.bibPlaceholders.forEach(function (ph) {
+        if (!ph.segmentId) edits[key(ph.tabId, ph.start)] = { end: ph.end, text: '' };
+      });
+      if (newBibliography && parsed.bibliography) parsed.bibliography.paragraphs.forEach(function (p) {
+        oldBib[key(parsed.bibliography.tabId, p.start)] = true;
+      });
+    }
     tabsOf(doc).forEach(function (tab) {
       (function walk(list) {
         (list || []).forEach(function (el) {
           if (el.paragraph) {
-            var text = '', first = null, last = null, any = false;
+            if (oldBib[key(tab.tabId, el.startIndex)]) return;
+            var text = '', first = null, last = null, any = false, skipTo = 0;
             (el.paragraph.elements || []).forEach(function (pe) {
-              if (!pe.textRun) return;
-              var t = pe.textRun.content || '';
+              if (!pe.textRun || pe.startIndex < skipTo) return;
+              var edit = edits[key(tab.tabId, pe.startIndex)];
+              if (edit) skipTo = edit.end;
+              var t = edit ? edit.text : pe.textRun.content || '';
               if (t.charAt(t.length - 1) === '\n') t = t.slice(0, -1);
               if (!t) return;
               if (!any) { first = linkOf(pe.textRun); any = true; }
@@ -335,6 +353,8 @@ var LuntaDocs = (function () {
         });
       })((tab.documentTab.body || {}).content);
     });
+    // Order doesn't matter for the independent paragraph counts.
+    if (newBibliography) newBibliography.forEach(function (t) { paragraphs.push(t); bibliography.push(t); });
     return { paragraphs: paragraphs, bibliography: bibliography };
   }
 
@@ -466,7 +486,8 @@ var LuntaDocs = (function () {
    *                       new ones asked for by placeholders; null: the bibliography is left alone
    *   plan.forceBibliography: rewrite it even if its text is the same (the style changed)
    *   plan.store:         names of the new store ranges (null: the store is left as it is)
-   * Returns {requests, updated (citations rewritten), bibliography (whether it changed), placeholders}.
+   * Returns {requests, updated (citations rewritten), bibliography (whether it changed),
+   * bibliographyText (new paragraphs if changed), placeholders}.
    * Requests go from the end of each part of the document to its start, so each one's positions
    * hold when it is applied.
    */
@@ -504,9 +525,8 @@ var LuntaDocs = (function () {
     });
 
     var entries = plan.bibliography ? (plan.bibliography.length ? plan.bibliography : [[{ text: 'References will appear here.' }]]) : null;
-    var bib = parsed.bibliography;
+    var bib = parsed.bibliography, texts = entries && entriesText(entries);
     if (entries && bib) {
-      var texts = entriesText(entries);
       var same = bib.paragraphs.length === texts.length && bib.paragraphs.every(function (p, k) { return p.text === texts[k]; });
       if (!same || plan.forceBibliography) {
         bibChanged = true;
@@ -541,7 +561,7 @@ var LuntaDocs = (function () {
         made = true;
         // before its paragraph mark: "\n" + the entries (applied before the placeholder goes, so
         // these positions are the document's as read)
-        var all = '\n' + entriesText(entries).join('\n'), s = at + 1, e = at + all.length;
+        var all = '\n' + texts.join('\n'), s = at + 1, e = at + all.length;
         ops.push({ key: key(ph.tabId), start: at, reqs: [
           { insertText: { location: loc(ph.tabId, undefined, at), text: all } },
           { updateParagraphStyle: { range: range(ph.tabId, undefined, s, e + 1),
@@ -564,7 +584,8 @@ var LuntaDocs = (function () {
     }
     requests = requests.concat(optDeletes);
     ops.forEach(function (o) { requests = requests.concat(o.reqs); });
-    return { requests: requests, updated: updated, bibliography: bibChanged, placeholders: placeholders };
+    return { requests: requests, updated: updated, bibliography: bibChanged, placeholders: placeholders,
+      bibliographyText: bibChanged ? texts : null };
   }
 
   /**

@@ -113,7 +113,10 @@
       .orow { display: flex; gap: 5px; margin: 4px 0; }
       .orow input, .orow select { flex: 1; min-width: 0; }
       .orow select.olabel { flex: 0 0 auto; }
-      .limits { font-size: 12px; margin: 8px 0 2px; cursor: pointer; font-variant-numeric: tabular-nums; }
+      .limits { font-size: 12px; margin: 8px 0 2px; font-variant-numeric: tabular-nums; line-height: 1.5; }
+      .limits .how { opacity: .75; }
+      .limits button.link { white-space: nowrap; margin-left: 3px; }
+      .limits button.link:focus-visible { outline: 2px solid currentColor; }
       .limits .over { color: #b3261e; font-weight: 600; }
       .limits-form .olabel-t { flex: 0 0 auto; align-self: center; font-size: 12px; min-width: 6.5em; }
       .limits-form .ocheck { font-size: 12px; display: flex; align-items: center; gap: 4px; }
@@ -187,7 +190,10 @@
           <div class="buttons"><button class="btn primary insert" disabled>Insert Citation</button></div>
           <div class="buttons"><button class="btn bib" disabled>Insert Bibliography</button><button class="btn refresh" disabled>Update All</button></div>
           <div class="buttons"><button class="btn edit" disabled>Edit Citation…</button><button class="btn resolve" disabled title="Turn placeholders typed while writing, like (Langseth et al. 2025) or [Smith 2019 cortex], into citations: you confirm each one">Resolve Citations…</button></div>
-          <p class="limits" title="" hidden></p>
+          <p class="limits" hidden>
+            <span class="counts" aria-live="polite"></span><span class="how"></span>
+            <button class="link countNow">Count now</button>
+          </p>
           <p class="morerow"><button class="link moreBtn" aria-expanded="false">More ▾</button></p>
           <div class="more" hidden>
             <div class="buttons"><button class="btn convert" disabled title="Make citations inserted with Zotero Lunta citations: you review the papers first, nothing changes until you click Convert">Convert Citations from Zotero…</button></div>
@@ -197,7 +203,7 @@
           </div>
           <div class="limbox box" hidden>
             <div class="row"><strong>Reference and Length Limits</strong><button class="link limclose">Close</button></div>
-            <p class="note">For a grant or a journal: the most references (distinct papers cited) and the longest text (the document’s body, not footnotes). Kept in this document.</p>
+            <p class="note">Count distinct papers and the document’s body text. Leave either limit blank to skip it. Limits are saved in this document.</p>
             <div class="limform"></div>
           </div>
           <div class="plainbox box" hidden>
@@ -640,16 +646,20 @@
   $(".vclose").onclick = () => { $(".vbox").hidden = true; };
 
   // ---- reference and length limits (kept in the document's store; flow.js setLimits) ----
-  let limits = null;
+  let limits = null, countRequest = 0;
   function showUsage(r) {
     if (!r || !("limits" in r)) return;
+    ++countRequest;   // discard an older count still in flight when an edit finishes
     limits = r.limits || null;
     LuntaCite.showLimits(document, $(".limits"), limits, r.usage);
   }
   async function refreshLimits() {
     if (!limits || !ready) return;
+    const mine = ++countRequest;
     const r = await send({ op: "limits", docId: docId() });
-    if (!r.error) showUsage(r);
+    if (mine !== countRequest) return;
+    if (r.error) LuntaCite.showLimits(document, $(".limits"), limits, null);
+    else showUsage(r);
   }
   function closeLimits() { $(".limbox").hidden = true; $(".limform").innerHTML = ""; }
   function openLimits() {
@@ -668,7 +678,7 @@
   }
   $(".limitsBtn").onclick = openLimits;
   $(".limclose").onclick = closeLimits;
-  $(".limits").onclick = () => { refreshLimits(); };
+  $(".countNow").onclick = refreshLimits;
 
   function done(r) {
     showUsage(r);
@@ -774,6 +784,7 @@
             busy = true; setButtons();
             try {
               const w = check(await send({ op: "writePlaceholder", docId: docId(), placeholder, ids, leftover, ...(styleSaved ? {} : { style, styleTitle }) }));
+              showUsage(w);
               style = w.style || style; styleTitle = w.styleTitle || ""; styleSaved = true; fillStyles();
             } finally { busy = false; setButtons(); }
           },
@@ -879,6 +890,7 @@
     closePlain();
     status("Converting to plain text…");
     const r = check(await send({ op: "plainText", docId: docId(), ...(styleSaved ? {} : { style, styleTitle }) }));
+    showUsage({ limits: null });
     styleSaved = false;
     status(r.summary || "");
   });
