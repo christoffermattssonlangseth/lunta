@@ -45,6 +45,10 @@ final class LibraryModel: ObservableObject {
     /// The widget's library, published a moment after a run of annotation changes.
     private var widgetPublish: Task<Void, Never>?
     @Published var sort: SortKey = .added { didSet { reloadList() } }
+    /// The list shown the other way round from the core's order for `sort` (a second click on the
+    /// Mac table's column header, or View › Sort By › Ascending / Descending). The Mac's table
+    /// turns it round; the core's list stays as it is.
+    @Published var sortReversed = false
     @Published var status: String?
     @Published var progress: Double?
     @Published var errorMessage: String?

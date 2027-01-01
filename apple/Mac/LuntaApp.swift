@@ -364,6 +364,14 @@ struct LuntaCommands: Commands {
         CommandGroup(after: .appInfo) {
             CheckForUpdatesButton()
         }
+        // View › Sort By: the library list's order, as the column headers set it
+        CommandGroup(before: .toolbar) {
+            Menu("Sort By") {
+                if let model { SortByMenu(model: model) }
+            }
+            .disabled(model == nil)
+            Divider()
+        }
         CommandGroup(replacing: .help) {
             Button("Getting Started with Lunta") {
                 NSWorkspace.shared.open(URL(string: "https://getlunta.app/getting-started.html")!)

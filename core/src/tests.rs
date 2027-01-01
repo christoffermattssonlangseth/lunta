@@ -929,6 +929,62 @@ fn journal_styles_online() {
 }
 
 #[test]
+fn sorts_by_journal_cite_key_highlights_and_status() {
+    let root = tmp();
+    let lib = open(&root, "mac");
+    let add = |title: &str, journal: &str, doi: &str| {
+        let m = PaperMeta { title: title.into(), journal: journal.into(), doi: doi.into(), authors: vec!["A. Author".into()], date: "2020".into(), ..Default::default() };
+        lib.add_paper(m, None, None, None).unwrap().id
+    };
+    let a = add("Beta", "nature", "10.1/a");
+    let b = add("Alpha", "Nature", "10.1/b");
+    let c = add("Gamma", "", "10.1/c");
+    let d = add("Delta", "Cell", "10.1/d");
+    let ids = |k: SortKey| lib.papers(PaperFilter::default(), k).into_iter().map(|p| p.id).collect::<Vec<_>>();
+    // journals A to Z whatever their case, by title within one, the paper without a journal last
+    assert_eq!(ids(SortKey::Journal), vec![d.clone(), b.clone(), a.clone(), c.clone()]);
+    // citation keys A to Z
+    for (id, key) in [(&a, "zeta2020"), (&b, "alpha2020"), (&c, "Mu2020"), (&d, "beta2020")] {
+        lib.set_cite_key(id.clone(), key.into()).unwrap();
+    }
+    assert_eq!(ids(SortKey::CiteKey), vec![b.clone(), d.clone(), c.clone(), a.clone()]);
+    // most highlights first
+    let mark = |paper: &str, quote: &str| {
+        lib.save_annotation(Annotation {
+            id: String::new(),
+            paper_id: paper.into(),
+            kind: AnnotationKind::Highlight,
+            color: "yellow".into(),
+            location: "epub:ch01.xhtml".into(),
+            position: "{}".into(),
+            quote: quote.into(),
+            prefix: String::new(),
+            suffix: String::new(),
+            note: String::new(),
+            created: 0,
+            modified: 0,
+            spans: String::new(),
+        })
+        .unwrap();
+    };
+    mark(&c, "one");
+    mark(&c, "two");
+    mark(&c, "three");
+    mark(&a, "one");
+    mark(&a, "two");
+    mark(&d, "one");
+    assert_eq!(ids(SortKey::Highlights), vec![c.clone(), a.clone(), d.clone(), b.clone()]);
+    // Must Read, then unread, then read
+    lib.set_read(a.clone(), true).unwrap();
+    lib.set_read(c.clone(), true).unwrap();
+    lib.set_must_read(d.clone(), true).unwrap();
+    let by_status = ids(SortKey::Status);
+    assert_eq!(by_status[0], d);
+    assert_eq!(by_status[1], b);
+    assert_eq!(by_status[2..].iter().collect::<std::collections::BTreeSet<_>>(), [&a, &c].into_iter().collect());
+}
+
+#[test]
 fn must_read_list() {
     let root = tmp();
     let lib = open(&root, "mac");
