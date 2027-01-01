@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lunta Citations</title>
 <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
-<script src="../common.js?v=26"></script>
-<script src="../resolve.js?v=26"></script>
-<script src="fields.js?v=26"></script>
-<link rel="stylesheet" href="../panel.css?v=26">
+<script src="../common.js?v=27"></script>
+<script src="../resolve.js?v=27"></script>
+<script src="fields.js?v=27"></script>
+<link rel="stylesheet" href="../panel.css?v=27">
 </head>
 <body>
 <header>
@@ -44,10 +44,13 @@
   <div class="buttons"><button id="limitsBtn" title="A grant’s or a journal’s limits on references and length: Lunta shows the count against them under the buttons. Kept in this document.">Reference and Length Limits…</button></div>
   <div class="buttons"><button id="plain" title="For the version you submit: every Lunta citation and the bibliography become ordinary text, as they look now. Do it on a copy of the document.">Convert Citations to Plain Text…</button></div>
 </details>
-<p id="limits" class="limits" title="" hidden></p>
+<p id="limits" class="limits" hidden>
+  <span class="counts" aria-live="polite"></span><span class="how"></span>
+  <button id="countNow" class="link">Count now</button>
+</p>
 <div id="limitsBox" class="resolve" hidden>
   <div class="current-h">Reference and Length Limits <button id="limitsClose" class="cite-x" title="Close">✕</button></div>
-  <p class="hint">For a grant or a journal: the most references (distinct papers cited) and the longest text. Kept in this document.</p>
+  <p class="hint">Count distinct papers and the document’s body text. Leave either limit blank to skip it. Limits are saved in this document.</p>
   <div id="limitsForm"></div>
 </div>
 <div id="versionsBox" class="resolve" hidden>
@@ -73,6 +76,6 @@
   <div id="rslist"></div>
 </div>
 <p id="status" class="status"></p>
-<script src="app.js?v=26"></script>
+<script src="app.js?v=27"></script>
 </body>
 </html>

@@ -84,9 +84,12 @@ function makeLuntaGDocs(deps) {
   // ---- reference and length limits: in the store, so they travel with the document ----
 
   /** What the limits count in a document as read (common.js measure). */
-  function measure(doc, parsed) {
-    var t = D.textParagraphs(doc);
-    return C.measure(parsed.items.map(function (it) { return it.ids; }), t.paragraphs, t.bibliography);
+  function measure(doc, parsed, limits, texts, newBibliography) {
+    if (!limits) return null;
+    var lists = parsed.items.map(function (it) { return it.ids; });
+    if (!limits.length) return { references: C.citedIds(lists).length };
+    var t = D.textParagraphs(doc, parsed, texts, newBibliography);
+    return C.measure(lists, t.paragraphs, t.bibliography);
   }
 
   /**
@@ -114,7 +117,7 @@ function makeLuntaGDocs(deps) {
           throw fail('The document kept changing while saving the limits (someone typing?). Try again.', 'revision');
         }
       }
-      return { limits: limits, usage: measure(doc, parsed) };
+      return { limits: limits, usage: measure(doc, parsed, limits) };
     }
   }
 
@@ -122,8 +125,7 @@ function makeLuntaGDocs(deps) {
   async function limitsNow(docId, x) {
     x = x || await load(docId);
     var limits = C.cleanLimits(x.store && x.store.limits);
-    if (!limits) return { limits: null, usage: null };
-    return { limits: limits, usage: measure(x.doc, x.parsed) };
+    return { limits: limits, usage: measure(x.doc, x.parsed, limits) };
   }
 
   /** What the panel shows: the document's citations, style and bibliography. */
@@ -231,10 +233,10 @@ function makeLuntaGDocs(deps) {
         }
       }
       var name = journal ? (f.title || C.styleName(style, styleTitle)) : C.styleName(style);
-      // the limits measured on the document as written now
-      var lim = C.cleanLimits(store && store.limits) ? await limitsNow(docId) : { limits: null, usage: null };
+      // The write was revision-checked. Count its rendered text without fetching the document again.
+      var limits = C.cleanLimits(store && store.limits);
       return {
-        limits: lim.limits, usage: lim.usage,
+        limits: limits, usage: measure(x.doc, parsed, limits, f.texts, p.bibliographyText),
         count: parsed.items.length, references: f.references, updated: p.updated, bibliography: p.bibliography, saved: saved,
         style: style, styleTitle: styleTitle,
         sources: f.sources || [],

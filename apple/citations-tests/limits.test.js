@@ -36,6 +36,24 @@ test('limits cleaned: numbers as written ("4,000"), nothing set is no limits', (
   assert.equal(C.cleanLimits({ references: 5, unit: 'pages' }).unit, 'characters');
 });
 
+test('only whole limits are accepted, and one bad value leaves the other limit alone', () => {
+  for (const length of ['1.5', '4k', '2,5', '4,,000', '-5', '1e3', 1.234, Infinity, [], '100000001']) {
+    assert.equal(C.cleanLimits({ length }), null);
+    assert.equal(C.cleanLimits({ references: '30', length }).length, null);
+  }
+  assert.equal(C.cleanLimits({ length: ' 1\u202f234\u202f567 ' }).length, 1234567);
+  assert.equal(C.cleanLimits({ length: '4.000' }).length, 4000);
+});
+
+test('manual breaks separate words, including in the reference list, without adding characters', () => {
+  const m = C.measure([['a', 'b', 'a'], ['b'], [], ['a']], ['One\vtwo three', 'Lee\rWu'], ['Lee\rWu']);
+  assert.equal(m.references, 2);
+  assert.equal(C.limitsReport({ length: 12 }, m).text, '12/12 characters');
+  assert.equal(C.limitsReport({ length: 3, unit: 'words' }, m).over, false);
+  assert.equal(C.limitsReport({ length: 3, unit: 'words', excludeBibliography: false }, m).text, '5/3 words');
+  assert.equal(C.limitsReport({ length: 20, excludeBibliography: false }, m).text, '17/20 characters');
+});
+
 test('counting: characters with and without spaces, words; zero-width characters and paragraph marks don’t count', () => {
   assert.deepEqual(C.countText('Two words.'), { characters: 10, noSpaces: 9, words: 2 });
   assert.deepEqual(C.countText('a\u200B b\n'), { characters: 3, noSpaces: 2, words: 2 });
@@ -87,6 +105,10 @@ test('the form: Save gives the limits, Remove Limits null; Count spaces only for
   const doc = page(), saved = [];
   const form = C.limitsForm(doc, { references: 30, length: 4000 }, (l) => saved.push(l), () => saved.push('cancel'));
   assert.equal(find(form, 'lrefs').value, 30);
+  find(form, 'llen').value = '2.5';
+  find(form, 'lsave').onclick();
+  assert.equal(find(form, 'err').hidden, false);
+  assert.deepEqual(saved, [], 'malformed input does not save or remove limits');
   find(form, 'llen').value = '250';
   find(form, 'lunit').value = 'words';
   find(form, 'lunit').onchange();
@@ -101,12 +123,20 @@ test('the form: Save gives the limits, Remove Limits null; Count spaces only for
 
 test('showLimits: one span per part, the over ones with the class "over"; hidden without limits', () => {
   const doc = page(), el = doc.createElement('p');
+  const counts = doc.createElement('span'), how = doc.createElement('span');
+  el.querySelector = (s) => s === '.counts' ? counts : how;
   C.showLimits(doc, el, { references: 2, length: 10 }, C.measure([['a', 'b', 'c']], ['short'], []));
   assert.equal(el.hidden, false);
-  assert.deepEqual(el.children.map((c) => [c.textContent, c.className]), [['3/2 references', 'over'], [' · ', ''], ['5/10 characters', '']]);
+  assert.deepEqual(counts.children.filter((c) => c.tagName === 'SPAN').map((c) => [c.textContent, c.className]),
+    [['3/2 references', 'over'], [' · ', ''], ['5/10 characters', '']]);
+  assert.equal(how.textContent, 'With spaces · Reference list excluded');
+  C.showLimits(doc, el, { length: 5, unit: 'words', excludeBibliography: false }, C.measure([], ['short'], []));
+  assert.equal(how.textContent, 'Reference list included');
+  C.showLimits(doc, el, { references: 3 }, { references: 1 });
+  assert.equal(how.textContent, '');
   C.showLimits(doc, el, null, null);
   assert.equal(el.hidden, true);
-  assert.equal(el.children.length, 0);
+  assert.equal(counts.children.length, 0);
 });
 
 test('Google Docs: the text counted is every tab’s body, tables included, the bibliography’s paragraphs apart', () => {
@@ -149,6 +179,7 @@ test('Google Docs: limits saved in the store, kept by Update All, read by state;
   assert.equal(C.limitsReport(u.limits, u.usage).parts[0].text, '2/1 references');
   assert.deepEqual((await g.decodeStore(api.storeNames())).limits, r.limits);
   const st = await g.state('doc');
+  assert.deepEqual(u.usage, st.usage, 'the rendered citations and list match a fresh count');
   assert.deepEqual(st.limits, r.limits);
   assert.deepEqual((await g.op({ op: 'limits', docId: 'd'.repeat(25) })).limits, r.limits);
   assert.equal(st.usage.references, 2);
@@ -161,6 +192,31 @@ test('Google Docs: limits saved in the store, kept by Update All, read by state;
   assert.equal(off.limits, null);
   assert.equal((await g.decodeStore(api.storeNames())).limits, undefined);
   assert.equal((await g.state('doc')).limits, null);
+});
+
+test('Google Docs counts the inserted text and bibliography without another document read', async () => {
+  const api = new FakeDocsAPI({ tabs: [
+    { tabId: 't.1', paragraphs: [P('See ', link('(', CITE(['a'])), link('a)', CITE(['a']), { bold: true }), '.'),
+      P('References'), P('Appendix')] },
+    { tabId: 't.2', paragraphs: [P('See ', link('again', CITE(['a'])), { footnote: [P('Note ', link('x', CITE(['b'])))] })] }
+  ] });
+  const g = flow(api);
+  await g.setLimits('doc', { references: 2, length: 100, excludeBibliography: false });
+  const before = api.calls.get;
+  const r = await g.update('doc', { style: 'vancouver' });
+  assert.equal(api.calls.get - before, 1);
+  assert.equal(r.usage.references, 2, 'the footnote cites a second paper');
+  assert.deepEqual(r.usage.text, C.countParagraphs(['See [1].', 'References', 'Appendix', 'See [1]']));
+  for (const [at, ids] of [[api.indexOf('.'), ['a', 'b']], [null, null]]) {
+    const tok = D.newToken();
+    api.paste(at ?? api.indexOf('References') + 10, D.placeholderHTML(tok, ids));
+    const gets = api.calls.get;
+    const inserted = await g.finishInsert('doc', tok);
+    assert.equal(api.calls.get - gets, 2, 'locate the paste, then update');
+    assert.deepEqual(inserted.usage, (await g.limitsNow('doc')).usage);
+    assert.equal(inserted.usage.references, 2);
+    if (!ids) assert.ok(inserted.usage.bibliography.characters > 0);
+  }
 });
 
 test('Google Docs: limits in a document without citations yet; an empty one says to write first', async () => {

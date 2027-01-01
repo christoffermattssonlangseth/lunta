@@ -10,7 +10,7 @@
 // Microsoft store listing): either way the library comes from the Lunta app on this computer.
 var LUNTA = 'https://localhost:47481';
 var API = (location.origin === LUNTA ? '' : LUNTA) + '/api';
-var VERSION = '24';   // bump with the ?v= in index.html, so Word loads the new files
+var VERSION = '27';   // bump with the ?v= in index.html, so Word loads the new files
 var NS = 'https://lunta.app/ns/word-citations/1';
 var picked = [];          // [{id, title, ...}]
 var style = 'apa';
@@ -101,7 +101,7 @@ function setButtons() {
   if ($('plain')) $('plain').disabled = busy || !ready;
   if ($('plainGo')) $('plainGo').disabled = busy || !ready;
   if ($('claims')) $('claims').disabled = !ready || checking;
-  if ($('limitsBtn')) $('limitsBtn').disabled = !ready;
+  if ($('limitsBtn')) $('limitsBtn').disabled = busy || !ready;
 }
 
 /** One change to the document at a time (a second click while updating does nothing). */
@@ -207,13 +207,16 @@ function loadState() {
 
 function saveState() {
   state.saved = Date.now();
-  try {
-    Office.context.document.settings.set('luntaStyle', state.style);   // for older copies of the add-in
-    if (!xmlParts()) Office.context.document.settings.set('luntaState', JSON.stringify(state));
-    Office.context.document.settings.saveAsync(function () {});
-  } catch (e) {}
   var parts = xmlParts();
-  if (!parts) return Promise.resolve();
+  try {
+    var settings = Office.context.document.settings;
+    if (state.style) settings.set('luntaStyle', state.style);   // for older copies of the add-in
+    if (!parts) {
+      settings.set('luntaState', JSON.stringify(state));
+      return asyncCall(function (cb) { settings.saveAsync(cb); });
+    }
+    if (state.style) settings.saveAsync(function () {});
+  } catch (e) { if (!parts) return Promise.reject(e); }
   var xml = '<lunta xmlns="' + NS + '">' + escapeXML(JSON.stringify(state)) + '</lunta>';
   // the new part first, then the old ones removed: an interruption leaves two, never none
   return asyncCall(function (cb) { parts.getByNamespaceAsync(NS, cb); }).then(function (old) {
@@ -766,21 +769,20 @@ var updateAll = exclusive(function () { return update(); });
 // Set per document and kept with its papers (state.limits, in the custom XML part), so they travel
 // with the document. The line under the buttons: "32/30 references · 4,218/4,000 characters", red
 // where over (common.js limitsReport). Measured after every update, when the panel comes back and on
-// a click on the line; the text is the body's paragraphs (not footnotes or headers), the
+// Count now. The text is the body's paragraphs (not footnotes or headers), the
 // bibliography's apart, the references the distinct papers in the citations.
 
-var measuring = false;
+var countRequest = 0;
 
 /** {references, text, bibliography} of the document as it is now (common.js measure). */
-function measureDocument() {
+function measureDocument(limits) {
   return wordRun(function (ctx) {
     var all = ctx.document.contentControls;
     all.load('items/id,items/tag,items/text');
-    var paras = ctx.document.body.paragraphs;
-    paras.load('items/text');
+    var paras = limits.length && ctx.document.body.paragraphs;
+    if (paras) paras.load('items/text');
     return ctx.sync().then(function () {
       var bibs = all.items.filter(function (c) { return c.tag === LuntaCite.BIB_TAG; });
-      var bibParas = bibs.map(function (b) { var ps = b.paragraphs; ps.load('items/text'); return ps; });
       var inner = bibs.map(function (b) { var cs = b.contentControls; cs.load('items/id'); return cs; });
       return (bibs.length ? ctx.sync() : Promise.resolve()).then(function () {
         var nested = {};
@@ -790,9 +792,10 @@ function measureDocument() {
           var ids = LuntaCite.parseTag(c.tag);
           if (ids && ids.length && !nested[c.id] && c.text.replace(/[\s\u200B]/g, '')) lists.push(ids);
         });
-        var bibTexts = [];
-        bibParas.forEach(function (ps) { ps.items.forEach(function (p) { bibTexts.push(p.text); }); });
-        return LuntaCite.measure(lists, paras.items.map(function (p) { return p.text; }), bibTexts);
+        if (!paras) return { references: LuntaCite.citedIds(lists).length };
+        // Use the tagged text only. The first or last paragraph can also contain the writer's words.
+        return LuntaCite.measure(lists, paras.items.map(function (p) { return p.text; }),
+          bibs.map(function (b) { return b.text; }));
       });
     });
   }, true);
@@ -800,16 +803,14 @@ function measureDocument() {
 
 /** The limits line measured again (nothing to do without limits). */
 function refreshLimits() {
-  var el = $('limits');
+  var el = $('limits'), limits = LuntaCite.cleanLimits(state.limits), mine = ++countRequest;
   if (!el) return Promise.resolve();
-  if (!LuntaCite.cleanLimits(state.limits)) { LuntaCite.showLimits(document, el, null, null); return Promise.resolve(); }
-  if (measuring) return Promise.resolve();
-  measuring = true;
-  return measureDocument().then(function (m) {
-    measuring = false;
-    LuntaCite.showLimits(document, el, state.limits, m);
+  if (!limits) { LuntaCite.showLimits(document, el, null, null); return Promise.resolve(); }
+  // An earlier focus refresh may still be reading the text from before an insertion.
+  return measureDocument(limits).then(function (m) {
+    if (mine === countRequest) LuntaCite.showLimits(document, el, limits, m);
   }, function (e) {
-    measuring = false;
+    if (mine === countRequest) LuntaCite.showLimits(document, el, limits, null);
     if (window.console) console.error('measuring the document', e);
   });
 }
@@ -817,7 +818,9 @@ function refreshLimits() {
 function openLimits() {
   var box = $('limitsBox'), host = $('limitsForm');
   host.innerHTML = '';
-  var form = LuntaCite.limitsForm(document, state.limits, function (l) { saveLimits(l); }, closeLimits);
+  var form = LuntaCite.limitsForm(document, state.limits, function (l) {
+    exclusive(function () { return saveLimits(l); })();
+  }, closeLimits);
   host.appendChild(form);
   box.hidden = false;
   form.focusFirst();
@@ -825,11 +828,13 @@ function openLimits() {
 function closeLimits() { $('limitsBox').hidden = true; $('limitsForm').innerHTML = ''; }
 
 function saveLimits(l) {
+  var previous = state.limits;
   if (l) state.limits = l; else delete state.limits;
   closeLimits();
   return saveState().then(function () {
     status(l ? 'Limits saved in this document.' : 'Limits removed from this document.');
   }, function (e) {
+    if (previous) state.limits = previous; else delete state.limits;
     if (window.console) console.error('saving the limits', e);
     status('Lunta couldn’t save the limits in this document.', true);
   }).then(refreshLimits);
@@ -1254,6 +1259,7 @@ var convertToPlain = exclusive(function () {
 /** The document's copy of its papers and style removed (custom XML part, settings). */
 function removeState() {
   state = { papers: {} };
+  refreshLimits();
   try {
     ['luntaStyle', 'luntaState'].forEach(function (k) { Office.context.document.settings.remove(k); });
     Office.context.document.settings.saveAsync(function () {});
@@ -1354,7 +1360,7 @@ Office.onReady(function () {
   if ($('clstop')) $('clstop').onclick = function () { stopChecking = true; };
   if ($('limitsBtn')) $('limitsBtn').onclick = openLimits;
   if ($('limitsClose')) $('limitsClose').onclick = closeLimits;
-  if ($('limits')) $('limits').onclick = function () { refreshLimits(); };
+  if ($('countNow')) $('countNow').onclick = refreshLimits;
   // clicking a citation in the text shows its papers here
   watch();
   // Word for Mac may lose the handler on a save: registered again when the panel shows or gets the focus

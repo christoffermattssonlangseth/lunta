@@ -1187,9 +1187,11 @@ built by `LuntaCite.optionsForm` (kind of locator, number, prefix, suffix, autho
   part), Google Docs in the store's `limits` (named ranges; `flow.js` `setLimits`, ops `limits` and `setLimits`;
   `Code.gs` keeps them when it writes the store). The panel's line, "32/30 references · 4,218/4,000
   characters", red where over, is `common.js` `measure`/`limitsReport`/`showLimits`; the form is `limitsForm`.
-  References are the distinct papers cited; the text is the body's paragraphs (tables in, footnotes, headers
-  and footers out), the bibliography's paragraphs taken off when left out. Measured on load, after every update,
-  when the panel is shown again and on a click on the line (not while typing).
+  Both limits start off. References count distinct papers. Length covers the body, including tables, and
+  skips footnotes, headers and footers. By default characters include spaces and length excludes the
+  Lunta bibliography. The panel shows which rules apply. Counts refresh on load, after citation updates,
+  when the panel reopens and on **Count now**. The extension counts the text of its revision-checked
+  update without fetching the document again. A reference limit alone skips the body text count.
 - **Formatting.** Built-in styles in `common.js` `format(style, citations, entries, store, options)`: author–date
   "(see Smith, 2020, p. 12)", Chicago and MLA without "p." ("(Smith 2020, 12)", "(Smith 12)"), works with
   options not merged into "Smith, 2020a, 2020b"; numbered "[see 1, p. 12]", "[1–3; 4, p. 2]" (ranges only

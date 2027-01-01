@@ -78,7 +78,10 @@ button.link { all: unset; cursor: pointer; color: var(--teal); font-size: 12px; 
 .orow input, .orow select { flex: 1; min-width: 0; padding: 4px 6px; border: 1px solid #9995; border-radius: 6px; }
 .orow select.olabel { flex: 0 0 auto; }
 /* reference and length limits (common.js showLimits, limitsForm) */
-.limits { font-size: 12px; margin: 8px 0 2px; cursor: pointer; font-variant-numeric: tabular-nums; }
+.limits { font-size: 12px; margin: 8px 0 2px; font-variant-numeric: tabular-nums; line-height: 1.5; }
+.limits .how { opacity: .75; }
+.limits button.link { white-space: nowrap; margin-left: 3px; }
+.limits button.link:focus-visible { outline: 2px solid currentColor; }
 .limits .over { color: #c0392b; font-weight: 600; }
 .limits-form .olabel-t { flex: 0 0 auto; align-self: center; font-size: 12px; min-width: 6.5em; }
 .limits-form .ocheck { font-size: 12px; display: flex; align-items: center; gap: 4px; }

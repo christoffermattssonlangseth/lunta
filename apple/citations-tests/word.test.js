@@ -205,7 +205,7 @@ function makeOffice(store) {
         url: store.url || '',
         addHandlerAsync: (type, h, cb) => { store.handlerCalls.push('add'); store.handlers.push(h); if (cb) cb({ status: 'succeeded' }); },
         removeHandlerAsync: (type, o, cb) => { store.handlerCalls.push('remove'); store.handlers = store.handlers.filter((h) => h !== o.handler); if (cb) cb({ status: 'succeeded' }); },
-        settings: { get: (k) => (k in store.settings ? store.settings[k] : null), set: (k, v) => { store.settings[k] = v; }, remove: (k) => { delete store.settings[k]; }, saveAsync: (cb) => cb && cb() },
+        settings: { get: (k) => (k in store.settings ? store.settings[k] : null), set: (k, v) => { store.settings[k] = v; }, remove: (k) => { delete store.settings[k]; }, saveAsync: (cb) => cb && ok(cb) },
         customXmlParts: {
           getByNamespaceAsync: (ns, cb) => ok(cb, store.parts.filter((p) => p.xml.includes(ns))),
           // store.hangParts: Word doesn't call back (while it saves)
@@ -1166,16 +1166,24 @@ test('reference and length limits: kept in the document, the line red where over
   await settle();
   const line = p.els.limits;
   assert.equal(line.hidden, false);
-  const shown = () => line.children.map((c) => c.textContent).join('');
+  const counts = line.querySelector('.counts');
+  const shown = () => counts.children.map((c) => c.textContent).join('');
   // the body's text without the bibliography: "Cells differ (Smith, 2020a) and (Smith, 2020a, 2020b)." is 54 characters
   assert.equal(shown(), '2/1 references · 54/30 characters');
-  assert.deepEqual(line.children.filter((c) => c.className === 'over').map((c) => c.textContent), ['2/1 references', '54/30 characters']);
+  assert.deepEqual(counts.children.filter((c) => c.className === 'over').map((c) => c.textContent), ['2/1 references', '54/30 characters']);
   assert.match(line.title, /Characters with spaces, the reference list left out/);
+  assert.match(line.querySelector('.how').textContent, /Reference list excluded/);
+  p.doc.paras[0].push(' More.');
+  const requests = p.lunta.requests.length;
+  await p.els.countNow.onclick();
+  assert.equal(shown(), '2/1 references · 60/30 characters');
+  assert.equal(p.lunta.requests.length, requests);
+  p.doc.paras[0].pop();
   // new limits from the form: words, saved with the document's papers
   p.ctx.openLimits();
   await p.ctx.saveLimits(p.ctx.LuntaCite.cleanLimits({ references: '30', length: '4,000', unit: 'words', excludeBibliography: false }));
   assert.equal(shown(), '2/30 references · 11/4,000 words');
-  assert.equal(line.children.some((c) => c.className === 'over'), false);
+  assert.equal(counts.children.some((c) => c.className === 'over'), false);
   const saved = JSON.parse(p.store.parts[p.store.parts.length - 1].xml.replace(/^<[^>]+>|<\/[^>]+>$/g, ''));
   assert.deepEqual(saved.limits, { references: 30, length: 4000, unit: 'words', spaces: true, excludeBibliography: false });
   // Update All keeps them and measures again
@@ -1187,6 +1195,51 @@ test('reference and length limits: kept in the document, the line red where over
   // removed: the line goes
   await p.ctx.saveLimits(null);
   assert.equal(line.hidden, true);
+});
+
+test('Word counts distinct papers without scanning body text for a references-only limit', async () => {
+  const p = await panel({ ccs: [['margins:a', '(A)'], ['margins:a,b', '(A, B)'], ['margins:c', ' ']] });
+  Object.defineProperty(p.doc, 'paras', { get() { throw new Error('Unnecessary body read'); } });
+  await p.ctx.saveLimits(p.ctx.LuntaCite.cleanLimits({ references: 2 }));
+  const line = p.els.limits;
+  assert.equal(line.querySelector('.counts').children[0].textContent, '2/2 references');
+  assert.equal(line.querySelector('.how').textContent, '');
+});
+
+test('Word updates the count when papers are added to a citation and clears it on conversion', async () => {
+  const p = await panel({ settings: { luntaStyle: 'vancouver' }, paras: [
+    ['See ', ['margins:a', '[1]'], '.'], ['List ', ['margins-bib', 'Lee.']]
+  ] });
+  await p.ctx.saveLimits(p.ctx.LuntaCite.cleanLimits({ references: 1, length: 15 }));
+  const counts = p.els.limits.querySelector('.counts');
+  const shown = () => counts.children.map((c) => c.textContent).join('');
+  assert.equal(shown(), '1/1 references · 13/15 characters', 'keeps text beside the bibliography');
+  p.doc.cursorIn = p.doc.ccs[0];
+  p.ctx.picked = [LIB.a, LIB.b];
+  await p.ctx.insertCitation();
+  await settle();
+  assert.equal(shown(), '2/1 references · 15/15 characters');
+  assert.deepEqual(counts.children.filter((c) => c.className === 'over').map((c) => c.textContent), ['2/1 references']);
+  await p.ctx.convertToPlain();
+  assert.equal(p.els.limits.hidden, true);
+});
+
+test('Word saves a length limit before the first citation even without custom XML', async () => {
+  const setup = (ctx) => { ctx.Office.context.requirements.isSetSupported = () => false; };
+  const p = await panel({ setup, paras: [['A grant.']] });
+  assert.equal(p.els.limits.hidden, true);
+  await p.ctx.saveLimits(p.ctx.LuntaCite.cleanLimits({ length: 10 }));
+  const saved = JSON.parse(p.store.settings.luntaState);
+  assert.equal(saved.limits.length, 10);
+  assert.equal(saved.style, undefined);
+  const reopened = await panel({ setup, settings: p.store.settings, paras: [['A grant.']] });
+  const counts = reopened.els.limits.querySelector('.counts');
+  assert.equal(counts.children[0].textContent, '8/10 characters');
+  reopened.ctx.Office.context.document.settings.saveAsync = (cb) => cb({ status: 'failed', error: 'full' });
+  await reopened.ctx.saveLimits(null);
+  assert.match(reopened.status(), /couldn’t save/);
+  assert.equal(reopened.els.limits.hidden, false);
+  assert.equal(counts.children[0].textContent, '8/10 characters');
 });
 
 test('a cited preprint the library switched to its published version: cited as before until the writer chooses; the store’s other fields kept', async () => {
