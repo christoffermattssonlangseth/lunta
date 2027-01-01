@@ -23,6 +23,7 @@ export interface Paper {
   has_audio?: boolean;
 }
 export interface Row { paper: Paper; snippet: string; }
+export interface SearchProgress { done: number; total: number; }
 /** A paper in Recently Deleted: when it was deleted, and when it is deleted for good (Unix ms). */
 export interface TrashedPaper { paper: Paper; trashed_at: number; purge_at: number; }
 export interface Folder { id: string; name: string; parent: string | null; paper_count: number; }
@@ -53,6 +54,7 @@ export const api = {
   sidebar: () => invoke<Sidebar>('sidebar'),
   /** Damaged records in the library's change logs (the file in ops/, its line from 1), as of the last refresh. */
   logProblems: () => invoke<{ log: string; line: number }[]>('log_problems'),
+  searchProgress: () => invoke<SearchProgress | null>('search_progress'),
   list: (source: Source, query: string, sort: string) => invoke<Row[]>('list', { source, query, sort }),
   paper: (id: string) => invoke<Paper | null>('paper', { id }),
   setRead: (id: string, read: boolean) => invoke<void>('set_read', { id, read }),

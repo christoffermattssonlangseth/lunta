@@ -26,6 +26,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -86,6 +87,8 @@ class AppModel(val app: Application) {
     var positions: Positions? = null
         private set
     var opened by mutableStateOf(false)
+        private set
+    var searchProgress by mutableStateOf<SearchProgress?>(null)
         private set
 
     var papers by mutableStateOf<List<Paper>>(emptyList())
@@ -218,7 +221,19 @@ class AppModel(val app: Application) {
         library = lib; librarySync = s; driveAuth = auth
         addsResumed = false
         positions = Positions(root, device, "${Build.MODEL} (Android)")
-        scope.launch { if (library === lib) backup.libraryOpened(lib) }
+        val initialProgress = lib.searchProgress()
+        scope.launch {
+            if (library !== lib) return@launch
+            backup.libraryOpened(lib)
+            searchProgress = initialProgress
+            while (searchProgress != null) {
+                delay(1_000)
+                if (library !== lib) return@launch
+                val next = withContext(Dispatchers.IO) { lib.searchProgress() }
+                if (library !== lib) return@launch
+                searchProgress = next
+            }
+        }
     }
 
     /** The Google Drive library's sync: papers' files downloaded when opened (lazy), unless "Keep
@@ -313,6 +328,7 @@ class AppModel(val app: Application) {
             SyncWorker.cancel(app)
             ForYouWorker.cancel(app)
             library = null; librarySync = null; driveAuth = null; positions = null
+            searchProgress = null
             backup.libraryOpened(null)
             opened = false
             papers = emptyList(); collections = emptyList(); tags = emptyList()

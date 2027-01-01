@@ -247,6 +247,7 @@ async fn choose_library(app: AppHandle, state: State<'_, AppState>, path: String
         std::fs::create_dir_all(&root).map_err(err)?;
     }
     state.open_library(&root)?;
+    let _ = app.emit("library-opened", ());
     *state.open_error.lock().unwrap() = None;
     {
         let mut s = state.settings.lock().unwrap();
@@ -299,6 +300,17 @@ async fn sidebar(state: State<'_, AppState>) -> R<Sidebar> {
         tags: lib.tags(),
         smart,
     })
+}
+
+#[derive(Serialize)]
+struct SearchProgress {
+    done: u32,
+    total: u32,
+}
+
+#[tauri::command]
+async fn search_progress(state: State<'_, AppState>) -> R<Option<SearchProgress>> {
+    Ok(state.lib()?.search_progress().map(|p| SearchProgress { done: p.done, total: p.total }))
 }
 
 /// The paper list for a sidebar place, optionally narrowed by a full-text search.
@@ -1365,6 +1377,7 @@ pub fn run() {
             refresh,
             sidebar,
             log_problems,
+            search_progress,
             list,
             paper,
             smart_folders,

@@ -4,7 +4,7 @@ import { open as openDialog, save as saveDialog, ask } from '@tauri-apps/plugin-
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { api, smartApi, type Paper, type Row, type Sidebar, type Source, type CiteStyle, type Folder, type TrashedPaper } from './api';
+import { api, smartApi, type Paper, type Row, type SearchProgress, type Sidebar, type Source, type CiteStyle, type Folder, type TrashedPaper } from './api';
 import { editDetails, editSmart, blankSmart } from './editors';
 import { setupDrag, type Payload } from './drag';
 import { fill, h, $, status, prompt, menu, menuBelow, copy, authorsShort, type MenuItem } from './ui';
@@ -60,19 +60,21 @@ async function start() {
 
 async function showLibrary() {
   startSnapshots();
+  await listen('library-opened', watchSearchProgress);
+  watchSearchProgress();
   $('#library').hidden = false;
   $<HTMLSelectElement>('#sort').value = sort;
   await resumeAdds();
   await reload();
   // New for You: the day's papers at the morning time; a paper opened from it shows in All Papers
   setForYouHooks({ badge: renderSidebar, libraryChanged: () => { reload(); }, openPaper: async (id) => {
-    source = { kind: 'all' }; query = ''; $<HTMLInputElement>('#search').value = '';
+    source = { kind: 'all' }; clearSearch();
     await reload(); select(id);
   } });
   startForYou();
   // Citations & Similar Papers, Find Missing Papers… (connected.ts)
   setConnectedHooks({ libraryChanged: () => { reload(); }, openPaper: async (id) => {
-    source = { kind: 'all' }; query = ''; $<HTMLInputElement>('#search').value = '';
+    source = { kind: 'all' }; clearSearch();
     await reload(); select(id);
   }, follow: (doi) => { watchItems({ meta: { doi, title: '', authors: [] } })[0]?.action(); } });
   // a library in Google Drive: synced through the API in the background; reload when it brought changes
@@ -228,9 +230,57 @@ function bibLabel(name: string, source: string): string {
   return `${name} ${bibProblems[source] || bibProblems[csl] ? '⚠' : bibFiles[source] ? '·bib' : '·json'}`;
 }
 
+const searchInput = $<HTMLInputElement>('#search');
+let searchTimer: number | undefined;
+let searchProgress: SearchProgress | null = null;
+let progressTimer: number | undefined;
+let librarySerial = 0;
+
+function clearSearch() {
+  clearTimeout(searchTimer);
+  searchTimer = undefined;
+  query = searchInput.value = '';
+  renderSearchProgress();
+}
+
+function searchingLibrary() {
+  // Recently Deleted filters locally and New for You has its own feed.
+  return source.kind !== 'trash' && source.kind !== 'foryou' && !!searchInput.value.trim();
+}
+
+function renderSearchProgress() {
+  const p = searchProgress;
+  const line = $('#search-progress');
+  const text = p && searchingLibrary()
+    ? `Preparing search… ${p.done.toLocaleString('en-US')} of ${p.total.toLocaleString('en-US')} papers` : '';
+  if (line.textContent !== text) line.textContent = text;
+}
+
+/** Once per open, including a folder switch or a move to or from Google Drive. */
+function watchSearchProgress() {
+  const serial = ++librarySerial;
+  clearTimeout(progressTimer);
+  searchProgress = null;
+  renderSearchProgress();
+  async function check() {
+    const progress = await api.searchProgress().catch(() => undefined);
+    if (serial !== librarySerial) return;
+    const finished = searchProgress !== null && progress === null;
+    searchProgress = progress ?? null;
+    renderSearchProgress();
+    if (progress) progressTimer = window.setTimeout(check, 1000);
+    else if (finished && searchingLibrary() && searchTimer === undefined && !$('#library').hidden) {
+      // An edit still being debounced or a return from the reader will reload the list itself.
+      await reloadList();
+    }
+  }
+  void check();
+}
+
 let listSerial = 0;
 async function reloadList() {
   const serial = ++listSerial;
+  renderSearchProgress();
   if (source.kind === 'foryou') { rows = []; picked.clear(); selected = null; showForYou(); return; }
   hideForYou();
   let r: Row[];
@@ -698,8 +748,7 @@ listen<{ id: string; stage: string | null; done: boolean; error: string | null; 
 
 async function showAdded(id: string) {
   source = { kind: 'all' };
-  query = '';
-  $<HTMLInputElement>('#search').value = '';
+  clearSearch();
   selected = id;
   await reload();
   select(id);
@@ -983,10 +1032,14 @@ setAskOpener(async (id) => {
   read(p, p.has_epub ? 'reading' : 'pdf');
 });
 $<HTMLSelectElement>('#sort').onchange = (e) => { sort = (e.target as HTMLSelectElement).value; localStorage.setItem('sort', sort); reloadList(); };
-let searchTimer: number | undefined;
-$<HTMLInputElement>('#search').oninput = (e) => {
+searchInput.oninput = () => {
+  renderSearchProgress();
   clearTimeout(searchTimer);
-  searchTimer = window.setTimeout(() => { query = (e.target as HTMLInputElement).value; reloadList(); }, 150);
+  searchTimer = window.setTimeout(() => {
+    searchTimer = undefined;
+    query = searchInput.value;
+    reloadList();
+  }, 150);
 };
 $('#settings').onclick = async () => {
   const info = await api.info();

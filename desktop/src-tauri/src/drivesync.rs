@@ -709,6 +709,7 @@ fn switch_to(app: &AppHandle, root: &Path, drive: bool) -> R<()> {
     let st = app.state::<AppState>();
     std::fs::create_dir_all(root).map_err(err)?;
     st.open_library(root)?;
+    let _ = app.emit("library-opened", ());
     *st.open_error.lock().unwrap() = None;
     {
         let mut s = st.settings.lock().unwrap();

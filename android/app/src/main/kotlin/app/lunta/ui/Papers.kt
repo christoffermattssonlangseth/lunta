@@ -42,6 +42,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import uniffi.lunta_core.Paper
 import uniffi.lunta_core.SortKey
+import java.text.NumberFormat
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -56,7 +58,9 @@ fun PapersScreen(model: AppModel, place: Place) {
     var shareMenu by remember { mutableStateOf(false) }
     val ctx = androidx.compose.ui.platform.LocalContext.current
 
-    LaunchedEffect(place, query, model.papers, model.collections, model.smartFolders) {
+    val progress = if (query.isNotBlank()) model.searchProgress else null
+    // Rerun the search when the index catches up, without searching on every count change.
+    LaunchedEffect(place, query, model.papers, model.collections, model.smartFolders, progress != null) {
         if (query.isNotBlank()) delay(250)
         rows = model.rows(place, query)
     }
@@ -122,6 +126,14 @@ fun PapersScreen(model: AppModel, place: Place) {
         }
         Column(Modifier.padding(pad).fillMaxSize()) {
             SearchField(query, { query = it })
+            if (progress != null) {
+                val numbers = remember { NumberFormat.getIntegerInstance(Locale.US) }
+                Text(
+                    "Preparing search… ${numbers.format(progress.done.toLong())} of ${numbers.format(progress.total.toLong())} papers",
+                    Modifier.padding(start = 24.dp, end = 16.dp, bottom = 4.dp),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             PullToRefreshBox(isRefreshing = model.syncing, onRefresh = { model.refreshNow() }, modifier = Modifier.weight(1f).fillMaxWidth()) {
                 if (rows.isEmpty()) {
                     Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {

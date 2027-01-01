@@ -24,7 +24,10 @@
           <option value="title">Title</option>
           <option value="author">First Author</option>
         </select>
-        <input id="search" type="search" placeholder="Search titles, authors, full text, notes" spellcheck="false" />
+        <div class="library-search">
+          <input id="search" type="search" placeholder="Search titles, authors, full text, notes" spellcheck="false" />
+          <div id="search-progress" role="status"></div>
+        </div>
         <button id="settings" title="Library storage, this device and updates">Settings ▾</button>
       </header>
       <div class="panes">
