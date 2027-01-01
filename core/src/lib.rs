@@ -142,7 +142,66 @@ struct Inner {
     /// paper id -> index signature whose full text could not be read in this round of
     /// `index_fulltext` (not downloaded yet, unreadable): skipped until the round ends, then tried again
     ft_failed: std::collections::HashMap<String, String>,
+    /// The search index is being brought up to date in the background (`Library::open`, a library
+    /// that is new here or was replaced): searches meanwhile find only the papers done so far.
+    index_behind: bool,
 }
+
+/// Makes the search rows `open_index` left, a chunk per lock of the library, until every
+/// paper's row is current and the rows of papers that are gone are removed. Stops if the
+/// library is closed.
+fn catch_up_index(lib: std::sync::Weak<Library>) {
+    let stop = |g: &mut Inner, e: CoreError| {
+        eprintln!("Lunta: search index: {e}");
+        g.index_behind = false;
+    };
+    loop {
+        // every paper not current yet; looked at again after each pass, for changes meanwhile
+        let todo = {
+            let Some(lib) = lib.upgrade() else { return };
+            let mut g = lib.inner.lock().unwrap();
+            match g.papers_to_index() {
+                Ok(t) if t.is_empty() => {
+                    let keep: BTreeSet<String> = g.state.papers.keys().cloned().collect();
+                    if let Err(e) = g.index.remove_missing(&keep) {
+                        eprintln!("Lunta: search index: {e}");
+                    }
+                    g.index_behind = false;
+                    return;
+                }
+                Ok(t) => t,
+                Err(e) => return stop(&mut g, e),
+            }
+        };
+        for chunk in todo.chunks(OPEN_INDEX_CHUNK) {
+            let Some(lib) = lib.upgrade() else { return };
+            let mut g = lib.inner.lock().unwrap();
+            let done = g.index.begin_batch().and_then(|_| {
+                for id in chunk {
+                    // gone meanwhile: `remove_missing` at the end
+                    if g.state.papers.contains_key(id) {
+                        g.quick_index_paper(id)?;
+                    }
+                }
+                Ok(())
+            });
+            let ended = g.index.end_batch(done.is_ok());
+            if let Err(e) = done.and(ended) {
+                return stop(&mut g, e);
+            }
+            drop(g);
+            drop(lib);
+            std::thread::yield_now();
+        }
+    }
+}
+
+
+/// At most this many papers' search rows are made before `Library::open` returns; more, and
+/// the rest are made in the background.
+const OPEN_INDEX_NOW: usize = 300;
+/// Papers indexed per lock of the library in the background, so the apps aren't kept waiting.
+const OPEN_INDEX_CHUNK: usize = 200;
 
 /// Receives short progress lines ("Looking up 10.1038/…", "Making the reading view…") from long
 /// operations; implemented by the app.
@@ -199,6 +258,14 @@ impl Library {
     pub fn reindex_quick(&self) -> Result<u32> {
         let mut g = self.inner.lock().unwrap();
         g.store.synced = false;
+        if g.index_behind && g.store.unindexed.is_none() {
+            // replayed while the index is caught up in the background: that finishes it (it
+            // looks again at every paper before it stops); the file flags now
+            let ids: Vec<String> = g.state.papers.keys().cloned().collect();
+            g.files = ids.iter().map(|id| (id.clone(), (g.store.has_file(id, FileKind::Pdf), g.store.has_file(id, FileKind::Epub), g.store.has_file(id, FileKind::AudioIndex)))).collect();
+            g.store.unindexed = Some(BTreeSet::new());
+            return Ok(0);
+        }
         // only the papers ops changed since the index was last brought up to date (or that were
         // removed); all of them after a replay. Failing midway, the next call does them all.
         let changed = g.store.unindexed.take();
@@ -210,6 +277,33 @@ impl Library {
             g.store.unindexed = Some(BTreeSet::new());
         }
         done
+    }
+
+    /// Whether the search index is still being brought up to date after opening (a library new
+    /// on this device, or replaced): searches find only the papers done so far. The apps can say
+    /// "Preparing search…" meanwhile.
+    pub fn search_catching_up(&self) -> bool {
+        self.inner.lock().unwrap().index_behind
+    }
+
+    /// `reindex_quick` at opening: the file flags of every paper, and the search rows if only a
+    /// few are missing or out of date. True if more are: `catch_up_index` makes them in the
+    /// background, so the library opens at once (issue #7: thousands of papers took minutes).
+    fn open_index(&self) -> Result<bool> {
+        let mut g = self.inner.lock().unwrap();
+        let todo = g.papers_to_index()?;
+        if todo.len() <= OPEN_INDEX_NOW {
+            drop(g);
+            self.reindex_quick()?;
+            return Ok(false);
+        }
+        g.store.synced = false;
+        let ids: Vec<String> = g.state.papers.keys().cloned().collect();
+        g.files = ids.iter().map(|id| (id.clone(), (g.store.has_file(id, FileKind::Pdf), g.store.has_file(id, FileKind::Epub), g.store.has_file(id, FileKind::AudioIndex)))).collect();
+        // changes from here on are noted as usual (`reindex_quick` does them); the rest is ours
+        g.store.unindexed = Some(BTreeSet::new());
+        g.index_behind = true;
+        Ok(true)
     }
 
     /// Adds full texts to the search index, at most `max` papers per call (reading a file may wait
@@ -1846,15 +1940,35 @@ impl Inner {
         Ok(n)
     }
 
-    /// `Library::reindex_quick` for every paper.
+    /// The papers whose search row is missing or not current for their details and notes.
+    fn papers_to_index(&self) -> Result<Vec<String>> {
+        let mut v = vec![];
+        for (id, p) in &self.state.papers {
+            let base = index::signature(&p.meta, &notes_text(&self.state, id), 0);
+            let have = self.index.signature_of(id)?;
+            let prefix = base.split('-').next().unwrap_or("");
+            if !(have.as_deref() == Some(format!("quick-{base}").as_str()) || have.as_deref().is_some_and(|h| h.starts_with(prefix))) {
+                v.push(id.clone());
+            }
+        }
+        Ok(v)
+    }
+
+    /// `Library::reindex_quick` for every paper, committed once.
     fn quick_index_all(&mut self) -> Result<u32> {
         let ids: Vec<String> = self.state.papers.keys().cloned().collect();
         let mut n = 0;
-        for id in &ids {
-            if self.quick_index_paper(id)? {
-                n += 1;
+        self.index.begin_batch()?;
+        let done = (|| {
+            for id in &ids {
+                if self.quick_index_paper(id)? {
+                    n += 1;
+                }
             }
-        }
+            Ok::<(), CoreError>(())
+        })();
+        self.index.end_batch(done.is_ok())?;
+        done?;
         let files = ids
             .iter()
             .map(|id| (id.clone(), (self.store.has_file(id, FileKind::Pdf), self.store.has_file(id, FileKind::Epub), self.store.has_file(id, FileKind::AudioIndex))))
@@ -2237,9 +2351,14 @@ impl Library {
         let index = index::Index::open(&PathBuf::from(&cache_dir).join("index.sqlite"))?;
         // what names and DOIs are on OpenAlex, kept on this device (New for You asks once)
         foryou::gather::use_cache_dir(&PathBuf::from(&cache_dir));
-        let lib = Library { inner: Mutex::new(Inner { store, state, index, cache: PathBuf::from(&cache_dir), files: Default::default(), ft_failed: Default::default() }), finishing: Default::default(), map_abstracts: Default::default() };
-        lib.reindex_quick()?;
-        Ok(Arc::new(lib))
+        let lib = Library { inner: Mutex::new(Inner { store, state, index, cache: PathBuf::from(&cache_dir), files: Default::default(), ft_failed: Default::default(), index_behind: false }), finishing: Default::default(), map_abstracts: Default::default() };
+        let behind = lib.open_index()?;
+        let lib = Arc::new(lib);
+        if behind {
+            let weak = Arc::downgrade(&lib);
+            std::thread::spawn(move || catch_up_index(weak));
+        }
+        Ok(lib)
     }
 }
 
@@ -2445,3 +2564,5 @@ mod protected_tests;
 mod speed_tests;
 #[cfg(test)]
 mod catch_up_tests;
+#[cfg(test)]
+mod index_tests;

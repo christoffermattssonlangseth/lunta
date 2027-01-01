@@ -47,7 +47,105 @@ impl Index {
                  PRAGMA user_version = 1;",
             )?;
         }
+        if version < 2 {
+            Self::keep_rowids(&db)?;
+        }
         Ok(Index { db })
+    }
+
+    /// Version 2: `indexed` keeps each paper's `docs` rowid and `figures_indexed` the rowids of
+    /// its figures, so a paper's rows are replaced or removed by rowid. `paper_id` is UNINDEXED in
+    /// the FTS tables: deleting `WHERE paper_id = ?` read the whole table, for every paper, and
+    /// opening a large library that was new or replaced took minutes on an iPhone (issue #7).
+    /// The rowids are read from one pass over each table; rows no paper claims (or a second row
+    /// of a paper) are deleted, and a paper without its row is indexed again.
+    fn keep_rowids(db: &Connection) -> Result<()> {
+        use std::collections::HashMap;
+        let tx = db.unchecked_transaction()?;
+        // (already there if the version was set back: the ids are then read again)
+        let has = |table: &str, col: &str| -> Result<bool> {
+            let mut st = tx.prepare(&format!("SELECT count(*) FROM pragma_table_info('{table}') WHERE name = ?1"))?;
+            Ok(st.query_row([col], |r| r.get::<_, i64>(0))? > 0)
+        };
+        if !has("indexed", "docid")? {
+            tx.execute_batch("ALTER TABLE indexed ADD COLUMN docid INTEGER;")?;
+        }
+        if !has("figures_indexed", "rowids")? {
+            tx.execute_batch("ALTER TABLE figures_indexed ADD COLUMN rowids TEXT;")?;
+        }
+        // docs: one row per paper
+        let mut rows: HashMap<String, Vec<i64>> = HashMap::new();
+        {
+            let mut st = tx.prepare("SELECT rowid, paper_id FROM docs")?;
+            for r in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?.flatten() {
+                rows.entry(r.1).or_default().push(r.0);
+            }
+        }
+        let indexed: Vec<String> = {
+            let mut st = tx.prepare("SELECT paper_id FROM indexed")?;
+            let v = st.query_map([], |r| r.get::<_, String>(0))?.flatten().collect();
+            v
+        };
+        for id in indexed {
+            match rows.remove(&id) {
+                Some(mut ids) => {
+                    ids.sort_unstable();
+                    let keep = ids.pop().expect("one at least");
+                    for extra in ids {
+                        tx.execute("DELETE FROM docs WHERE rowid = ?1", [extra])?;
+                    }
+                    tx.execute("UPDATE indexed SET docid = ?1 WHERE paper_id = ?2", params![keep, id])?;
+                }
+                None => {
+                    tx.execute("DELETE FROM indexed WHERE paper_id = ?1", [&id])?;
+                }
+            }
+        }
+        for extra in rows.into_values().flatten() {
+            tx.execute("DELETE FROM docs WHERE rowid = ?1", [extra])?;
+        }
+        // figures: any number of rows per paper
+        let mut figs: HashMap<String, Vec<i64>> = HashMap::new();
+        {
+            let mut st = tx.prepare("SELECT rowid, paper_id FROM figures")?;
+            for r in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?.flatten() {
+                figs.entry(r.1).or_default().push(r.0);
+            }
+        }
+        let listed: Vec<String> = {
+            let mut st = tx.prepare("SELECT paper_id FROM figures_indexed")?;
+            let v = st.query_map([], |r| r.get::<_, String>(0))?.flatten().collect();
+            v
+        };
+        for id in listed {
+            let ids = figs.remove(&id).unwrap_or_default();
+            tx.execute("UPDATE figures_indexed SET rowids = ?1 WHERE paper_id = ?2", params![join_rowids(&ids), id])?;
+        }
+        for extra in figs.into_values().flatten() {
+            tx.execute("DELETE FROM figures WHERE rowid = ?1", [extra])?;
+        }
+        tx.execute_batch("PRAGMA user_version = 2;")?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Writes that follow go into one transaction, until `end_batch` (indexing a whole library
+    /// committed once instead of once per paper: each commit waits for the disk).
+    pub fn begin_batch(&mut self) -> Result<()> {
+        self.db.execute_batch("BEGIN")?;
+        Ok(())
+    }
+
+    /// Ends `begin_batch`: commits if `ok`, otherwise rolls back (the rows are then as before,
+    /// and `indexed` with them).
+    pub fn end_batch(&mut self, ok: bool) -> Result<()> {
+        self.db.execute_batch(if ok { "COMMIT" } else { "ROLLBACK" })?;
+        Ok(())
+    }
+
+    /// The paper's `docs` row, if it has one.
+    fn docid(&self, id: &str) -> Result<Option<i64>> {
+        Ok(self.db.query_row("SELECT docid FROM indexed WHERE paper_id = ?1", [id], |r| r.get::<_, Option<i64>>(0)).optional()?.flatten())
     }
 
     pub fn signature_of(&self, id: &str) -> Result<Option<String>> {
@@ -55,20 +153,27 @@ impl Index {
     }
 
     pub fn upsert(&mut self, id: &str, meta: &PaperMeta, notes: &str, fulltext: &str, sig: &str) -> Result<()> {
-        let tx = self.db.transaction()?;
-        tx.execute("DELETE FROM docs WHERE paper_id = ?1", [id])?;
+        let old = self.docid(id)?;
+        // a savepoint: inside `begin_batch` as well as on its own
+        let tx = self.db.savepoint()?;
+        if let Some(old) = old {
+            tx.execute("DELETE FROM docs WHERE rowid = ?1", [old])?;
+        }
         tx.execute(
             "INSERT INTO docs(paper_id, title, authors, abstract, journal, notes, fulltext) VALUES (?1,?2,?3,?4,?5,?6,?7)",
             params![id, meta.title, meta.authors.join("; "), meta.abstract_text, meta.journal, notes, fulltext],
         )?;
-        tx.execute("INSERT OR REPLACE INTO indexed(paper_id, sig) VALUES (?1, ?2)", params![id, sig])?;
+        let docid = tx.last_insert_rowid();
+        tx.execute("INSERT OR REPLACE INTO indexed(paper_id, sig, docid) VALUES (?1, ?2, ?3)", params![id, sig, docid])?;
         tx.commit()?;
         Ok(())
     }
 
     /// Takes a paper out of the index.
     pub fn remove(&mut self, id: &str) -> Result<()> {
-        self.db.execute("DELETE FROM docs WHERE paper_id = ?1", [id])?;
+        if let Some(old) = self.docid(id)? {
+            self.db.execute("DELETE FROM docs WHERE rowid = ?1", [old])?;
+        }
         self.db.execute("DELETE FROM indexed WHERE paper_id = ?1", [id])?;
         Ok(())
     }
@@ -79,10 +184,19 @@ impl Index {
             let rows = st.query_map([], |r| r.get::<_, String>(0))?;
             rows.filter_map(|r| r.ok()).collect()
         };
-        for id in ids.into_iter().filter(|i| !keep.contains(i)) {
-            self.db.execute("DELETE FROM docs WHERE paper_id = ?1", [&id])?;
-            self.db.execute("DELETE FROM indexed WHERE paper_id = ?1", [&id])?;
+        let gone: Vec<String> = ids.into_iter().filter(|i| !keep.contains(i)).collect();
+        if gone.is_empty() {
+            return Ok(());
         }
+        let tx = self.db.savepoint()?;
+        for id in gone {
+            let old: Option<i64> = tx.query_row("SELECT docid FROM indexed WHERE paper_id = ?1", [&id], |r| r.get(0)).optional()?.flatten();
+            if let Some(old) = old {
+                tx.execute("DELETE FROM docs WHERE rowid = ?1", [old])?;
+            }
+            tx.execute("DELETE FROM indexed WHERE paper_id = ?1", [&id])?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -146,18 +260,24 @@ impl Index {
 
     /// Replaces the paper's figures; `sig` "" with none: forgets them.
     pub fn set_figures(&mut self, id: &str, figs: &[crate::figures::PaperFigure], sig: &str) -> Result<()> {
-        let tx = self.db.transaction()?;
-        tx.execute("DELETE FROM figures WHERE paper_id = ?1", [id])?;
-        for f in figs {
-            tx.execute(
-                "INSERT INTO figures(paper_id, kind, ord, image, label, caption) VALUES (?1,?2,?3,?4,?5,?6)",
-                params![id, f.kind.as_str(), f.order, f.image, f.label, f.caption],
-            )?;
+        let old: Option<String> = self.db.query_row("SELECT rowids FROM figures_indexed WHERE paper_id = ?1", [id], |r| r.get(0)).optional()?.flatten();
+        let tx = self.db.savepoint()?;
+        for rowid in old.as_deref().map(split_rowids).unwrap_or_default() {
+            tx.execute("DELETE FROM figures WHERE rowid = ?1", [rowid])?;
         }
         if sig.is_empty() {
+            // forgotten: no rows kept without the entry that lists them
             tx.execute("DELETE FROM figures_indexed WHERE paper_id = ?1", [id])?;
         } else {
-            tx.execute("INSERT OR REPLACE INTO figures_indexed(paper_id, sig) VALUES (?1, ?2)", params![id, sig])?;
+            let mut rowids = Vec::with_capacity(figs.len());
+            for f in figs {
+                tx.execute(
+                    "INSERT INTO figures(paper_id, kind, ord, image, label, caption) VALUES (?1,?2,?3,?4,?5,?6)",
+                    params![id, f.kind.as_str(), f.order, f.image, f.label, f.caption],
+                )?;
+                rowids.push(tx.last_insert_rowid());
+            }
+            tx.execute("INSERT OR REPLACE INTO figures_indexed(paper_id, sig, rowids) VALUES (?1, ?2, ?3)", params![id, sig, join_rowids(&rowids)])?;
         }
         tx.commit()?;
         Ok(())
@@ -224,6 +344,14 @@ const SNIPPETS: usize = 40;
 /// Fields: `author:lee`, `title:"cell atlas"`, `title:(atlas OR census)`. Boolean search (issue #2):
 /// `AND`, `OR` and `NOT` in capitals (lower case they are words), `-word` for NOT word, and
 /// brackets. A part with nothing but NOTs can't be an FTS5 query: see [`fts_query_parts`].
+fn join_rowids(ids: &[i64]) -> String {
+    ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",")
+}
+
+fn split_rowids(s: &str) -> Vec<i64> {
+    s.split(',').filter_map(|x| x.trim().parse().ok()).collect()
+}
+
 pub fn fts_query(input: &str) -> String {
     fts_query_parts(input).0
 }
