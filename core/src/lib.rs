@@ -1348,6 +1348,17 @@ impl Library {
             SortKey::FirstAuthor => v.sort_by_key(|p| {
                 p.meta.authors.first().map(|a| export::split_name(a).0.to_lowercase()).unwrap_or_default()
             }),
+            // the keys are made once per paper, not at every comparison (10,000 papers in a list)
+            SortKey::Journal => v.sort_by_cached_key(|p| {
+                let journal = p.meta.journal.trim().to_lowercase();
+                (journal.is_empty(), journal, p.meta.title.to_lowercase())
+            }),
+            SortKey::CiteKey => v.sort_by_cached_key(|p| p.cite_key.to_lowercase()),
+            SortKey::Highlights => v.sort_by(|a, b| b.annotation_count.cmp(&a.annotation_count).then(b.added.cmp(&a.added))),
+            SortKey::Status => v.sort_by(|a, b| {
+                let rank = |p: &Paper| if p.must_read { 0 } else if !p.read { 1 } else { 2 };
+                rank(a).cmp(&rank(b)).then(b.added.cmp(&a.added))
+            }),
         }
         v
     }

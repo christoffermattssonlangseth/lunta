@@ -466,19 +466,48 @@ struct PaperTable: View {
     @Binding var selection: Set<String>
     @Environment(\.openWindow) private var openWindow
     @State private var pendingPDF: PendingPDF?
-    /// The column headers sort the list (Title, Authors, Year, Added: newest first; none: newest
-    /// added first). The core sorts; a second click on a header turns its order round.
+    /// The column headers sort the list (every column with a name; none: newest added first).
+    /// The core sorts; a second click on a header turns its order round (`model.sortReversed`).
+    /// View › Sort By sets the same two, and the headers follow it.
     @State private var order: [KeyPathComparator<Paper>] = []
+    /// Which columns are shown, in what order and how wide: the user's, kept for every window.
+    /// Title and the status column at the start are always shown.
+    @AppStorage("libraryColumns") private var columns = TableColumnCustomization<Paper>()
 
-    private var rows: [Paper] { order.first?.order == .reverse ? model.papers.reversed() : model.papers }
+    private var rows: [Paper] { model.sortReversed ? model.papers.reversed() : model.papers }
 
     private func sortKey(_ o: [KeyPathComparator<Paper>]) -> SortKey {
         switch o.first?.keyPath {
         case \Paper.meta.title: return .title
         case \Paper.meta.authorLine: return .firstAuthor
         case \Paper.meta.year: return .year
+        case \Paper.meta.journal: return .journal
+        case \Paper.citeKey: return .citeKey
+        case \Paper.annotationCount: return .highlights
+        case \Paper.statusRank: return .status
         default: return .added
         }
+    }
+
+    /// The header's sort for a key: forward is the core's order, reverse turned round.
+    private func comparator(_ k: SortKey, reversed: Bool) -> KeyPathComparator<Paper> {
+        let o: SortOrder = reversed ? .reverse : .forward
+        switch k {
+        case .title: return KeyPathComparator(\Paper.meta.title, order: o)
+        case .firstAuthor: return KeyPathComparator(\Paper.meta.authorLine, order: o)
+        case .year: return KeyPathComparator(\Paper.meta.year, order: o)
+        case .journal: return KeyPathComparator(\Paper.meta.journal, order: o)
+        case .citeKey: return KeyPathComparator(\Paper.citeKey, order: o)
+        case .highlights: return KeyPathComparator(\Paper.annotationCount, order: o)
+        case .status: return KeyPathComparator(\Paper.statusRank, order: o)
+        case .added: return KeyPathComparator(\Paper.added, order: o)
+        }
+    }
+
+    /// The headers show the model's sort (after View › Sort By, or in a new window).
+    private func showModelSort() {
+        let want = comparator(model.sort, reversed: model.sortReversed)
+        if order.first != want { order = [want] }
     }
 
     var body: some View {
@@ -509,7 +538,7 @@ struct PaperTable: View {
     }
 
     private var table: some View {
-        Table(of: Paper.self, selection: $selection, sortOrder: $order) {
+        Table(of: Paper.self, selection: $selection, sortOrder: $order, columnCustomization: $columns) {
             TableColumn("") { p in
                 VStack(spacing: 3) {
                     if p.mustRead {
@@ -527,6 +556,8 @@ struct PaperTable: View {
                 .frame(maxWidth: .infinity)
             }
             .width(18)
+            .customizationID("status-icons")
+            .disabledCustomizationBehavior(.visibility)
             TableColumn("Title", value: \.meta.title) { p in
                 PaperTitleCell(title: p.meta.title.isEmpty ? "Untitled" : p.meta.title, bold: !p.read,
                                searching: !model.query.isEmpty, snippet: model.snippets[p.id] ?? "",
@@ -534,14 +565,43 @@ struct PaperTable: View {
                                journal: model.preparing[p.id] ?? (model.addProblems[p.id] != nil ? "Details not found: select it to retry" : p.meta.journal))
             }
             .width(min: 240, ideal: 380)
+            // the rows' height is measured from the title cell (TableRowHeights), so it stays
+            .customizationID("title")
+            .disabledCustomizationBehavior(.visibility)
             TableColumn("Authors", value: \.meta.authorLine) { p in Text(p.meta.authorLine).lineLimit(1).foregroundStyle(.secondary) }
                 .width(min: 90, ideal: 140)
-            TableColumn("Year", value: \.meta.year) { p in Text(p.meta.year).monospacedDigit().foregroundStyle(.secondary) }.width(42)
+                .customizationID("authors")
+            // the journal is also under the title; as a column, to sort by it or read it at a glance
+            TableColumn("Journal", value: \.meta.journal) { p in Text(p.meta.journal).lineLimit(1).foregroundStyle(.secondary) }
+                .width(min: 80, ideal: 150)
+                .customizationID("journal")
+                .defaultVisibility(.hidden)
+            TableColumn("Year", value: \.meta.year) { p in Text(p.meta.year).monospacedDigit().foregroundStyle(.secondary) }
+                .width(42)
+                .customizationID("year")
             TableColumn("Added", value: \.added) { p in
                 Text(Date(timeIntervalSince1970: TimeInterval(p.added) / 1000), format: .dateTime.year().month(.abbreviated).day())
                     .monospacedDigit().lineLimit(1).foregroundStyle(.secondary)
             }
             .width(min: 70, ideal: 86)
+            .customizationID("added")
+            TableColumn("Cite Key", value: \.citeKey) { p in
+                Text(p.citeKey).font(.callout.monospaced()).lineLimit(1).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            .width(min: 80, ideal: 130)
+            .customizationID("cite-key")
+            .defaultVisibility(.hidden)
+            TableColumn("Highlights", value: \.annotationCount) { p in
+                Text(p.annotationCount > 0 ? "\(p.annotationCount)" : "").monospacedDigit().foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .width(min: 40, ideal: 64)
+            .customizationID("highlights")
+            .defaultVisibility(.hidden)
+            TableColumn("Status", value: \.statusRank) { p in Text(p.statusName).lineLimit(1).foregroundStyle(.secondary) }
+                .width(min: 50, ideal: 76)
+                .customizationID("read-status")
+                .defaultVisibility(.hidden)
             TableColumn("") { p in
                 HStack(spacing: 4) {
                     UpdatesPill(updates: model.paperUpdates[p.id])
@@ -559,6 +619,7 @@ struct PaperTable: View {
                 }
             }
             .width(min: 100, ideal: 130)
+            .customizationID("files")
         } rows: {
             ForEach(rows) { p in
                 TableRow(p)
@@ -566,8 +627,13 @@ struct PaperTable: View {
         }
         .onChange(of: order) { _, o in
             let k = sortKey(o)
+            let reversed = o.first?.order == .reverse
             if model.sort != k { model.sort = k }
+            if model.sortReversed != reversed { model.sortReversed = reversed }
         }
+        .onChange(of: model.sort) { showModelSort() }
+        .onChange(of: model.sortReversed) { showModelSort() }
+        .onAppear { if model.sort != .added || model.sortReversed { showModelSort() } }
         .tableStyle(.inset(alternatesRowBackgrounds: false))
         // drag papers onto sidebar folders and tags (AppKit; see PaperDrag.swift). Dragging a
         // selected paper drags the whole selection, as the table drags all selected rows.
@@ -591,6 +657,47 @@ struct PaperTable: View {
         }
         .navigationTitle(model.sourceTitle)
         .navigationSubtitle("\(model.papers.count) papers")
+    }
+}
+
+extension Paper {
+    /// The Status column's order, as the core's `SortKey.status`: Must Read, unread, read.
+    var statusRank: Int { mustRead ? 0 : (read ? 2 : 1) }
+    var statusName: String { mustRead ? "Must Read" : (read ? "Read" : "Unread") }
+}
+
+extension SortKey {
+    /// The keys View › Sort By offers, with the names of their columns.
+    static let menuChoices: [(key: SortKey, name: String)] = [
+        (.title, "Title"), (.firstAuthor, "Authors"), (.journal, "Journal"), (.year, "Year"),
+        (.added, "Date Added"), (.citeKey, "Cite Key"), (.highlights, "Highlights"), (.status, "Status"),
+    ]
+
+    /// The core lists these newest (most) first; the others A to Z (`SortKey` in the core).
+    var coreDescending: Bool { self == .added || self == .year || self == .highlights }
+}
+
+/// View › Sort By: the same keys as the table's column headers, and which way round.
+struct SortByMenu: View {
+    @ObservedObject var model: LibraryModel
+
+    var body: some View {
+        Picker("Sort By", selection: Binding(get: { model.sort }, set: { k in
+            // a new key starts in its own order, as a first click on its header does
+            model.sortReversed = false
+            model.sort = k
+        })) {
+            ForEach(SortKey.menuChoices, id: \.key) { Text($0.name).tag($0.key) }
+        }
+        .pickerStyle(.inline).labelsHidden()
+        Divider()
+        // descending: newest or most first, Z to A (for Status: read first)
+        Picker("Order", selection: Binding(get: { model.sort.coreDescending != model.sortReversed },
+                                           set: { model.sortReversed = $0 != model.sort.coreDescending })) {
+            Text("Ascending").tag(false)
+            Text("Descending").tag(true)
+        }
+        .pickerStyle(.inline).labelsHidden()
     }
 }
 

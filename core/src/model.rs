@@ -248,12 +248,23 @@ pub struct PaperFilter {
     pub must_read_only: bool,
 }
 
+/// How `Library::papers` orders a list. Each key has one order (the apps turn it round for the
+/// other): Added, Year and Highlights newest (most) first, the rest A to Z.
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SortKey {
     Added,
     Year,
     Title,
     FirstAuthor,
+    /// By journal (a chapter's book, a conference paper's proceedings), A to Z; papers without
+    /// one last. Within a journal by title.
+    Journal,
+    /// By citation key, A to Z.
+    CiteKey,
+    /// Most highlights and notes first; the same number newest added first.
+    Highlights,
+    /// Must Read first, then unread, then read; within each newest added first.
+    Status,
 }
 
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
