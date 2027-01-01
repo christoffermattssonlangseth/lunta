@@ -71,6 +71,9 @@ private class Viewport(
     }
 
     fun center(i: Int) = origin + centers[i] * scale
+
+    /** Zoomed in far enough that every paper's label is tried, not only the key ones. */
+    val zoomedIn get() = scale >= (if (timeline) 1.1f else 0.9f) * dp
     fun radius(i: Int): Float {
         val minimum = if (timeline) min(3 * dp, 32 * scale) else 3 * dp
         return max(minimum, radii[i] * scale)
@@ -227,7 +230,9 @@ private fun DrawScope.drawGraph(
     val head = Path()
     val centers = papers.indices.map { view.center(it) }
     val radii = FloatArray(papers.size) { view.radius(it) }
-    for ((a, b, similar) in graph.links) {
+    // Links thin and light, fainter still while a paper is selected; the selected paper's on top.
+    val lit = { link: CitationMapLayout.Link -> link.from == selected || link.to == selected }
+    for ((a, b, similar) in graph.links.filterNot(lit) + graph.links.filter(lit)) {
         val delta = centers[b] - centers[a]
         val length = delta.getDistance()
         val free = length - radii[a] - radii[b]
@@ -235,11 +240,11 @@ private fun DrawScope.drawGraph(
         val unit = delta / length
         val start = centers[a] + unit * radii[a]
         val end = centers[b] - unit * radii[b]
-        val lit = a == selected || b == selected
-        val color = if (lit) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.55f)
-        drawLine(color, start, end, if (lit) 1.8f * dp else dp, pathEffect = if (similar) dash else null)
+        val on = a == selected || b == selected
+        val color = if (on) colors.primary else colors.onSurfaceVariant.copy(alpha = if (selected >= 0) 0.15f else 0.3f)
+        drawLine(color, start, end, if (on) 1.8f * dp else 0.75f * dp, pathEffect = if (similar) dash else null)
         if (!similar) {
-            val size = min(7 * dp, free * 0.6f)
+            val size = min((if (on) 7 else 5) * dp, free * 0.6f)
             val base = end - unit * size
             val side = Offset(-unit.y, unit.x) * (size / 2)
             head.reset()
@@ -265,10 +270,15 @@ private fun DrawScope.drawGraph(
         occupied.add(Rect(p, r + 2 * dp))
     }
 
-    // Give the selected paper and the seed first choice of space. Zooming reveals crowded labels.
-    val order = listOf(selected, focused) + papers.indices
+    // Give the selected paper, the seed and the explored papers first choice of space, then the most
+    // cited. Until zoomed in only the key papers are labelled; zooming reveals the rest where there's room.
+    val keyed = keyLabels(graph.nodes)
+    val must = { i: Int -> i == selected || i == focused || papers[i].seed || papers[i].explored }
+    val order = listOf(selected, focused) + papers.indices.sortedWith(
+        compareByDescending<Int> { papers[it].seed || papers[it].explored }.thenByDescending { graph.nodes[it].citedBy }.thenBy { it })
     for (i in order.distinct()) {
         if (i < 0) continue
+        if (!must(i) && !view.zoomedIn && graph.nodes[i].key !in keyed) continue
         val p = centers[i]
         val text = captions[i]
         val half = paint.measureText(text) / 2 + 2 * dp
@@ -276,7 +286,7 @@ private fun DrawScope.drawGraph(
         val x = p.x.coerceIn(min(half, size.width / 2), max(size.width - half, size.width / 2))
         val box = Rect(x - half, top, x + half, top + paint.descent() - paint.ascent())
         if (p.x !in 0f..size.width || top > size.height || box.bottom < 0f) continue
-        if (i != selected && i != focused && occupied.any { it.overlaps(box) }) continue
+        if (!must(i) && occupied.any { it.overlaps(box) }) continue
         occupied.add(box)
         drawRect(colors.surface.copy(alpha = 0.9f), box.topLeft, box.size)
         drawContext.canvas.nativeCanvas.drawText(text, x, top - paint.ascent(), paint)

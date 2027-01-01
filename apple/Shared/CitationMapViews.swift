@@ -32,6 +32,8 @@ struct CitationMapDrawn {
     var bounds = CGRect(x: -100, y: -100, width: 200, height: 200)
     /// position in `nodes` of a node key
     var at: [String: Int] = [:]
+    /// The papers labelled even when the whole map is in view (MapLayout.keyLabels).
+    var keyLabels: Set<String> = []
 }
 
 enum CitationMapMode: String, CaseIterable, Identifiable {
@@ -306,6 +308,7 @@ final class CitationMapState: ObservableObject {
         guard !Task.isCancelled else { return }
         var d = CitationMapDrawn()
         d.ticks = ticks
+        d.keyLabels = MapLayout.keyLabels(nodes)
         var where_: [String: Int] = [:]
         for (i, n) in map.nodes.enumerated() where where_[n.key] == nil { where_[n.key] = i }
         for (i, v) in nodes.enumerated() {
@@ -575,42 +578,46 @@ struct CitationMapCanvas: View {
     private func draw(in ctx: inout GraphicsContext, size: CGSize) {
         let d = state.drawn
         let sel = state.selected.flatMap { d.at[$0] }
-        // links first, under the papers
-        for (a, b, similar) in d.edges {
-            let p = state.toScreen(d.points[a], size), q = state.toScreen(d.points[b], size)
-            let dx = q.x - p.x, dy = q.y - p.y
-            let len = max((dx * dx + dy * dy).squareRoot(), 0.01)
-            let ux = dx / len, uy = dy / len
-            let ra = state.screenRadius(d.radii[a]) + 1, rb = state.screenRadius(d.radii[b]) + 1
-            guard len > ra + rb + 2 else { continue }
-            let start = CGPoint(x: p.x + ux * ra, y: p.y + uy * ra), end = CGPoint(x: q.x - ux * rb, y: q.y - uy * rb)
-            let lit = sel != nil && (a == sel || b == sel)
-            var line = Path()
-            line.move(to: start)
-            line.addLine(to: end)
-            if similar {
-                ctx.stroke(line, with: .color(lit ? Color.luntaTeal : Color.gray.opacity(0.55)),
-                           style: StrokeStyle(lineWidth: lit ? 1.6 : 1, dash: [4, 4]))
-            } else {
-                let color = lit ? Color.luntaTeal : Color.secondary.opacity(0.5)
-                ctx.stroke(line, with: .color(color), lineWidth: lit ? 1.6 : 1)
-                // the arrowhead, at the cited paper
-                let s: CGFloat = lit ? 8 : 7
-                var head = Path()
-                head.move(to: end)
-                head.addLine(to: CGPoint(x: end.x - ux * s - uy * s * 0.5, y: end.y - uy * s + ux * s * 0.5))
-                head.addLine(to: CGPoint(x: end.x - ux * s + uy * s * 0.5, y: end.y - uy * s - ux * s * 0.5))
-                head.closeSubpath()
-                ctx.fill(head, with: .color(color))
+        // links first, under the papers: thin and light, those of the paper selected on top in color
+        // (the others fainter still while one is selected)
+        let lit = { (a: Int, b: Int) in sel != nil && (a == sel || b == sel) }
+        for pass in 0..<2 {
+            for (a, b, similar) in d.edges where lit(a, b) == (pass == 1) {
+                let p = state.toScreen(d.points[a], size), q = state.toScreen(d.points[b], size)
+                let dx = q.x - p.x, dy = q.y - p.y
+                let len = max((dx * dx + dy * dy).squareRoot(), 0.01)
+                let ux = dx / len, uy = dy / len
+                let ra = state.screenRadius(d.radii[a]) + 1, rb = state.screenRadius(d.radii[b]) + 1
+                guard len > ra + rb + 2 else { continue }
+                let start = CGPoint(x: p.x + ux * ra, y: p.y + uy * ra), end = CGPoint(x: q.x - ux * rb, y: q.y - uy * rb)
+                let on = pass == 1
+                var line = Path()
+                line.move(to: start)
+                line.addLine(to: end)
+                let faint = on ? Color.luntaTeal : Color.secondary.opacity(sel == nil ? 0.3 : 0.15)
+                if similar {
+                    ctx.stroke(line, with: .color(faint), style: StrokeStyle(lineWidth: on ? 1.6 : 0.75, dash: [4, 4]))
+                } else {
+                    ctx.stroke(line, with: .color(faint), lineWidth: on ? 1.6 : 0.75)
+                    // the arrowhead, at the cited paper
+                    let s: CGFloat = on ? 8 : 5
+                    var head = Path()
+                    head.move(to: end)
+                    head.addLine(to: CGPoint(x: end.x - ux * s - uy * s * 0.5, y: end.y - uy * s + ux * s * 0.5))
+                    head.addLine(to: CGPoint(x: end.x - ux * s + uy * s * 0.5, y: end.y - uy * s - ux * s * 0.5))
+                    head.closeSubpath()
+                    ctx.fill(head, with: .color(faint))
+                }
             }
         }
         // the papers
-        let labels = state.scale >= (d.ticks.isEmpty ? 0.55 : 1.1)
+        var circles: [CGRect] = []
         for (i, ni) in d.nodes.enumerated() where ni < map.nodes.count {
             let n = map.nodes[ni]
             let c = state.toScreen(d.points[i], size)
             let r = state.screenRadius(d.radii[i])
             let circle = Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
+            circles.append(CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
             if state.inLibrary(n) != nil {
                 ctx.fill(circle, with: .color(.luntaTeal))
             } else {
@@ -630,11 +637,39 @@ struct CitationMapCanvas: View {
                 let dot = Path(ellipseIn: CGRect(x: c.x - 2, y: c.y - 2, width: 4, height: 4))
                 ctx.fill(dot, with: .color(state.inLibrary(n) != nil ? .white : .gray))
             }
-            if labels || n.seed || i == sel {
-                let t = Text(state.label(n)).font(n.seed ? .caption.weight(.semibold) : .caption2)
-                    .foregroundColor(i == sel ? .primary : .secondary)
-                ctx.draw(t, at: CGPoint(x: c.x, y: c.y + r + 3), anchor: .top)
+        }
+        // the labels: the seed's, the explored papers', the selected and hovered paper's always;
+        // the most cited few too, and the rest once zoomed in, each only where it doesn't cover a
+        // label or a circle already drawn (most cited first)
+        let all = state.scale >= (d.ticks.isEmpty ? 0.9 : 1.1)
+        let hov = state.hovered.flatMap { d.at[$0] }
+        func must(_ i: Int) -> Bool {
+            let n = map.nodes[d.nodes[i]]
+            return n.seed || n.explored || i == sel || i == hov
+        }
+        let order = d.nodes.indices.filter { d.nodes[$0] < map.nodes.count }.sorted { a, b in
+            let ma = must(a), mb = must(b)
+            if ma != mb { return ma }
+            let ca = map.nodes[d.nodes[a]].hit.citedBy, cb = map.nodes[d.nodes[b]].hit.citedBy
+            return ca == cb ? a < b : ca > cb
+        }
+        var taken: [CGRect] = []
+        for i in order {
+            let n = map.nodes[d.nodes[i]]
+            let forced = must(i)
+            guard forced || all || d.keyLabels.contains(n.key) else { continue }
+            let c = state.toScreen(d.points[i], size)
+            let r = state.screenRadius(d.radii[i])
+            let t = ctx.resolve(Text(state.label(n)).font(n.seed ? .caption.weight(.semibold) : .caption2)
+                .foregroundColor(i == sel || i == hov ? .primary : .secondary))
+            let m = t.measure(in: CGSize(width: 400, height: 100))
+            let box = CGRect(x: c.x - m.width / 2, y: c.y + r + 3, width: m.width, height: m.height)
+            if !forced {
+                guard !taken.contains(where: { $0.intersects(box) }),
+                      !circles.enumerated().contains(where: { $0.offset != i && $0.element.intersects(box) }) else { continue }
             }
+            taken.append(box)
+            ctx.draw(t, at: CGPoint(x: c.x, y: c.y + r + 3), anchor: .top)
         }
     }
 

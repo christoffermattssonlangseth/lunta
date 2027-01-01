@@ -9,7 +9,7 @@ import { h, fill, status, authorsShort } from './ui';
 import { api, type Paper } from './api';
 import { modal, connectedHooks, canConnect } from './connected';
 import {
-  layout, timeline, visible, nodeRadius, nodeLabel, ariaLabel, listGroups, edgePoint, fitView,
+  layout, timeline, visible, keyLabels, nodeRadius, nodeLabel, ariaLabel, listGroups, edgePoint, fitView,
   type CitationMap, type MapNode, type Point, type Tick,
 } from './citationmap-layout';
 
@@ -60,6 +60,8 @@ export async function openCitationMap(p: Paper) {
   // ---- pan and zoom (scroll or pinch to zoom, drag the background to pan) ----
   const apply = () => {
     world.setAttribute('transform', `translate(${view0.x} ${view0.y}) scale(${view0.k})`);
+    // zoomed in: every paper's label (until then only the key ones, style.css)
+    svg.classList.toggle('zoomed', view0.k >= (view === 'timeline' ? 1.1 : 0.9));
     if (view !== 'timeline') return;
     const marks = [s('line', { x1: 0, x2: '100%', y1: 0, y2: 0 })];
     let next = svg.clientWidth + 50;
@@ -135,16 +137,15 @@ export async function openCitationMap(p: Paper) {
     nodeEls.clear();
     // the seed first, so Tab starts there
     const order = [...nodes].sort((a, b) => Number(b.seed) - Number(a.seed));
+    const keyed = keyLabels(nodes);
     const circles = order.map((n) => {
       const q = pos.get(n.key)!, rad = r(n);
-      const right = n.seed || q.x >= 0;
-      const label = s('text', n.seed || view === 'timeline' ? { x: q.x, y: q.y + rad + 13, 'text-anchor': 'middle' }
-        : { x: q.x + (right ? rad + 4 : -rad - 4), y: q.y + 3.5, 'text-anchor': right ? 'start' : 'end' });
+      const label = s('text', { x: q.x, y: q.y + rad + 13, 'text-anchor': 'middle' });
       const name = nodeLabel(n.hit);
-      label.textContent = view === 'timeline' && name.length > 13 ? name.slice(0, 12) + '…' : name;
+      label.textContent = name.length > 16 ? name.slice(0, 15) + '…' : name;
       const tip = s('title'); tip.textContent = n.hit.title;
       const g = s('g', {
-        class: `citemap-node ${n.hit.in_library ? 'lib' : 'out'}${n.seed ? ' seed' : ''}`, tabindex: 0, role: 'button',
+        class: `citemap-node ${n.hit.in_library ? 'lib' : 'out'}${n.seed ? ' seed' : ''}${keyed.has(n.key) ? '' : ' minor'}`, tabindex: 0, role: 'button',
         'aria-label': ariaLabel(m, n), 'data-key': n.key,
       }, tip, s('circle', { class: 'ring', cx: q.x, cy: q.y, r: rad + 4 }), s('circle', { class: 'dot', cx: q.x, cy: q.y, r: rad }), label);
       g.addEventListener('click', () => select(n.key));
@@ -155,7 +156,7 @@ export async function openCitationMap(p: Paper) {
       nodeEls.set(n.key, g);
       return g;
     });
-    const defs = s('defs', {}, s('marker', { id: 'citemap-arrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse', markerUnits: 'userSpaceOnUse' },
+    const defs = s('defs', {}, s('marker', { id: 'citemap-arrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 5, markerHeight: 5, orient: 'auto-start-reverse', markerUnits: 'userSpaceOnUse' },
       s('path', { d: 'M0,0 L10,5 L0,10 z', class: 'citemap-arrowhead' })));
     world.replaceChildren(...lines, ...circles);
     svg.replaceChildren(defs, world);
@@ -170,8 +171,13 @@ export async function openCitationMap(p: Paper) {
       g.classList.toggle('busy', busy.has(k));
       g.setAttribute('aria-pressed', String(k === selected));
     }
+    // the selected paper's links over the others (still under the papers), the others fainter
+    svg.classList.toggle('has-selection', !!selected);
+    const first = world.querySelector('.citemap-node');
     world.querySelectorAll('.citemap-edge').forEach((l) => {
-      l.classList.toggle('hi', !!selected && (l.getAttribute('data-from') === selected || l.getAttribute('data-to') === selected));
+      const hi = !!selected && (l.getAttribute('data-from') === selected || l.getAttribute('data-to') === selected);
+      l.classList.toggle('hi', hi);
+      if (hi && first) world.insertBefore(l, first);
     });
   };
 

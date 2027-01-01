@@ -82,6 +82,22 @@ struct Main {
         let dist = { (p: MapPoint, q: MapPoint) in ((p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y)).squareRoot() }
         check(near.allSatisfy { dist($0, ref3) < dist($0, MapPoint()) }, "an explored paper's connections nearer it than the seed")
 
+        // tidy: the seed's references and the works citing it in upright columns, the explored
+        // paper's connections outside them, and labels kept apart
+        let refXs = Set(refs.map { ($0.x / 55).rounded() }), citeXs = Set(cites.map { ($0.x / 55).rounded() })
+        check(refXs.count <= 4 && citeXs.count <= 4, "the seed's sides in a few columns")
+        check(near.allSatisfy { $0.x > refs.map(\.x).max()! - 20 }, "an explored paper's connections outside the seed's references")
+        var labelsApart = true
+        for i in 0..<off.count { for j in (i + 1)..<off.count {
+            let ri = MapLayout.nodeRadius(citedBy: off[i].citedBy, seed: off[i].seed), rj = MapLayout.nodeRadius(citedBy: off[j].citedBy, seed: off[j].seed)
+            if abs(a[i].x - a[j].x) < max(ri, MapLayout.labelHalfWidth) + max(rj, MapLayout.labelHalfWidth) - 8
+                && abs(a[i].y - a[j].y) < ri + rj + MapLayout.labelHeight - 8 { labelsApart = false }
+        } }
+        check(labelsApart, "labels don't run into the next paper")
+        let keyed = MapLayout.keyLabels(off, count: 3)
+        check(keyed.contains("lib:seed") && keyed.contains("doi:ref3") && keyed.count == 5, "key labels: the seed, explored papers and the most cited")
+        check(keyed.contains("doi:ref14") && keyed.contains("doi:ref13") && keyed.contains("doi:ref12"), "key labels: the most cited")
+
         let timeline = MapLayout.timeline(on)
         let t = timeline.points
         check(t.count == on.count && t == MapLayout.timeline(on).points, "timeline: deterministic")
@@ -104,6 +120,9 @@ struct Main {
             let axis = MapLayout.timeline(pair).ticks
             check(axis[1].label == String(2000 + step), "timeline: tick interval")
         }
+        let long = (0..<3).map { MapLayoutNode(key: "l\($0)", year: 1900 + 60 * ($0 % 2)) }
+        let rows = MapLayout.timeline(long).points
+        check(abs(rows[0].y - rows[2].y) <= 76 * 2 + 1e-9, "timeline: a year's papers not spread far apart over a long span")
         check(MapLayout.timeline([]).ticks.isEmpty, "timeline: empty")
         check(MapLayout.timeline([MapLayoutNode(key: "x")]).ticks.map(\.label) == ["No date"], "timeline: all undated")
         for (v, p) in zip(on, t) { print("pos timeline \(v.key) \(p.x) \(p.y)") }

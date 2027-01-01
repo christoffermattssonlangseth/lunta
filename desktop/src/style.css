@@ -503,10 +503,11 @@ h4 .mini { margin-left: auto; }
 .citemap-group:first-child { margin-top: 0; }
 .citemap-problem { color: #b3261e; margin: 4px 0 0; }
 .citemap-foot p { margin: 4px 0 0; }
-.citemap-edge { stroke: var(--dim); stroke-opacity: .45; stroke-width: 1.2; }
+.citemap-edge { stroke: var(--dim); stroke-opacity: .3; stroke-width: .8; }
+.citemap-svg.has-selection .citemap-edge:not(.hi) { stroke-opacity: .16; }
 .citemap-edge.similar { stroke-dasharray: 4 3; }
 .citemap-edge.hi { stroke: var(--accent-text); stroke-opacity: .95; stroke-width: 1.8; }
-.citemap-arrowhead { fill: var(--dim); }
+.citemap-arrowhead { fill: var(--dim); fill-opacity: .6; }
 .citemap-node { cursor: pointer; outline: none; }
 .citemap-node .dot { stroke-width: 1.5; }
 .citemap-node.lib .dot { fill: var(--accent); stroke: var(--accent); }
@@ -519,6 +520,8 @@ h4 .mini { margin-left: auto; }
 @keyframes citemap-spin { to { stroke-dashoffset: -16; } }
 .citemap-node text { fill: var(--text); font-size: 10px; pointer-events: none; }
 .citemap-node.seed text { font-weight: 600; font-size: 11px; }
+/* until zoomed in, only the key papers are labelled (keyLabels); the others on hover, focus or selection */
+.citemap-svg:not(.zoomed) .citemap-node.minor:not(:hover):not(:focus-visible):not(.selected) text { display: none; }
 .citemap-node:hover .dot { stroke: var(--accent-text); }
 .citemap-legend { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; font-size: 12px; color: var(--dim); margin-top: 8px; }
 .citemap-legend > span { display: inline-flex; align-items: center; gap: 5px; }

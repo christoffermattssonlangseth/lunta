@@ -11,8 +11,22 @@ internal data class MapLayoutNode(
     val citedBy: UInt = 0u,
     val onlySimilar: Boolean = false,
 ) {
-    val radius = if (seed) 26.0 else (7 + 3.2 * log10(1 + citedBy.toDouble())).coerceIn(7.0, 20.0)
+    /** Kept to a narrow range so a few much-cited papers don't crowd the map. */
+    val radius = if (seed) 20.0 else (6 + 2.5 * log10(1 + citedBy.toDouble())).coerceIn(6.0, 15.0)
 }
+
+/** The room a label takes on each side of its paper and below its circle (an estimate), so the
+ * layout keeps labels apart too. */
+internal const val LABEL_HALF_WIDTH = 30.0
+internal const val LABEL_HEIGHT = 14.0
+
+/** The papers labelled even when the whole map is in view: the seed, the explored papers and the
+ * [count] most cited of the others (ties in map order). The rest are labelled when zoomed in. */
+internal fun keyLabels(nodes: List<MapLayoutNode>, count: Int = 8): Set<String> =
+    nodes.filter { it.seed || it.explored }.map { it.key }.toSet() +
+        nodes.indices.filter { !nodes[it].seed && !nodes[it].explored }
+            .sortedWith(compareByDescending<Int> { nodes[it].citedBy }.thenBy { it })
+            .take(count).map { nodes[it].key }
 
 internal data class MapLayoutEdge(val from: String, val to: String, val similar: Boolean = false)
 internal data class MapPoint(val x: Double = 0.0, val y: Double = 0.0)
@@ -85,7 +99,8 @@ internal class CitationMapLayout(all: List<MapLayoutNode>, edges: List<MapLayout
         val undated = if (years.isEmpty()) 0 else span + interval
         val columns = nodes.indices.groupBy { i -> nodes[i].year?.minus(first) ?: undated }
         val tallest = columns.values.maxOfOrNull { it.size } ?: 1
-        val stretch = max(1.0, span / (2.0 * tallest))
+        // At most twice as tall, or the papers of one year sit far apart and their links fan out.
+        val stretch = min(2.0, max(1.0, span / (2.0 * tallest)))
         val points = MutableList(nodes.size) { MapPoint() }
         for ((column, indices) in columns) {
             val sorted = indices.sortedWith(compareByDescending<Int> { nodes[it].citedBy }.thenBy { it })
@@ -128,12 +143,29 @@ internal class CitationMapLayout(all: List<MapLayoutNode>, edges: List<MapLayout
                         positions[child.index] = MapPoint(center.x + distance * cos(a), center.y + distance * sin(a))
                     }
                 }
+                // Upright columns from `from` outwards on one side, centred on `level`, at most 12 to
+                // a column, filled row by row so the years run from the top down across them. Every
+                // other column is half a row lower, so a link to the outer one passes between the inner.
+                fun columns(items: List<Neighbor>, side: Double, from: Double, level: Double) {
+                    if (items.isEmpty()) return
+                    val row = 44.0
+                    val count = (items.size + 11) / 12
+                    val rows = (items.size + count - 1) / count
+                    items.forEachIndexed { k, child ->
+                        val c = k % count
+                        val y = level + (k / count - (rows - 1) / 2.0) * row + if (c % 2 == 1) row / 2 else 0.0
+                        positions[child.index] = MapPoint(side * (from + c * 110), y)
+                    }
+                }
                 if (p == seed) {
-                    arc(kids.filter { it.relation == Relation.Reference }, 0.0, 2.3, 250.0)
-                    arc(kids.filter { it.relation == Relation.Citing }, PI, 2.3, 250.0, reverse = true)
+                    columns(kids.filter { it.relation == Relation.Reference }, 1.0, 240.0, 0.0)
+                    columns(kids.filter { it.relation == Relation.Citing }, -1.0, 240.0, 0.0)
                     arc(kids.filter { it.relation == Relation.Similar }, PI / 2, 1.6, 330.0, reverse = true)
                 } else {
-                    arc(kids, atan2(center.y, center.x), 2.6, 140.0)
+                    // In columns of their own just outside the papers on its side, level with it.
+                    val side = if (center.x < 0) -1.0 else 1.0
+                    val outer = positions.filterNotNull().maxOf { it.x * side }
+                    columns(kids, side, max(outer, center.x * side) + 150, center.y)
                 }
             }
         } while (progress)
@@ -148,8 +180,10 @@ internal class CitationMapLayout(all: List<MapLayoutNode>, edges: List<MapLayout
         return positions.map { checkNotNull(it) }
     }
 
-    /** Repel nearby papers, pull linked ones together and tether each to its initial position.
-     * Keep the seed fixed and use primitive arrays in the pairwise loop (up to 300 papers). */
+    /** Tidy the first placement: papers whose circles (with a gap) or label boxes overlap are pushed
+     * apart, links longer than their rest length pull a little, and each paper is held near its start
+     * so the sides and the year order stay. Keep the seed fixed and use primitive arrays in the pairwise
+     * loop (up to 300 papers). */
     fun layout(): List<MapPoint> {
         if (nodes.isEmpty()) return emptyList()
         val start = initial()
@@ -159,6 +193,7 @@ internal class CitationMapLayout(all: List<MapLayoutNode>, edges: List<MapLayout
         val fx = DoubleArray(n)
         val fy = DoubleArray(n)
         val radii = DoubleArray(n) { nodes[it].radius }
+        val half = DoubleArray(n) { max(radii[it], LABEL_HALF_WIDTH) }
         val steps = 120
         repeat(steps) { step ->
             fx.fill(0.0)
@@ -167,8 +202,8 @@ internal class CitationMapLayout(all: List<MapLayoutNode>, edges: List<MapLayout
                 for (j in i + 1 until n) {
                     var dx = x[i] - x[j]
                     var dy = y[i] - y[j]
+                    if (abs(dx) > 200 || abs(dy) > 200) continue
                     var squared = dx * dx + dy * dy
-                    if (squared > 360_000) continue
                     if (squared < 1e-6) {
                         val angle = (i * 7 + j * 13).toDouble()
                         dx = cos(angle)
@@ -176,10 +211,17 @@ internal class CitationMapLayout(all: List<MapLayoutNode>, edges: List<MapLayout
                         squared = 1.0
                     }
                     val distance = sqrt(squared)
-                    val gap = radii[i] + radii[j] + 16
-                    val force = 40_000 / squared + max(0.0, gap - distance) * 0.5
-                    val u = dx / distance * force
-                    val v = dy / distance * force
+                    val gap = radii[i] + radii[j] + 14
+                    val force = max(0.0, gap - distance) * 0.5 + 500 / squared
+                    var u = dx / distance * force
+                    var v = dy / distance * force
+                    // Labels: push the boxes of the two papers and their labels apart the shorter way out.
+                    val ox = half[i] + half[j] + 6 - abs(dx)
+                    val oy = radii[i] + radii[j] + LABEL_HEIGHT + 2 - abs(dy)
+                    if (ox > 0 && oy > 0) {
+                        if (ox * 0.6 < oy) u += (if (dx >= 0) 1 else -1) * ox * 0.3
+                        else v += (if (dy >= 0) 1 else -1) * oy * 0.3
+                    }
                     fx[i] += u
                     fy[i] += v
                     fx[j] -= u
@@ -190,7 +232,9 @@ internal class CitationMapLayout(all: List<MapLayoutNode>, edges: List<MapLayout
                 val dx = x[j] - x[i]
                 val dy = y[j] - y[i]
                 val distance = max(sqrt(dx * dx + dy * dy), 0.01)
-                val force = (distance - if (similar) 170 else 130) * 0.05
+                val rest = if (similar) 170 else 130
+                if (distance <= rest) continue
+                val force = (distance - rest) * 0.003
                 val u = dx / distance * force
                 val v = dy / distance * force
                 fx[i] += u
@@ -198,11 +242,11 @@ internal class CitationMapLayout(all: List<MapLayoutNode>, edges: List<MapLayout
                 fx[j] -= u
                 fy[j] -= v
             }
-            val limit = 20 * (1 - step.toDouble() / steps) + 0.5
+            val limit = 12 * (1 - step.toDouble() / steps) + 0.5
             for (i in 0 until n) {
                 if (i == seed) continue
-                val dx = fx[i] + (start[i].x - x[i]) * 0.06
-                val dy = fy[i] + (start[i].y - y[i]) * 0.06
+                val dx = fx[i] + (start[i].x - x[i]) * 0.12
+                val dy = fy[i] + (start[i].y - y[i]) * 0.12
                 val length = sqrt(dx * dx + dy * dy)
                 val scale = if (length > limit) limit / length else 1.0
                 x[i] += dx * scale

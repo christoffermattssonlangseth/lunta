@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  nodeRadius, visible, nodeLabel, ariaLabel, relation, initialPlacement, layout, timeline, listGroups, edgePoint, fitView, COLUMN,
+  nodeRadius, visible, nodeLabel, ariaLabel, relation, initialPlacement, layout, timeline, listGroups, edgePoint, fitView, keyLabels, COLUMN,
   type CitationMap, type MapHit, type MapNode,
 } from '../src/citationmap-layout.ts';
 
@@ -103,6 +103,20 @@ test('papers do not sit on top of each other after the force steps', () => {
   const p = layout(m);
   const a = p.get('doi:r1')!, b = p.get('doi:r2')!;
   assert.ok(Math.hypot(a.x - b.x, a.y - b.y) > 20);
+});
+
+test('a long list in tidy columns, years from the top, and only the key papers labelled at first', () => {
+  const m = sample();
+  for (let i = 0; i < 30; i++) {
+    m.nodes.push(node(`doi:m${i}`, hit(`Many ${i}`, 'K Lo', String(1980 + i), i)));
+    m.edges.push({ from: 'lib:s', to: `doi:m${i}`, link: 'cites' });
+  }
+  const p = layout(m);
+  const xs = new Set(Array.from({ length: 30 }, (_, i) => Math.round(p.get(`doi:m${i}`)!.x / 55)));
+  assert.ok(xs.size <= 4, 'a few columns');
+  assert.ok(Array.from({ length: 30 }, (_, i) => p.get(`doi:m${i}`)!).every((q) => q.x > 150), 'all on the right');
+  assert.ok(p.get('doi:m0')!.y < p.get('doi:m29')!.y, 'oldest at the top');
+  assert.deepEqual([...keyLabels(sample().nodes, 2)].sort(), ['doi:r0', 'doi:r1', 'lib:s']);
 });
 
 test('the List view groups by explored paper', () => {

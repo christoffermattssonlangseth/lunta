@@ -1,10 +1,12 @@
 // The citation map's layout (issue #3; the map itself: Shared/CitationMapViews.swift): where each paper
 // sits, as plain functions of the map, so the same map always draws the same way. The seed is in
-// the middle; its references on the right and the works citing it on the left, oldest at the top;
-// similar papers below. A paper's connections added by exploring it go around it, on the side away
-// from the seed. Then a fixed number of steps of a simple force layout (papers push each other
-// apart, links pull, each is held near where it started) with no randomness. Only Foundation:
-// apple/citation-map-tests compiles this file alone with a test driver.
+// the middle; its references in columns on the right and the works citing it on the left, oldest at
+// the top; similar papers below. A paper's connections added by exploring it go in columns of their
+// own outside the rest on its side, level with it. Then a fixed number of steps that only tidy that up, with no randomness: papers
+// whose circles or labels would touch are pushed apart, long links pull a little, and each paper is
+// held close to where it started, so the sides and the year order stay as placed (a stronger force
+// layout pulled the columns into one tangle). Only Foundation: apple/citation-map-tests compiles
+// this file alone with a test driver.
 
 import Foundation
 
@@ -33,14 +35,30 @@ struct MapLayoutEdge: Equatable {
 }
 
 enum MapLayout {
-    static let seedRadius = 26.0
-    static let minRadius = 7.0
-    static let maxRadius = 20.0
+    static let seedRadius = 20.0
+    static let minRadius = 6.0
+    static let maxRadius = 15.0
+    /// The room a label takes on each side of its paper and below its circle (an estimate: the
+    /// layout doesn't measure text), so labels are kept apart too.
+    static let labelHalfWidth = 30.0
+    static let labelHeight = 14.0
 
     /// A paper's circle: larger the more it is cited (log scale, clamped); the seed larger still.
+    /// The range is kept narrow so a few much-cited papers don't crowd the map.
     static func nodeRadius(citedBy: UInt32, seed: Bool) -> Double {
         if seed { return seedRadius }
-        return min(maxRadius, max(minRadius, minRadius + 3.2 * log10(1 + Double(citedBy))))
+        return min(maxRadius, max(minRadius, minRadius + 2.5 * log10(1 + Double(citedBy))))
+    }
+
+    /// The papers whose labels are drawn even when the whole map is in view: the seed, the explored
+    /// papers and the `count` most cited of the others (ties in map order). The rest are labelled
+    /// when zoomed in, or when selected.
+    static func keyLabels(_ nodes: [MapLayoutNode], count: Int = 8) -> Set<String> {
+        var keys = Set(nodes.filter { $0.seed || $0.explored }.map(\.key))
+        let others = nodes.indices.filter { !nodes[$0].seed && !nodes[$0].explored }
+            .sorted { a, b in nodes[a].citedBy == nodes[b].citedBy ? a < b : nodes[a].citedBy > nodes[b].citedBy }
+        for i in others.prefix(count) { keys.insert(nodes[i].key) }
+        return keys
     }
 
     /// The year in a date ("2019-04-02" → 2019).
@@ -102,9 +120,10 @@ enum MapLayout {
         let step = span <= 8 ? 1 : span <= 16 ? 2 : span <= 40 ? 5 : 10
         let undated = years.isEmpty ? 0 : span + step
         let columns = Dictionary(grouping: nodes.indices) { i in nodes[i].year.map { $0 - first } ?? undated }
-        // Long spans would otherwise fit into a thin strip across the middle of the view.
+        // Long spans would otherwise fit into a thin strip across the middle of the view; but not
+        // more than twice as tall, or the papers of one year sit far apart and their links fan out.
         let tallest = columns.values.map(\.count).max() ?? 1
-        let stretch = max(1, Double(span) / (2 * Double(tallest)))
+        let stretch = min(2, max(1, Double(span) / (2 * Double(tallest))))
         var points = [MapPoint](repeating: MapPoint(), count: nodes.count)
         for (column, indices) in columns {
             let sorted = indices.sorted { a, b in
@@ -168,14 +187,15 @@ enum MapLayout {
                 }
                 if p == seed {
                     // references on the right, works citing it on the left (both oldest at the top), similar below
-                    place(kids.filter { $0.1 == .cites }.sorted(by: byYear).map(\.0), around: at, angle: 0, span: 2.3, radius: 250, reversed: false, into: &pos)
-                    place(kids.filter { $0.1 == .citedBy }.sorted(by: byYear).map(\.0), around: at, angle: .pi, span: 2.3, radius: 250, reversed: true, into: &pos)
+                    columns(kids.filter { $0.1 == .cites }.sorted(by: byYear).map(\.0), side: 1, from: 240, level: 0, into: &pos)
+                    columns(kids.filter { $0.1 == .citedBy }.sorted(by: byYear).map(\.0), side: -1, from: 240, level: 0, into: &pos)
                     place(kids.filter { $0.1 == .similar }.sorted(by: byYear).map(\.0), around: at, angle: .pi / 2, span: 1.6, radius: 330, reversed: true, into: &pos)
                 } else {
-                    // around it, facing away from the seed
-                    let away = at.x == 0 && at.y == 0 ? 0 : atan2(at.y, at.x)
+                    // in columns of their own just outside the papers on its side, level with it
+                    let side: Double = at.x < 0 ? -1 : 1
+                    let outer = pos.compactMap { $0 }.map { $0.x * side }.max() ?? 0
                     let sorted = kids.sorted { a, b in a.1 != b.1 ? a.1.rawValue < b.1.rawValue : byYear(a, b) }
-                    place(sorted.map(\.0), around: at, angle: away, span: 2.6, radius: 140, reversed: false, into: &pos)
+                    columns(sorted.map(\.0), side: side, from: max(outer, at.x * side) + 150, level: at.y, into: &pos)
                 }
             }
         }
@@ -187,6 +207,22 @@ enum MapLayout {
             pos[i] = MapPoint(x: far * cos(a), y: far * sin(a))
         }
         return pos.map { $0 ?? MapPoint() }
+    }
+
+    /// Puts `items` in upright columns from `from` outwards on one side (`side` 1: the right, -1:
+    /// the left), centred on `level`, at most 12 to a column, filled row by row so the years run from
+    /// the top down across them. Every other column is half a row lower, so a link to the outer one
+    /// passes between the papers of the inner.
+    private static func columns(_ items: [Int], side: Double, from: Double, level: Double, into pos: inout [MapPoint?]) {
+        guard !items.isEmpty else { return }
+        let row = 44.0
+        let count = (items.count + 11) / 12
+        let rows = (items.count + count - 1) / count
+        for (k, i) in items.enumerated() {
+            let c = k % count, r = k / count
+            let y = level + (Double(r) - Double(rows - 1) / 2) * row + (c % 2 == 1 ? row / 2 : 0)
+            pos[i] = MapPoint(x: side * (from + Double(c) * 110), y: y)
+        }
     }
 
     /// Puts `items` on an arc around `c`, spaced so neighbours don't touch.
@@ -203,9 +239,10 @@ enum MapLayout {
         }
     }
 
-    /// A fixed number of deterministic force steps from `start`: papers push each other apart (and
-    /// out of each other's circles), links pull towards a rest length, each paper is held near its
-    /// start so the sides stay as placed; the seed doesn't move. The steps shrink as it goes.
+    /// A fixed number of deterministic steps from `start` that tidy it: papers whose circles (with a
+    /// gap) or label boxes overlap are pushed apart, links longer than their rest length pull a
+    /// little, and each paper is held near its start so the sides and the year order stay as placed;
+    /// the seed doesn't move. The steps shrink as it goes.
     static func relax(_ start: [MapPoint], _ nodes: [MapLayoutNode], _ edges: [MapLayoutEdge], iterations: Int = 120) -> [MapPoint] {
         let n = start.count
         guard n > 1, nodes.count == n else { return start }
@@ -216,25 +253,37 @@ enum MapLayout {
             return (a, b, e.similar ? 170 : 130)
         }
         let r = nodes.map { nodeRadius(citedBy: $0.citedBy, seed: $0.seed) }
+        let w = r.map { max($0, labelHalfWidth) }
         let fixed = nodes.firstIndex { $0.seed } ?? 0
         var p = start
         for it in 0..<iterations {
-            let limit = 20.0 * (1 - Double(it) / Double(iterations)) + 0.5
+            let limit = 12.0 * (1 - Double(it) / Double(iterations)) + 0.5
             var d = [MapPoint](repeating: MapPoint(), count: n)
             for i in 0..<n {
                 for j in (i + 1)..<n {
                     var dx = p[i].x - p[j].x, dy = p[i].y - p[j].y
+                    if abs(dx) > 200 || abs(dy) > 200 { continue }   // too far apart to touch
                     var dist2 = dx * dx + dy * dy
                     if dist2 < 1e-6 {   // on top of each other: apart in a direction fixed by the pair
                         let a = Double(i * 7 + j * 13)
                         dx = cos(a); dy = sin(a); dist2 = 1
                     }
-                    if dist2 > 360_000 { continue }   // 600 apart: no effect worth the work
                     let dist = dist2.squareRoot()
-                    var f = 40_000 / dist2
-                    let gap = r[i] + r[j] + 16
-                    if dist < gap { f += (gap - dist) * 0.5 }
-                    let fx = dx / dist * f, fy = dy / dist * f
+                    var fx = 0.0, fy = 0.0
+                    // circles: at least a gap apart, and a slight push so near ones spread evenly
+                    let gap = r[i] + r[j] + 14
+                    let f = (dist < gap ? (gap - dist) * 0.5 : 0) + 500 / dist2
+                    fx += dx / dist * f; fy += dy / dist * f
+                    // labels: the box of each paper and the label below it, apart along the shorter way out
+                    let ox = w[i] + w[j] + 6 - abs(dx)
+                    let oy = r[i] + r[j] + labelHeight + 2 - abs(dy)
+                    if ox > 0 && oy > 0 {
+                        if ox * 0.6 < oy {
+                            fx += (dx >= 0 ? 1 : -1) * ox * 0.3
+                        } else {
+                            fy += (dy >= 0 ? 1 : -1) * oy * 0.3
+                        }
+                    }
                     d[i].x += fx; d[i].y += fy
                     d[j].x -= fx; d[j].y -= fy
                 }
@@ -242,14 +291,15 @@ enum MapLayout {
             for (a, b, rest) in links {
                 let dx = p[b].x - p[a].x, dy = p[b].y - p[a].y
                 let dist = max((dx * dx + dy * dy).squareRoot(), 0.01)
-                let f = (dist - rest) * 0.05
+                guard dist > rest else { continue }
+                let f = (dist - rest) * 0.003
                 let fx = dx / dist * f, fy = dy / dist * f
                 d[a].x += fx; d[a].y += fy
                 d[b].x -= fx; d[b].y -= fy
             }
             for i in 0..<n where i != fixed {
-                d[i].x += (start[i].x - p[i].x) * 0.06
-                d[i].y += (start[i].y - p[i].y) * 0.06
+                d[i].x += (start[i].x - p[i].x) * 0.12
+                d[i].y += (start[i].y - p[i].y) * 0.12
                 let len = (d[i].x * d[i].x + d[i].y * d[i].y).squareRoot()
                 let s = len > limit ? limit / len : 1
                 p[i].x += d[i].x * s

@@ -1,7 +1,9 @@
 // Citation Map (citationmap.ts): the pure part, tested in tests/citationmap.test.ts. Where the papers go
 // (the seed in the middle, its references to the right, the works citing it to the left, by year top to
-// bottom, then a few steps of a deterministic force layout so an explored paper's new neighbours sit near
-// it), how big they are, what shows with Show similar papers off, their labels and the List view's groups.
+// bottom, in columns of at most 12, then a few steps that only tidy that up: papers whose circles or labels
+// would touch are pushed apart, long links pull a little, and each is held near where it started), how big
+// they are, which are labelled before zooming in, what shows with Show similar papers off, their labels and
+// the List view's groups.
 // No randomness anywhere: the same map draws the same way.
 
 import type { PaperMeta } from './api';
@@ -35,7 +37,8 @@ export function timeline(nodes: MapNode[]): { points: Map<string, Point>; ticks:
     columns.get(column)!.push(i);
   });
   const tallest = Math.max(1, ...Array.from(columns.values(), (c) => c.length));
-  const stretch = Math.max(1, span / (2 * tallest));
+  // at most twice as tall, or the papers of one year sit far apart and their links fan out
+  const stretch = Math.min(2, Math.max(1, span / (2 * tallest)));
   const points = new Map<string, Point>();
   for (const [column, indices] of columns) {
     indices.sort((a, b) => nodes[b].hit.cited_by - nodes[a].hit.cited_by || a - b);
@@ -52,11 +55,26 @@ export function timeline(nodes: MapNode[]): { points: Map<string, Point>; ticks:
 
 /** Distance from the seed to the column of its references (right) and of the works citing it (left). */
 export const COLUMN = 280;
-/** Vertical space between papers in a column. */
-export const ROW = 34;
+/** Vertical space between papers in a column (the label goes below each). */
+export const ROW = 44;
+/** Space between the columns of one group, and the most papers in a column. */
+const COLUMN_GAP = 110, PER_COLUMN = 12;
+/** The room a label takes on each side of its paper and below its circle (an estimate). */
+const LABEL_HALF_WIDTH = 30, LABEL_HEIGHT = 14;
 const SEED_RADIUS = 20;
 
-/** A paper's radius: the seed larger; others by citation count on a log scale, 6 to 15. */
+/** The papers labelled even when the whole map is in view: the seed, the explored papers and the `count`
+ *  most cited of the others (ties in map order). The rest are labelled when zoomed in, hovered or selected. */
+export function keyLabels(nodes: MapNode[], count = 8): Set<string> {
+  const keys = new Set(nodes.filter((n) => n.seed || n.explored).map((n) => n.key));
+  nodes.map((n, i) => ({ n, i })).filter(({ n }) => !n.seed && !n.explored)
+    .sort((a, b) => (b.n.hit.cited_by || 0) - (a.n.hit.cited_by || 0) || a.i - b.i)
+    .slice(0, count).forEach(({ n }) => keys.add(n.key));
+  return keys;
+}
+
+/** A paper's radius: the seed larger; others by citation count on a log scale, 6 to 15 (a narrow range, so
+ *  a few much-cited papers don't crowd the map). */
 export function nodeRadius(citedBy: number, seed = false): number {
   if (seed) return SEED_RADIUS;
   const r = 6 + 2.5 * Math.log10(1 + Math.max(0, citedBy || 0));
@@ -148,15 +166,23 @@ export function initialPlacement(map: CitationMap, prev?: Map<string, Point>): M
         .sort((x, y) => yearNum(x) - yearNum(y) || index.get(x.key)! - index.get(y.key)!);
       const fromSeed = anchor === seed.key;
       const m = nodes.length;
+      // columns of at most 12 going away from the anchor, filled row by row so the years run from the top
+      // down across them; every other column half a row lower, so a link to the outer one passes between
+      // the inner. A group going outwards starts beyond the papers already on that side.
+      const count = Math.ceil(m / PER_COLUMN), rows = Math.ceil(m / count);
+      const side = a.x < 0 ? -1 : 1;
+      let outer = 0;
+      for (const q of pos.values()) outer = Math.max(outer, q.x * side);
+      const from = fromSeed ? COLUMN : dir === side ? Math.max(COLUMN * 0.6, outer + 150 - a.x * side) : COLUMN * 0.6;
       nodes.forEach((n, i) => {
-        const off = i - (m - 1) / 2;
+        const c = i % count, row = Math.floor(i / count);
         if (dir === 0) {
           // similar papers: rows below the anchor
           const perRow = 6, row = Math.floor(i / perRow), inRow = Math.min(perRow, m - row * perRow);
-          const below = fromSeed ? 8 * ROW + 40 : 3 * ROW;
+          const below = fromSeed ? 7 * ROW : 3 * ROW;
           pos.set(n.key, { x: a.x + (i % perRow - (inRow - 1) / 2) * 90, y: a.y + below + row * 50 });
         } else {
-          pos.set(n.key, { x: a.x + dir * (fromSeed ? COLUMN : COLUMN * 0.6), y: a.y + off * (fromSeed ? ROW : ROW * 0.85) });
+          pos.set(n.key, { x: a.x + dir * (from + c * COLUMN_GAP), y: a.y + (row - (rows - 1) / 2) * ROW + (c % 2 ? ROW / 2 : 0) });
         }
       });
     }
@@ -167,29 +193,39 @@ export function initialPlacement(map: CitationMap, prev?: Map<string, Point>): M
   return pos;
 }
 
-/** One step of the force layout: papers push each other apart, links pull a little, and each paper is
- *  held toward where it started (`home`) so the left/right sides stay. `pinned` papers don't move. */
-export function forceStep(keys: string[], pos: Map<string, Point>, home: Map<string, Point>, edges: MapEdge[], pinned: Set<string>, radius: (k: string) => number): Map<string, Point> {
+/** One step that tidies the placement: papers whose circles (with a gap) or label boxes overlap are pushed
+ *  apart, links longer than their rest length pull a little, and each paper is held toward where it started
+ *  (`home`) so the sides and the year order stay. `pinned` papers don't move; `limit` caps a move. */
+export function forceStep(keys: string[], pos: Map<string, Point>, home: Map<string, Point>, edges: MapEdge[], pinned: Set<string>, radius: (k: string) => number, limit = 12): Map<string, Point> {
   const f = keys.map(() => ({ x: 0, y: 0 }));
   const p = keys.map((k) => pos.get(k)!);
+  const r = keys.map((k) => radius(k));
+  const half = r.map((v) => Math.max(v, LABEL_HALF_WIDTH));
   const at = new Map(keys.map((k, i) => [k, i]));
   for (let i = 0; i < keys.length; i++) {
     for (let j = i + 1; j < keys.length; j++) {
       let dx = p[i].x - p[j].x, dy = p[i].y - p[j].y;
+      if (Math.abs(dx) > 200 || Math.abs(dy) > 200) continue;
       let d = Math.hypot(dx, dy);
-      const reach = radius(keys[i]) + radius(keys[j]) + 26;
-      if (d >= reach * 2.2) continue;
       if (d < 0.01) { const a = (i * 2.399 + j * 0.7) % (2 * Math.PI); dx = Math.cos(a); dy = Math.sin(a); d = 1; }
-      const push = d < reach ? (reach - d) * 0.5 + 2 : (4 * reach * reach) / (d * d) * 0.15;
-      f[i].x += (dx / d) * push; f[i].y += (dy / d) * push;
-      f[j].x -= (dx / d) * push; f[j].y -= (dy / d) * push;
+      const gap = r[i] + r[j] + 14;
+      const push = (d < gap ? (gap - d) * 0.5 : 0) + 500 / (d * d);
+      let fx = (dx / d) * push, fy = (dy / d) * push;
+      // labels: the box of each paper and the label below it, apart along the shorter way out
+      const ox = half[i] + half[j] + 6 - Math.abs(dx), oy = r[i] + r[j] + LABEL_HEIGHT + 2 - Math.abs(dy);
+      if (ox > 0 && oy > 0) {
+        if (ox * 0.6 < oy) fx += (dx >= 0 ? 1 : -1) * ox * 0.3;
+        else fy += (dy >= 0 ? 1 : -1) * oy * 0.3;
+      }
+      f[i].x += fx; f[i].y += fy;
+      f[j].x -= fx; f[j].y -= fy;
     }
   }
   for (const e of edges) {
     const i = at.get(e.from), j = at.get(e.to);
     if (i === undefined || j === undefined) continue;
     const dx = p[j].x - p[i].x, dy = p[j].y - p[i].y, d = Math.hypot(dx, dy) || 1;
-    const pull = (d - COLUMN * 0.6) * 0.01;
+    const pull = (d - COLUMN * 0.6) * 0.003;
     if (pull <= 0) continue;
     f[i].x += (dx / d) * pull; f[i].y += (dy / d) * pull;
     f[j].x -= (dx / d) * pull; f[j].y -= (dy / d) * pull;
@@ -198,9 +234,9 @@ export function forceStep(keys: string[], pos: Map<string, Point>, home: Map<str
   keys.forEach((k, i) => {
     if (pinned.has(k)) { out.set(k, { ...p[i] }); return; }
     const h = home.get(k) ?? p[i];
-    let mx = f[i].x + (h.x - p[i].x) * 0.08, my = f[i].y + (h.y - p[i].y) * 0.08;
+    let mx = f[i].x + (h.x - p[i].x) * 0.12, my = f[i].y + (h.y - p[i].y) * 0.12;
     const m = Math.hypot(mx, my);
-    if (m > 12) { mx = (mx / m) * 12; my = (my / m) * 12; }
+    if (m > limit) { mx = (mx / m) * limit; my = (my / m) * limit; }
     out.set(k, { x: p[i].x + mx, y: p[i].y + my });
   });
   return out;
@@ -208,14 +244,15 @@ export function forceStep(keys: string[], pos: Map<string, Point>, home: Map<str
 
 /** Where every paper on the map goes (the hidden similar ones too, so the toggle doesn't move the rest).
  *  With `prev` (the map before an Explore), papers already drawn stay put and only the new ones settle. */
-export function layout(map: CitationMap, prev?: Map<string, Point>, steps = 40): Map<string, Point> {
+export function layout(map: CitationMap, prev?: Map<string, Point>, steps = 80): Map<string, Point> {
   const home = initialPlacement(map, prev);
   const keys = map.nodes.map((n) => n.key);
   const pinned = new Set(map.nodes.filter((n) => n.seed || prev?.has(n.key)).map((n) => n.key));
   const r = new Map(map.nodes.map((n) => [n.key, nodeRadius(n.hit.cited_by, n.seed)]));
   const radius = (k: string) => r.get(k) ?? 6;
   let pos = home;
-  if (pinned.size < keys.length) for (let s = 0; s < steps; s++) pos = forceStep(keys, pos, home, map.edges, pinned, radius);
+  // the moves shrink as it goes, so it settles
+  if (pinned.size < keys.length) for (let s = 0; s < steps; s++) pos = forceStep(keys, pos, home, map.edges, pinned, radius, 12 * (1 - s / steps) + 0.5);
   return pos;
 }
 
@@ -249,7 +286,7 @@ export function edgePoint(a: Point, b: Point, r: number): Point {
 export function fitView(points: Point[], w: number, h: number, margin = 90): { x: number; y: number; k: number } {
   if (!points.length) return { x: w / 2, y: h / 2, k: 1 };
   const xs = points.map((p) => p.x), ys = points.map((p) => p.y);
-  const x0 = Math.min(...xs) - margin, x1 = Math.max(...xs) + margin, y0 = Math.min(...ys) - 30, y1 = Math.max(...ys) + 30;
+  const x0 = Math.min(...xs) - margin, x1 = Math.max(...xs) + margin, y0 = Math.min(...ys) - 40, y1 = Math.max(...ys) + 40;
   const k = Math.min(1.5, w / (x1 - x0), h / (y1 - y0));
   return { x: w / 2 - ((x0 + x1) / 2) * k, y: h / 2 - ((y0 + y1) / 2) * k, k };
 }

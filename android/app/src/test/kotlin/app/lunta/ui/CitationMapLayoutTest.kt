@@ -42,6 +42,22 @@ class CitationMapLayoutTest {
         }
     }
 
+    @Test fun keyLabelsAndTidyColumns() {
+        val many = listOf(MapLayoutNode("seed", seed = true, explored = true)) +
+            (0 until 30).map { MapLayoutNode("r$it", year = 1990 + it, citedBy = (it * 10).toUInt(), explored = it == 2) } +
+            (0 until 6).map { MapLayoutNode("x$it", year = 1980 + it) }
+        val links = (0 until 30).map { MapLayoutEdge("seed", "r$it") } + (0 until 6).map { MapLayoutEdge("r2", "x$it") }
+        val keyed = keyLabels(many, count = 2)
+        assertEquals(setOf("seed", "r2", "r29", "r28"), keyed)
+        val graph = CitationMapLayout(many, links, false)
+        val at = graph.nodes.map { it.key }.zip(graph.layout()).toMap()
+        val refs = (0 until 30).map { at.getValue("r$it") }
+        assertTrue(refs.all { it.x > 150 })
+        assertTrue(refs.map { Math.round(it.x / 55) }.toSet().size <= 4)
+        assertTrue(refs.first().y < refs.last().y)
+        assertTrue((0 until 6).all { at.getValue("x$it").x > refs.maxOf { r -> r.x } - 20 })
+    }
+
     @Test fun hidingSimilarDropsOnlySimilarPapersAndAllSimilarLinks() {
         val off = CitationMapLayout(papers, edges, false)
         assertEquals(listOf("seed", "recent", "early", "citing", "next"), off.nodes.map { it.key })
@@ -87,10 +103,10 @@ class CitationMapLayoutTest {
             assertEquals("Jäkel 2019", mapLabel(listOf(author), year, ""))
         }
         assertEquals("One two three…", mapLabel(emptyList(), mapYear(""), "One two three four"))
-        assertEquals(7.0, MapLayoutNode("uncited").radius, 0.0)
-        assertEquals(20.0, MapLayoutNode("many", citedBy = UInt.MAX_VALUE).radius, 0.0)
+        assertEquals(6.0, MapLayoutNode("uncited").radius, 0.0)
+        assertEquals(15.0, MapLayoutNode("many", citedBy = UInt.MAX_VALUE).radius, 0.0)
         assertTrue(MapLayoutNode("some", citedBy = 10u).radius < MapLayoutNode("more", citedBy = 100u).radius)
-        assertTrue(papers.first().radius > 20.0)
+        assertTrue(papers.first().radius > 15.0)
     }
 
     @Test fun anExploredClusterSurvivesHidingItsSimilarLinkToTheSeed() {
