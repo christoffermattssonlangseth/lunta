@@ -225,6 +225,7 @@ struct LibraryView: View {
                 }
             }
           }
+          .safeAreaInset(edge: .top, spacing: 0) { PreparingSearchNote() }
     }
 }
 

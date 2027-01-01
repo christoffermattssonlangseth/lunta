@@ -47,7 +47,10 @@ struct LibraryWindow: View {
                     } else if model.source == .review {
                         ReviewScreen()
                     } else {
-                        PaperTable(selection: $selection)
+                        VStack(spacing: 0) {
+                            PreparingSearchNote()
+                            PaperTable(selection: $selection)
+                        }
                     }
                 }
                 .frame(maxHeight: .infinity)

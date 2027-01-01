@@ -38,6 +38,9 @@ final class LibraryModel: ObservableObject {
     var importSharedAgain = false
     @Published var source: SidebarItem = .all { didSet { reloadList() } }
     @Published var query = "" { didSet { scheduleSearch() } }
+    /// While the search index is being made after opening a large library (issue #7): how far it
+    /// is; searches meanwhile find only the papers done so far. Nil once search has every paper.
+    @Published var searchProgress: SearchProgress?
     private var searchTask: Task<Void, Never>?
     /// The widget's library, published a moment after a run of annotation changes.
     private var widgetPublish: Task<Void, Never>?
@@ -195,6 +198,7 @@ final class LibraryModel: ObservableObject {
         downloadSmallFiles()
         indexFullTextInBackground()
         reload()
+        watchSearchProgress()
         resumeAdds()
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
@@ -268,6 +272,24 @@ final class LibraryModel: ObservableObject {
     }
 
     /// Typing in the search field: wait for a short pause, then search off the main thread.
+    /// Follows `Library.searchProgress` once a second while the index is being made after opening,
+    /// then stops, and searches again so the results have every paper.
+    private func watchSearchProgress() {
+        let lib = self.lib
+        Task { [weak self] in
+            while true {
+                let p = await Task.detached { lib.searchProgress() }.value
+                guard let self else { return }
+                self.searchProgress = p
+                if p == nil {
+                    if !self.query.trimmingCharacters(in: .whitespaces).isEmpty { self.reloadList() }
+                    return
+                }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
     private func scheduleSearch() {
         searchTask?.cancel()
         searchTask = Task { [weak self] in
