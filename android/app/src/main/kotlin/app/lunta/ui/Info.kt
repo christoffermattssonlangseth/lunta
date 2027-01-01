@@ -55,6 +55,9 @@ fun InfoScreen(model: AppModel, id: String) {
     val files by produceState(emptySet<String>(), p.id, p.hasEpub, p.hasPdf) { value = model.availableFiles(p.id) }
     val hasEpub = p.hasEpub || "book.epub" in files
     val hasPdf = p.hasPdf || "paper.pdf" in files
+    // a scanned PDF (no text layer) and no reading view: Recognize text in place of Make reading view
+    LaunchedEffect(p.id, hasEpub, hasPdf) { model.checkScanned(p.id) }
+    val scanned = !hasEpub && hasPdf && model.scannedPdf[p.id] == true
     // Replace PDF…: the file picked, and what replacing does to the highlights made in the PDF it has
     var replacing by remember { mutableStateOf<Pair<ByteArray, String>?>(null) }
     val pickPdf = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -158,7 +161,12 @@ fun InfoScreen(model: AppModel, id: String) {
                 if (hasPdf && hasEpub) OutlinedButton({
                     scope.launch { model.ensureFiles(p.id, FileKind.PDF); model.markRead(p.id); model.push(Screen.Reader(p.id, true)) }
                 }) { Icon(Icons.Outlined.PictureAsPdf, null); Spacer(Modifier.width(6.dp)); Text("Open PDF") }
-                if (!hasEpub && (hasPdf || p.meta.doi.isNotBlank() || p.meta.pmcid.isNotBlank() || p.meta.arxiv.isNotBlank())) {
+                if (scanned) {
+                    // a scanned PDF: its pages read on this device, then its reading view made from them
+                    OutlinedButton({ model.recognizeText(p.id) }, enabled = model.status == null) {
+                        Icon(Icons.Outlined.DocumentScanner, null); Spacer(Modifier.width(6.dp)); Text("Recognize text")
+                    }
+                } else if (!hasEpub && (hasPdf || p.meta.doi.isNotBlank() || p.meta.pmcid.isNotBlank() || p.meta.arxiv.isNotBlank())) {
                     OutlinedButton({ model.makeReadingView(p.id) }) { Icon(Icons.AutoMirrored.Outlined.Article, null); Spacer(Modifier.width(6.dp)); Text("Make reading view") }
                 }
                 if (model.journalUrl(p) != null) {
@@ -181,6 +189,10 @@ fun InfoScreen(model: AppModel, id: String) {
                         Text("Citation Map…")
                     }
                 }
+            }
+            if (scanned) {
+                Text("This PDF is a scanned image with no text. Recognize text reads its pages on this device, then makes the reading view from them; nothing is uploaded.",
+                    Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             // Find PDF: free to read on a site that doesn't let apps download its PDFs (PubMed Central)
             val free = model.freeToRead[p.id]

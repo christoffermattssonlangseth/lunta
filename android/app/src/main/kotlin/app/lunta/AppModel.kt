@@ -1015,9 +1015,56 @@ class AppModel(val app: Application) {
     /** Makes the reading view, or (`again`) makes it again: a conversion that fails leaves the one there is. */
     fun makeReadingView(id: String, again: Boolean = false) {
         val lib = library ?: return
-        busy(if (again) "Remaking the reading view…" else "Making the reading view…", { withContext(Dispatchers.IO) { lib.makeReadingView(id, progress) } }) {
+        busy(if (again) "Remaking the reading view…" else "Making the reading view…", {
+            withContext(Dispatchers.IO) {
+                try {
+                    lib.makeReadingView(id, progress)
+                } catch (e: Exception) {
+                    // a scanned PDF has no text to make it from: Recognize Text says how
+                    if (again || !lib.pdfNeedsTextRecognition(id)) throw e
+                    scannedPdf[id] = true
+                    throw Exception("This PDF is a scanned image with no text. Tap Recognize text to read its pages on this device.")
+                }
+            }
+        }) {
             reload()
             if (again) info = "Reading view remade."
+        }
+    }
+
+    /** Papers without a reading view whose PDF is a scanned image with no text layer: Recognize
+     *  Text is offered for them (checked when the paper's page is shown). */
+    val scannedPdf = mutableStateMapOf<String, Boolean>()
+
+    fun checkScanned(id: String) {
+        val lib = library ?: return
+        val p = paper(id) ?: return
+        if (p.hasEpub || !p.hasPdf || scannedPdf.containsKey(id)) return
+        scope.launch {
+            // false when the PDF is only in Google Drive: checked again once it is here
+            val yes = withContext(Dispatchers.IO) { runCatching { lib.pdfNeedsTextRecognition(id) }.getOrDefault(false) }
+            if (yes || lib.filePath(id, FileKind.PDF) != null) scannedPdf[id] = yes
+        }
+    }
+
+    /** Recognize Text: the scanned PDF's pages read on this device (TextRecognition.kt), page by
+     *  page, then its reading view made from their text. */
+    fun recognizeText(id: String) {
+        val lib = library ?: return
+        busy("Recognizing text…", {
+            ensureFiles(id, FileKind.PDF)
+            withContext(Dispatchers.IO) {
+                val pdf = lib.filePath(id, FileKind.PDF) ?: throw Exception("This paper has no PDF on this device.")
+                val pages = lib.pdfPagesWithoutText(id).map { it.toInt() }
+                if (pages.isEmpty()) throw Exception("Every page of this PDF has text of its own; use Make reading view.")
+                val scanned = TextRecognition.recognize(File(pdf), pages) { done, of -> status = "Recognizing text: page $done of $of…" }
+                status = "Making the reading view…"
+                lib.makeReadingViewFromRecognizedText(id, scanned, progress)
+            }
+        }) {
+            scannedPdf.remove(id)
+            reload()
+            info = "Reading view ready, made from the recognized text."
         }
     }
 

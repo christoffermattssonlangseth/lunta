@@ -156,6 +156,9 @@ dependencies {
     implementation(libs.androidsvg)
     // Listen: the media notification, lock screen and headset controls (MediaSession) for narration
     implementation(libs.media3.session)
+    // Recognize Text for scanned PDFs (TextRecognition.kt): ML Kit's on-device text recognition,
+    // its Latin model bundled in the app, so it works offline and nothing is uploaded
+    implementation(libs.mlkit.text.recognition)
     implementation("${libs.jna.get()}@aar")
     testImplementation(libs.junit)
     testImplementation(libs.json)   // org.json for the JVM (Android's is a stub in unit tests)

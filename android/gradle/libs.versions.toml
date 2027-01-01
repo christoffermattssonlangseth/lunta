@@ -15,6 +15,7 @@ androidsvg = "1.4"
 junit = "4.13.2"
 orgJson = "20250517"
 media3 = "1.11.1"
+mlkitText = "16.0.1"
 
 [libraries]
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
@@ -35,6 +36,8 @@ junit = { module = "junit:junit", version.ref = "junit" }
 json = { module = "org.json:json", version.ref = "orgJson" }
 coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 media3-session = { module = "androidx.media3:media3-session", version.ref = "media3" }
+# Recognize Text: on-device text recognition with the Latin model in the app (no download)
+mlkit-text-recognition = { module = "com.google.mlkit:text-recognition", version.ref = "mlkitText" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
