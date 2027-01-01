@@ -103,6 +103,10 @@ export const api = {
   /** The "Replace PDF?" message: what replacing does to the highlights and drawings made in the PDF. */
   pdfReplaceWarning: (id: string, path: string) => invoke<string>('pdf_replace_warning', { id, path }),
   makeReadingView: (id: string, request?: string) => invoke<void>('make_reading_view', { id, request: request ?? null }),
+  /** The paper's PDF is a scanned image with no text layer: Recognize Text is offered for it. */
+  pdfIsScanned: (id: string) => invoke<boolean>('pdf_is_scanned', { id }),
+  /** Recognize Text: the scanned PDF's pages read on this computer, then its reading view made from them. */
+  recognizeText: (id: string) => invoke<void>('recognize_text', { id }),
   findPdf: (id: string) => invoke<string | null>('find_pdf', { id }),
   /** Find PDF, and without one where the paper is free to read (a site that doesn't let apps download its PDFs). */
   findPdfOrPage: (id: string) => invoke<{ source: string | null; readable_at: { url: string; label: string; note: string } | null }>('find_pdf_or_page', { id }),

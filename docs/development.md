@@ -333,7 +333,18 @@ reading view, search (its fulltext.txt) and Listen work. Nothing is uploaded or 
 (its own view stays unsearchable). `p2e --recognize scan.pdf out/` does the same from the command line.
 
 The Rust converter takes the same input (`Options::recognized`, `core/src/convert/pdf/recognized.rs`;
-`paper2epub --recognized lines.json scan.pdf out/`) for the desktop and Android apps, which don't recognize text yet.
+`paper2epub --recognized lines.json scan.pdf out/`), and the Windows, Linux and Android apps recognize text with it. The
+core decides the same way whether a PDF is scanned (`Library::pdf_needs_text_recognition`, `recognized::needs_recognition`)
+and which pages to read (`pdf_pages_without_text`), and `make_reading_view_from_recognized_text` makes the reading view
+from the lines an app passes (`ScannedPage`: page index, size in points, lines with boxes from the top left), in the order
+Make Reading View uses. On Windows and Linux the paper's page offers **Recognize Text** in place of Make Reading View (and
+in the paper's menu; Make Reading View failing on such a PDF says so): `desktop/src-tauri/src/ocr.rs` draws the pages
+with PDFium at 300 dpi (`recognized::page_images`) and reads them with Windows.Media.Ocr on Windows (`ocr_windows.rs`:
+the user's profile languages, else the first recognizer language Windows has) or with the `tesseract` program on Linux
+when it is installed (`ocr_tesseract.rs`: English and Swedish where it has them, its TSV output; Lunta doesn't bundle
+it, and without it Recognize Text says how to install it). On Android the Info page offers **Recognize text**
+(`TextRecognition.kt`): Android's PdfRenderer draws the pages and ML Kit's text recognition reads them with its Latin
+model, which is bundled in the app (offline). Progress goes page by page on all three; nothing is uploaded.
 
 ### Books and theses as PDFs
 

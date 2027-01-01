@@ -67,9 +67,10 @@ tempfile = "3"
 tauri-plugin-deep-link = "2"
 
 # Word citing on Windows (citesetup.rs): the user's Root certificate store, DPAPI for the
-# authority's key, the registry key Word loads add-ins from
+# authority's key, the registry key Word loads add-ins from; Recognize Text (ocr_windows.rs):
+# Windows.Media.Ocr reading a page drawn as a SoftwareBitmap
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Memory", "Win32_System_Registry"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Memory", "Win32_System_Registry", "Foundation", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams"] }
 
 # The Google sign-in in the system's secret store (src/tokenvault.rs): Credential Manager on
 # Windows, the Secret Service (GNOME Keyring, KWallet) over D-Bus on Linux (libdbus, which tao

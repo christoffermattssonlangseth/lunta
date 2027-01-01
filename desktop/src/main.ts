@@ -556,6 +556,7 @@ function paperMenu(e: MouseEvent, p: Paper) {
     { label: 'Import Highlights from PDF…', action: () => importPdfMarks(p, () => after(Promise.resolve())), disabled: !p.has_pdf },
     // replacing a reading view asks first
     { label: p.has_epub ? 'Remake Reading View…' : 'Make Reading View', action: () => makeReadingView(p) },
+    ...(scanned(p) ? [{ label: 'Recognize Text', action: () => recognizeText(p) }] : []),
     '-',
     ...watchItems(p),
     { label: 'Citations & Similar Papers…', action: () => openConnected(p), disabled: !canConnect(p) },
@@ -623,6 +624,7 @@ function renderDetail() {
     box.replaceChildren(h('div.empty', {}, h('p', { text: rows.length ? 'Select a paper' : '' })));
     return;
   }
+  checkScanned(p);
   const m = p.meta;
   // the abstract: the list's copy leaves it out, so it comes from the paper whole
   const abstractBox = h('div.abstract-box');
@@ -651,6 +653,7 @@ function renderDetail() {
   box.replaceChildren(h('div.detail', { 'data-id': p.id },
     h('div.actions', {},
       p.has_epub ? h('button.primary', { text: 'Read', onclick: () => read(p, 'reading') })
+        : scanned(p) ? h('button', { text: 'Recognize Text', onclick: () => recognizeText(p) })
         : h('button', { text: 'Make Reading View', onclick: () => makeReadingView(p) }),
       pdfBtn,
       p.has_pdf ? null : h('button', { text: 'Find PDF', onclick: () => findPdf(p) }),
@@ -669,6 +672,7 @@ function renderDetail() {
     addingStatus(p),
     side?.remakes[p.id] ? h('p.hint', { text: 'An agent asked for this reading view to be remade' }) : null,
     freeToReadNote(p),
+    scanned(p) ? h('p.hint', { text: SCANNED }) : null,
     h('p.venue', { text: [m.journal, [m.volume, m.issue && `(${m.issue})`].filter(Boolean).join(''), m.pages, m.date || p.year].filter(Boolean).join(' · ') }),
     ids.length ? h('p.ids', {}, link ? h('a', { href: '#', text: ids.join(' · '), onclick: (e: Event) => { e.preventDefault(); openUrl(link); } }) : ids.join(' · ')) : null,
     citeKeyField(p),
@@ -838,6 +842,43 @@ async function makeReadingView(p: Paper) {
   { title: 'Remake the reading view?', kind: 'info', okLabel: 'Remake', cancelLabel: 'Cancel' }))) return;
   const ok = await work(again ? 'Remaking the reading view…' : 'Making the reading view…', async () => { await api.makeReadingView(p.id, side?.remakes[p.id]); return true; });
   if (ok) status(again ? 'Remade the reading view' : 'Made the reading view');
+  // a PDF that came down from Google Drive to be made: is it a scanned one (no text to make it from)?
+  else if (!again && p.has_pdf && (await api.pdfIsScanned(p.id).catch(() => false))) {
+    scannedPdf.set(p.id, true);
+    status('This PDF is a scanned image with no text. Choose Recognize Text to read its pages on this computer.', 'error');
+  }
+  reload();
+}
+
+const SCANNED = 'This PDF is a scanned image with no text. Recognize Text reads its pages on this computer, then makes the reading view from them; nothing is uploaded.';
+
+/** Papers without a reading view whose PDF is a scanned image with no text layer (checked when the
+ *  paper is shown; a PDF only in Google Drive is checked once it is here). */
+const scannedPdf = new Map<string, boolean>();
+const recognizing = new Set<string>();
+
+function scanned(p: Paper): boolean {
+  return !p.has_epub && p.has_pdf && scannedPdf.get(p.id) === true;
+}
+
+function checkScanned(p: Paper) {
+  if (p.has_epub || !p.has_pdf || scannedPdf.has(p.id)) return;
+  scannedPdf.set(p.id, false);
+  api.pdfIsScanned(p.id).then((yes) => {
+    if (!yes) return;
+    scannedPdf.set(p.id, true);
+    if (selected === p.id) renderDetail();
+  }).catch(() => scannedPdf.delete(p.id));
+}
+
+/** Recognize Text: a scanned PDF's pages read on this computer (Windows' own text recognition, or
+ *  Tesseract on Linux), page by page in the status line, then its reading view made from the text. */
+async function recognizeText(p: Paper) {
+  if (recognizing.has(p.id)) return status('Recognizing the text of this PDF…', 'busy');
+  recognizing.add(p.id);
+  const ok = await work('Recognizing text…', async () => { await api.recognizeText(p.id); return true; });
+  recognizing.delete(p.id);
+  if (ok) { scannedPdf.delete(p.id); status('Reading view ready, made from the recognized text.'); }
   reload();
 }
 

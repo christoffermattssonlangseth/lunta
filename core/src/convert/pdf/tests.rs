@@ -3279,3 +3279,58 @@ fn a_long_author_list_is_not_the_abstract() {
     assert!(!name_list("Tissues are organized across spatial scales, from cell-to-cell contacts to multicellular niches and anatomical structures, and disease acts across these levels simultaneously. Routine histology captures tissue morphology, yet decisive molecular states often remain visually hidden, while single-scale models either dilute sparse cellular interactions at coarse scales or lose anatomical context at fine scales. Here, we present SIGMMA, a framework, linking morphology, molecular states, micro-, meso-, and macro-scales."));
     assert!(!name_list("Alpha, Beta, Gamma"));
 }
+
+/// A scanned paper: its two pages have no text of their own, only the lines an app recognized in
+/// them (boxes of uneven height, no bold or italics, as OCR gives them). Read through
+/// `recognized::apply`, they make the reading view as a text PDF's lines do: title, authors,
+/// numbered headings in order, body text with its words.
+#[test]
+fn recognized_lines_make_the_reading_view_of_a_scanned_pdf() {
+    use super::recognized::{apply, Recognized, RecognizedLine, RecognizedPage};
+    let ocr = |text: &str, x: f64, y: f64, size: f64, k: usize| {
+        // a recognized box: the line's height give or take a point or so
+        let h = size * 1.2 + [0.0, 0.8, -0.6, 1.1, -0.3][k % 5];
+        RecognizedLine { text: text.into(), x0: x, y0: y, x1: x + 0.5 * size * text.chars().count() as f64, y1: y + h }
+    };
+    let body = |page_lines: &mut Vec<RecognizedLine>, y: f64, n: usize| {
+        for l in para(LOREM, 0, 72.0, y, n, 90) {
+            let k = page_lines.len();
+            page_lines.push(ocr(&l.text, 72.0, l.bbox.y0, 10.0, k));
+        }
+    };
+    let mut p1 = vec![
+        ocr("A Scanned Paper About Boxes", 150.0, 80.0, 18.0, 0),
+        ocr("Ada Lovelace and Alan Turing", 200.0, 110.0, 11.0, 1),
+        ocr("Abstract", 72.0, 150.0, 14.0, 2),
+    ];
+    body(&mut p1, 172.0, 4);
+    p1.push(ocr("1 Introduction", 72.0, 240.0, 14.0, 3));
+    body(&mut p1, 262.0, 5);
+    let mut p2 = vec![ocr("2 Methods", 72.0, 72.0, 14.0, 4)];
+    body(&mut p2, 94.0, 6);
+    p2.push(ocr("References", 72.0, 200.0, 14.0, 0));
+    p2.push(ocr("1. Someone. A paper. Journal 2020.", 72.0, 222.0, 10.0, 1));
+    // the lines in the order an OCR engine may give them: not top to bottom
+    p1.reverse();
+    let rec: Recognized = [
+        (0, RecognizedPage { width: 612.0, height: 792.0, lines: p1 }),
+        (1, RecognizedPage { width: 612.0, height: 792.0, lines: p2 }),
+    ]
+    .into_iter()
+    .collect();
+    // the scanned pages as PDFium reads them: one picture each, no text
+    let mut pages = vec![Page { width: 612.0, height: 792.0, ..Default::default() }; 2];
+    for p in pages.iter_mut() {
+        p.graphics.images.push(R::new(0.0, 0.0, 612.0, 792.0));
+    }
+    assert_eq!(apply(&mut pages, &rec), 2);
+    assert!(pages.iter().all(|p| p.graphics.images.is_empty()), "a scanned page is not a figure");
+    let (paras, body_size) = analyse(pages);
+    let opts = Options { offline: true, ..Default::default() };
+    let book = assemble(paras, PaperMeta::default(), &PaperMeta::default(), body_size, &opts).unwrap();
+    assert_eq!(book.meta.title, "A Scanned Paper About Boxes");
+    let titles: Vec<&str> = book.chapters.iter().map(|c| c.title.as_str()).collect();
+    assert_eq!(titles, vec!["Abstract", "1 Introduction", "2 Methods", "References"]);
+    assert!(book.chapters[1].html.contains("the quick brown fox jumps over the lazy dog"), "{}", book.chapters[1].html);
+    assert!(book.images.is_empty());
+}

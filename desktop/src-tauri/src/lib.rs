@@ -33,6 +33,11 @@ mod foryou;
 mod importer;
 mod launch;
 mod listen;
+/// Recognize Text for scanned PDFs (ocr_windows on Windows, ocr_tesseract on Linux).
+mod ocr;
+mod ocr_tesseract;
+#[cfg(windows)]
+mod ocr_windows;
 mod positions;
 mod settings;
 mod smart;
@@ -916,6 +921,29 @@ async fn make_reading_view(app: AppHandle, state: State<'_, AppState>, id: Strin
     .map_err(err)?
 }
 
+/// The paper's PDF is a scanned image with no text layer (or almost none): Recognize Text is
+/// offered for it. False when the PDF is only in Google Drive (it is checked once it is here).
+#[tauri::command]
+async fn pdf_is_scanned(state: State<'_, AppState>, id: String) -> R<bool> {
+    let lib = state.lib()?;
+    tauri::async_runtime::spawn_blocking(move || lib.pdf_needs_text_recognition(id)).await.map_err(err)
+}
+
+/// Recognize Text: the scanned PDF's pages read on this computer, then its reading view made
+/// from their text (ocr.rs). Progress comes as "status" events.
+#[tauri::command]
+async fn recognize_text(app: AppHandle, state: State<'_, AppState>, id: String) -> R<()> {
+    let lib = state.lib()?;
+    let log = logger(&app);
+    state.books.lock().unwrap().remove(&id);
+    tauri::async_runtime::spawn_blocking(move || {
+        drivesync::ensure_local(&app, &id, &[FileKind::Pdf])?;
+        ocr::recognize_text(&lib, &id, &log)
+    })
+    .await
+    .map_err(err)?
+}
+
 /// Looks for an open-access PDF and attaches it. Returns where it came from, if found.
 #[tauri::command]
 async fn find_pdf(state: State<'_, AppState>, id: String) -> R<Option<String>> {
@@ -1415,6 +1443,8 @@ pub fn run() {
             add_protected_pdf,
             pdf_replace_warning,
             make_reading_view,
+            pdf_is_scanned,
+            recognize_text,
             importer::import_open,
             importer::import_discard,
             importer::import_library,

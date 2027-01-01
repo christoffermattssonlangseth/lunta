@@ -93,7 +93,18 @@ enum Conv {
 
 type Converted = (Vec<u8>, String, ConversionResult);
 
+/// A scanned PDF's recognized text (feature "pdf"; nothing without it).
+#[cfg(feature = "pdf")]
+type Recognized = convert::pdf::recognized::Recognized;
+#[cfg(not(feature = "pdf"))]
+type Recognized = ();
+
 fn run(input: Conv, say: &Say) -> std::result::Result<Converted, String> {
+    run_recognized(input, say, &Recognized::default())
+}
+
+/// `run`, with the text recognized in a scanned PDF's pages for the pages without their own.
+fn run_recognized(input: Conv, say: &Say, recognized: &Recognized) -> std::result::Result<Converted, String> {
     let tmp = std::env::temp_dir().join(format!("lunta-conv-{}", uuid::Uuid::new_v4()));
     let s = say.clone();
     let doi = match &input {
@@ -101,7 +112,14 @@ fn run(input: Conv, say: &Say) -> std::result::Result<Converted, String> {
         _ => None,
     };
     let offline = matches!(input, Conv::OfflinePdf(_));
-    let opts = Options { log: Some(Box::new(move |m: &str| s.say(m))), offline, doi, work_type: None, ..Default::default() };
+    #[allow(unused_mut)]
+    let mut opts = Options { log: Some(Box::new(move |m: &str| s.say(m))), offline, doi, work_type: None, ..Default::default() };
+    #[cfg(feature = "pdf")]
+    {
+        opts.recognized = recognized.clone();
+    }
+    #[cfg(not(feature = "pdf"))]
+    let _ = recognized;
     let r = match &input {
         Conv::Input(s) => convert::convert_with(s, &tmp, &opts),
         Conv::File(p) | Conv::PaperPdf(p, _) | Conv::OfflinePdf(p) => convert::convert_file_with(p, &tmp, &opts),
@@ -591,7 +609,44 @@ impl Library {
     /// converter on the PDF, else the PMCID / DOI, else an open-access PDF. For a paper added
     /// without online lookups: from its own PDF only, offline.
     pub fn make_reading_view(&self, id: String, progress: Option<Arc<dyn ProgressListener>>) -> Result<()> {
-        let (epub, text, report) = self.convert_reading_view(id.clone(), progress)?;
+        self.make_reading_view_recognized(id, progress, &Recognized::default())
+    }
+}
+
+/// Recognize Text for a scanned PDF (no text layer) on Windows, Linux and Android, as the Mac,
+/// iPhone and iPad do it (apple/Shared/TextRecognition.swift): the app reads the pages without
+/// text on the device (Windows.Media.Ocr, Tesseract, ML Kit) and passes their lines here; the
+/// reading view is then made as usual from them. Nothing is uploaded and the PDF is not changed.
+#[cfg(feature = "pdf")]
+#[uniffi::export]
+impl Library {
+    /// The paper's PDF on this device is a scanned image with no text layer (or almost none), so
+    /// Recognize Text is offered for it. False without a PDF here.
+    pub fn pdf_needs_text_recognition(&self, id: String) -> bool {
+        let Some(pdf) = self.file_path(id, FileKind::Pdf) else { return false };
+        std::fs::read(pdf).map(|d| convert::pdf::recognized::needs_recognition(&d)).unwrap_or(false)
+    }
+
+    /// The pages of the paper's PDF (from 0) without text of their own: the ones to recognize.
+    pub fn pdf_pages_without_text(&self, id: String) -> Result<Vec<u32>> {
+        let pdf = self.file_path(id, FileKind::Pdf).ok_or_else(|| inv("This paper has no PDF on this device."))?;
+        let data = std::fs::read(pdf).map_err(inv)?;
+        Ok(convert::pdf::recognized::pages_without_text(&data).map_err(inv)?.into_iter().map(|i| i as u32).collect())
+    }
+
+    /// Makes the reading view (as Make Reading View does; an open XML version by DOI still comes
+    /// first) with the text recognized in the PDF's pages without their own.
+    pub fn make_reading_view_from_recognized_text(&self, id: String, pages: Vec<convert::pdf::recognized::ScannedPage>, progress: Option<Arc<dyn ProgressListener>>) -> Result<()> {
+        if !pages.iter().any(|p| !p.lines.is_empty()) {
+            return Err(inv("No text was recognized in this PDF."));
+        }
+        self.make_reading_view_recognized(id, progress, &convert::pdf::recognized::from_scanned(pages))
+    }
+}
+
+impl Library {
+    fn make_reading_view_recognized(&self, id: String, progress: Option<Arc<dyn ProgressListener>>, recognized: &Recognized) -> Result<()> {
+        let (epub, text, report) = self.convert_reading_view(id.clone(), progress, recognized)?;
         self.attach_file(id.clone(), FileKind::Epub, epub)?;
         self.attach_file(id.clone(), FileKind::Fulltext, text.into_bytes())?;
         // details the paper lacks (a PDF added before the converter could read its byline): filled
@@ -614,17 +669,17 @@ impl Library {
         if self.pending_reading_view_remakes().get(&id) != Some(&request) || self.file_path(id.clone(), FileKind::Pdf).is_none() {
             return Err(inv("No pending request with a PDF on this device."));
         }
-        let (epub, text, _) = self.convert_reading_view(id.clone(), None)?;
+        let (epub, text, _) = self.convert_reading_view(id.clone(), None, &Recognized::default())?;
         self.save_requested_reading_view(id, request, epub, text)
     }
 
-    fn convert_reading_view(&self, id: String, progress: Option<Arc<dyn ProgressListener>>) -> Result<Converted> {
+    fn convert_reading_view(&self, id: String, progress: Option<Arc<dyn ProgressListener>>, recognized: &Recognized) -> Result<Converted> {
         let say = Say(progress);
         let p = self.paper(id.clone()).ok_or(CoreError::NotFound(id.clone()))?;
         if p.no_lookups {
             // from its own PDF only, offline (no XML version looked for by its DOI)
             let pdf = self.file_path(id.clone(), FileKind::Pdf).ok_or_else(|| inv("This paper has no PDF on this device to make its reading view from."))?;
-            return run(Conv::OfflinePdf(PathBuf::from(pdf)), &say).map_err(inv);
+            return run_recognized(Conv::OfflinePdf(PathBuf::from(pdf)), &say, recognized).map_err(inv);
         }
         let arxiv = if !p.meta.arxiv.is_empty() {
             p.meta.arxiv.clone()
@@ -650,7 +705,7 @@ impl Library {
         }
         if result.is_none() {
             if let Some(pdf) = self.file_path(id.clone(), FileKind::Pdf) {
-                match run(Conv::PaperPdf(PathBuf::from(pdf), p.meta.doi.clone()), &say) {
+                match run_recognized(Conv::PaperPdf(PathBuf::from(pdf), p.meta.doi.clone()), &say, recognized) {
                     Ok(r) => result = Some(r),
                     Err(e) => errors.push(e),
                 }
@@ -674,7 +729,7 @@ impl Library {
             say.say("Looking for an open-access PDF…");
             if let Ok(Some(_)) = self.find_pdf(id.clone()) {
                 if let Some(pdf) = self.file_path(id.clone(), FileKind::Pdf) {
-                    match run(Conv::PaperPdf(PathBuf::from(pdf), p.meta.doi.clone()), &say) {
+                    match run_recognized(Conv::PaperPdf(PathBuf::from(pdf), p.meta.doi.clone()), &say, recognized) {
                         Ok(r) => result = Some(r),
                         Err(e) => errors.push(e),
                     }

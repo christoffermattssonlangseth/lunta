@@ -1,15 +1,20 @@
 //! Scanned PDFs: text recognized on the device (OCR) read in place of a page's missing text layer,
 //! as the Swift converter does it (`apple/Paper2EpubKit/.../PDFRecognized.swift`). An app that
 //! recognizes a scanned PDF's pages passes their lines in [`super::super::Options::recognized`];
-//! `build` reads each page that has (almost) no text of its own from them.
+//! `build` reads each page that has (almost) no text of its own from them. The desktop app draws
+//! the pages to read with [`page_images`] (PDFium); the Android app draws them itself and finds
+//! the pages to read with [`pages_without_text`].
 
 use super::layout::{PLine, Page, PageGraphics, Span, R};
+use super::{extract, open, pdfium};
+use crate::convert::Result;
+use pdfium_render::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// A line of text recognized in a scanned page, and where it is: points from the top left of its
 /// page (as [`RecognizedPage`] is drawn).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct RecognizedLine {
     pub text: String,
     pub x0: f64,
@@ -29,6 +34,74 @@ pub struct RecognizedPage {
 
 /// Recognized text by page index (from 0).
 pub type Recognized = HashMap<usize, RecognizedPage>;
+
+/// A scanned page's recognized lines as an app passes them over UniFFI: the page's index (from
+/// 0), its size as it was read (points) and its lines.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ScannedPage {
+    pub index: u32,
+    pub width: f64,
+    pub height: f64,
+    pub lines: Vec<RecognizedLine>,
+}
+
+/// The apps' scanned pages by page index.
+pub fn from_scanned(pages: Vec<ScannedPage>) -> Recognized {
+    pages.into_iter().map(|p| (p.index as usize, RecognizedPage { width: p.width, height: p.height, lines: p.lines })).collect()
+}
+
+/// The PDF has no text layer, or almost none (fewer than 40 letters and digits a page on its
+/// first 12 pages): Recognize Text is offered for it (the Swift `needsTextRecognition`). A PDF
+/// that can't be read is not.
+pub fn needs_recognition(data: &[u8]) -> bool {
+    let Ok(p) = pdfium() else { return false };
+    let Ok(doc) = open(p, data) else { return false };
+    let n = (doc.pages().len() as usize).min(12);
+    if n == 0 {
+        return false;
+    }
+    let letters: usize = (0..n).map(|i| extract::page_text(&doc, i).chars().filter(|c| c.is_alphanumeric()).count()).sum();
+    letters < 40 * n
+}
+
+/// The pages (from 0) with too little text of their own: the ones Recognize Text reads.
+pub fn pages_without_text(data: &[u8]) -> Result<Vec<usize>> {
+    let p = pdfium()?;
+    let doc = open(p, data)?;
+    Ok((0..doc.pages().len() as usize).filter(|&i| lacks_text(&extract::page_text(&doc, i))).collect())
+}
+
+/// Draws each of `pages` as shown (turned by its /Rotate) in grey at `dpi` dots an inch, at
+/// most `max_side` pixels on its longer side, on white, and hands it to `read` with the page's
+/// index and the scale (pixels a point) it was drawn at. `read` returning an error stops there.
+pub fn page_images(
+    data: &[u8],
+    pages: &[usize],
+    dpi: f64,
+    max_side: u32,
+    read: &mut dyn FnMut(usize, image::GrayImage, f64) -> std::result::Result<(), String>,
+) -> Result<()> {
+    let p = pdfium()?;
+    let doc = open(p, data)?;
+    for &i in pages {
+        let Ok(page) = doc.pages().get(i as i32) else { continue };
+        let (w, h) = (page.width().value as f64, page.height().value as f64);
+        if w <= 0.0 || h <= 0.0 {
+            continue;
+        }
+        let scale = (dpi / 72.0).min(max_side as f64 / w.max(h));
+        let cfg = PdfRenderConfig::new().scale_page_by_factor(scale as f32).render_form_data(true);
+        let img = page
+            .render_with_config(&cfg)
+            .map_err(|e| crate::convert::fail(&format!("Couldn't draw page {}: {e:?}", i + 1)))?
+            .as_image()
+            .map_err(|e| crate::convert::fail(&format!("Couldn't draw page {}: {e:?}", i + 1)))?;
+        // the scale the picture came out at (its width over the page's, as shown)
+        let shown = if img.width() >= img.height() { w.max(h) } else { w.min(h) };
+        read(i, img.to_luma8(), img.width() as f64 / shown).map_err(|e| crate::convert::fail(&e))?;
+    }
+    Ok(())
+}
 
 /// A page with too little text of its own for recognized lines to be second best.
 pub fn lacks_text(text: &str) -> bool {
