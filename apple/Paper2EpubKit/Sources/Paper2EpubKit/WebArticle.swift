@@ -20,16 +20,41 @@ extension Paper2Epub {
         if !urls.isEmpty { log("Downloading \(urls.count) image(s)") }
         var files: [String?] = Array(repeating: nil, count: imageURLs.count)
         var images: [BookImage] = []
-        for (i, s) in urls.enumerated() {
-            try Task.checkCancellation()
-            guard let u = URL(string: s), let r = try? await Net.fetch(u, accept: "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8", timeout: 30),
-                  (200..<300).contains(r.status) else { continue }
-            if u.pathExtension.lowercased() == "svg" || r.contentType.contains("svg") {
-                images.append(BookImage(fileName: "web\(i + 1).svg", data: r.data, mediaType: "image/svg+xml"))
-            } else if let n = Images.normalise(r.data) {
-                images.append(BookImage(fileName: "web\(i + 1).\(n.ext)", data: n.data, mediaType: n.mediaType))
-            } else { continue }
-            files[i] = images.last?.fileName
+        // up to six pictures at a time (Net.session allows six connections to a site), kept in the
+        // page's order so the file names and the book are the same as when read one by one; a
+        // picture that doesn't come within 10 s is left out and counted as missing
+        let fetched = try await withThrowingTaskGroup(of: (Int, BookImage?).self) { group in
+            var out: [BookImage?] = Array(repeating: nil, count: urls.count)
+            func picture(_ i: Int) async -> BookImage? {
+                guard let u = URL(string: urls[i]), let r = try? await Net.fetch(u, accept: "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8", timeout: 10),
+                      (200..<300).contains(r.status) else { return nil }
+                if u.pathExtension.lowercased() == "svg" || r.contentType.contains("svg") {
+                    return BookImage(fileName: "web\(i + 1).svg", data: r.data, mediaType: "image/svg+xml")
+                }
+                guard let n = Images.normalise(r.data) else { return nil }
+                return BookImage(fileName: "web\(i + 1).\(n.ext)", data: n.data, mediaType: n.mediaType)
+            }
+            var next = 0
+            while next < min(6, urls.count) {
+                let i = next
+                group.addTask { (i, await picture(i)) }
+                next += 1
+            }
+            while let (i, image) = try await group.next() {
+                try Task.checkCancellation()
+                out[i] = image
+                if next < urls.count {
+                    let j = next
+                    group.addTask { (j, await picture(j)) }
+                    next += 1
+                }
+            }
+            return out
+        }
+        for (i, image) in fetched.enumerated() {
+            guard let image else { continue }
+            images.append(image)
+            files[i] = image.fileName
         }
         let missing = imageURLs.count - files.compactMap { $0 }.count
         let book = chapters.map { c in
